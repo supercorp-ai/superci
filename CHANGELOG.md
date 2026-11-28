@@ -17,6 +17,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - A setting changed by hand in the control plane's cloud (AWS's `ROUTING` parameter, say, for one provider's jobs at once) is taken alone: the limits, order and launchers set in the dashboard or with `superci` since stand. The control plane took that copy whole, putting back whatever it held from before. Found by alen-hubora (github.com/alen-hubora). Update your control plane for it.
 - `superci runs create` refuses a workflow with a step its runner cannot be handed (a `wait` step with an `if`, say), saying the job and line, before anything is sent; the control plane refuses one in a workflow a job calls. Such a job was never started and said nothing: the jobs that need it were never started either, and `runs create` never returned. In a run made before you update the control plane, such a job ends failed, saying why, and the run ends.
 - A job ended for running past a longest time of one hour says "1 hour", not "1 hours".
+- `superci status` says a Cloudflare sign-in Cloudflare no longer renews as ended, with `superci login cloudflare` to sign in again. It said Cloudflare as signed in until a change that needed it found out (`superci planes update` then left the Cloudflare launcher as it was).
 - A matrix's `max-parallel` holds in a run from a computer: no more of its jobs run at once, and the next starts as one ends (`strategy.max-parallel` says it). All its jobs started together.
 
 ## 0.20.4 — 2026-11-11

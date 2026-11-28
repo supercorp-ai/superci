@@ -2383,6 +2383,13 @@ impl Dashboard {
         self.cf.as_mut().ok_or_else(|| "Sign in with Cloudflare first.".to_string())?.client()
     }
 
+    /// The kept Cloudflare sign-in, made sure of where its time is up: renewed as any command would, or, where
+    /// Cloudflare no longer renews it, said as ended (see `cloudflare`). One not due yet is taken as it is: nothing is
+    /// asked of Cloudflare for it. (A token given by name is never due: see `Session::from_token`.)
+    pub fn check_cloudflare(&mut self) {
+        if self.cf.as_ref().is_some_and(|s| s.due()) { let _ = self.cloudflare(); }
+    }
+
     pub(crate) fn cloudflare(&mut self) -> Result<Cloudflare> {
         let ended = self.cf_ended;
         if self.cf.is_none() { return Err(if ended { CF_ENDED } else { "Sign in with Cloudflare first." }.into()) }

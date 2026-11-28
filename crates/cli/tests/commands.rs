@@ -904,6 +904,30 @@ fn a_region_an_older_control_plane_would_drop_is_refused_saying_to_update_it() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// `superci status` says the Cloudflare sign-in kept as it stands: one not due yet as signed in (nothing asked of
+/// Cloudflare), one due that Cloudflare no longer renews (invalid_grant, as it answered) as ended, with what signs in
+/// again: not as signed in on trust, which only a later change found out.
+#[test]
+fn status_says_a_cloudflare_sign_in_cloudflare_no_longer_renews_as_ended() {
+    for due in [false, true] {
+        let served = serve(|_| {});
+        let home = common::signed_in(&served);
+        served.aws.replaying(include_str!("../fixtures/cloudflare/sign-in/ended.jsonl"), &[]);
+        let file = home.join("workspaces/default/sign-ins.json");
+        let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept["cloudflare"] = serde_json::json!({ "access": "example-access_token-ended", "expires_at_ms": if due { 0u64 } else { 4102444800000u64 }, "refresh": "example-refresh_token-ended" });
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let o = superci(&home, &["status"]);
+        let said = String::from_utf8_lossy(&o.stdout).to_string();
+        let signed = said.lines().find(|l| l.starts_with("Signed in")).unwrap_or_default().to_string();
+        assert!(o.status.success(), "{due}: {said}{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!((signed.contains("Cloudflare"), said.contains("The Cloudflare sign-in has expired") && said.contains("superci login cloudflare")), (!due, due), "{due}: {said}");
+        let (_, data) = json(&home, &["status"]);
+        assert_eq!(data["ended"].as_array().map(|a| a.len()), Some(due as usize), "{due}: {data}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 /// A command that needs a cloud whose sign-in ended (noted by an earlier run) says so, with what to do, and changes
 /// nothing: AWS's, Cloudflare's and Modal's.
 #[test]

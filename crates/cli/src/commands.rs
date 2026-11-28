@@ -496,11 +496,15 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     match (w(0), w(1)) {
         ("status", "") => {
             let mut d = signed_in();
+            // (A Cloudflare sign-in whose time is up, renewed or found ended now: not said as signed in on trust.)
+            d.check_cloudflare();
             let (signed_in, view) = match given_key() {
                 Some(_) => ("with a read key (SUPERCI_KEY)".to_string(), Some(look(&mut d)?.0)),
                 None => { let v = d.current()?; if let Some(v) = &v { named_is(v.plane.plane_id(), v.plane.url(), &v.plane.place())? } (d.signed_in_as().unwrap_or_else(|| "nowhere now (AWS's sign-in has ended; this is read with this machine's key)".into()), v) }
             };
             let mut v = match view { Some(v) => json!({ "signed_in": signed_in, "control_plane": plane_json(&v), "status": v.status }), None => json!({ "signed_in": signed_in, "control_plane": null }) };
+            // (A sign-in its cloud ended, with what signs in again.)
+            v["ended"] = json!(d.ended_notes());
             // Which workspace this is, said to a person only when there are several.
             if let Some(name) = IN.with(|w| w.borrow().clone()) {
                 v["workspace"] = name.into();
@@ -1707,6 +1711,7 @@ fn refused_by(r: &superci_core::aws::Refusal) -> String {
 
 fn status_lines(v: &Value) -> Vec<String> {
     let mut out = vec![format!("Signed in     {}", v["signed_in"].as_str().unwrap_or_default())];
+    for note in v["ended"].as_array().into_iter().flatten() { out.push(format!("              {}", note.as_str().unwrap_or_default())) }
     if v["workspaces"].as_u64().unwrap_or(0) > 1 { out.insert(0, format!("Workspace     {}", v["workspace"].as_str().unwrap_or_default())) }
     let p = &v["control_plane"];
     if p.is_null() { out.push(format!("Control plane none found in the clouds signed in to. {}", NO_PLANE.trim_start_matches("There is no control plane yet. "))); return out }
