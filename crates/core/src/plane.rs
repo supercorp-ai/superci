@@ -2790,6 +2790,9 @@ impl<'a> ControlPlane<'a> {
     async fn run_again(&self, j: &mut Job, mut r: Rerun, now: u64) -> bool {
         let settled = async {
             if now.saturating_sub(r.at_ms) > 6 * 3_600_000 { return Some("not run again: its run was still going six hours later".to_string()) }
+            // (Asked for already, with another job of its run that got here first: run again, whatever its new attempt
+            // did since. Its run passing is then that attempt passing, not its run passing without it.)
+            if self.store.get(&format!("rerun-asked:{}", r.job_id)).await.ok().flatten().is_some() { return Some("asked".into()) }
             // GitHub not answering now (a token, the run's status): asked again the next minute.
             let (app, token) = self.github_for(j).await?;
             let api = app.api();

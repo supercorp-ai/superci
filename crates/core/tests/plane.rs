@@ -2244,6 +2244,17 @@ fn several_jobs_of_one_run_taken_back_are_run_again_with_one_request() {
     // Asked once, however often the sweep comes by.
     block_on(plane.alarm()).unwrap();
     assert_eq!(clouds.clouds.calls.borrow().iter().filter(|c| c.1.contains("rerun")).count(), 1);
+    // Job 8 come to after its run's new attempt passed (asked for with job 7, which got there first): said as run
+    // again, not as its run passing without it.
+    let mut eight = job(&store, 8);
+    (eight["rerun"]["state"], eight["error"]) = ("pending".into(), serde_json::Value::Null);
+    store.0.borrow_mut().insert("job:8".into(), eight.to_string());
+    clouds.passed.set(true);
+    block_on(plane.alarm()).unwrap();
+    let eight = job(&store, 8);
+    assert_eq!(eight["rerun"]["state"].as_str(), Some("asked"), "{eight}");
+    assert!(eight["error"].as_str().is_some_and(|e| e.contains("SuperCI ran the job again by itself")), "{eight}");
+    assert_eq!(clouds.clouds.calls.borrow().iter().filter(|c| c.1.contains("rerun")).count(), 1, "not asked again");
 }
 
 #[test]

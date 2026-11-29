@@ -3,6 +3,7 @@
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
 ## 0.20.6
+- A job whose spot machine AWS took back, run again together with another job of its run, is said as run again. Once the new attempt passed, it was said as "not run again: its run passed without it".
 - `superci planes update` from a SuperCI older than the control plane is refused, saying to update SuperCI first, and so is the dashboard's Update. A teammate on an older SuperCI put the older version back on the control plane, with only a line saying from which version to which.
 
 ## 0.20.5 — 2026-11-28
