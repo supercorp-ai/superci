@@ -147,3 +147,30 @@ fn regions_are_still_offered_on_runners_when_aws_answered_for_none_of_them() {
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// An account that turned Spain on (a region AWS keeps off until the account's owner turns it on) and not Milan, as
+/// AWS's list of its regions says: Spain is among the account's regions, with the runner image to copy in first (it
+/// is not published there), and Runners shows Milan as not turned on.
+#[test]
+fn the_regions_offered_are_the_ones_aws_lists_for_the_account() {
+    let served = spot_in(&["us-east-1", "us-east-2"]);
+    let mut listed: Vec<(&str, &str)> = superci_core::page::REGIONS.iter().map(|r| (*r, "opt-in-not-required")).collect();
+    listed.extend([("eu-south-2", "opted-in"), ("eu-south-1", "not-opted-in")]);
+    let regions = serde_json::json!({ "method": "POST", "url": "https://ec2.us-east-1.amazonaws.com/", "target": "", "asked": "Action=DescribeRegions&Version=2016-11-15&AllRegions=true", "status": 200, "answer": superci_testkit::regions_listed(&listed) });
+    // (Spain answering as Stockholm did: the account's to use, with no runner image published there.)
+    let spain: String = include_str!("../fixtures/aws/classic/look.jsonl").lines().filter(|l| l.contains("https://ec2.eu-north-1.amazonaws.com/")).map(|l| l.replace("eu-north-1", "eu-south-2") + "\n").collect();
+    served.aws.replaying(&format!("{spain}{regions}\n"), &[]);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    page_saying(&link, "planes", &["Spain eu-south-2 Not used: the runner image is not here Copy into Spain"]);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+        if html.contains(r#"<option value="eu-south-2" disabled>Europe (Spain) · eu-south-2 · copy the runner image in first</option>"#)
+            && html.contains(r#"<option value="eu-south-1" disabled>Europe (Milan) · eu-south-1 · not turned on in this AWS account</option>"#) { break }
+        assert!(std::time::Instant::now() < end, "{}", common::words(&html));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
