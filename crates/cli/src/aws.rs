@@ -1200,6 +1200,17 @@ mod look_tests {
         assert!(said.contains(&"              not turned on in this account: eu-south-1 (AWS's console: Account → AWS Regions)".to_string()), "{said:#?}");
     }
 
+    /// AWS's list of regions as a real account answered it (29 November 2026, Spain turned on): split into the ones it
+    /// has turned on and the ones it has not, each region it lists named by SuperCI.
+    #[test]
+    fn a_real_accounts_list_of_regions_is_split_into_the_ones_it_has_turned_on_and_the_others() {
+        let listed = futures::executor::block_on(aws::regions(&Replay::of(include_str!("../fixtures/aws/regions/describe-regions.jsonl")), &creds(), 0)).unwrap();
+        let (on, off) = account_regions(&listed);
+        assert_eq!(on, ["us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "sa-east-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1", "eu-south-2", "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2"]);
+        assert_eq!(off, ["ca-west-1", "mx-central-1", "eu-central-2", "eu-south-1", "il-central-1", "me-south-1", "me-central-1", "af-south-1", "ap-south-2", "ap-east-1", "ap-east-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7"]);
+        assert!(listed.iter().all(|(r, _)| superci_core::page::AWS_REGIONS.iter().any(|n| n.id == r)), "{listed:?}");
+    }
+
     /// The image maker's public list as GitHub served it on 12 October 2026: the newest build of the image jobs run
     /// on, with its id in each of the eleven regions it is published in.
     #[test]
