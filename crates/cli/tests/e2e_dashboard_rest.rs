@@ -659,6 +659,20 @@ fn an_update_that_cannot_move_a_control_planes_old_names_stops_before_deploying(
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// An Update sent from a page loaded before a newer SuperCI updated the control plane: refused, saying to update
+/// SuperCI, nothing deployed.
+#[test]
+fn an_update_to_a_control_plane_newer_than_this_superci_is_refused() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    served.answer_as("99.0.0", &[]);
+    let (status, said) = sent(&link, "/plane/update", &[("plane", superci_testkit::PLANE)]);
+    assert!(status == 409 && said.contains("The control plane is newer than this SuperCI") && said.contains("Update SuperCI first"), "{status} {said}");
+    assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["url"].as_str().is_some_and(|u| u.contains("/functions/"))), "nothing deployed");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A control plane in Cloudflare whose machines start in the AWS account signed in to: its update gives its role
 /// there what this version asks for, which needs AWS's sign-in, not renewed now: said, nothing deployed.
 #[test]

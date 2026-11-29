@@ -189,6 +189,11 @@ impl Done {
 }
 
 /// The command a person runs first, when that is what an error asks for.
+/// A control plane on a newer version than this SuperCI: an update from here would put the older one back.
+pub fn newer_plane(version: &str) -> String {
+    format!("The control plane runs SuperCI {version}, newer than this one ({DASHBOARD_VERSION}): updating it from here would put the older version back. Update SuperCI first (npx @superci/cli@latest), then update the control plane if it asks.")
+}
+
 pub fn needs(error: &str) -> Option<&'static str> {
     if error == NOT_SIGNED_IN { return Some("superci login") }
     let has = |words: &[&str]| words.iter().any(|w| error.contains(w));
@@ -1204,6 +1209,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // (One on this version already is deployed again: what this version has beside it is made where missing.)
             let now = d.current().ok().flatten().and_then(|v| v.version);
             let would = match now.as_deref() {
+                // (One a newer SuperCI put there is not put back to this one: refused before anything, a dry run too.)
+                Some(v) if crate::view::older(Some(DASHBOARD_VERSION), v) => return Err(newer_plane(v).into()),
                 Some(v) if v == DASHBOARD_VERSION => format!("deploy the control plane {which} again: it is on {v} already; what this version has beside it is made where missing"),
                 Some(v) => format!("update the control plane {which} from {v} to {DASHBOARD_VERSION}"),
                 None => format!("update the control plane {which} to {DASHBOARD_VERSION}"),

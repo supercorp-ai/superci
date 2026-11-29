@@ -3638,6 +3638,10 @@ impl Dashboard {
                     if let Some(why) = self.key_refused(&view::plane_view(&plane, Some(&self.status_key))) { return Ok(message(403, "The control plane does not take this computer's key", &esc(&why))) }
                     return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds."))
                 };
+                // (One a newer SuperCI put there is not put back to this one: a page loaded before it was, say.)
+                if let Some(v) = cloudflare::health(plane.url()).and_then(|h| h["version"].as_str().map(str::to_string)).filter(|v| view::older(Some(DASHBOARD_VERSION), v)) {
+                    return Ok(message(409, "The control plane is newer than this SuperCI", &esc(&crate::commands::newer_plane(&v))))
+                }
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| j["cloud"] == "cloudflare" && ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
                 if running > 0 {
                     return Ok(message(409, &format!("{running} job{} running on Cloudflare", if running == 1 { " is" } else { "s are" }), "Update when they finish: the update gives Cloudflare's containers a new setup, which would stop them."))

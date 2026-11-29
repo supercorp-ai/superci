@@ -257,6 +257,22 @@ fn the_control_plane_is_updated_as_aws_answered_a_real_account() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A control plane a newer SuperCI put there is not put back to this one: `planes update` is refused, a dry run too,
+/// saying to update SuperCI, and nothing is deployed.
+#[test]
+fn an_update_from_an_older_superci_than_the_control_plane_is_refused() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    served.answer_as("99.0.0", &[]);
+    for args in [&["planes", "update"][..], &["planes", "update", "--dry-run"]] {
+        let o = superci(&home, args);
+        let said = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
+        assert!(!o.status.success() && said.contains(&format!("runs SuperCI 99.0.0, newer than this one ({})", env!("CARGO_PKG_VERSION"))) && said.contains("Update SuperCI first"), "{said}");
+    }
+    assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["url"].as_str().is_some_and(|u| u.contains("/functions/"))), "nothing deployed");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn an_update_waits_for_jobs_on_cloudflare_says_a_launcher_it_could_not_update_and_what_aws_refused() {
     // Two jobs running on its Cloudflare containers: the update waits for them.
