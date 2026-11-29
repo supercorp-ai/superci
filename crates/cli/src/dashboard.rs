@@ -7312,7 +7312,8 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
             let period = if ["week", "month"].contains(&period) { period } else { "day" };
             let u = &all[period];
             let head = format!(r#"<h2>Usage</h2><span class="card-sub"></span>{}"#, usage_switch(period));
-            let figures = if u["jobs"].as_u64().unwrap_or(0) == 0 { format!(r#"<p class="note">No jobs in the last {}.</p>"#, match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else { usage_figures(u, period, &jobs) };
+            // (A period with none still has its four figures, at nothing, and their charts, empty.)
+            let figures = usage_figures(u, period, &jobs);
             (head, figures, if period == "day" { split } else { String::new() })
         }
         None => (r#"<h2>Jobs</h2><span class="card-sub">Last 24 hours</span>"#.to_string(), figures, split),
@@ -7365,7 +7366,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     // Jobs: those that ran and those that did not.
     let jobs_spark = spark((0..count).map(|i| (s(i, "ran"), s(i, "not_ran"), format!("{}: {} ran{}", step_name(i), s(i, "ran"), if s(i, "not_ran") > 0.0 { format!(", {} did not", s(i, "not_ran")) } else { String::new() }))).collect());
     let jobs_kpi = kpi(n("jobs").to_string(), if n("jobs") == 1 { "job" } else { "jobs" }, jobs_spark,
-        if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, n("ran"), n("not_ran")) });
+        if n("jobs") == 0 { format!("No jobs in the last {}", match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, n("ran"), n("not_ran")) });
     // Runs, from a control plane that counts them (0.19.6 and newer): their number, with their jobs beside it.
     let jobs_kpi = if u["runs"].is_u64() && n("runs") > 0 {
         let runs_spark = spark((0..count).map(|i| (s(i, "runs"), 0.0, format!("{}: {} {}", step_name(i), s(i, "runs"), if s(i, "runs") == 1.0 { "run" } else { "runs" }))).collect());
@@ -7373,7 +7374,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
             if n("not_ran") == 0 { format!("{} {}", n("jobs"), if n("jobs") == 1 { "job" } else { "jobs" }) } else { format!(r#"{} {}<span class="sep">·</span><span class="bad-text">{} did not run</span>"#, n("jobs"), if n("jobs") == 1 { "job" } else { "jobs" }, n("not_ran")) })
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
-    let minutes = |m: f64| if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
+    let minutes = |m: f64| if m == 0.0 { "0 min".to_string() } else if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
     let host = if jobs.iter().any(|j| j["provider"] == "gitlab") && jobs.iter().any(|j| j["provider"] != "gitlab") { "GitHub and GitLab" } else if jobs.iter().any(|j| j["provider"] == "gitlab") { "GitLab" } else { "GitHub" };
     let minutes_spark = spark((0..count).map(|i| (s(i, "minutes"), 0.0, format!("{}: {}", step_name(i), minutes(s(i, "minutes"))))).collect());
     // (Its label in the unit its figure is in: hours from 6,000 minutes on.)
@@ -7391,8 +7392,11 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         spent / top * 100.0, usd(spent), theirs / top * 100.0, usd(theirs));
     let saved = if theirs > spent { format!(r#"<span class="good-text">{} saved</span><span class="sep">·</span>{:.0}% less"#, usd(theirs - spent), (1.0 - spent / theirs) * 100.0) } else if theirs > 0.0 { format!("{}: {}", host, usd(theirs)) } else { String::new() };
     let versus = format!(r#"<span class="gh-mark" tabindex="0">{saved}<span class="gh-pop" role="tooltip"><strong>Against {host}'s own runners</strong>{compare}<small>The same jobs on runners of the same size there, each billed by the minute.</small></span></span>"#);
+    // (With nothing on either side, nothing to compare: what it will say.)
+    let versus = if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
     let spend_kpi = kpi(usd(spent), "spent", spend_spark, versus);
-    format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#)
+    let figures = format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#);
+    if n("jobs") == 0 { figures.replace(r#"<div class="kpi">"#, r#"<div class="kpi is-empty">"#) } else { figures }
 }
 
 /// Overview's cards before any job has run: the same shapes with nothing in them yet, so the page already shows what

@@ -5,6 +5,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 ## 0.20.6
 - A job whose spot machine AWS took back, run again together with another job of its run, is said as run again. Once the new attempt passed, it was said as "not run again: its run passed without it".
 - `superci planes update` from a SuperCI older than the control plane is refused, saying to update SuperCI first, and so is the dashboard's Update. A teammate on an older SuperCI put the older version back on the control plane, with only a line saying from which version to which.
+- The dashboard's Usage shows its four figures and their charts for a period with no jobs, empty, instead of a line saying there were none.
 
 ## 0.20.5 — 2026-11-28
 - `superci keys create` on a Cloudflare control plane ends with the key taken, and `keys delete` with it gone. The Worker now hands its control plane the read keys as they are at each request: the control plane read them from what it started with, so a key written was not taken until it started again, and the command said it had not been taken. Found and fixed by Nathan Palmer (github.com/nathanpalmer).
