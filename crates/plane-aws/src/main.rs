@@ -780,6 +780,10 @@ mod tests {
         refusing: RefCell<bool>,
         /// Parameters are answered without their versions.
         unmarked: RefCell<bool>,
+        /// Every call is an error meanwhile (SSM itself failing).
+        failing: RefCell<bool>,
+        /// What an answer leaves out: a field of each parameter, or its `Parameters` altogether.
+        without: RefCell<Option<&'static str>>,
         /// What the next calls are answered from, each in its turn: the parameters as they were then (a host of SSM's
         /// that does not have a write yet), or as they are (None).
         behind: RefCell<std::collections::VecDeque<Option<BTreeMap<String, (String, u64, f64)>>>> }
@@ -802,6 +806,8 @@ mod tests {
             let b: Value = serde_json::from_slice(&r.body).unwrap();
             let (decrypt, from) = (b["WithDecryption"] == true, b["NextToken"].as_str().map_or(0, |t| t.parse::<usize>().unwrap()));
             self.asked.borrow_mut().push(decrypt);
+            if *self.failing.borrow() { return Ok(Response::new(400, "application/x-amz-json-1.1", json!({ "__type": "ThrottlingException", "message": "Rate exceeded" }).to_string())) }
+            if *self.without.borrow() == Some("Parameters") { return Ok(Response::new(200, "application/x-amz-json-1.1", "{}")) }
             if decrypt && *self.refusing.borrow() { return Ok(Response::new(400, "application/x-amz-json-1.1", json!({ "__type": "AccessDeniedException", "message": "The ciphertext refers to a customer master key that does not exist" }).to_string())) }
             let (then, now) = (self.behind.borrow_mut().pop_front().flatten(), self.kept.borrow());
             let kept = then.as_ref().unwrap_or(&*now);
@@ -810,6 +816,7 @@ mod tests {
                 if decrypt { *self.decrypted.borrow_mut() += 1 }
                 let mut p = json!({ "Name": name, "Type": "SecureString", "Value": if decrypt { value.clone() } else { format!("AQICAHh{name}{version}") }, "Version": version, "LastModifiedDate": at, "DataType": "text" });
                 if *self.unmarked.borrow() { p.as_object_mut().unwrap().remove("Version"); }
+                if let Some(field) = *self.without.borrow() { p.as_object_mut().unwrap().remove(field); }
                 p
             }).collect();
             let mut out = json!({ "Parameters": page });
@@ -904,6 +911,23 @@ mod tests {
         let (none, mut empty) = (FakeSsm::default(), Secrets { at: None, values: vec![], marks: None });
         for _ in 0..2 { look(&mut empty, &none, 15, false).unwrap() }
         assert_eq!((none.asked(), *none.decrypted.borrow(), empty.values.len()), (vec![true, false], 0, 0));
+        // What SSM does not list is said as that, and what was kept stays whole.
+        ssm.asked();
+        *ssm.failing.borrow_mut() = true;
+        assert!(look(&mut secrets, &ssm, 15, false).unwrap_err().starts_with("ThrottlingException"));
+        *ssm.failing.borrow_mut() = false;
+        assert_eq!((ssm.asked(), secrets.values.len(), value(&secrets, "KEY_03")), (vec![false], 12, Some("written")));
+        // An answer that leaves out when its parameters were written tells as little as one without their versions:
+        // read whole. Parameters without their names are no one's secrets, and an answer without parameters holds
+        // none; once SSM answers whole again, so are they.
+        for (left_out, held) in [("LastModifiedDate", 12), ("Name", 0), ("Parameters", 0)] {
+            *ssm.without.borrow_mut() = Some(left_out);
+            look(&mut secrets, &ssm, 15, false).unwrap();
+            assert_eq!((secrets.values.len(), ssm.asked().contains(&true)), (held, true), "{left_out}");
+        }
+        *ssm.without.borrow_mut() = None;
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!((ssm.asked(), secrets.values.len()), (vec![false, false, true, true], 12));
     }
 
     /// SSM answering a read with what was there before a write, as its hosts do for some seconds after one (seen at
