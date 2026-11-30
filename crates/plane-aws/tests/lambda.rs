@@ -141,6 +141,17 @@ fn the_control_plane_answers_its_url_sweeps_and_wakes_itself_as_lambda_runs_it()
     std::thread::sleep(Duration::from_millis(1100));
     runtime.invoke(url_event("GET", "/status", json!({ "authorization": "Bearer a-new-sessions-key-0123456789" }), ""));
     assert_eq!(reads(), before + 1, "a key it has not seen: read again at once");
+    // Nothing had changed: SSM was asked what it keeps and for no value (each value decrypted is a request to KMS).
+    let decrypted = || aws.asked.lock().unwrap().iter().filter(|a| a["target"] == "AmazonSSM.GetParametersByPath"
+        && a["asked"].as_str().and_then(|b| serde_json::from_str::<Value>(b).ok()).is_some_and(|b| b["WithDecryption"] == true)).count();
+    assert_eq!(decrypted(), 1, "its values read once, when it started");
+    // A setting written since: taken at the next look, its values read again.
+    aws.put(&format!("/superci/{PLANE}/LABELS"), r#"["otherci"]"#);
+    std::thread::sleep(Duration::from_millis(1100));
+    runtime.invoke(url_event("GET", "/status", json!({ "authorization": "Bearer a-new-sessions-key-0123456789" }), ""));
+    let (_, answer) = runtime.invoke(url_event("GET", "/health", json!({}), ""));
+    let health: Value = serde_json::from_slice(&base64::engine::general_purpose::STANDARD.decode(answer["body"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!((health["label"].as_str(), decrypted()), (Some("otherci"), 2), "{health}");
     // The schedule's sweep; one while another goes is left to that one.
     let (kind, swept) = runtime.invoke(json!({ "superci": "sweep" }));
     assert_eq!((kind.as_str(), &swept), ("response", &json!({ "swept": true })));

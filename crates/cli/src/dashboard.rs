@@ -4556,7 +4556,7 @@ mark();load()})();</script>"#;
             match d.views.clone() {
                 Some((views, at)) if kept_views_do(same, restarting, &asking, now_ms(), at) => {
                     look_again = now_ms() > at + 3_000;
-                    if now_ms() > at + 3_000 && !d.refreshing {
+                    if kept_views_are_read_again(now_ms(), at, d.refreshing) {
                         d.refreshing = true;
                         let (shared, planes, key) = (shared.clone(), planes.clone(), key.clone());
                         std::thread::spawn(move || {
@@ -7033,6 +7033,12 @@ struct Asking { modal: bool, quotas: bool, look: bool, github: bool }
 /// asked that would change them, and read within `views_kept_ms`.
 fn kept_views_do(same: bool, restarting: bool, asking: &Asking, now: u64, at: u64) -> bool {
     same && !restarting && !asking.modal && !asking.quotas && !asking.look && !asking.github && now < at + views_kept_ms()
+}
+
+/// Whether the control planes shown again from the reading at `at` are read anew beside the page at `now`: once that
+/// reading is three seconds old, and one such reading at a time (`refreshing`).
+fn kept_views_are_read_again(now: u64, at: u64, refreshing: bool) -> bool {
+    now > at + 3_000 && !refreshing
 }
 
 /// A size in words: 940 MB, 3.4 GB.
@@ -11450,6 +11456,14 @@ mod rest_tests {
             assert!(!kept_views_do(true, false, &asking, at + 1, at), "{}{}{}{}", asking.modal, asking.quotas, asking.look, asking.github);
         }
         assert!(!kept_views_do(true, false, &none, at + kept, at), "read too long ago");
+    }
+
+    #[test]
+    fn the_control_planes_shown_again_are_read_anew_beside_the_page_once_three_seconds_old_and_one_reading_at_a_time() {
+        let at = 1_000;
+        assert!(kept_views_are_read_again(at + 3_001, at, false));
+        assert!(!kept_views_are_read_again(at + 3_000, at, false), "read a moment ago");
+        assert!(!kept_views_are_read_again(at + 3_001, at, true), "a reading on its way");
     }
 
     #[test]
