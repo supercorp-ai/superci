@@ -1368,7 +1368,7 @@ fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is
     assert!(code == Some(0) && create.starts_with("Would copy the image jobs run on into us-west-2, from us-east-1 ("), "one AWS failed to make is in no one's way: {create}");
     let (code, delete) = said(&["images", "delete", "eu-west-1", "--kind=ubuntu26-full-arm64", "--confirm"]);
     let removed: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["asked"].as_str().filter(|s| s.contains("DeregisterImage")).map(str::to_string)).collect();
-    assert!(code == Some(0) && delete.contains("Removed your copy of the image from eu-west-1, with its storage.") && removed.len() == 3 && removed[2].ends_with("&ImageId=ami-0b00000000000002"), "{delete} {removed:?}");
+    assert!(code == Some(0) && delete.contains("Removed your copy of the image from eu-west-1, with its storage.") && removed.len() == 4 && removed[3].ends_with("&ImageId=ami-0b00000000000002"), "{delete} {removed:?}");
     // One AWS is still making is not removed (its storage would stay behind): said, with when to ask again.
     let (code, delete) = said(&["images", "delete", "ca-central-1", "--confirm"]);
     assert!(code == Some(0) && delete.starts_with("A copy AWS is still making there stays until it is made: `superci images delete ca-central-1 --confirm` again in about ten minutes removes it.") && !served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("ami-0d0000000000000e") && !s.contains("DescribeImages"))), "{delete}");
@@ -2403,10 +2403,10 @@ fn an_aws_deploy_says_what_lambda_refused_of_the_function_and_its_converter_and_
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Before an AWS control plane is made in a region: the image jobs run on not there is said, and nothing is made;
-/// AWS not saying whether it is (an error of its own) is left to the deploy, which goes on.
+/// An AWS control plane made in a region the image jobs run on is not in: made all the same (the image is copied in
+/// with its network); AWS not saying whether it is (an error of its own) is left to the deploy too, which goes on.
 #[test]
-fn an_aws_deploy_into_a_region_without_the_image_is_refused_and_one_aws_did_not_say_goes_on() {
+fn an_aws_deploy_into_a_region_without_the_image_goes_on_as_one_aws_did_not_say_does() {
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
     let recording = include_str!("../fixtures/aws/planes/deploy.jsonl").replace("testplane0002", "deployplane1");
@@ -2418,7 +2418,7 @@ fn an_aws_deploy_into_a_region_without_the_image_is_refused_and_one_aws_did_not_
     };
     account.fail("DescribeImages", 200, r#"<?xml version="1.0" encoding="UTF-8"?><DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>1</requestId><imagesSet/></DescribeImagesResponse>"#, None);
     let (ok, said) = deploy();
-    assert!(!ok && said.contains("The image SuperCI's jobs run on is not in us-east-1 yet, so no job could start there. Choose another region.") && !said.contains("Creating its storage"), "{said}");
+    assert!(said.contains("Creating its storage") && !said.contains("Choose another region"), "{ok} {said}");
     // AWS failing to say (once): the deploy goes on, to where Lambda refuses its function.
     account.fail("DescribeImages", 500, &superci_testkit::ec2_error("InternalError", "An internal error has occurred."), Some(1));
     account.fail("2015-03-31/functions|\"Handler\"", 400, r#"{"Type":"User","message":"Unsupported architecture for provided.al2023 here."}"#, None);

@@ -716,7 +716,7 @@ fn the_aws_account_section_and_its_regions_say_what_more_kinds_of_account_allow(
         ("kept out of other regions by its role", others("us-east-1").into_iter().map(|o| (o, 403, role("ec2:DescribeVpcs"))).collect(), "planes",
             &["Restricted", "Some of what SuperCI does there is refused", "By the permissions of the role or user signed in as."]),
         ("kept by its organization to a region without the image", others("us-east-1").into_iter().map(|o| (o, 403, scp("ec2:DescribeVpcs"))).chain([("DescribeImages".to_string(), 200, no_images.clone())]).collect(), "planes",
-            &["Restricted", "Not in N. Virginia", "No job can start there until it is copied in"]),
+            &["Restricted", "Not in N. Virginia", "It is copied in as a control plane or its runners are set up there"]),
         ("N. Virginia refused by the role", vec![("DescribeVpcs|ec2.us-east-1.".to_string(), 403, role("ec2:DescribeVpcs"))], "add-runners",
             &["us-east-1 · not allowed for this sign-in", "Change region"]),
         ("its spot CPUs not said", vec![("L-34B43A08".to_string(), 400, superci_testkit::json_error("NoSuchResourceException", "The request failed because the specified service does not exist."))], "planes",
@@ -4705,10 +4705,9 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
         let (got, text) = post(&mut b, "/plane/aws", fields);
         assert!(got == status && text.contains(said), "{fields:?}: {got} {text}");
     }
-    // As a classic account answered: a region where the image jobs run on is not yet, refused. As a project of AWS's
-    // new sign-up: a region its organization refuses, refused, saying whose rule it is.
-    for (look, region, marker, said) in [(include_str!("../fixtures/aws/classic/look.jsonl"), "ca-central-1", "Not in Canada", "No job could start in Canada"),
-        (include_str!("../fixtures/aws/project-activated/look.jsonl"), "us-east-1", "The other 11 are refused", "AWS account 111111111111 cannot use N. Virginia")] {
+    // As a project of AWS's new sign-up: a region its organization refuses, refused, saying whose rule it is. (A region
+    // the image jobs run on is not in yet is set up, its image copied in with it.)
+    for (look, region, marker, said) in [(include_str!("../fixtures/aws/project-activated/look.jsonl"), "us-east-1", "The other 11 are refused", "AWS account 111111111111 cannot use N. Virginia")] {
         account.replaying(look, &[]);
         // (Looked at again, as its Refresh does; the page shows that account before anything is asked of it.)
         post(&mut b, "/aws/look", &[("next", "?p=plane")]);
@@ -10656,7 +10655,7 @@ fn the_aws_account_card_says_what_each_kind_of_account_allows_and_whose_rule_a_r
         ("AWS not answering", vec![("DescribeVpcs".into(), 503, superci_testkit::ec2_error("Unavailable", "The service is unavailable. Please try again shortly."))],
             &["Not known", "AWS did not answer when asked what this account allows"]),
         ("the runner image in none of its regions", vec![("DescribeImages".into(), 200, "<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>".into())],
-            &["Runner image\nNot in", "No job can start there until it is copied in"]),
+            &["Runner image\nNot in", "It is copied in as a control plane or its runners are set up there"]),
     ];
     for (what, fails, says) in cases {
         let served = serve(|c| {
@@ -16011,7 +16010,7 @@ mod commands_dashboard_in_browser {
                 &["A project of AWS's new sign-up: it works in Stockholm only", "The other 11 are refused. By its AWS organization (policy p-example1)", "16 on-demand · 32 spot", "Runner image In Stockholm", "Managed from account 222222222222"]),
             ("project-paid/look", include_str!("../fixtures/aws/project-paid/look.jsonl"), "Kind          an AWS project (AWS's new sign-up): it works in eu-north-1 only, and spot machines are refused",
                 &["AWS keeps it to Stockholm and allows it no spot machines, so jobs run on on-demand machines", "Spot machines Not allowed By its AWS organization (policy p-example2)", "5 on-demand · 5 spot",
-                    "Not in Stockholm No job can start there until it is copied in", "Managed from account 222222222222"]),
+                    "Not in Stockholm It is copied in as a control plane or its runners are set up there", "Managed from account 222222222222"]),
         ];
         for (name, recording, said, shown) in cases {
             let served = serve(|_| {});
@@ -18360,9 +18359,9 @@ fn a_change_needing_a_cloud_whose_sign_in_is_over_says_so() {
     }
 }
 
-/// A control plane asked for in AWS where it could not run: a region the account's organization closes, one without
-/// the image jobs run on (both said before anything is made); then one that AWS stops, asked for again meanwhile,
-/// and started over, what it made removed (or said as left).
+/// A control plane asked for in AWS where it could not run: a region the account's organization closes (said before
+/// anything is made); then one that AWS stops, asked for again meanwhile, and started over, what it made removed (or
+/// said as left).
 #[test]
 fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_started_over() {
     let Some(mut b) = Browser::open(1300, 1000) else { eprintln!("no Chrome here: skipped"); return };
@@ -18376,8 +18375,6 @@ fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_s
     b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
     let (got, text) = post(&mut b, "/plane/aws", &[("region", "eu-west-1"), ("account", "111111111111")]);
     assert!(got == 409 && text.contains("cannot use Ireland") && text.contains("organization"), "{got} {text}");
-    let (got, text) = post(&mut b, "/plane/aws", &[("region", "ca-central-1"), ("account", "111111111111")]);
-    assert!(got == 409 && text.contains("No job could start in Canada"), "{got} {text}");
     // One AWS stops (it answers nothing more), asked for again while it runs; then started over.
     served.aws.fail_none();
     served.aws.fail("CreateRole", 503, &superci_testkit::ec2_error("ServiceUnavailable", "Service is unavailable."), None);

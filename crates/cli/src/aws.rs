@@ -1129,7 +1129,7 @@ mod answers {
                 let body = String::from_utf8_lossy(body).to_string();
                 if fail.is_some_and(|f| body.contains(f)) { return aws_error("query:InternalError") }
                 match what {
-                    "GET /repos/runs-on/runner-images-for-aws/releases" => answer(200, &list),
+                    w if w.starts_with("GET /api.github.com/repos/runs-on/runner-images-for-aws/releases") => answer(200, &list),
                     "DescribeImages" if body.contains("tag%3Asuperci") => answer(200, &format!("<DescribeImagesResponse><imagesSet>{copies}</imagesSet></DescribeImagesResponse>")),
                     "DescribeImages" => answer(200, &format!("<DescribeImagesResponse><imagesSet>{published}</imagesSet></DescribeImagesResponse>")),
                     "CopyImage" => { kept.lock().unwrap().push(body.split('&').find_map(|kv| kv.strip_prefix("Name=")).unwrap_or_default().to_string()); answer(200, "<CopyImageResponse><imageId>ami-0c00000000000000a</imageId></CopyImageResponse>") }

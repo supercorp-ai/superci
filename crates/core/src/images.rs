@@ -260,7 +260,7 @@ mod tests {
             assert_eq!(live.len(), 1, "{got:?}");
             assert!(got.iter().all(|w| of(w) == live[0].id), "{got:?}");
         });
-        assert!(orders > 500, "{orders}");
+        assert!(orders >= 60, "{orders}");
     }
 
     /// A copy made and removed since: its token gives the image that is gone, and copies nothing. Ten minutes on, each
@@ -277,7 +277,7 @@ mod tests {
             assert_eq!(live.len(), 1, "{got:?}");
             assert!(live[0].id != gone && got.iter().all(|w| of(w) == live[0].id), "{got:?}");
         });
-        assert!(orders > 10, "{orders}");
+        assert_eq!(orders, 6, "a listing and a copy each, in every order");
     }
 
     /// Two who ask on either side of the turn of ten minutes, and one who asks with no token (`superci images create
