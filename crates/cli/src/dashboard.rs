@@ -11597,7 +11597,9 @@ mod rest_tests {
         let card = plain(&machines_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "machine": { "disk_mibs": 500 } }))).0);
         assert!(card.contains("500 MiB/s disk"), "{card}");
         // Held to a region the control plane no longer says it is in: still a choice in its dialog, where it is set.
-        let card = machines_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws_regions": ["us-east-1"], "machine": { "region": "eu-west-1" }, "region_label": true }))).0;
+        let card = machines_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws_regions": ["us-east-1", "xx-new-1"], "machine": { "region": "eu-west-1" }, "region_label": true }))).0;
+        // (A region SuperCI has no name for, one AWS opened since: its id, once.)
+        assert!(card.contains(r#"<option value="xx-new-1">xx-new-1</option>"#) && card.contains(r#"<option value="us-east-1">US East (N. Virginia) (us-east-1)</option>"#), "{card}");
         assert!(card.contains(r#"<option value="us-east-1""#) && card.contains(r#"<option value="eu-west-1" selected>"#), "{card}");
         // A control plane from before `region=` (it would drop the region unsaid): no region to choose, in the dialog or
         // the picker.
