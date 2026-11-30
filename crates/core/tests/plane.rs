@@ -3106,7 +3106,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
         for key in [format!("recent:{when:013}:{id}"), format!("runjob:900:{attempt}:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
     }
     let both = list("/runs");
-    assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| **id >= 900).count()), (serde_json::json!([1, 900]), 2), "{both}");
+    assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| [900, 901].contains(*id)).count()), (serde_json::json!([1, 900]), 2), "{both}");
     assert_eq!(list("/runs?filter=attempt:2")["runs"], serde_json::json!([900]));
     let first = list("/runs?limit=1");
     assert_eq!((first["runs"].clone(), first["has_more"].as_bool(), first["next"].as_u64()), (serde_json::json!([1]), Some(true), Some(1)), "{first}");
