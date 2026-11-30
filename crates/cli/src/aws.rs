@@ -1148,9 +1148,14 @@ mod answers {
         with(&url, || { assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), [default_kind()]); images_in(&creds(), "eu-north-1") });
         assert_eq!(asked.lock().unwrap()[0], format!("runs-on-v2.2-ubuntu26-full-x64-{x64}"));
         // A copy of the kind jobs boot at its pinned build, and one of arm64 of an older build: arm64's pinned build.
-        let (url, asked) = at(format!("{}{}", item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), item("ami-0c000000000000002", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000")), "", None);
+        // (Two older arm64 builds there are one kind to see to.)
+        let (url, asked) = at(format!("{}{}{}", item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), item("ami-0c000000000000002", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000"), item("ami-0c000000000000003", "runs-on-v2.2-ubuntu26-full-arm64-20260901000000")), "", None);
         with(&url, || assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), ["ubuntu26-full-arm64"]));
         assert_eq!(asked.lock().unwrap().as_slice(), [format!("runs-on-v2.2-ubuntu26-full-arm64-{arm}")]);
+        // A copy asked for of a build there already: that copy, and nothing copied.
+        let (url, asked) = at(item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), "", None);
+        with(&url, || assert_eq!(copy_image_into(&creds(), "eu-north-1", "ubuntu26-full-x64", &(x64.to_string(), "eu-west-1".to_string(), "ami-0000000000000000a".to_string())).unwrap(), "ami-0c000000000000001"));
+        assert!(asked.lock().unwrap().is_empty());
         // What AWS refuses: listing the copies, finding the maker's, copying. Said, with the region.
         for failing in ["tag%3Asuperci", "Filter.1.Value.1=runs-on", "Action=CopyImage"] {
             let (url, _) = at(String::new(), "", Some(failing));

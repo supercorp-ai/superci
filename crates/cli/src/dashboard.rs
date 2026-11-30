@@ -11594,7 +11594,8 @@ mod rest_tests {
         d.aws_looks.insert("111111111111".into(), (now_ms(), look));
         let status = serde_json::json!({ "aws": { "account_id": "111111111111", "region": "us-east-1", "connected": true }, "aws_further": [{ "name": "acme", "account_id": "222222222222" }],
             "images_asked": [{ "account": "aws", "region": "eu-north-1", "kind": "ubuntu26-full-arm64", "first_ms": 1, "last_ms": now_ms() - 7_200_000 },
-                { "account": "acme", "region": "eu-west-3", "kind": "windows25-full-x64", "first_ms": 1, "last_ms": 1 }, { "account": "gone", "region": "eu-west-3", "kind": "x", "last_ms": 1 }] });
+                { "account": "acme", "region": "eu-west-3", "kind": "windows25-full-x64", "first_ms": 1, "last_ms": 1 }, { "account": "gone", "region": "eu-west-3", "kind": "x", "last_ms": 1 },
+                { "region": "eu-west-3", "kind": "x", "last_ms": 1 }, { "account": "aws", "kind": "x", "last_ms": 1 }, { "account": "aws", "region": "eu-west-3", "last_ms": 1 }, { "account": "aws", "region": "eu-west-3", "kind": "x" }] });
         let v = PlaneView { aws: true, ..seen_as(Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: NOWHERE.into(), plane_id: "p0".into(), label: "superci".into() }, status) };
         assert_eq!(v.images_asked().iter().map(|(a, r, k, _)| format!("{a} {r} {k}")).collect::<Vec<_>>(), ["111111111111 eu-north-1 ubuntu26-full-arm64", "222222222222 eu-west-3 windows25-full-x64"]);
         let section = d.aws_account_section_for(Some(&v));
@@ -11610,7 +11611,9 @@ mod rest_tests {
         let row = |out: serde_json::Value| pool_text(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "spot_passed_over": out })), &Pool::of("aws")).2;
         let pool = |account: &str| serde_json::json!({ "account": account, "region": "us-east-2", "type": "c8a.xlarge", "zone": "us-east-2a" });
         assert!(!row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("acme")] })).contains("for now"));
-        assert!(row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("aws")] })).ends_with(" · for now asked last: c8a.xlarge in us-east-2a (AWS took one back)"));
+        // (A pool said without its type or zone is none to say.)
+        let partial = [serde_json::json!({ "account": "aws", "region": "us-east-2", "zone": "us-east-2b" }), serde_json::json!({ "account": "aws", "region": "us-east-2", "type": "m8a.xlarge" })];
+        assert!(row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("aws"), partial[0], partial[1]] })).ends_with(" · for now asked last: c8a.xlarge in us-east-2a (AWS took one back)"));
         assert!(row(serde_json::json!({ "everywhere": false, "regions": [{ "account": "aws", "region": "us-east-2" }], "pools": [pool("aws")] })).ends_with(" · for now kept out of Ohio: AWS took back spot machines of two kinds there"));
         assert!(row(serde_json::json!({ "everywhere": true, "regions": [], "pools": [] })).ends_with(" · for now passed over: AWS took back two spot machines within 15 minutes"));
         // (A control plane from before says none.)

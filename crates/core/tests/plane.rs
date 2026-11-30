@@ -2044,6 +2044,9 @@ fn spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_s
     let theirs = [(14, "acme/us-east-2", "c8a.xlarge", "a"), (1, "acme/us-east-2", "m8a.xlarge", "b")];
     let (job_at, asked, said) = tried(&theirs, true);
     assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2a".to_string()], &serde_json::json!([{ "account": "acme", "region": "us-east-2" }])));
+    // And beside one of this account's own there: only that pool asked last, Ohio still this account's.
+    let (job_at, asked, said) = tried(&[theirs[0], theirs[1], (2, "us-east-2", "c8a.xlarge", "a")], true);
+    assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2b".to_string()], &serde_json::json!([{ "account": "acme", "region": "us-east-2" }])));
     // Longer apart than that: each pool for itself, and Ohio still.
     let (job_at, asked, said) = tried(&[(20, "us-east-2", "c8a.xlarge", "a"), (4, "us-east-2", "m8a.xlarge", "b")], true);
     assert_eq!((job_at.as_str(), asked, &said["regions"], said["pools"].as_array().map(Vec::len)), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2b".to_string()], &serde_json::json!([]), Some(2)));

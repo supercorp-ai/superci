@@ -369,6 +369,11 @@ mod tests {
         let mut refused = Ec2 { clock_ms: NOW, refuse: Some(("DeregisterImage", "RequestLimitExceeded")), ..Default::default() };
         refused.copy("ami-00000000000000001", "available", NOW);
         assert!(one(refused).unwrap_err().starts_with("RequestLimitExceeded"));
+        // A second copy of its name that EC2 will not remove, while it is wanted: said.
+        let mut two = Ec2 { clock_ms: NOW, refuse: Some(("DeregisterImage", "RequestLimitExceeded")), ..Default::default() };
+        two.copy("ami-00000000000000001", "available", NOW - 2_000);
+        two.copy("ami-00000000000000002", "available", NOW - 1_000);
+        assert!(alone(&two, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, NOW).await })).1.unwrap_err().starts_with("RequestLimitExceeded"));
         // A refusal while it is wanted is said too.
         let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("CopyImage", "UnauthorizedOperation")), ..Default::default() };
         ec2.copy("ami-00000000000000001", "failed", NOW);
