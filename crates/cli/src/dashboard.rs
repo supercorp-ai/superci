@@ -9507,6 +9507,9 @@ mod tests {
         // (Beside what came since its version: one request for many spot pools, four permissions, its cache buckets, and
         // copies of the runner image, three.)
         assert!(side_update(&old, None, &lacks, true).contains("It also asks for 9 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 8 new permissions in AWS."));
+        // What only lets it read is said as that: one, or several.
+        let reads: Vec<(&str, superci_core::permissions::Need)> = AWS_RUNNER.iter().filter(|n| !n.writes && n.since != "0.1.0").map(|n| ("aws", *n)).collect();
+        assert_eq!((needs_text(&reads[..1]), needs_text(&reads)), ("1 new read permission in AWS".to_string(), "3 new read permissions in AWS".to_string()));
     }
 
     #[test]

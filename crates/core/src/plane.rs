@@ -5454,16 +5454,14 @@ impl<'a> ControlPlane<'a> {
         // The store's own upkeep: what an earlier layout left is moved, a little each minute; what has passed its end
         // goes, once an hour (where the store does not remove it by itself).
         let _ = self.store.migrate(500).await;
-        if self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false) {
+        let hourly = self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false);
+        if hourly {
             let _ = self.store.put_until(&format!("upkeep:{}", now / 3_600_000), now.to_string(), now + 2 * 3_600_000).await;
             let _ = self.store.expire(now).await;
         }
         let plane_url = get_json::<String>(self.store, "plane_url").await?.unwrap_or_default();
-        // Its accounts' own copies of the runner image, looked after once an hour (see `images_upkeep`).
-        if self.store.put_if_absent(&format!("upkeep:images:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false) {
-            let _ = self.store.put_until(&format!("upkeep:images:{}", now / 3_600_000), now.to_string(), now + 2 * 3_600_000).await;
-            self.images_upkeep(&plane_url, now).await;
-        }
+        // Its accounts' own copies of the runner image, looked after in that hour's turn too (see `images_upkeep`).
+        if hourly { self.images_upkeep(&plane_url, now).await }
         let (mut active, mut waiting) = (0, 0);
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
