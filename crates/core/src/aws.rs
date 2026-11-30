@@ -262,10 +262,9 @@ pub fn pinned_build(kind: &str) -> Option<&'static str> { IMAGE_BUILDS.iter().fi
 /// The build an image is of, from the end of its name (`…-x64-20261006080949`); empty when it has none.
 pub fn build_of(name: &str) -> &str { name.rsplit('-').next().filter(|s| s.len() == 14 && s.bytes().all(|b| b.is_ascii_digit())).unwrap_or_default() }
 
-/// An image as DescribeImages lists it (`own`: the account's, a copy of its maker's; `released`: such a copy that
-/// was let go of, see `images::upkeep`).
+/// An image as DescribeImages lists it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Listed { pub created: String, pub id: String, pub gb: u32, pub name: String, pub own: bool, pub released: bool }
+pub struct Listed { pub created: String, pub id: String, pub gb: u32, pub name: String }
 
 /// Of a kind's images in a region, the one jobs boot: the pinned build. Once its maker has deleted it (it keeps a
 /// kind's last three builds, a month or so), the oldest of the newer ones left: out the longest, so a fault in it has
@@ -281,29 +280,17 @@ pub fn pick_image<'a>(images: &'a [Listed], pinned: Option<&str>) -> Option<(&'a
     }
 }
 
-/// The image jobs boot of those matching a name pattern (see `pick_image`): its id and name, the size of its disk (a
-/// machine's may not be smaller), whether it is the account's own copy (and one let go of), and the build taken in
-/// the pinned one's place, when it was.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Picked { pub id: String, pub name: String, pub gb: u32, pub own: bool, pub released: bool, pub instead: Option<String> }
-
-/// The image of these owners (`maker`'s, and with `self` the account's own copies of it under the same name: a
-/// region the image is not published in has it once it is copied there) that jobs boot.
-pub async fn image_picked(http: &dyn Http, region: &str, creds: &Credentials, owners: &[&str], maker: &str, name: &str, pinned: Option<&str>, now_ms: u64) -> Result<Picked> {
-    let xml = ec2(http, region, creds, "DescribeImages", serde_json::json!({ "Owner": owners, "Filter": [{ "Name": "name", "Value": [name] }, { "Name": "state", "Value": ["available"] }] }), now_ms).await?;
+/// The image of an owner (or the account's own) matching a name pattern that jobs boot (see `pick_image`), the size
+/// of its disk (a machine's may not be smaller), and the build taken in the pinned one's place, when it was.
+pub async fn image_for(http: &dyn Http, region: &str, creds: &Credentials, owner: &str, name: &str, pinned: Option<&str>, now_ms: u64) -> Result<(String, u32, Option<String>)> {
+    // (Its owner's, or the account's own copy of it under the same name: a region the image is not published in
+    // has it once it is copied there.)
+    let xml = ec2(http, region, creds, "DescribeImages", serde_json::json!({ "Owner": [owner, "self"], "Filter": [{ "Name": "name", "Value": [name] }, { "Name": "state", "Value": ["available"] }] }), now_ms).await?;
     let images: Vec<Listed> = xml.split("<imageId>").skip(1).filter_map(|chunk| Some(Listed {
         created: xml_tag(chunk, "creationDate")?.to_string(), id: upto_tag(chunk).to_string(),
         gb: xml_tag(chunk, "volumeSize").and_then(|v| v.parse().ok()).unwrap_or(0), name: xml_tag(chunk, "name").unwrap_or_default().to_string(),
-        own: xml_tag(chunk, "imageOwnerId").is_some_and(|o| o != maker), released: chunk.contains(&format!("<key>{}</key>", crate::images::RELEASED)),
     })).collect();
-    pick_image(&images, pinned).map(|(i, instead)| Picked { id: i.id.clone(), name: i.name.clone(), gb: i.gb, own: i.own, released: i.released, instead: instead.map(str::to_string) })
-        .ok_or_else(|| format!("no image {maker}/{name} in {region}"))
-}
-
-/// As `image_picked`, of an owner's images and the account's own copies of them: its id, its disk's size, and the
-/// build taken in the pinned one's place.
-pub async fn image_for(http: &dyn Http, region: &str, creds: &Credentials, owner: &str, name: &str, pinned: Option<&str>, now_ms: u64) -> Result<(String, u32, Option<String>)> {
-    image_picked(http, region, creds, &[owner, "self"], owner, name, pinned, now_ms).await.map(|i| (i.id, i.gb, i.instead))
+    pick_image(&images, pinned).map(|(i, instead)| (i.id.clone(), i.gb, instead.map(str::to_string))).ok_or_else(|| format!("no image {owner}/{name} in {region}"))
 }
 
 /// What AWS's spot prices call an operating system.

@@ -619,9 +619,10 @@ fn ago(at_ms: u64) -> String {
 fn region_options() -> String { region_select_options("us-east-1", &HashMap::new(), &closest(None), None) }
 
 /// The same, of the regions an account can use: the first of them chosen (N. Virginia when it is one).
-fn region_options_among(usable: &[&str]) -> String {
+fn region_options_among(usable: &[&str], without_image: &[&str]) -> String {
     let best = closest(None);
-    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{}{}</option>"#, if i == 0 { " selected" } else { "" }, region_said(r, " · "), if *r == "us-east-1" { format!(" · {best}") } else { String::new() })).collect()
+    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{}{}{}</option>"#, if i == 0 { " selected" } else { "" }, region_said(r, " · "), if *r == "us-east-1" { format!(" · {best}") } else { String::new() },
+        if without_image.contains(r) { " · its runner image is copied in" } else { "" })).collect()
 }
 
 /// Why one place is best for runners: where the code hosts connected are (GitHub's Actions and gitlab.com both run
@@ -641,7 +642,8 @@ fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, 
         if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(r, " · ")) }
         let quota = match quotas.get(r) { Some(Ok(n)) => format!(" · up to {n} CPUs"), _ => String::new() };
         let best = if r == "us-east-1" { format!(" · {best}") } else { String::new() };
-        format!(r#"<option value="{r}"{}>{}{best}{quota}</option>"#, if r == selected { " selected" } else { "" }, region_said(r, " · "))
+        let copied = if look.is_some_and(|l| l.regions_without_image().contains(&r.as_str())) { " · its runner image is copied in" } else { "" };
+        format!(r#"<option value="{r}"{}>{}{best}{quota}{copied}</option>"#, if r == selected { " selected" } else { "" }, region_said(r, " · "))
     }).collect()
 }
 
@@ -650,8 +652,8 @@ fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, 
 fn offered_regions(look: Option<&aws::Look>) -> Vec<String> { look.map_or_else(|| REGIONS.iter().map(|r| r.to_string()).collect(), |l| l.offered()) }
 
 /// Why the AWS account in hand cannot run jobs in a region, in a few words (None: it can, or it has not been looked
-/// at): it has not turned the region on, its organization or its sign-in does not allow the region, or the image
-/// jobs run on is not there. A region AWS gave no clear answer for (an error that is no refusal, as while a policy
+/// at): it has not turned the region on, or its organization or its sign-in does not allow the region. (One without
+/// the runner image can be chosen: the image is copied in as it is set up, see `aws::copy_images_in`.) A region AWS gave no clear answer for (an error that is no refusal, as while a policy
 /// changes) is not taken as allowed, unless AWS answered for none (it could not be reached: nothing is known of any).
 fn region_unusable(look: Option<&aws::Look>, region: &str) -> Option<&'static str> {
     let look = look?;
@@ -659,7 +661,6 @@ fn region_unusable(look: Option<&aws::Look>, region: &str) -> Option<&'static st
     match look.regions.iter().find(|(r, _)| r == region) {
         Some((_, aws::Answer::Refused(r))) => Some(if matches!(r.by, superci_core::aws::By::Organization | superci_core::aws::By::OrganizationResources) { "not allowed by your AWS organization" } else { "not allowed for this sign-in" }),
         Some((_, aws::Answer::Unknown(_))) if look.unanswered().is_none() => Some("AWS did not say: Refresh under Control plane"),
-        _ if look.regions_without_image().contains(&region) => Some("copy the runner image in first"),
         _ => None,
     }
 }
@@ -2114,7 +2115,7 @@ impl Dashboard {
             let (more, end) = match (&behind, usable.is_empty()) {
                 // In none of its regions: nothing can run until it is copied in (setting up offers that first).
                 (_, true) if without.iter().any(being_copied) => ("It is being copied in: about ten minutes.".to_string(), String::new()),
-                (_, true) => (esc("No job can start there until it is copied in: about ten minutes, and about $1.50 a month for the copy's storage in your account."), String::new()),
+                (_, true) => (esc("It is copied in as a control plane or its runners are set up there: about seven minutes, and about $1.50 a month for the copy's storage in your account."), String::new()),
                 (Some((region, _, newest, true)), _) => (esc(&format!("The build of {} is being copied into {}: about ten minutes. Jobs start from your older copy until it is there.", aws::build_day(newest), region_short(region))), String::new()),
                 (Some((region, have, newest, false)), _) => (esc(&format!("Your copy in {} is the build of {}. This SuperCI uses the build of {}.", region_short(region), aws::build_day(have), aws::build_day(newest))),
                     format!(r#"<form method="post" action="/aws/image"><input type="hidden" name="account" value="{}"><input type="hidden" name="region" value="{}"><input type="hidden" name="newer" value="1"><button class="button secondary sm">Copy the new one in</button></form>"#, esc(&account), esc(region))),
@@ -2135,6 +2136,14 @@ impl Dashboard {
             // when there is more to say, or nowhere to run.)
             let said_by_regions = !in_use.is_empty() && behind.is_none() && !usable.is_empty() && !without.iter().any(being_copied);
             if !said_by_regions { rows.push(row("Runner image", value, more, if end.is_empty() { String::new() } else { format!(r#"<span class="acct-do">{end}</span>"#) })) }
+        }
+        // Kinds of runner image jobs asked for in a region that has none (arm64, GPU, Windows): the jobs ran elsewhere,
+        // or waited; copied in at a press, with this sign-in (the control plane makes no copies).
+        for (_, region, kind, last) in v.map(|v| v.images_asked()).unwrap_or_default().into_iter().filter(|(a, ..)| *a == account) {
+            let copy = format!(r#"<form method="post" action="/aws/image"><input type="hidden" name="account" value="{}"><input type="hidden" name="region" value="{}"><input type="hidden" name="kind" value="{}"><input type="hidden" name="next"><button class="button secondary sm">Copy into {}</button></form>"#,
+                esc(&account), esc(&region), esc(&kind), esc(&region_short(&region)));
+            rows.push(row("Image asked for", format!("{} in {}", esc(&kind), esc(&region_short(&region))),
+                esc(&format!("Jobs asked for it there (the last {}) and ran elsewhere or waited: it is not published there. Copying it in takes about seven minutes, and about $1.50 a month for its storage.", ago(last))), format!(r#"<span class="acct-do">{copy}</span>"#)));
         }
         if let (Some(org), Some(managed)) = (&look.organization_id, look.management_account.as_deref().filter(|m| *m != account)) {
             rows.push(row("Organization", esc(org), esc(&format!("Managed from account {managed}: its policies are not this account's to read or change.")), String::new()));
@@ -3416,7 +3425,6 @@ impl Dashboard {
                         let whose = if r.by == superci_core::aws::By::Organization { "The AWS organization the account is in does not allow it there" } else { "The sign-in is not allowed there" };
                         return Ok(message(409, &format!("AWS account {account_id} cannot use {}", region_short(&region)), &format!("{whose}. {}", if allowed.is_empty() { "It allows none of the regions SuperCI works in.".to_string() } else { format!("It can use: {}.", allowed.iter().map(|r| format!("{} ({r})", region_short(r))).collect::<Vec<_>>().join(", ")) })))
                     }
-                    if look.regions_without_image().contains(&region.as_str()) { return Ok(message(409, &format!("No job could start in {}", region_short(&region)), &format!("The image SuperCI's jobs run on is not in {region} yet. Choose another region."))) }
                 }
                 let label = "superci".to_string();
                 // Trying again after a stop reuses what the first try created (same id, same names).
@@ -4912,20 +4920,14 @@ mark();load()})();</script>"#;
             (_, free) => {
                 let account = match free { [id] => format!(r#"<input type="hidden" name="account" value="{}">"#, esc(id)), list => format!(r#"<select name="account" aria-label="Account">{}</select>"#, list.iter().map(|id| format!(r#"<option value="{0}">account {0}</option>"#, esc(id))).collect::<String>()) };
                 // The regions the account in hand can use (all of them until it has been looked at): one alone is
-                // said, several are chosen among, none leaves nothing to set up.
-                match self.aws_look().map(|l| l.usable_regions()) {
-                    // Allowed somewhere, but the image jobs run on is not there: copied in first (one press, AWS
-                    // takes about ten minutes), then set up.
-                    Some(usable) if usable.is_empty() => {
-                        let (without, copying) = (self.aws_look().map(|l| l.regions_without_image()).unwrap_or_default(), self.aws.as_ref().and_then(|a| self.aws_copying.get(&a.account_id)).cloned().unwrap_or_default());
-                        Some(match without.first() {
-                            Some(region) if copying.iter().any(|c| c == region) => format!(r#"<span class="waiting-for"><span class="mini-spin"></span>Copying the image into {}: about ten minutes</span>"#, esc(&region_short(region))),
-                            Some(region) => format!(r#"<form method="post" action="/aws/image" class="aws-add">{account}<input type="hidden" name="region" value="{}"><span class="note">Needed before Set up: about ten minutes</span><button class="button primary sm">Copy the image into {1}</button></form>"#, esc(region), esc(&region_short(region))),
-                            None => r#"<span class="note">No region to set it up in</span>"#.to_string(),
-                        })
-                    }
-                    Some(usable) if usable.len() == 1 => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<input type="hidden" name="region" value="{0}"><span class="note">{1}</span><button class="button primary sm">Set up</button></form>"#, esc(usable[0]), esc(&region_short(usable[0])))),
-                    Some(usable) => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Set up</button></form>"#, region_options_among(&usable))),
+                // said, several are chosen among, none leaves nothing to set up. One the runner image is not
+                // published in is set up too: the image is copied in with it (about seven minutes), and said.
+                let without = self.aws_look().map(|l| l.regions_without_image()).unwrap_or_default();
+                match self.aws_look().map(|l| l.settable_regions()) {
+                    Some(settable) if settable.is_empty() => Some(r#"<span class="note">No region to set it up in</span>"#.to_string()),
+                    Some(settable) if settable.len() == 1 => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<input type="hidden" name="region" value="{0}"><span class="note">{1}{2}</span><button class="button primary sm">Set up</button></form>"#,
+                        esc(settable[0]), esc(&region_short(settable[0])), if without.contains(&settable[0]) { " · its runner image is copied in" } else { "" })),
+                    Some(settable) => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Set up</button></form>"#, region_options_among(&settable, &without))),
                     None => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Set up</button></form>"#, region_options())),
                 }
             }
@@ -4938,7 +4940,7 @@ mark();load()})();</script>"#;
         };
         vec![
             ("cloudflare", format!("A Worker with its own storage{}", signed(self.cf.as_ref().map(|_| cf_free.iter().map(|a| a.1.as_str()).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()))), cloudflare),
-            ("aws", format!("A Lambda function with a table{}", signed(aws_free.first().cloned().or_else(|| self.aws.as_ref().map(|a| a.account_id.clone())).map(|a| match self.aws_look().map(|l| l.usable_regions()) { Some(usable) if !usable.is_empty() && !usable.contains(&"us-east-1") => format!("account {a} · {}", region_name(usable[0])), Some(usable) if usable.is_empty() => format!("account {a}"), _ => format!("account {a} · US East (N. Virginia)") }))), aws),
+            ("aws", format!("A Lambda function with a table{}", signed(aws_free.first().cloned().or_else(|| self.aws.as_ref().map(|a| a.account_id.clone())).map(|a| match self.aws_look().map(|l| l.settable_regions()) { Some(usable) if !usable.is_empty() && !usable.contains(&"us-east-1") => format!("account {a} · {}", region_name(usable[0])), Some(usable) if usable.is_empty() => format!("account {a}"), _ => format!("account {a} · US East (N. Virginia)") }))), aws),
             ("modal", format!("A web endpoint with a Dict{}", signed(self.modal.as_ref().map(|m| format!("workspace {}", m.workspace)))), modal),
         ]
     }
@@ -6709,11 +6711,12 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     // (A region the account cannot use is shown, and cannot be chosen: why is said beside it.)
     let more = offered_regions(look).into_iter().filter(|r| !list.contains(r)).map(|r| match region_unusable(look, &r) {
         Some(why) => format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(&r, " · ")),
-        None => format!(r#"<option value="{r}">{}{}</option>"#, region_said(&r, " · "), if r == "us-east-1" { format!(" · {best}") } else { String::new() }),
+        None => format!(r#"<option value="{r}">{}{}{}</option>"#, region_said(&r, " · "), if r == "us-east-1" { format!(" · {best}") } else { String::new() },
+            if look.is_some_and(|l| l.regions_without_image().contains(&r.as_str())) { " · its runner image is copied in" } else { "" }),
     }).collect::<String>();
-    // A region the account may use and the runner image is not in: where it is copied in.
+    // A region the account may use and the runner image is not published in: copied in when it is added.
     let image_first = match look.map(|l| l.regions_without_image()).filter(|w| !w.is_empty()) {
-        Some(without) => format!(r#" The runner image is not in {} yet: <a href="/?p=planes#aws-account">copy it in</a> under Control plane, then add the region here."#, esc(&without.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", "))),
+        Some(without) => format!(" The runner image is not published in {}: adding one copies it into your account with it (about seven minutes, and about $1.50 a month for its storage).", esc(&without.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", "))),
         None => String::new(),
     };
     let quota = if !spot { String::new() } else {
@@ -8560,27 +8563,20 @@ mod tests {
             "<dt>Spot machines</dt><dd>Not allowed<small>By its AWS organization (policy p-example2). Jobs run on on-demand machines, at about twice the price.</small></dd>",
             "<dt>On-demand machines</dt><dd>Allowed</dd>",
             r#"<dt>CPUs at once</dt><dd>5 on-demand · 5 spot<small>One job of the default size at a time, in Stockholm.</small></dd><a class="button secondary sm" href="https://eu-north-1.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-1216C47A" target="_blank" rel="noopener">Ask AWS for more ↗</a>"#,
-            "<dt>Runner image</dt><dd>Not in Stockholm<small>No job can start there until it is copied in: about ten minutes, and about $1.50 a month for the copy&#39;s storage in your account.</small></dd>",
+            "<dt>Runner image</dt><dd>Not in Stockholm<small>It is copied in as a control plane or its runners are set up there: about seven minutes, and about $1.50 a month for the copy&#39;s storage in your account.</small></dd>",
             "<dt>Organization</dt><dd>o-example001<small>Managed from account 222222222222: its policies are not this account&#39;s to read or change.</small></dd>"] {
             assert!(page.contains(said), "{said}\n\n{page}");
         }
-        // (The row says the account alone: there is no region to name until the image is there.)
-        assert!(page.contains("A Lambda function with a table · account 111111111111</small>") && !page.contains("N. Virginia"), "{page}");
-        // The one thing to press is copying the image in; setting up comes after.
-        assert!(page.contains(r#"<form method="post" action="/aws/image" class="aws-add"><input type="hidden" name="account" value="111111111111"><input type="hidden" name="region" value="eu-north-1"><span class="note">Needed before Set up: about ten minutes</span><button class="button primary sm">Copy the image into Stockholm</button></form>"#) && !page.contains(r#"action="/plane/aws""#), "{page}");
-        // While AWS copies, that is said, and the page looks again by itself.
-        d.aws_copying.insert("111111111111".into(), vec!["eu-north-1".into()]);
-        let copying = d.plane_page();
-        assert!(copying.starts_with(r#"<div data-refresh="10"></div>"#) && copying.contains(r#"<span class="waiting-for"><span class="mini-spin"></span>Copying the image into Stockholm: about ten minutes</span>"#) && !copying.contains(r#"action="/aws/image""#));
-        d.aws_copying.clear();
-        // A deploy asked for anyway (a command, an old page) is refused, with what the account can use.
+        // (The row names the one region it may use, where the image is copied in as it is set up.)
+        assert!(page.contains("A Lambda function with a table · account 111111111111 · Europe (Stockholm)</small>") && !page.contains("N. Virginia"), "{page}");
+        // Set up there, saying the image is copied in with it.
+        assert!(page.contains(r#"<form method="post" action="/plane/aws" class="aws-add"><input type="hidden" name="account" value="111111111111"><input type="hidden" name="region" value="eu-north-1"><span class="note">Stockholm · its runner image is copied in</span><button class="button primary sm">Set up</button></form>"#) && !page.contains(r#"action="/aws/image""#), "{page}");
+        // A deploy asked for anyway where it may not (a command, an old page) is refused, with what the account can use.
         // (What a page that says one thing said: its heading and its text.)
         let post = |d: &mut Dashboard, region: &str| { let r = d.handle(&Req { method: "POST".into(), path: "/plane/aws".into(), query: vec![], cookie: None, last: None, body: format!("region={region}").into_bytes(), host: String::new(), origin: None, fetch_site: None }).unwrap();
             (r.status, SAID.with(|s| s.borrow().clone()).map(|(_, heading, text)| format!("{heading} | {text}")).unwrap_or_default()) };
         let (status, said) = post(&mut d, "us-east-1");
         assert!(status == 409 && said.contains("AWS account 111111111111 cannot use N. Virginia") && said.contains("The AWS organization the account is in does not allow it there. It can use: Stockholm (eu-north-1)."), "{status} {said}");
-        let (status, said) = post(&mut d, "eu-north-1");
-        assert!(status == 409 && said.contains("No job could start in Stockholm") && said.contains("The image SuperCI's jobs run on is not in eu-north-1 yet"), "{status} {said}");
         assert!(lock(&d.deploying).is_none(), "nothing was started");
         // The same project once its owner activated AWS's advanced features: spot is allowed. It is said as it is,
         // with nothing to change: SuperCI works where the account may.
@@ -8669,13 +8665,14 @@ mod tests {
         let page = d.plane_page();
         assert!(page.contains(r#"<span class="pill good"><i></i>Nothing refused</span>"#) && page.contains("<dt>Regions</dt><dd>All 12 SuperCI works in</dd>") && page.contains("<dt>Spot machines</dt><dd>Allowed</dd>")
             && page.contains("<dt>CPUs at once</dt><dd>64 on-demand · 96 spot<small>24 jobs of the default size at a time, in N. Virginia.</small></dd>") && page.contains("<dt>Runner image</dt><dd>In 10 of the 12 regions it may use<small>Not in Canada, Stockholm, which this account may also use. To run jobs there too, copy it in:") && page.contains(r#"<button class="button secondary sm">Copy into Canada</button>"#) && page.contains(r#"<button class="button secondary sm">Copy into Stockholm</button>"#), "{page}");
-        assert!(page.contains(r#"<option value="us-east-1" selected>"#) && page.contains(r#"<option value="eu-west-1">"#) && !page.contains(r#"<option value="eu-north-1">"#) && !page.contains(r#"<option value="ca-central-1">"#), "{page}");
+        // (Set up where the image is not published too: it is copied in with it, and said.)
+        assert!(page.contains(r#"<option value="us-east-1" selected>"#) && page.contains(r#"<option value="eu-west-1">"#) && page.contains(r#"<option value="eu-north-1">Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#) && page.contains(r#"<option value="ca-central-1">Canada (Central) · ca-central-1 · its runner image is copied in</option>"#), "{page}");
         // Where regions are chosen (a provider's regions on Runners), one the account cannot use is shown and cannot
         // be chosen, with why; the one chosen to begin with is one it can use.
         let (project, classic) = (looked(include_str!("../fixtures/aws/project-paid/look.jsonl")), looked(include_str!("../fixtures/aws/classic/look.jsonl")));
-        assert_eq!((region_unusable(Some(&project), "us-east-1"), region_unusable(Some(&project), "eu-north-1"), region_unusable(None, "us-east-1")), (Some("not allowed by your AWS organization"), Some("copy the runner image in first"), None));
+        assert_eq!((region_unusable(Some(&project), "us-east-1"), region_unusable(Some(&project), "eu-north-1"), region_unusable(None, "us-east-1")), (Some("not allowed by your AWS organization"), None, None));
         let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&classic));
-        assert!(options.contains(r#"<option value="us-east-1" selected>US East (N. Virginia) · us-east-1 · closest to GitHub</option>"#) && options.contains(r#"<option value="eu-north-1" disabled>Europe (Stockholm) · eu-north-1 · copy the runner image in first</option>"#) && options.contains(r#"<option value="eu-west-1">"#), "{options}");
+        assert!(options.contains(r#"<option value="us-east-1" selected>US East (N. Virginia) · us-east-1 · closest to GitHub</option>"#) && options.contains(r#"<option value="eu-north-1">Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#) && options.contains(r#"<option value="eu-west-1">"#), "{options}");
         let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&project));
         assert!(options.contains(r#"<option value="us-east-1" disabled>US East (N. Virginia) · us-east-1 · not allowed by your AWS organization</option>"#) && !options.contains("selected"), "{options}");
         // A refusal in plain words, by whose rule it is (the first as the project answered a deploy to N. Virginia).
@@ -9534,12 +9531,12 @@ mod tests {
         // An older control plane: its update says what it also asks for.
         let mut old = view(status(serde_json::json!({})));
         old.version = Some("0.9.11".into());
-        assert!(side_update(&old, None, &[], true).contains("It also asks for 12 new permissions in AWS, 1 new permission in GitHub."));
+        assert!(side_update(&old, None, &[], true).contains("It also asks for 9 new permissions in AWS, 1 new permission in GitHub."));
         // Its cloud's sign-in ended: the card signs in first (and comes back), not an Update that cannot go on.
         let card = side_update(&old, None, &[], false);
         assert!(card.contains(&format!(r#"<form method="post" action="/{}/signin"><input type="hidden" name="next"><button class="button primary sm">Sign in with {} to update</button></form>"#, old.plane.cloud(), provider_name(old.plane.cloud()))) && !card.contains(r#"action="/plane/update""#), "{card}");
         old.version = Some("0.9.20".into());
-        assert!(side_update(&old, None, &[], true).contains("It also asks for 10 new permissions in AWS, 1 new permission in GitHub."), "reading its network, and the network; one request for many spot pools (four); its cache buckets; copies of the runner image (three); running a job again");
+        assert!(side_update(&old, None, &[], true).contains("It also asks for 7 new permissions in AWS, 1 new permission in GitHub."), "reading its network, and the network; one request for many spot pools (four); its cache buckets; running a job again");
         // While it updates, on every page: says so (also when the control plane does not answer a moment, or already
         // answers with the new version); once done, that it is.
         let mut u = Update { plane: "p1".into(), steps: &UPDATE_CLOUDFLARE, at: 1, result: None, ended_ms: 0, note: String::new() };
@@ -9565,9 +9562,8 @@ mod tests {
         // Its version had them, but its role was found to lack them (made before): the update says so too.
         old.version = Some("0.9.29".into());
         let lacks: Vec<_> = AWS_RUNNER.iter().filter(|n| n.since == "0.9.12").collect();
-        // (Beside what came since its version: one request for many spot pools, four permissions, its cache buckets, and
-        // copies of the runner image, three.)
-        assert!(side_update(&old, None, &lacks, true).contains("It also asks for 9 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 8 new permissions in AWS."));
+        // (Beside what came since its version: one request for many spot pools, four permissions, and its cache buckets.)
+        assert!(side_update(&old, None, &lacks, true).contains("It also asks for 6 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 5 new permissions in AWS."));
         // What only lets it read is said as that: one, or several.
         let reads: Vec<(&str, superci_core::permissions::Need)> = AWS_RUNNER.iter().filter(|n| !n.writes && n.since != "0.1.0").map(|n| ("aws", *n)).collect();
         assert_eq!((needs_text(&reads[..1]), needs_text(&reads)), ("1 new read permission in AWS".to_string(), "3 new read permissions in AWS".to_string()));
