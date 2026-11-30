@@ -1167,6 +1167,16 @@ pub async fn cpu_quota(http: &dyn Http, region: &str, creds: &Credentials, code:
     v["Quota"]["Value"].as_f64().map(|n| n as u32).ok_or_else(|| "Service Quotas answered without a value".into())
 }
 
+/// The regions AWS has (in the account's partition), each with whether the account has turned it on: a region AWS
+/// opened after March 2019 (Spain's eu-south-2, Zurich's eu-central-2, …) is off until the account's owner turns it on
+/// in AWS's console (Account → AWS Regions), and AWS answers nothing asked there until then.
+pub async fn regions(http: &dyn Http, creds: &Credentials, now_ms: u64) -> Result<Vec<(String, bool)>> {
+    let xml = ec2(http, "us-east-1", creds, "DescribeRegions", serde_json::json!({ "AllRegions": "true" }), now_ms).await?;
+    let listed: Vec<(String, bool)> = xml.split("<item>").skip(1).filter_map(|item| Some((xml_tag(item, "regionName")?.to_string(), xml_tag(item, "optInStatus") != Some("not-opted-in")))).collect();
+    if listed.is_empty() { return Err("DescribeRegions answered no region".into()) }
+    Ok(listed)
+}
+
 /// Asks AWS whether a machine of this kind could be started here, without starting one (a dry run): `Ok(())` when it
 /// could. A refusal comes back as AWS words it (see `refusal`).
 pub async fn could_run(http: &dyn Http, region: &str, creds: &Credentials, image: &str, instance_type: &str, spot: bool, now_ms: u64) -> Result<()> {
@@ -1776,6 +1786,27 @@ mod tests {
         assert_eq!(futures::executor::block_on(make_network(&ec2, "us-east-1", &creds, "p2", 0)).unwrap(), n);
         assert!(!ec2.calls.borrow().iter().any(|c| c == "CreateVpc"));
         assert_eq!(futures::executor::block_on(find_network(&ec2, "us-east-1", &creds, "p2", 0)).unwrap(), Some(n));
+    }
+
+    /// AWS's list of regions, as DescribeRegions answers it: each with whether the account has turned it on.
+    #[test]
+    fn the_regions_aws_lists_are_each_said_with_whether_the_account_has_turned_it_on() {
+        struct Listed(&'static str);
+        #[async_trait::async_trait(?Send)]
+        impl Http for Listed {
+            async fn send(&self, r: Request) -> Result<crate::io::Response> {
+                assert!(r.url == "https://ec2.us-east-1.amazonaws.com/" && String::from_utf8_lossy(&r.body).contains("Action=DescribeRegions") && String::from_utf8_lossy(&r.body).contains("AllRegions=true"), "{}", r.url);
+                Ok(crate::io::Response::new(200, "text/xml", self.0))
+            }
+        }
+        let creds = Credentials { access_key_id: "A".into(), secret_access_key: "s".into(), session_token: None, expires_at_ms: u64::MAX };
+        let item = |name: &str, status: &str| format!("<item><regionName>{name}</regionName><regionEndpoint>ec2.{name}.amazonaws.com</regionEndpoint><optInStatus>{status}</optInStatus></item>");
+        let xml = format!(r#"<DescribeRegionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r</requestId><regionInfo>{}{}{}</regionInfo></DescribeRegionsResponse>"#,
+            item("us-east-1", "opt-in-not-required"), item("eu-south-2", "opted-in"), item("eu-south-1", "not-opted-in"));
+        let listed = futures::executor::block_on(regions(&Listed(xml.leak()), &creds, 0)).unwrap();
+        assert_eq!(listed, [("us-east-1".to_string(), true), ("eu-south-2".to_string(), true), ("eu-south-1".to_string(), false)]);
+        // An answer without a region is none to go by.
+        assert!(futures::executor::block_on(regions(&Listed("<DescribeRegionsResponse><regionInfo/></DescribeRegionsResponse>"), &creds, 0)).is_err());
     }
 
     #[test]

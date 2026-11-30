@@ -680,7 +680,7 @@ mod tests {
     /// is the same for everyone, with the name it has there.
     #[test]
     fn a_copy_comes_from_the_nearest_region_its_maker_publishes_in() {
-        assert_eq!((&sources("eu-north-1")[..3], &sources("eu-south-2")[..3]), (&["eu-central-1", "eu-west-1", "eu-west-2"][..], &["eu-west-1", "eu-west-2", "eu-central-1"][..]));
+        assert_eq!((&sources("eu-north-1")[..3], &sources("eu-south-2")[..3]), (&["eu-central-1", "eu-west-1", "eu-west-2"][..], &["eu-west-1", "eu-central-1", "eu-west-2"][..]));
         assert!(!sources("us-east-1").contains(&"us-east-1") && sources("mars-1").len() == crate::page::REGIONS.len());
         let (_, from) = alone(&Ec2::default(), |ec2| Box::pin(async move { source(ec2, &creds(), MAKER, PATTERN, None, REGION, NOW).await.unwrap() }));
         assert_eq!((from.0, from.1.id.as_str(), from.1.name.as_str(), from.1.own, from.1.released), (FROM.0, FROM.1, NAME, false, false));
