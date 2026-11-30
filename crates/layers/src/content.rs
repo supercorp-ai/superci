@@ -608,6 +608,11 @@ mod tests {
         let mut w = s.writer("r3", 0, None).unwrap();
         w.write(data).unwrap();
         assert!(w.commit(0, None, None).unwrap_err().to_string().ends_with("already exists"));
+        // The same with its ingest gone by then: that it could not be removed is said, and the commit answers the same.
+        let mut w = s.writer("r5", 0, None).unwrap();
+        w.write(data).unwrap();
+        std::fs::remove_dir_all(s.ingest_root("r5")).unwrap();
+        assert!(w.commit(0, None, None).unwrap_err().to_string().ends_with("already exists"));
         let mut w = s.writer("r4", 0, None).unwrap();
         w.write(b"other").unwrap();
         assert!(matches!(w.commit(0, Some(&d), None), Err(Error::FailedPrecondition(m)) if m.starts_with("unexpected commit digest")));

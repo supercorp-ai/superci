@@ -995,6 +995,18 @@ pub const CLOUD_SAYS_KEY: &str = "cloud:says";
 /// of its own version, so the dashboard asks for an update (which brings a newer pin).
 const IMAGE_LEFT: &str = "image:left:";
 
+/// Where the control plane notes an image a job asked for that a region of an AWS account did not have, by account,
+/// region and kind (see `ImageAsked`): kept a fortnight, and said by its status.
+const IMAGE_ASKED: &str = "image:asked:";
+
+/// An image a job asked for where it was not (a region its maker does not publish it in), and what came of it:
+/// `copying` (a copy is on its way, some seven minutes), `there`, or `failed` with what AWS said (the role may not
+/// copy images, or cannot read the regions it would come from).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ImageAsked { pub account: String, pub region: String, pub kind: String, pub at_ms: u64, pub looked_ms: u64, pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String> }
+
 /// Where the control plane notes a spot pool (a machine type in a zone of a region) that had no machine or took one
 /// back, with when: the next jobs ask the other pools first.
 fn pool_key(account: &str, region: &str, kind: &str, zone: &str) -> String { format!("{}pool:{region}:{kind}:{zone}", aws_notes(account)) }
@@ -2236,6 +2248,9 @@ impl<'a> ControlPlane<'a> {
             // Kinds of image whose pinned build its maker deleted, with the one jobs boot instead (see `IMAGE_LEFT`).
             "images_left": self.store.list(IMAGE_LEFT).await.unwrap_or_default().into_iter().filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok())
                 .filter(|v| v["version"] == VERSION).collect::<Vec<_>>(),
+            // Images jobs asked for where a region did not have them, and what came of each (see `ImageAsked`).
+            "images_asked": self.store.list(IMAGE_ASKED).await.unwrap_or_default().into_iter().filter_map(|(_, v)| serde_json::from_str::<ImageAsked>(&v).ok())
+                .map(|a| serde_json::json!({ "account": a.account, "region": a.region, "kind": a.kind, "at_ms": a.at_ms, "state": a.state, "image": a.image, "error": a.error })).collect::<Vec<_>>(),
             // Machines up now in each cloud, over every job (`jobs` is the newest fifty).
             "active": live.iter().filter(|j| active(j) && !j.cloud.is_empty()).fold(HashMap::<String, u32>::new(), |mut m, j| { *m.entry(place_of(j).to_string()).or_default() += 1; m }),
             // What the clouds and code hosts allow it (see permissions.rs): what the App asks for (each installation's
@@ -2719,21 +2734,74 @@ impl<'a> ControlPlane<'a> {
 
     /// The current machine image in a region for a machine (Linux x64 or arm64, Linux with NVIDIA's drivers for GPUs,
     /// Windows), with its disk's size (looked up at most every six hours).
-    async fn image(&self, region: &str, spec: &Spec, creds: &Credentials, now: u64) -> Result<(String, u32)> {
+    ///
+    /// Where its maker does not publish it, the account's own copy of it (see `images`): taken up each time it is
+    /// looked up, before anything is started from it, and seen to when it is not there or of a build before the one
+    /// this version boots (`image_wanted`). Until its copy is there a region has no image, and the job goes to the
+    /// next, or waits when it names this one.
+    async fn image(&self, account: &str, region: &str, spec: &Spec, creds: &Credentials, now: u64) -> Result<(String, u32)> {
         let pattern = image_pattern(&self.config.image_name, spec, now);
         let key = format!("{region}/{pattern}");
         if let Some((image, _)) = self.cache.image.borrow().get(&key).filter(|(_, until)| before(now, *until)) { return Ok(image.clone()) }
         // The build this version pins; once its maker has deleted it, the oldest newer one, noted for the status.
         let kind = aws::image_flavor(&pattern);
         let pinned = aws::pinned_build(kind);
-        let (id, gb, instead) = aws::image_for(self.http, region, creds, &self.config.image_owner, &pattern, pinned, now).await?;
+        let owner = self.config.image_owner.as_str();
+        let picked = match aws::image_picked(self.http, region, creds, &[owner, "self"], owner, &pattern, pinned, now).await {
+            Ok(image) if image.own => match crate::images::take_up(self.http, region, creds, &image.id, image.released, now).await {
+                // (Removed between its listing and now: not there.)
+                Err(e) if crate::images::removed(&e) => Err(format!("no image {owner}/{pattern} in {region}")),
+                // (A role that may not keep images still starts machines from one: EC2 says each start, a day late.)
+                taken => { self.note_permission(account, "KeepRunnerImages", &taken).await; Ok(image) }
+            },
+            other => other,
+        };
+        let wanted = match &picked { Ok(image) => image.own && pinned.is_some_and(|pin| aws::build_of(&image.name) < pin), Err(e) => e.starts_with("no image ") };
+        if wanted { self.image_wanted(account, region, &pattern, pinned, creds, now).await }
+        let image = picked?;
         let note = format!("{IMAGE_LEFT}{kind}");
-        let _ = match (instead, pinned) {
+        let _ = match (&image.instead, pinned) {
             (Some(used), Some(pinned)) => self.store.put(&note, serde_json::json!({ "kind": kind, "pinned": pinned, "used": used, "version": VERSION }).to_string()).await,
             _ => self.store.delete(&note).await,
         };
-        self.cache.image.borrow_mut().insert(key, ((id.clone(), gb), now + 6 * 3_600_000));
-        Ok((id, gb))
+        self.cache.image.borrow_mut().insert(key, ((image.id.clone(), image.gb), now + 6 * 3_600_000));
+        Ok((image.id, image.gb))
+    }
+
+    /// Looks after each AWS account's own copies of the runner image, in the regions its machines start in (see
+    /// `images::upkeep`): one no machine was started from for a fortnight is let go of, and removed two days on unless
+    /// one is. Nothing is asked of an account that has no copy but their listing.
+    async fn images_upkeep(&self, plane_url: &str, now: u64) {
+        let accounts: Vec<AwsConnection> = self.aws_connection().await.ok().flatten().into_iter().chain(self.further_aws().await.unwrap_or_default()).filter(|a| a.connected).collect();
+        let places: Vec<(&AwsConnection, String)> = accounts.iter().flat_map(|a| self.aws_regions(a).into_iter().map(move |region| (a, region))).collect();
+        for (a, region) in places {
+            let Ok(creds) = self.aws_creds(plane_url, a).await else { continue };
+            let kept = crate::images::upkeep(self.http, &region, &creds, now).await;
+            self.note_permission(a.account(), "KeepRunnerImages", &kept).await;
+        }
+    }
+
+    /// Sees to a copy of an image a region lacks (see `images::want`): looked into once a minute at most, however
+    /// many jobs ask, and noted for the status with what came of it (`ImageAsked`). Never an error of the job's: a
+    /// region without the image is one the job passes by, as before.
+    async fn image_wanted(&self, account: &str, region: &str, pattern: &str, pinned: Option<&str>, creds: &Credentials, now: u64) {
+        let kind = aws::image_flavor(pattern);
+        let key = format!("{IMAGE_ASKED}{account}:{region}:{kind}");
+        let was: Option<ImageAsked> = get_json(self.store, &key).await.ok().flatten();
+        if was.as_ref().is_some_and(|w| before(now, w.looked_ms + 60_000)) { return }
+        let seen = async {
+            let (from, image) = crate::images::source(self.http, creds, &self.config.image_owner, pattern, pinned, region, now).await?;
+            crate::images::want(self.http, region, creds, (from, &image.id), &image.name, now).await
+        }.await;
+        self.note_permission(account, "CopyRunnerImages", &seen).await;
+        let (state, image, error) = match seen {
+            Ok(crate::images::Wanted::There(copy)) => ("there", Some(copy.id), None),
+            Ok(crate::images::Wanted::Coming(copy)) => ("copying", Some(copy.id), None),
+            Ok(crate::images::Wanted::Asked(image)) => ("copying", image, None),
+            Err(e) => ("failed", None, Some(e.chars().take(300).collect())),
+        };
+        let asked = ImageAsked { account: account.into(), region: region.into(), kind: kind.into(), at_ms: was.map_or(now, |w| w.at_ms), looked_ms: now, state: state.into(), image, error };
+        let _ = self.store.put_until(&key, crate::io::json(&asked), now + crate::images::IDLE_MS).await;
     }
 
     /// The types among these that a region has, in their order (asked at most every six hours). One a region does
@@ -3647,7 +3715,7 @@ impl<'a> ControlPlane<'a> {
                             let Some((region, kinds, out)) = each.next() else { break };
                             if self.clock.now_ms().saturating_sub(began) > LAUNCH_BUDGET_MS { return Ok(Tried::OutOfTime) }
                             let said = |what: &str| format!("{region}{}: {what}", if on_demand { " on-demand" } else { "" });
-                            let (image, image_gb) = match self.image(region, &spec, &creds, now).await { Ok(i) => i, Err(e) => { last = said(&e); continue } };
+                            let (image, image_gb) = match self.image(a.account(), region, &spec, &creds, now).await { Ok(i) => i, Err(e) => { last = said(&e); continue } };
                             // Never smaller than its image's disk (Windows' is 100 GB).
                             disk_gb = disk_gb.max(image_gb);
                             let network = self.network(&a, region, &creds, now).await?;
@@ -4089,7 +4157,7 @@ impl<'a> ControlPlane<'a> {
                         let (mut started, mut regions): (Result<()>, _) = (Err("no AWS region".into()), self.aws_regions(&a).into_iter());
                         loop {
                             let Some(region) = regions.next() else { break };
-                            let (image, image_gb) = match self.image(&region, &Spec::default(), &creds, self.clock.now_ms()).await { Ok(i) => i, Err(e) => { started = Err(e); continue } };
+                            let (image, image_gb) = match self.image(a.account(), &region, &Spec::default(), &creds, self.clock.now_ms()).await { Ok(i) => i, Err(e) => { started = Err(e); continue } };
                             let network = match self.network(&a, &region, &creds, self.clock.now_ms()).await { Ok(n) => n, Err(e) => { started = Err(e); continue } };
                             let start = async |spot: bool| aws::run_instance(self.http, &creds, &aws::Launch { region: &region, network: network.as_ref(), image: &image, types: &types, user_data: &user_data, disk_gb: image_gb.max(30), disk_mibs: DISK_MIBS_INCLUDED, disk_iops: DISK_IOPS_INCLUDED, clock: None, skip: &[], tags: &tags, spot, os: "linux",
                                 avoid: &[], timer: Some(self.timer), jitter_ms: (job.job_id % 8) * 120, fleet: false, store_disk: None }, self.clock.now_ms(), &mut aws::Told::default()).await.map(|_| ());
@@ -5389,11 +5457,14 @@ impl<'a> ControlPlane<'a> {
         // The store's own upkeep: what an earlier layout left is moved, a little each minute; what has passed its end
         // goes, once an hour (where the store does not remove it by itself).
         let _ = self.store.migrate(500).await;
-        if self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false) {
+        let hourly = self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false);
+        if hourly {
             let _ = self.store.put_until(&format!("upkeep:{}", now / 3_600_000), now.to_string(), now + 2 * 3_600_000).await;
             let _ = self.store.expire(now).await;
         }
         let plane_url = get_json::<String>(self.store, "plane_url").await?.unwrap_or_default();
+        // Its accounts' own copies of the runner image, looked after in that hour's turn too (see `images_upkeep`).
+        if hourly { self.images_upkeep(&plane_url, now).await }
         let (mut active, mut waiting) = (0, 0);
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;

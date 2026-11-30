@@ -64,8 +64,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Secrets kept for runs from a computer (`superci runs create`), as a repository's secrets are kept for its runs on\nGitHub. A run gets the ones its workflows name (${{ secrets.NAME }}) and nothing else; one it names that is not kept is\nempty, as on GitHub, and said before its jobs start. Jobs GitHub sends keep getting GitHub's own secrets.\n\nThey are written with this computer's sign-in into your control plane's own cloud (SSM on AWS, the Worker's secrets\non Cloudflare, a Dict on Modal) and are never read back out: `list` says names, where each may be used, when it was\nset and last given to a run, and who started that run. A run key (`superci keys create NAME --runs`) starts runs\nthat get them; nothing but a computer signed in changes them.\n\ncreate    Keeps NAME (letters, digits and _; not GITHUB_…), its value typed hidden when asked in a terminal, else read from\n          stdin or the variable --value-env names, never from the command (`printf %s \"$NPM_TOKEN\" | superci secrets create NPM_TOKEN`).\n          4 KB at most. --repo, --branch, --workflow (a file's name or path) and --environment (a job's\n          environment:) narrow where it may be used; patterns are GitHub's (release/*). The same name may be kept\n          for several scopes: a job gets the narrowest (an environment's, then a repository's, a workflow's, a\n          branch's). A value given with the run (--secret=NAME=VALUE) wins over all of them.\nupdate    A new value for NAME as kept for that scope.\ndelete    Takes it out."),
     ("keys", "  superci keys list\n  superci keys create NAME [--days=30] [--runs]\n  superci keys delete NAME",
         "Read keys and run keys, for a coding agent or a script. (Each device that looks after the CI has a key of its own,\nits device key, listed here too.)\n\ncreate    Makes a read key and shows it once. With it and the control plane's address, anything that looks works with no\n          sign-in on that machine, and nothing can be changed:\n            SUPERCI_PLANE=https://… SUPERCI_KEY=superci_read_… superci jobs list\n          Only the key's SHA-256 is kept, in your control plane. It ends by itself (30 days unless --days says\n          otherwise, 366 at most).\n          With --runs, a run key: it also starts runs from a computer (`superci runs create`), and nothing else. Its jobs keep\n          to this control plane's limits, as every job does (`superci limits`). For a coding agent that should run the\n          tests without pushing and without your sign-in.\ndelete    Ends one at once: a read or run key by its name, a computer key by its DEVICE_KEY_… name."),
-    ("images", "  superci images list [--account=ID]\n  superci images create REGION [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--account=ID]\n  superci images delete REGION --confirm [--account=ID]",
-        "The image AWS machines start from (GitHub's own runner image, published for AWS by RunsOn in most regions).\n\nlist      Each region the AWS account can use: whether the image is published there, or your own copy is.\ncreate    Copies the image into a region it is not published in, so that jobs can start there. Where to copy\n          from is read from its maker's public list; --from names a region and an image instead. AWS takes about\n          ten minutes. The copy is kept in your account's storage there (about $1.50 a month).\nupdate    Copies the newest build in, where your copy is of an older one (its maker builds the image anew every\n          week or two; `list` says when one is out). Jobs start from the older copy until the new one is\n          there; the older one is then removed.\ndelete    Removes your copy from a region, with its storage."),
+    ("images", "  superci images list [--account=ID]\n  superci images create REGION [--kind=KIND] [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--kind=KIND] [--account=ID]\n  superci images delete REGION [--kind=KIND] --confirm [--account=ID]",
+        "The image AWS machines start from (GitHub's own runner image, published for AWS by RunsOn in most regions).\n\nlist      Each region the AWS account can use: whether the image is published there, or your own copy is.\ncreate    Copies the image into a region it is not published in, so that jobs can start there. Where to copy\n          from is read from its maker's public list; --from names a region and an image instead. AWS takes about\n          ten minutes. The copy is kept in your account's storage there (about $1.50 a month).\nupdate    Copies the newest build in, where your copy is of an older one (its maker builds the image anew every\n          week or two; `list` says when one is out). Jobs start from the older copy until the new one is\n          there; the older one is then removed.\ndelete    Removes your copies from a region, with their storage.\n\nThe image is one of several kinds: an Ubuntu for x64 or arm64, one with a GPU's drivers, Windows. These work on\nthe kind jobs run on unless they ask for another (`runs-on: superci`), or on the one --kind names\n(ubuntu26-full-arm64). A control plane copies a kind in itself when a job asks for it in a region that lacks it,\nonce its role allows it (the dashboard's permissions review), and removes a copy no job started from for a\nfortnight."),
     ("workspaces", "  superci workspaces list\n  superci workspaces create NAME\n  superci workspaces update ID --id=NEW\n  superci workspaces update ID --plane=PLANE\n  superci workspaces delete ID --confirm",
         "A workspace has its own sign-ins to its clouds, and through them its own control plane, runners and repositories.\nNothing of one is seen from another. There is one (`default`) until you make more. With several, a command says\nwhich, by its id: --workspace=ID, or SUPERCI_WORKSPACE=ID for a whole terminal. A command that names none stops\nand lists them.\n\ncreate    Makes an empty one called NAME (AcmeCI, Build Farm), which its CI is called too. Its id is made from the\n          name (acmeci, build-farm). Then `superci login --workspace=ID`.\nupdate    Gives one another id. What it is called is `superci name update`.\ndelete    Signs it out and forgets it on this machine. Nothing in its clouds is deleted: its control plane and\n          runners keep working (`superci leave --workspace=ID --confirm` stops them first)."),
     ("leave", "  superci leave --confirm           Stops using SuperCI: what it made in your clouds is deleted.",
@@ -150,7 +150,7 @@ pub struct Args { pub words: Vec<String>, flags: HashMap<String, Vec<String>> }
 
 /// Flags that stand alone; every other flag takes the word after it.
 const SWITCHES: [&str; 14] = ["json", "confirm", "dry-run", "no-browser", "all", "only-here", "stop-jobs", "help", "version", "add", "runs", "quiet", "detach", "tests"];
-const VALUES: [&str; 61] = ["reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
+const VALUES: [&str; 62] = ["kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
 
 impl Args {
     pub fn parse(raw: &[String]) -> Result<Args> {
@@ -1072,73 +1072,98 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("images", "list") => {
             let mut d = signed_in();
             let (account, _, look, creds) = d.look_at_aws(args.get("account").unwrap_or_default())?;
+            let default = crate::aws::default_kind();
             let mut rows = vec![];
             for (region, there) in &look.images {
-                // (A copy that a newer one replaced goes, now that the newer one is there.)
-                let tidied = crate::aws::tidy_copies(&creds, region).unwrap_or(0);
+                // (A copy that a newer one of its kind replaced goes, now that the newer one is there.)
+                let tidied = crate::aws::tidy_copies(&creds, region).unwrap_or_default();
                 let mut copies = crate::aws::copied_images(&creds, region).unwrap_or_default();
                 copies.sort_by(|a, b| crate::aws::build_of(&b.name).cmp(crate::aws::build_of(&a.name)));
-                // Its maker builds the image anew every week or two; a copy stays the build it was made of.
-                let behind = if copies.is_empty() { None } else { crate::aws::build_to_copy().and_then(|newest| crate::aws::behind(&copies, &newest).map(|have| (have.to_string(), newest))) };
-                let state = match (copies.first(), there) {
-                    (Some(c), _) if c.state == "available" => format!("your copy {} ({}){}{}", c.id, c.name,
-                        match &behind { Some((have, newest)) => format!(": the build of {}; this SuperCI uses the build of {}, `superci images update {region}` copies it in", crate::aws::build_day(have), crate::aws::build_day(newest)), None => String::new() },
-                        if tidied > 0 { format!(" (the copy before it is removed)") } else { String::new() }),
-                    (Some(c), _) => format!("your copy {} is being made ({})", c.id, c.state),
-                    (None, Some(true)) => "published".to_string(),
-                    (None, Some(false)) => format!("none: `superci images create {region}` copies it in"),
-                    (None, None) => "not known".to_string(),
-                };
-                rows.push(json!({ "region": region, "published": copies.is_empty() && *there == Some(true), "copies": copies, "newer_build": behind.as_ref().map(|(_, newest)| newest), "said": state }));
+                // The image jobs run on unless they name another, then each other kind the account holds a copy of.
+                let mut kinds = vec![default.as_str()];
+                for c in &copies { if !kinds.contains(&c.kind()) { kinds.push(c.kind()) } }
+                rows.extend(kinds.into_iter().map(|kind| {
+                    let (of, other) = (copies.iter().filter(|c| c.kind() == kind).collect::<Vec<_>>(), if kind == default { String::new() } else { format!(" --kind={kind}") });
+                    // Its maker builds the image anew every week or two; a copy stays the build it was made of.
+                    let behind = if of.is_empty() { None } else { crate::aws::build_to_copy(kind).and_then(|newest| crate::aws::behind(&copies, kind, &newest).map(|have| (have.to_string(), newest))) };
+                    let state = match (of.first(), there.filter(|_| kind == default)) {
+                        (Some(c), _) if c.state == "available" => format!("your copy {} ({}){}{}", c.id, c.name,
+                            match &behind { Some((have, newest)) => format!(": the build of {}; this SuperCI uses the build of {}, `superci images update {region}{other}` copies it in", crate::aws::build_day(have), crate::aws::build_day(newest)), None => String::new() },
+                            if tidied.iter().any(|k| k == kind) { format!(" (the copy before it is removed)") } else { String::new() }),
+                        (Some(c), _) => format!("your copy {} is being made ({})", c.id, c.state),
+                        (None, Some(true)) => "published".to_string(),
+                        (None, Some(false)) => format!("none: `superci images create {region}` copies it in"),
+                        (None, None) => "not known".to_string(),
+                    };
+                    json!({ "region": region, "kind": kind, "published": of.is_empty() && kind == default && *there == Some(true), "copies": of, "newer_build": behind.as_ref().map(|(_, newest)| newest),
+                        "said": if kind == default { state } else { format!("{kind}: {state}") } })
+                }));
             }
             let said = if rows.is_empty() { vec!["This account can use none of the regions SuperCI works in.".to_string()] } else { rows.iter().map(|r| format!("{:<15} {}", r["region"].as_str().unwrap_or_default(), r["said"].as_str().unwrap_or_default())).collect() };
             Ok(Done { said, data: json!({ "account": account, "images": rows }) })
         }
-        ("images", "create") => {
+        ("images", operation @ ("create" | "update" | "delete")) => {
             let region = w(2);
-            if !superci_core::spec::aws_region(region) { return usage("Say where: `superci images create REGION` (a region the image jobs run on is not in: `superci images list`).") }
-            let from = match args.get("from").map(|f| f.split_once(':')) { None => None, Some(Some((r, i))) if superci_core::aws::aws_id(i, "ami-") => Some((r, i)), Some(_) => return usage("--from is a region and an image: --from=eu-west-1:ami-0123456789abcdef0.") };
-            let mut d = signed_in();
-            let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
-            // One copy is enough: a second would only be paid for.
-            if let Some(copy) = crate::aws::copied_images(&creds, region)?.first() { return Err(format!("{region} has your copy of the image already: {} ({}). `superci images delete {region} --confirm` removes it.", copy.id, copy.state).into()) }
-            // Where it would come from is read first (the maker's public list): a dry run says it too.
-            let source = crate::aws::copy_source_for(region, from)?;
-            let (from_region, from_image) = (source.1.clone(), source.2.clone());
-            if let Some(done) = dry(args, &format!("copy the image jobs run on into {region}, from {from_region} ({from_image})"), "images", &[]) { return Ok(done) }
-            let id = crate::aws::copy_image_into(&creds, region, &source)?;
-            Ok(Done { said: vec![format!("Copying the image jobs run on into {region}, from {from_region} ({from_image}): {id}."), "AWS takes about ten minutes; `superci images list` shows when it is there.".to_string(),
-                format!("It is kept in your account's storage there (about $1.50 a month). `superci images delete {region} --confirm` removes it.")], data: json!({ "ok": true, "region": region, "image": id, "from": { "region": from_region, "image": from_image } }) })
-        }
-        // A newer build of the image, copied in where the account holds a copy of an older one.
-        ("images", "update") => {
-            let region = w(2);
-            if !superci_core::spec::aws_region(region) { return usage("Say where: `superci images update REGION` (a region your copy of the image is in: `superci images list`).") }
-            let mut d = signed_in();
-            let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
-            let copies = crate::aws::copied_images(&creds, region)?;
-            if copies.is_empty() { return Err(format!("{region} has no copy of yours. `superci images create {region}` copies the image in, where it is not published.").into()) }
-            if let Some(coming) = copies.iter().find(|c| c.state == "pending") { return Err(format!("A copy is on its way into {region} already: {} ({}).", coming.id, coming.name).into()) }
-            let newest = crate::aws::build_to_copy().ok_or("The list of runner images could not be read from GitHub.")?;
-            let Some(have) = crate::aws::behind(&copies, &newest).map(str::to_string) else { return Ok(Done { said: vec![format!("Your copy in {region} is of the build this SuperCI uses ({}).", crate::aws::build_day(&newest))], data: json!({ "ok": true, "region": region, "newest": true }) }) };
-            let source = crate::aws::copy_source_for(region, None)?;
-            let (from_region, from_image) = (source.1.clone(), source.2.clone());
-            if let Some(done) = dry(args, &format!("copy the build of {} into {region}, from {from_region} ({from_image}), in place of your copy of {}", crate::aws::build_day(&newest), crate::aws::build_day(&have)), "images", &[]) { return Ok(done) }
-            let id = crate::aws::copy_image_into(&creds, region, &source)?;
-            Ok(Done { said: vec![format!("Copying the build of {} into {region}, from {from_region} ({from_image}): {id}.", crate::aws::build_day(&newest)),
-                "AWS takes about ten minutes. Jobs start from your older copy until it is there; then from the new one.".to_string(),
-                "The older copy is removed once the new one is there: at the next `superci images list`, or by the dashboard.".to_string()], data: json!({ "ok": true, "region": region, "image": id, "from": { "region": from_region, "image": from_image } }) })
-        }
-        ("images", "delete") => {
-            let region = w(2);
-            if !superci_core::spec::aws_region(region) { return usage("Say where: `superci images delete REGION --confirm`.") }
-            let would = format!("remove your copy of the image jobs run on from {region}: no job can start there after");
-            confirmed(args, &would)?;
-            let mut d = signed_in();
-            let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
-            if let Some(done) = dry(args, &would, "images", &[]) { return Ok(done) }
-            let removed = crate::aws::delete_copied_images(&creds, region)?;
-            Ok(Done::said(if removed == 0 { format!("There was no copy of yours in {region}.") } else { format!("Removed your copy of the image from {region}, with its storage.") }))
+            if !superci_core::spec::aws_region(region) {
+                return usage(match operation {
+                    "create" => "Say where: `superci images create REGION` (a region the image jobs run on is not in: `superci images list`).",
+                    "update" => "Say where: `superci images update REGION` (a region your copy of the image is in: `superci images list`).",
+                    _ => "Say where: `superci images delete REGION --confirm`.",
+                })
+            }
+            // The kind of image: the one jobs run on unless they name another (`runs-on: superci`), or one named.
+            let default = crate::aws::default_kind();
+            let named = match args.get("kind") { Some(k) if !crate::aws::image_kinds().contains(&k) => return usage(format!("--kind is one of {}.", crate::aws::image_kinds().join(", "))), k => k };
+            let kind = named.unwrap_or(&default);
+            let (image, other) = (if kind == default { "the image jobs run on".to_string() } else { format!("the {kind} image") }, if kind == default { String::new() } else { format!(" --kind={kind}") });
+            match operation {
+                "create" => {
+                    let from = match args.get("from").map(|f| f.split_once(':')) { None => None, Some(Some((r, i))) if superci_core::aws::aws_id(i, "ami-") => Some((r, i)), Some(_) => return usage("--from is a region and an image: --from=eu-west-1:ami-0123456789abcdef0.") };
+                    let mut d = signed_in();
+                    let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
+                    // One copy of a kind is enough: a second would only be paid for.
+                    if let Some(copy) = crate::aws::copied_images(&creds, region)?.iter().find(|c| c.kind() == kind && c.live()) { return Err(format!("{region} has your copy of {} already: {} ({}). `superci images delete {region}{other} --confirm` removes it.", if kind == default { "the image" } else { &image }, copy.id, copy.state).into()) }
+                    // Where it would come from is read first (the maker's public list): a dry run says it too.
+                    let source = crate::aws::copy_source_for(region, kind, from)?;
+                    let (from_region, from_image) = (source.1.clone(), source.2.clone());
+                    if let Some(done) = dry(args, &format!("copy {image} into {region}, from {from_region} ({from_image})"), "images", &[]) { return Ok(done) }
+                    let id = crate::aws::copy_image_into(&creds, region, kind, &source)?;
+                    Ok(Done { said: vec![format!("Copying {image} into {region}, from {from_region} ({from_image}): {id}."), "AWS takes about ten minutes; `superci images list` shows when it is there.".to_string(),
+                        format!("It is kept in your account's storage there (about $1.50 a month). `superci images delete {region}{other} --confirm` removes it.")], data: json!({ "ok": true, "region": region, "kind": kind, "image": id, "from": { "region": from_region, "image": from_image } }) })
+                }
+                // A newer build of the image, copied in where the account holds a copy of an older one.
+                "update" => {
+                    let mut d = signed_in();
+                    let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
+                    let copies: Vec<superci_core::images::Copy> = crate::aws::copied_images(&creds, region)?.into_iter().filter(|c| c.kind() == kind).collect();
+                    if copies.is_empty() { return Err(format!("{region} has no copy of yours{}. `superci images create {region}{other}` copies the image in, where it is not published.", if kind == default { String::new() } else { format!(" of {image}") }).into()) }
+                    if let Some(coming) = copies.iter().find(|c| c.state == "pending") { return Err(format!("A copy is on its way into {region} already: {} ({}).", coming.id, coming.name).into()) }
+                    let newest = crate::aws::build_to_copy(kind).ok_or("The list of runner images could not be read from GitHub.")?;
+                    let Some(have) = crate::aws::behind(&copies, kind, &newest).map(str::to_string) else { return Ok(Done { said: vec![format!("Your copy in {region} is of the build this SuperCI uses ({}).", crate::aws::build_day(&newest))], data: json!({ "ok": true, "region": region, "kind": kind, "newest": true }) }) };
+                    let source = crate::aws::copy_source_for(region, kind, None)?;
+                    let (from_region, from_image) = (source.1.clone(), source.2.clone());
+                    if let Some(done) = dry(args, &format!("copy the build of {} into {region}, from {from_region} ({from_image}), in place of your copy of {}", crate::aws::build_day(&newest), crate::aws::build_day(&have)), "images", &[]) { return Ok(done) }
+                    let id = crate::aws::copy_image_into(&creds, region, kind, &source)?;
+                    Ok(Done { said: vec![format!("Copying the build of {} into {region}, from {from_region} ({from_image}): {id}.", crate::aws::build_day(&newest)),
+                        "AWS takes about ten minutes. Jobs start from your older copy until it is there; then from the new one.".to_string(),
+                        "The older copy is removed once the new one is there: at the next `superci images list`, or by the dashboard.".to_string()], data: json!({ "ok": true, "region": region, "kind": kind, "image": id, "from": { "region": from_region, "image": from_image } }) })
+                }
+                // Every copy the account holds there, or (`--kind`) those of one kind.
+                _ => {
+                    let would = match named { None => format!("remove your copy of the image jobs run on from {region}: no job can start there after"), Some(_) => format!("remove your copy of {image} from {region}: no job that asks for it can start there after") };
+                    confirmed(args, &would)?;
+                    let mut d = signed_in();
+                    let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
+                    if let Some(done) = dry(args, &would, "images", &[]) { return Ok(done) }
+                    let (removed, left) = crate::aws::delete_copied_images(&creds, region, named)?;
+                    // (One AWS still makes stays: removed now, its storage would be left behind, and paid for.)
+                    let mut said = vec![];
+                    if removed > 0 { said.push(format!("Removed your copy of the image from {region}, with its storage.")) }
+                    if left > 0 { said.push(format!("A copy AWS is still making there stays until it is made: `superci images delete {region}{other} --confirm` again in about ten minutes removes it.")) }
+                    if said.is_empty() { said.push(format!("There was no copy of yours in {region}.")) }
+                    Ok(Done { data: json!({ "ok": true, "said": said.join(" "), "removed": removed, "being_made": left }), said })
+                }
+            }
         }
         ("runners", "list") => runners_of(&mut signed_in()),
         ("connections", "list") => connections(),
