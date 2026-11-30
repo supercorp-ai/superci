@@ -1111,6 +1111,53 @@ mod answers {
         with(&clouds::serve(|_, _, _| answer(200, &releases("us-east-1"))), || assert_eq!(copy_source_for("us-east-1", "ubuntu24-full-x64", None).unwrap_err(), "The image is published in no other region to copy it from."));
     }
 
+    /// A region's runner images seen to as it is set up: nothing where its maker publishes the kind jobs boot and the
+    /// account has no copies; the kind jobs boot where it is not published; the pinned build of each kind it holds an
+    /// older copy of (and nothing of one at the pinned build). What AWS refuses is said.
+    #[test]
+    fn a_regions_images_are_copied_in_as_it_is_set_up() {
+        use std::sync::{Arc, Mutex};
+        let (x64, arm) = (aws::pinned_build("ubuntu26-full-x64").unwrap(), aws::pinned_build("ubuntu26-full-arm64").unwrap());
+        let table = |kind: &str, ami: &str| format!("### `{kind}`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n");
+        let list = serde_json::json!([{ "tag_name": format!("linux-{}", aws::IMAGE_RELEASE), "body": format!("{}{}", table("ubuntu26-full-x64", "ami-0000000000000000a"), table("ubuntu26-full-arm64", "ami-0000000000000000b")) }]).to_string();
+        let item = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>{name}</name></item>");
+        // (The account's copies there, what its maker publishes there, and what each copy asked for was named.)
+        let at = |copies: String, published: &'static str, fail: Option<&'static str>| {
+            let asked = Arc::new(Mutex::new(vec![]));
+            let (kept, list) = (asked.clone(), list.clone());
+            let url = clouds::serve_aws(move |what, body| {
+                let body = String::from_utf8_lossy(body).to_string();
+                if fail.is_some_and(|f| body.contains(f)) { return aws_error("query:InternalError") }
+                match what {
+                    "GET /repos/runs-on/runner-images-for-aws/releases" => answer(200, &list),
+                    "DescribeImages" if body.contains("tag%3Asuperci") => answer(200, &format!("<DescribeImagesResponse><imagesSet>{copies}</imagesSet></DescribeImagesResponse>")),
+                    "DescribeImages" => answer(200, &format!("<DescribeImagesResponse><imagesSet>{published}</imagesSet></DescribeImagesResponse>")),
+                    "CopyImage" => { kept.lock().unwrap().push(body.split('&').find_map(|kv| kv.strip_prefix("Name=")).unwrap_or_default().to_string()); answer(200, "<CopyImageResponse><imageId>ami-0c00000000000000a</imageId></CopyImageResponse>") }
+                    other => panic!("{other}"),
+                }
+            });
+            (url, asked)
+        };
+        let published = "<item><imageId>ami-0123456789abcdef0</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>runs-on-v2.2-ubuntu26-full-x64-20261125104817</name></item>";
+        // Published there, no copies: nothing to copy.
+        let (url, asked) = at(String::new(), published, None);
+        with(&url, || assert_eq!(copy_images_in(&creds(), "eu-west-1").unwrap(), Vec::<String>::new()));
+        assert!(asked.lock().unwrap().is_empty());
+        // Not published: the kind jobs boot, of its pinned build, from the nearest region it is in.
+        let (url, asked) = at(String::new(), "", None);
+        with(&url, || { assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), [default_kind()]); images_in(&creds(), "eu-north-1") });
+        assert_eq!(asked.lock().unwrap()[0], format!("runs-on-v2.2-ubuntu26-full-x64-{x64}"));
+        // A copy of the kind jobs boot at its pinned build, and one of arm64 of an older build: arm64's pinned build.
+        let (url, asked) = at(format!("{}{}", item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), item("ami-0c000000000000002", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000")), "", None);
+        with(&url, || assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), ["ubuntu26-full-arm64"]));
+        assert_eq!(asked.lock().unwrap().as_slice(), [format!("runs-on-v2.2-ubuntu26-full-arm64-{arm}")]);
+        // What AWS refuses: listing the copies, finding the maker's, copying. Said, with the region.
+        for failing in ["tag%3Asuperci", "Filter.1.Value.1=runs-on", "Action=CopyImage"] {
+            let (url, _) = at(String::new(), "", Some(failing));
+            with(&url, || { assert!(copy_images_in(&creds(), "eu-north-1").unwrap_err().starts_with("eu-north-1: InternalError"), "{failing}"); images_in(&creds(), "eu-north-1") });
+        }
+    }
+
     /// The newest build: not known while GitHub does not answer; once read, kept for six hours.
     #[test]
     fn the_build_to_copy_is_kept_once_read() {

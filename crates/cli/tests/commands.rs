@@ -1036,8 +1036,20 @@ fn a_region_is_added_with_its_network_and_its_network_deleted_as_aws_answered_a_
     let plane = superci_testkit::PLANE;
     // Stockholm beside N. Virginia: its network made in the account first, then the control plane told.
     served.aws.replaying(include_str!("../fixtures/aws/regions/add.jsonl"), &[("mixplane0001", plane)]);
+    // The runner image is not published in Stockholm, and the account has no copy there: it is copied in with the
+    // region, of the kind jobs boot now and its pinned build, from the nearest region its maker has it in.
+    let none = r#"<DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>"#;
+    served.aws.fail("DescribeImages|tag%3Asuperci|ec2.eu-north-1.", 200, none, None);
+    served.aws.fail("DescribeImages|ec2.eu-north-1.", 200, none, None);
+    served.aws.fail("CopyImage|ec2.eu-north-1.", 200, r#"<CopyImageResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>00000000-0000-4000-8000-000000000002</requestId><imageId>ami-0c0c0c0c0c0c0c0c0</imageId></CopyImageResponse>"#, None);
+    let table = format!("### `ubuntu26-full-x64`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `ami-0a0a0a0a0a0a0a0a0` |\n");
+    served.github.answer_with("GET", "runner-images-for-aws/releases", 200, &[], &serde_json::json!([{ "tag_name": format!("linux-{}", superci_core::aws::IMAGE_RELEASE), "body": table }]).to_string());
     let o = superci(&home, &["runners", "update", "aws", "--regions=us-east-1,eu-north-1"]);
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let copied: Vec<String> = served.aws.asked.lock().unwrap().iter().filter(|a| a["url"].as_str().unwrap_or_default().contains("eu-north-1")).filter_map(|a| a["asked"].as_str().filter(|s| s.starts_with("Action=CopyImage")).map(str::to_string)).collect();
+    let name = format!("runs-on-v2.2-ubuntu26-full-x64-{}", superci_core::aws::pinned_build("ubuntu26-full-x64").unwrap());
+    assert!(copied.len() == 1 && copied[0].contains(&format!("&Name={name}&")) && copied[0].contains("&SourceRegion=eu-west-1&") && copied[0].contains("&ClientToken="), "{copied:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Copying the runner image (ubuntu26-full-x64) into eu-north-1: about seven minutes."), "{}", String::from_utf8_lossy(&o.stderr));
     let regions = served.aws.settings(plane).into_iter().find(|(k, _)| k == "AWS_REGIONS").map(|(_, v)| v).unwrap_or_default();
     assert_eq!(regions, r#"["us-east-1","eu-north-1"]"#);
     let asked = |action: &str| served.aws.asked.lock().unwrap().iter().any(|a| a["url"].as_str().unwrap_or_default().contains("eu-north-1") && a["asked"].as_str().unwrap_or_default().contains(&format!("Action={action}")));

@@ -11557,6 +11557,26 @@ mod rest_tests {
         assert!(section.contains("Spot when cheaper · on-demand first") && section.contains("Spot when cheaper · on-demand when Ohio has none"), "{section}");
     }
 
+    /// Kinds of runner image jobs asked for where a region had none: said in the account's own section with Copy, by
+    /// that account's id (the first's, and a further one's that is not this one's); none from a status without them.
+    #[test]
+    fn images_jobs_asked_for_are_offered_to_copy_in_by_their_own_account() {
+        let mut d = Dashboard::new();
+        d.aws = Some(aws::Session::for_test_until("111111111111", u64::MAX));
+        let look = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Allowed)).collect(), asked_in: Some("us-east-1".into()), spot: Some(aws::Answer::Allowed), on_demand: Some(aws::Answer::Allowed),
+            spot_cpus: Some(96), on_demand_cpus: Some(64), images: vec![], organization_id: None, management_account: None, not_enabled: vec![] };
+        d.aws_looks.insert("111111111111".into(), (now_ms(), look));
+        let status = serde_json::json!({ "aws": { "account_id": "111111111111", "region": "us-east-1", "connected": true }, "aws_further": [{ "name": "acme", "account_id": "222222222222" }],
+            "images_asked": [{ "account": "aws", "region": "eu-north-1", "kind": "ubuntu26-full-arm64", "first_ms": 1, "last_ms": now_ms() - 7_200_000 },
+                { "account": "acme", "region": "eu-west-3", "kind": "windows25-full-x64", "first_ms": 1, "last_ms": 1 }, { "account": "gone", "region": "eu-west-3", "kind": "x", "last_ms": 1 }] });
+        let v = PlaneView { aws: true, ..seen_as(Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: NOWHERE.into(), plane_id: "p0".into(), label: "superci".into() }, status) };
+        assert_eq!(v.images_asked().iter().map(|(a, r, k, _)| format!("{a} {r} {k}")).collect::<Vec<_>>(), ["111111111111 eu-north-1 ubuntu26-full-arm64", "222222222222 eu-west-3 windows25-full-x64"]);
+        let section = d.aws_account_section_for(Some(&v));
+        assert!(section.contains("<dt>Image asked for</dt><dd>ubuntu26-full-arm64 in Stockholm<small>Jobs asked for it there (the last 2h ago) and ran elsewhere or waited") && section.contains(r#"<input type="hidden" name="kind" value="ubuntu26-full-arm64"><input type="hidden" name="next"><button class="button secondary sm">Copy into Stockholm</button>"#)
+            && !section.contains("windows25"), "{section}");
+        assert!(PlaneView { status: None, ..v.clone() }.images_asked().is_empty());
+    }
+
     #[test]
     fn rarer_states_of_keys_runs_machines_caches_and_places_are_said() {
         let mut d = Dashboard::new();
