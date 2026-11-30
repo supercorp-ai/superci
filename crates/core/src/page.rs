@@ -515,6 +515,10 @@ fn aws_region(id: &str) -> Option<&'static Region> { AWS_REGIONS.iter().find(|r|
 /// A region's name as AWS's console writes it (one not named here: its id).
 pub fn region_name(region: &str) -> &str { aws_region(region).map_or(region, |r| r.name) }
 
+/// A region with its name, as pickers show it: "US East (N. Virginia) · us-east-1", with `between` between them (one
+/// not named here: its id, once).
+pub fn region_said(region: &str, between: &str) -> String { aws_region(region).map_or_else(|| region.to_string(), |r| format!("{}{between}{region}", r.name)) }
+
 /// A region's short name: "N. Virginia" for us-east-1 (one not named here: its id).
 pub fn region_short(region: &str) -> String { aws_region(region).map_or(region, |r| r.short).to_string() }
 
@@ -550,6 +554,7 @@ mod tests {
         assert_eq!((region_name("eu-south-2"), region_short("eu-south-2"), nearby_regions("eu-south-2")), ("Europe (Spain)", "Spain".to_string(), &["eu-west-1", "eu-central-1"][..]));
         // A region AWS opens after this was written is called by its id, and put after the ones named.
         assert_eq!((region_name("mars-1"), region_short("mars-1"), nearby_regions("mars-1")), ("mars-1", "mars-1".to_string(), &[][..]));
+        assert_eq!((region_said("eu-south-2", " · "), region_said("mars-1", " · ")), ("Europe (Spain) · eu-south-2".to_string(), "mars-1".to_string()));
         let mut listed = vec!["mars-1".to_string(), "eu-south-2".into(), "us-east-1".into(), "eu-west-1".into()];
         sort_regions(&mut listed);
         assert_eq!(listed, ["us-east-1", "eu-west-1", "eu-south-2", "mars-1"]);

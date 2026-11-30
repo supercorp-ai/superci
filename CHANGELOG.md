@@ -3,6 +3,8 @@
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
 ## 0.20.6
+- The AWS regions offered are the ones your account has: any region AWS lists for it can be chosen (Spain, Zurich, Paris, …), and opt-in regions it has not turned on are shown as such, with where to turn them on. Only twelve regions could be chosen before. By Philipp (github.com/Tentoxa).
+- An AWS control plane decrypts its secrets only when one of them changed. It read them all every 15 seconds at most, every second with a dashboard open: some 300,000 requests to KMS a month with nothing running, about $0.85. Found, measured and fixed by Philipp (github.com/Tentoxa). Update your control plane for it.
 - A job whose spot machine AWS took back, run again together with another job of its run, is said as run again. Once the new attempt passed, it was said as "not run again: its run passed without it".
 - `superci planes update` from a SuperCI older than the control plane is refused, saying to update SuperCI first, and so is the dashboard's Update. A teammate on an older SuperCI put the older version back on the control plane, with only a line saying from which version to which.
 - The dashboard's Usage shows its four figures and their charts for a period with no jobs, empty, instead of a line saying there were none.

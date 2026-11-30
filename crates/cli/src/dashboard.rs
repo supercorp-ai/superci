@@ -21,7 +21,7 @@ use superci_core::io::Response;
 use superci_core::settings::Conflict;
 use superci_core::plane::{Account, AwsBudget, Launcher, Pool, Records, Routing, RunnerRecord, AWS_ON_DEMAND, MODAL_FUNCTIONS, CLOUDFLARE_LOCATIONS as CF_LOCATIONS, MAX_CPU, MAX_JOB_MINUTES};
 use superci_core::spec::{Capacity, Spec};
-use superci_core::page::{document, esc, manifest_form, nearby_regions, region_name, region_short, REGIONS};
+use superci_core::page::{document, esc, manifest_form, nearby_regions, region_name, region_said, region_short, REGIONS};
 
 use crate::aws;
 use crate::aws_plane;
@@ -621,7 +621,7 @@ fn region_options() -> String { region_select_options("us-east-1", &HashMap::new
 /// The same, of the regions an account can use: the first of them chosen (N. Virginia when it is one).
 fn region_options_among(usable: &[&str]) -> String {
     let best = closest(None);
-    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{} · {r}{}</option>"#, if i == 0 { " selected" } else { "" }, region_name(r), if *r == "us-east-1" { format!(" · {best}") } else { String::new() })).collect()
+    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{}{}</option>"#, if i == 0 { " selected" } else { "" }, region_said(r, " · "), if *r == "us-east-1" { format!(" · {best}") } else { String::new() })).collect()
 }
 
 /// Why one place is best for runners: where the code hosts connected are (GitHub's Actions and gitlab.com both run
@@ -638,10 +638,10 @@ fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, 
     // The one chosen to begin with: the one asked for, or the first the account can use when it cannot use that.
     let selected = if region_unusable(look, selected).is_some() { offered.iter().find(|r| region_unusable(look, r).is_none()).map_or(selected, String::as_str) } else { selected };
     offered.iter().map(|r| {
-        if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(r)) }
+        if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(r, " · ")) }
         let quota = match quotas.get(r) { Some(Ok(n)) => format!(" · up to {n} CPUs"), _ => String::new() };
         let best = if r == "us-east-1" { format!(" · {best}") } else { String::new() };
-        format!(r#"<option value="{r}"{}>{} · {r}{best}{quota}</option>"#, if r == selected { " selected" } else { "" }, region_name(r))
+        format!(r#"<option value="{r}"{}>{}{best}{quota}</option>"#, if r == selected { " selected" } else { "" }, region_said(r, " · "))
     }).collect()
 }
 
@@ -6706,8 +6706,8 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     let rows = list.iter().map(|r| row(r)).collect::<String>();
     // (A region the account cannot use is shown, and cannot be chosen: why is said beside it.)
     let more = offered_regions(look).into_iter().filter(|r| !list.contains(r)).map(|r| match region_unusable(look, &r) {
-        Some(why) => format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(&r)),
-        None => format!(r#"<option value="{r}">{} · {r}{}</option>"#, region_name(&r), if r == "us-east-1" { format!(" · {best}") } else { String::new() }),
+        Some(why) => format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(&r, " · ")),
+        None => format!(r#"<option value="{r}">{}{}</option>"#, region_said(&r, " · "), if r == "us-east-1" { format!(" · {best}") } else { String::new() }),
     }).collect::<String>();
     // A region the account may use and the runner image is not in: where it is copied in.
     let image_first = match look.map(|l| l.regions_without_image()).filter(|w| !w.is_empty()) {
@@ -7078,7 +7078,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
     // (A control plane in AWS, before it has said its regions: its own.)
     if let (true, Plane::Aws { region, .. }) = (regions.is_empty(), &v.plane) { regions.push(region.clone()) }
     if let Some(r) = m.region.clone().filter(|r| !regions.contains(r)) { regions.push(r) }
-    let region_names: Vec<(String, String)> = regions.iter().map(|r| (r.clone(), format!("{} ({r})", region_name(r)))).collect();
+    let region_names: Vec<(String, String)> = regions.iter().map(|r| (r.clone(), match region_said(r, " (") { s if s == *r => s, s => s + ")" })).collect();
     let region_choices: Vec<(&str, &str)> = region_names.iter().map(|(r, n)| (r.as_str(), n.as_str())).collect();
     // (None without AWS, or with a control plane from before `region=`, which would drop it unsaid.)
     let region = |first: &str, current: Option<&str>| if region_choices.is_empty() || !v.region_label() { String::new() } else { choice("region", "Region (AWS)", first, &region_choices, current) };
