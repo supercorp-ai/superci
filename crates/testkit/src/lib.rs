@@ -628,6 +628,13 @@ pub(crate) fn action(target: &str, asked: &str) -> String {
     asked.split('&').find_map(|kv| kv.strip_prefix("Action=")).unwrap_or_default().to_string()
 }
 
+/// EC2's answer to DescribeRegions, as AWS documents it: each region with its opt-in status (`opt-in-not-required`,
+/// `opted-in`, `not-opted-in`).
+pub fn regions_listed(regions: &[(&str, &str)]) -> String {
+    let items: String = regions.iter().map(|(name, status)| format!("<item><regionName>{name}</regionName><regionEndpoint>ec2.{name}.amazonaws.com</regionEndpoint><optInStatus>{status}</optInStatus></item>")).collect();
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DescribeRegionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>00000000-0000-4000-8000-00000000e002</requestId><regionInfo>{items}</regionInfo></DescribeRegionsResponse>")
+}
+
 /// Whose sign-in a call was made with, from its `authorization` header: AWS's access key id (Signature Version 4's
 /// `Credential=KEY/…`), else a bearer token; empty for none.
 /// A parameter written into an account's parameters as SSM's `PutParameter` writes one (its version one more).
@@ -1079,7 +1086,11 @@ impl Aws {
         let (status, headers, answer) = match recorded {
             Some(r) => r,
             None => match self.answer(url, target, asked) {
-                (400, a) if a["__type"] == "SuperCITestkitUnknown" => self.replay(method, url, target, asked).unwrap_or((400, vec![], a.to_string())),
+                // (AWS's list of regions, when no recording has one: the regions the recordings were made in, every one
+                // turned on. A real account's list has AWS's other regions too; a test replays one where it matters.)
+                (400, a) if a["__type"] == "SuperCITestkitUnknown" => self.replay(method, url, target, asked)
+                    .or_else(|| (action(target, asked) == "DescribeRegions").then(|| (200, vec![], regions_listed(&superci_core::page::REGIONS.map(|r| (r, "opt-in-not-required"))))))
+                    .unwrap_or((400, vec![], a.to_string())),
                 (status, a) => (status, vec![], a.to_string()),
             },
         };

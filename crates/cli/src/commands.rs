@@ -874,7 +874,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let plane_id = view(&mut d)?.plane.plane_id().to_string();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
-            if !superci_core::page::REGIONS.contains(&w(2)) { return usage("Say which region: `superci debug networks REGION`.") }
+            if !superci_core::spec::aws_region(w(2)) { return usage("Say which region: `superci debug networks REGION`.") }
             crate::aws::delete_networks(&creds, &plane_id, &[w(2)])?;
             Ok(Done::said(format!("deleted in {}", w(2))))
         }
@@ -1096,7 +1096,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         }
         ("images", "create") => {
             let region = w(2);
-            if !superci_core::page::REGIONS.contains(&region) { return usage("Say where: `superci images create REGION` (a region the image jobs run on is not in: `superci images list`).") }
+            if !superci_core::spec::aws_region(region) { return usage("Say where: `superci images create REGION` (a region the image jobs run on is not in: `superci images list`).") }
             let from = match args.get("from").map(|f| f.split_once(':')) { None => None, Some(Some((r, i))) if superci_core::aws::aws_id(i, "ami-") => Some((r, i)), Some(_) => return usage("--from is a region and an image: --from=eu-west-1:ami-0123456789abcdef0.") };
             let mut d = signed_in();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
@@ -1113,7 +1113,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         // A newer build of the image, copied in where the account holds a copy of an older one.
         ("images", "update") => {
             let region = w(2);
-            if !superci_core::page::REGIONS.contains(&region) { return usage("Say where: `superci images update REGION` (a region your copy of the image is in: `superci images list`).") }
+            if !superci_core::spec::aws_region(region) { return usage("Say where: `superci images update REGION` (a region your copy of the image is in: `superci images list`).") }
             let mut d = signed_in();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
             let copies = crate::aws::copied_images(&creds, region)?;
@@ -1131,7 +1131,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         }
         ("images", "delete") => {
             let region = w(2);
-            if !superci_core::page::REGIONS.contains(&region) { return usage("Say where: `superci images delete REGION --confirm`.") }
+            if !superci_core::spec::aws_region(region) { return usage("Say where: `superci images delete REGION --confirm`.") }
             let would = format!("remove your copy of the image jobs run on from {region}: no job can start there after");
             confirmed(args, &would)?;
             let mut d = signed_in();
@@ -1685,6 +1685,7 @@ pub fn aws_look_lines(account: &str, who: &str, look: &crate::aws::Look) -> Vec<
     let mut said: Vec<(String, Vec<&str>)> = vec![];
     for (region, answer) in refused { let why = whose(answer); match said.iter_mut().find(|(w, _)| *w == why) { Some((_, regions)) => regions.push(region), None => said.push((why, vec![region])) } }
     for (why, regions) in said { out.push(format!("              {why}: {}", regions.join(", "))) }
+    if !look.not_enabled.is_empty() { out.push(format!("              not turned on in this account: {} (AWS's console: Account → AWS Regions)", look.not_enabled.join(", "))) }
     let at = look.asked_in.as_deref().map(|r| format!(" (asked in {r})")).unwrap_or_default();
     if let Some(spot) = &look.spot { out.push(format!("Spot          {}{at}", whose(spot))) }
     if let Some(on_demand) = &look.on_demand { out.push(format!("On-demand     {}{at}", whose(on_demand))) }

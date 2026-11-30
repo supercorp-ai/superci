@@ -634,22 +634,28 @@ fn closest(v: Option<&PlaneView>) -> String {
 
 /// Regions by their full names, with what this account may run there when known.
 fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, best: &str, look: Option<&aws::Look>) -> String {
+    let offered = offered_regions(look);
     // The one chosen to begin with: the one asked for, or the first the account can use when it cannot use that.
-    let selected = if region_unusable(look, selected).is_some() { REGIONS.iter().find(|r| region_unusable(look, r).is_none()).copied().unwrap_or(selected) } else { selected };
-    REGIONS.iter().map(|r| {
+    let selected = if region_unusable(look, selected).is_some() { offered.iter().find(|r| region_unusable(look, r).is_none()).map_or(selected, String::as_str) } else { selected };
+    offered.iter().map(|r| {
         if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(r)) }
-        let quota = match quotas.get(*r) { Some(Ok(n)) => format!(" · up to {n} CPUs"), _ => String::new() };
-        let best = if *r == "us-east-1" { format!(" · {best}") } else { String::new() };
-        format!(r#"<option value="{r}"{}>{} · {r}{best}{quota}</option>"#, if *r == selected { " selected" } else { "" }, region_name(r))
+        let quota = match quotas.get(r) { Some(Ok(n)) => format!(" · up to {n} CPUs"), _ => String::new() };
+        let best = if r == "us-east-1" { format!(" · {best}") } else { String::new() };
+        format!(r#"<option value="{r}"{}>{} · {r}{best}{quota}</option>"#, if r == selected { " selected" } else { "" }, region_name(r))
     }).collect()
 }
 
+/// The regions offered for the AWS account in hand, in the order they are offered in: the ones AWS lists for it, once
+/// it has been looked at (see `aws::Look::offered`); before, the ones every account has.
+fn offered_regions(look: Option<&aws::Look>) -> Vec<String> { look.map_or_else(|| REGIONS.iter().map(|r| r.to_string()).collect(), |l| l.offered()) }
+
 /// Why the AWS account in hand cannot run jobs in a region, in a few words (None: it can, or it has not been looked
-/// at): its organization or its sign-in does not allow the region, or the image jobs run on is not there. A region
-/// AWS gave no clear answer for (an error that is no refusal, as while a policy changes) is not taken as allowed,
-/// unless AWS answered for none (it could not be reached: nothing is known of any).
+/// at): it has not turned the region on, its organization or its sign-in does not allow the region, or the image
+/// jobs run on is not there. A region AWS gave no clear answer for (an error that is no refusal, as while a policy
+/// changes) is not taken as allowed, unless AWS answered for none (it could not be reached: nothing is known of any).
 fn region_unusable(look: Option<&aws::Look>, region: &str) -> Option<&'static str> {
     let look = look?;
+    if look.not_enabled.iter().any(|r| r == region) { return Some("not turned on in this AWS account") }
     match look.regions.iter().find(|(r, _)| r == region) {
         Some((_, aws::Answer::Refused(r))) => Some(if matches!(r.by, superci_core::aws::By::Organization | superci_core::aws::By::OrganizationResources) { "not allowed by your AWS organization" } else { "not allowed for this sign-in" }),
         Some((_, aws::Answer::Unknown(_))) if look.unanswered().is_none() => Some("AWS did not say: Refresh under Control plane"),
@@ -664,7 +670,7 @@ pub fn plain_refusal(e: &str) -> Option<String> {
     use superci_core::aws::By;
     let r = superci_core::aws::refusal(e)?;
     // (A region's errors start with its name: "us-east-1: UnauthorizedOperation: …".)
-    let region = e.split(": ").next().filter(|r| REGIONS.contains(r)).map(|r| format!(" in {} ({r})", region_short(r))).unwrap_or_default();
+    let region = e.split(": ").next().filter(|r| superci_core::spec::aws_region(r)).map(|r| format!(" in {} ({r})", region_short(r))).unwrap_or_default();
     let what = if r.action.is_empty() { "this".to_string() } else { format!("this ({})", r.action) };
     let policy = r.policy_id().map(|p| format!(" Its policy is {p}{}.", r.management_account().map(|a| format!(", managed from account {a}")).unwrap_or_default())).unwrap_or_default();
     Some(match r.by {
@@ -1957,6 +1963,14 @@ impl Dashboard {
 
     /// What the AWS account in hand allows, as last looked at (see `aws::Look`).
     fn aws_look(&self) -> Option<&aws::Look> { self.aws.as_ref().and_then(|a| self.aws_looks.get(&a.account_id)).map(|(_, look)| look) }
+
+    /// A region the AWS account in hand has not turned on (an opt-in region, as its look found): said with what to
+    /// do, before anything is made there.
+    fn not_turned_on(&self, region: &str) -> Option<Response> {
+        let (account, look) = (self.aws.as_ref()?, self.aws_look()?);
+        look.not_enabled.iter().any(|r| r == region).then(|| message(409, &format!("AWS account {} has not turned on {}", account.account_id, region_short(region)),
+            &format!("AWS keeps {} ({region}) off until the account's owner turns it on: in AWS's console, Account → AWS Regions. Then Refresh under Control plane.", region_short(region))))
+    }
 
     /// The AWS account in hand, as a section of the pages where a control plane or runners are set up: what it
     /// allows of what SuperCI does there (its regions, spot and on-demand machines, how many CPUs at once, the image
@@ -3383,7 +3397,7 @@ impl Dashboard {
             ("POST", "/plane/aws") => {
                 if self.deploy_running() { return Ok(Response::redirect("/?p=plane")) }
                 let region = field("region");
-                if !REGIONS.contains(&region.as_str()) { return Ok(message(400, "Choose a region from the list", "")) }
+                if !superci_core::spec::aws_region(&region) { return Ok(message(400, "Choose a region from the list", "")) }
                 // In the account named (one of those signed in to), else the only one; with several, which is asked.
                 if let Some(r) = self.which_aws(&field("account"), &format!("`superci planes create aws --account=ID --region={region}`")) { return Ok(r) }
                 if !field("account").is_empty() && !self.hold_account(&field("account")) { return Ok(self.aws_needed(&field("account"), &format!("Sign in to account {}.", esc(&field("account"))))) }
@@ -3393,8 +3407,9 @@ impl Dashboard {
                 if !named.is_empty() { if let Some(other) = self.name_taken(&Plane::Aws { account_id: account_id.clone(), region: region.clone(), url: String::new(), plane_id: String::new(), label: String::new() }, &named) {
                     return Ok(message(409, "Another CI is called that", &format!("{} in this AWS account is called {}, as this workspace is. Rename this workspace (Settings) first: each CI in an account has a name of its own. Nothing was set up.", esc(&other), esc(&named))))
                 } }
-                // A region the account is known not to have (refused to it, or without the image jobs run on):
-                // said before anything is made there.
+                // A region the account is known not to have (not turned on, refused to it, or without the image jobs
+                // run on): said before anything is made there.
+                if let Some(said) = self.not_turned_on(&region) { return Ok(said) }
                 if let Some(look) = self.aws_look() {
                     if let Some((_, aws::Answer::Refused(r))) = look.regions.iter().find(|(name, _)| *name == region) {
                         let allowed = look.allowed_regions();
@@ -3421,7 +3436,7 @@ impl Dashboard {
             // The image jobs run on, copied into a region of the account in hand that lacks it (see `aws::copy_image`).
             ("POST", "/aws/image") => {
                 let region = field("region");
-                if !REGIONS.contains(&region.as_str()) { return Ok(message(400, "Choose a region from the list", "")) }
+                if !superci_core::spec::aws_region(&region) { return Ok(message(400, "Choose a region from the list", "")) }
                 if !field("account").is_empty() && !self.hold_account(&field("account")) { return Ok(self.aws_needed(&field("account"), &format!("Sign in to account {}.", esc(&field("account"))))) }
                 let account = self.aws.as_ref().ok_or("Sign in with AWS first.")?.account_id.clone();
                 let creds = self.aws_creds()?;
@@ -3858,11 +3873,12 @@ impl Dashboard {
             ("POST", "/aws/connect") => {
                 let plane = self.plane()?;
                 let region = field("region");
-                if !REGIONS.contains(&region.as_str()) { return Ok(message(400, "Choose a region from the list", "")) }
+                if !superci_core::spec::aws_region(&region) { return Ok(message(400, "Choose a region from the list", "")) }
                 // (In the account named; with several signed in to and none named, which is asked.)
                 let named = field("account");
                 if let Some(r) = self.which_aws(&named, &format!("`superci runners create aws --account=ID --region={region}`")) { return Ok(r) }
                 if !named.is_empty() && !self.hold_account(&named) { return Ok(self.aws_needed(&named, &format!("Sign in to account {} (`superci login aws --add`).", esc(&named)))) }
+                if let Some(said) = self.not_turned_on(&region) { return Ok(said) }
                 let session = self.aws.as_mut().ok_or("Sign in with AWS first")?;
                 let creds = session.credentials()?;
                 let account_id = session.account_id.clone();
@@ -3891,7 +3907,7 @@ impl Dashboard {
             ("POST", "/runners/aws") => {
                 let plane = self.plane()?;
                 let (account_id, region) = (field("account"), field("region"));
-                if !REGIONS.contains(&region.as_str()) { return Ok(message(400, "Choose a region from the list", "")) }
+                if !superci_core::spec::aws_region(&region) { return Ok(message(400, "Choose a region from the list", "")) }
                 let Some(status) = status_soon(plane.url(), &self.status_key) else {
                     return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds."))
                 };
@@ -4298,8 +4314,8 @@ impl Dashboard {
                         // all the regions of AWS's places (a network in each, where its machines are looked for): the
                         // other place's are kept as they are now, so changing one place's leaves the other's alone.
                         if field("action") == "pool" && account == "aws" && !field("region_0").is_empty() {
-                            let asked: Vec<String> = (0..REGIONS.len()).map(|i| field(&format!("region_{i}"))).filter(|r| !r.is_empty()).collect();
-                            if asked.iter().any(|r| !REGIONS.contains(&r.as_str())) { return Ok(message(400, "Choose a region from the list", "")) }
+                            let asked: Vec<String> = (0..form.len()).map(|i| field(&format!("region_{i}"))).filter(|r| !r.is_empty()).collect();
+                            if asked.iter().any(|r| !superci_core::spec::aws_region(r)) { return Ok(message(400, "Choose a region from the list", "")) }
                             let mut regions: Vec<String> = vec![];
                             asked.into_iter().for_each(|r| if !regions.contains(&r) { regions.push(r) });
                             let st = cloudflare::status(plane.url(), &self.status_key).unwrap_or_default();
@@ -4321,8 +4337,8 @@ impl Dashboard {
                         }
                         // A further AWS account's: its connection says them, its own network in each new one first.
                         if field("action") == "pool" && account != "aws" && records.provider_of(&cloud) == "aws" && !field("region_0").is_empty() {
-                            let asked: Vec<String> = (0..REGIONS.len()).map(|i| field(&format!("region_{i}"))).filter(|r| !r.is_empty()).collect();
-                            if asked.iter().any(|r| !REGIONS.contains(&r.as_str())) { return Ok(message(400, "Choose a region from the list", "")) }
+                            let asked: Vec<String> = (0..form.len()).map(|i| field(&format!("region_{i}"))).filter(|r| !r.is_empty()).collect();
+                            if asked.iter().any(|r| !superci_core::spec::aws_region(r)) { return Ok(message(400, "Choose a region from the list", "")) }
                             let mut regions: Vec<String> = vec![];
                             asked.into_iter().for_each(|r| if !regions.contains(&r) { regions.push(r) });
                             let st = status.clone().unwrap_or_default();
@@ -4469,7 +4485,7 @@ mark();load()})();</script>"#;
     /// the dashboard's state meanwhile.
     fn live(shared: &Arc<Mutex<Dashboard>>, section: &str, plane: Option<usize>, new_here: Option<bool>, last: Option<&str>) -> String {
         let board = || lock(shared);
-        let (planes, key, pending, quota_creds, look_creds) = {
+        let (planes, key, pending, quota_creds, quota_regions, look_creds) = {
             let mut d = board();
             if let Some(i) = plane { if i < d.planes.len() { d.selected = i } }
             if let Some(n) = new_here { d.show_setup = n }
@@ -4500,6 +4516,11 @@ mark();load()})();</script>"#;
             let account = d.aws.as_ref().map(|a| a.account_id.clone());
             let stale = account.as_ref().is_some_and(|a| d.quotas_for.as_ref().is_none_or(|(b, at)| b != a || now_ms() > at + 600_000));
             let quota_creds = if stale && ["add-runners", "runners", "planes", "plane"].contains(&section) { d.aws_creds().ok().zip(account.clone()) } else { None };
+            // (In the regions the account may use, once it has been looked at; before, the ones every account has.)
+            let quota_regions: Vec<String> = match d.aws_look().map(|l| l.allowed_regions()).filter(|r| !r.is_empty()) {
+                Some(allowed) => allowed.into_iter().map(str::to_string).collect(),
+                None => REGIONS.iter().map(|r| r.to_string()).collect(),
+            };
             // Where a control plane or runners are set up: what the account in hand allows (its regions, spot).
             // Not looked at yet: the page waits for the look (there is nothing to show of the account before it).
             // Looked at more than twenty seconds ago: looked at again beside the page, each time such a page is
@@ -4520,7 +4541,7 @@ mark();load()})();</script>"#;
                 }
             }
             let look_creds = if unlooked && on_page { d.aws_creds().ok().zip(account) } else { None };
-            (d.planes.iter().map(|p| (p.clone(), d.keyed.contains(p.plane_id()))).collect::<Vec<_>>(), d.status_key.clone(), d.modal_pending.clone(), quota_creds, look_creds)
+            (d.planes.iter().map(|p| (p.clone(), d.keyed.contains(p.plane_id()))).collect::<Vec<_>>(), d.status_key.clone(), d.modal_pending.clone(), quota_creds, quota_regions, look_creds)
         };
         // Read a moment ago, and nothing changed since: shown at once, read again in the background. A page shown from
         // what was kept looks again in a moment (`look_again`), so it does not stay on what was true before.
@@ -4563,7 +4584,7 @@ mark();load()})();</script>"#;
             let looking = look_creds.as_ref().map(|(creds, _)| s.spawn(move || {
                 look_all(creds)
             }));
-            let quotas: Vec<_> = quota_creds.iter().flat_map(|(creds, _)| REGIONS.iter().map(move |r| s.spawn(move || {
+            let quotas: Vec<_> = quota_creds.iter().flat_map(|(creds, _)| quota_regions.iter().map(move |r| s.spawn(move || {
                 let http = aws::Blocking::new();
                 (r.to_string(), futures::executor::block_on(superci_core::aws::spot_cpu_quota(&http, r, creds, now_ms())))
             }))).collect();
@@ -6234,7 +6255,7 @@ fn given_networks(text: &str) -> Result<HashMap<String, superci_core::aws::Given
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let mut words = line.split(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == ';').filter(|w| !w.is_empty());
         let region = words.next().unwrap_or_default();
-        if !REGIONS.contains(&region) { return Err(format!("Each line starts with a region ({region} is not one)")) }
+        if !superci_core::spec::aws_region(region) { return Err(format!("Each line starts with a region ({region} is not one)")) }
         let mut n = superci_core::aws::GivenNetwork::default();
         for w in words {
             if superci_core::aws::aws_id(w, "subnet-") { n.subnets.push(w.to_string()) }
@@ -6684,9 +6705,9 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     };
     let rows = list.iter().map(|r| row(r)).collect::<String>();
     // (A region the account cannot use is shown, and cannot be chosen: why is said beside it.)
-    let more = REGIONS.iter().filter(|r| !list.iter().any(|l| l == *r)).map(|r| match region_unusable(look, r) {
-        Some(why) => format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(r)),
-        None => format!(r#"<option value="{r}">{} · {r}{}</option>"#, region_name(r), if *r == "us-east-1" { format!(" · {best}") } else { String::new() }),
+    let more = offered_regions(look).into_iter().filter(|r| !list.contains(r)).map(|r| match region_unusable(look, &r) {
+        Some(why) => format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(&r)),
+        None => format!(r#"<option value="{r}">{} · {r}{}</option>"#, region_name(&r), if r == "us-east-1" { format!(" · {best}") } else { String::new() }),
     }).collect::<String>();
     // A region the account may use and the runner image is not in: where it is copied in.
     let image_first = match look.map(|l| l.regions_without_image()).filter(|w| !w.is_empty()) {
@@ -8717,7 +8738,7 @@ mod tests {
                 _ => policy(superci_core::aws::By::Organization),
             })).collect(),
             asked_in: Some("us-east-1".into()), spot: Some(aws::Answer::Allowed), on_demand: Some(aws::Answer::Allowed), spot_cpus: Some(300), on_demand_cpus: Some(192),
-            images: vec![("us-east-1".into(), Some(true)), ("us-east-2".into(), Some(true)), ("eu-north-1".into(), Some(false))], organization_id: None, management_account: None,
+            images: vec![("us-east-1".into(), Some(true)), ("us-east-2".into(), Some(true)), ("eu-north-1".into(), Some(false))], organization_id: None, management_account: None, not_enabled: vec![],
         };
         d.aws_looks.insert("111111111111".into(), (now_ms(), look.clone()));
         d.quotas.insert("us-east-2".into(), Ok(32));
@@ -8743,6 +8764,32 @@ mod tests {
         assert_eq!(region_unusable(Some(&look), "us-east-2"), None);
         let silent = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Unknown("timed out".into()))).collect(), ..look };
         assert_eq!(region_unusable(Some(&silent), "eu-central-1"), None);
+    }
+
+    /// An account that turned Spain on and not Milan (regions AWS keeps off until the account's owner turns them on):
+    /// Spain is offered where regions are chosen, in its place among the others; Milan is shown as not turned on and
+    /// cannot be chosen, and a control plane asked for there anyway (a command, an old page) is refused with what to do.
+    #[test]
+    fn regions_the_account_has_turned_on_are_offered_and_the_others_said_as_not_turned_on() {
+        let mut d = Dashboard::new();
+        d.aws = Some(aws::Session::for_test("111111111111"));
+        let mut look = looked(include_str!("../fixtures/aws/classic/look.jsonl"));
+        look.regions.push(("eu-south-2".into(), aws::Answer::Allowed));
+        look.images.push(("eu-south-2".into(), Some(true)));
+        look.not_enabled = vec!["eu-south-1".into()];
+        d.aws_looks.insert("111111111111".into(), (now_ms(), look.clone()));
+        let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&look));
+        assert!(options.contains(r#"<option value="eu-south-2">Europe (Spain) · eu-south-2</option>"#) && options.contains(r#"<option value="eu-south-1" disabled>Europe (Milan) · eu-south-1 · not turned on in this AWS account</option>"#), "{options}");
+        let at = |r: &str| options.find(&format!(r#"value="{r}""#)).unwrap();
+        assert!(at("eu-north-1") < at("eu-south-1") && at("eu-south-1") < at("eu-south-2") && at("eu-south-2") < at("ap-south-1"), "{options}");
+        let post = |d: &mut Dashboard, region: &str| { let r = d.handle(&Req { method: "POST".into(), path: "/plane/aws".into(), query: vec![], cookie: None, last: None, body: format!("region={region}").into_bytes(), host: String::new(), origin: None, fetch_site: None }).unwrap();
+            (r.status, SAID.with(|s| s.borrow().clone()).map(|(_, heading, text)| format!("{heading} | {text}")).unwrap_or_default()) };
+        let (status, said) = post(&mut d, "eu-south-1");
+        assert!(status == 409 && said.contains("AWS account 111111111111 has not turned on Milan | AWS keeps Milan (eu-south-1) off until the account's owner turns it on: in AWS's console, Account → AWS Regions."), "{status} {said}");
+        assert_eq!(post(&mut d, "Milan").0, 400);
+        assert!(lock(&d.deploying).is_none(), "nothing was started");
+        // Before the account is looked at: the ones every account has.
+        assert_eq!(offered_regions(None), REGIONS);
     }
 
     /// A job's page says its AWS machine in three plain parts: the machine, spot or on-demand (and why on-demand),
@@ -11485,7 +11532,7 @@ mod rest_tests {
         let mut d = Dashboard::new();
         d.aws = Some(aws::Session::for_test_until("111111111111", u64::MAX));
         let look = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Allowed)).collect(), asked_in: Some("us-east-1".into()), spot: Some(aws::Answer::Allowed), on_demand: Some(aws::Answer::Allowed),
-            spot_cpus: Some(96), on_demand_cpus: Some(64), images: vec![], organization_id: None, management_account: None };
+            spot_cpus: Some(96), on_demand_cpus: Some(64), images: vec![], organization_id: None, management_account: None, not_enabled: vec![] };
         d.aws_looks.insert("111111111111".into(), (now_ms(), look));
         let status = serde_json::json!({ "aws": { "account_id": "111111111111", "region": "us-east-1", "connected": true }, "aws_regions": ["us-east-1", "us-east-2", "us-west-2"],
             "routing": { "order": [{ "cloud": "aws", "regions": ["us-east-1", "us-east-2", "us-west-2"] }, { "cloud": "aws-on-demand", "regions": ["us-east-2", "us-west-2"] }] } });
