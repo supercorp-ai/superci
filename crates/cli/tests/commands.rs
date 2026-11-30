@@ -1293,13 +1293,16 @@ fn what_little_there_is_is_said_as_it_stands() {
 fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is_removed_as_aws_answered() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
-    let image = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>available</imageState><name>{name}</name><blockDeviceMapping><item><ebs><snapshotId>snap-{}</snapshotId></ebs></item></blockDeviceMapping></item>", &id[4..]);
+    let image = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>{}</imageState><name>{name}</name><blockDeviceMapping><item><ebs><snapshotId>snap-{}</snapshotId></ebs></item></blockDeviceMapping></item>", if id.ends_with('f') { "failed" } else { "available" }, &id[4..]);
     let copies = |items: &[String]| format!("<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><imagesSet>{}</imagesSet></DescribeImagesResponse>", items.concat());
     let (x64, arm64) = ("runs-on-v2.2-ubuntu26-full-x64-", "runs-on-v2.2-ubuntu26-full-arm64-");
     served.aws.fail("DescribeImages|tag%3Asuperci|ec2.eu-west-2.", 200, &copies(&[image("ami-0a00000000000001", &format!("{x64}20261002111320")), image("ami-0a00000000000002", &format!("{x64}20260916102456")),
         image("ami-0a00000000000003", &format!("{x64}custom")), image("ami-0a00000000000004", &format!("{x64}2026100208x320"))]), None);
     // (In Ireland a copy of another kind too, the newest build of it: each kind is said and tidied by its own copies.)
     served.aws.fail("DescribeImages|tag%3Asuperci|ec2.eu-west-1.", 200, &copies(&[image("ami-0b00000000000001", &format!("{x64}20261002111320")), image("ami-0b00000000000002", &format!("{arm64}20261006080844"))]), None);
+    // (In Oregon one AWS failed to make: no copy to start jobs from. And two of a name, as two who asked at once left
+    // them: the first made stays.)
+    served.aws.fail("DescribeImages|tag%3Asuperci|ec2.us-west-2.", 200, &copies(&[image("ami-0c0000000000000f", &format!("{x64}20261006080844")), image("ami-0c0000000000000b", &format!("{arm64}20261006080844")), image("ami-0c0000000000000a", &format!("{arm64}20261006080844"))]), None);
     served.aws.fail("DisableImageDeregistrationProtection", 200, "<DisableImageDeregistrationProtectionResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><return>disabled</return></DisableImageDeregistrationProtectionResponse>", None);
     served.aws.fail("DeregisterImage", 200, "<DeregisterImageResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><return>true</return><deleteSnapshotResultSet><item><snapshotId>snap-0a00000000000002</snapshotId><returnCode>success</returnCode></item></deleteSnapshotResultSet></DeregisterImageResponse>", None);
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)) };
@@ -1311,10 +1314,10 @@ fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is
     assert!(line("eu-west-1").contains("the build of 2 October 2026; this SuperCI uses the build of 6 October 2026") && !line("eu-west-1").contains("removed"), "{listed}");
     let other = listed.lines().filter(|l| l.starts_with("eu-west-1")).nth(1).unwrap_or_default();
     assert!(other.ends_with("ubuntu26-full-arm64: your copy ami-0b00000000000002 (runs-on-v2.2-ubuntu26-full-arm64-20261006080844)"), "{listed}");
-    // (Only the older build is removed, with its snapshot, in one request: not those whose names carry none, nor a
-    // copy of another kind.)
+    // (Only the second of a name and the older build are removed, each with its snapshot in one request: not those
+    // whose names carry none, nor a copy of another kind.)
     let asked: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["asked"].as_str().filter(|s| s.contains("DeregisterImage") || s.contains("DeleteSnapshot")).map(str::to_string)).collect();
-    assert_eq!(asked, ["Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0a00000000000002"]);
+    assert_eq!(asked, ["Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0c0000000000000b", "Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0a00000000000002"]);
     let (code, update) = said(&["images", "update", "eu-west-2", "--dry-run"]);
     assert!(code == Some(0) && update.starts_with("Would copy the build of 6 October 2026 into eu-west-2, from eu-west-1 (") && update.contains("in place of your copy of 2 October 2026. Nothing was changed."), "{update}");
     let (code, create) = said(&["images", "create", "eu-west-2"]);
@@ -1331,6 +1334,11 @@ fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is
     assert!(code == Some(1) && update.contains("eu-west-2 has no copy of yours of the ubuntu26-full-arm64 image. `superci images create eu-west-2 --kind=ubuntu26-full-arm64` copies the image in"), "{update}");
     let (code, delete) = said(&["images", "delete", "eu-west-1", "--kind=ubuntu26-full-arm64", "--dry-run"]);
     assert!(code == Some(0) && delete.starts_with("Would remove your copy of the ubuntu26-full-arm64 image from eu-west-1: no job that asks for it can start there after."), "{delete}");
+    let (code, create) = said(&["images", "create", "us-west-2", "--dry-run"]);
+    assert!(code == Some(0) && create.starts_with("Would copy the image jobs run on into us-west-2, from us-east-1 ("), "one AWS failed to make is in no one's way: {create}");
+    let (code, delete) = said(&["images", "delete", "eu-west-1", "--kind=ubuntu26-full-arm64", "--confirm"]);
+    let removed: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["asked"].as_str().filter(|s| s.contains("DeregisterImage")).map(str::to_string)).collect();
+    assert!(code == Some(0) && delete.contains("Removed your copy of the image from eu-west-1, with its storage.") && removed.len() == 3 && removed[2].ends_with("&ImageId=ami-0b00000000000002"), "{delete} {removed:?}");
     let (code, create) = said(&["images", "create", "eu-west-2", "--kind=ubuntu12"]);
     assert!(code == Some(2) && create.contains("--kind is one of ubuntu24-full-x64, ubuntu24-full-arm64, ubuntu26-full-x64, "), "{create}");
 

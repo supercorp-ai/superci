@@ -1001,13 +1001,11 @@ const IMAGE_ASKED: &str = "image:asked:";
 
 /// An image a job asked for where it was not (a region its maker does not publish it in), and what came of it:
 /// `copying` (a copy is on its way, some seven minutes), `there`, or `failed` with what AWS said (the role may not
-/// copy images, or cannot read the regions it would come from). `sent`: see `images::Sent`.
+/// copy images, or cannot read the regions it would come from).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ImageAsked { pub account: String, pub region: String, pub kind: String, pub at_ms: u64, pub looked_ms: u64, pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub sent: Option<crate::images::Sent> }
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String> }
 
 /// Where the control plane notes a spot pool (a machine type in a zone of a region) that had no machine or took one
 /// back, with when: the next jobs ask the other pools first.
@@ -2793,24 +2791,16 @@ impl<'a> ControlPlane<'a> {
         if was.as_ref().is_some_and(|w| before(now, w.looked_ms + 60_000)) { return }
         let seen = async {
             let (from, image) = crate::images::source(self.http, creds, &self.config.image_owner, pattern, pinned, region, now).await?;
-            // (What was sent for another build's image says nothing of this one's.)
-            let sent = was.as_ref().filter(|w| w.name.as_deref() == Some(image.name.as_str())).and_then(|w| w.sent.as_ref());
-            let wanted = crate::images::want(self.http, region, creds, (from, &image.id), &image.name, sent, crate::images::UNSEEN_MS, now).await?;
-            Ok::<_, String>((image.name, wanted))
+            crate::images::want(self.http, region, creds, (from, &image.id), &image.name, now).await
         }.await;
         self.note_permission(account, "CopyRunnerImages", &seen).await;
-        let mut asked = ImageAsked { account: account.into(), region: region.into(), kind: kind.into(), at_ms: was.as_ref().map_or(now, |w| w.at_ms), looked_ms: now, ..Default::default() };
-        match seen {
-            Ok((name, wanted)) => {
-                asked.name = Some(name);
-                (asked.state, asked.image, asked.sent) = match wanted {
-                    crate::images::Wanted::There(copy) => ("there".into(), Some(copy.id), None),
-                    crate::images::Wanted::Coming(copy) => ("copying".into(), Some(copy.id), None),
-                    crate::images::Wanted::Sent(sent) => ("copying".into(), Some(sent.id.clone()).filter(|id| !id.is_empty()), Some(sent)),
-                };
-            }
-            Err(e) => (asked.state, asked.name, asked.sent, asked.error) = ("failed".into(), was.as_ref().and_then(|w| w.name.clone()), was.and_then(|w| w.sent), Some(e.chars().take(300).collect())),
-        }
+        let (state, image, error) = match seen {
+            Ok(crate::images::Wanted::There(copy)) => ("there", Some(copy.id), None),
+            Ok(crate::images::Wanted::Coming(copy)) => ("copying", Some(copy.id), None),
+            Ok(crate::images::Wanted::Asked(image)) => ("copying", image, None),
+            Err(e) => ("failed", None, Some(e.chars().take(300).collect())),
+        };
+        let asked = ImageAsked { account: account.into(), region: region.into(), kind: kind.into(), at_ms: was.map_or(now, |w| w.at_ms), looked_ms: now, state: state.into(), image, error };
         let _ = self.store.put_until(&key, crate::io::json(&asked), now + crate::images::IDLE_MS).await;
     }
 

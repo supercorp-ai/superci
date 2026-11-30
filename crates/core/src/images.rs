@@ -6,8 +6,10 @@
 //!
 //! - CopyImage with a `ClientToken` makes one image however many ask at once, and gives each its id. (Two requests
 //!   with the same name and another token make two images: a name keeps nothing apart.)
-//! - A token whose image was removed gives that image's id for good, and copies nothing. So a copy is asked for in
-//!   rounds, each with a token of its own: the next round's once the last one's image is not there.
+//! - A token whose image was removed gives that image's id for good, and copies nothing. So a token is good for
+//!   ten minutes: those who ask within them ask as one, and what a token cannot make any more, the next one does.
+//!   Two who ask on either side of the turn of ten minutes make two images, as a person who asks with no token does
+//!   beside a control plane: of two of a name everyone keeps the first made, and removes the other.
 //! - An image with deregistration protection cannot be removed, whoever asks: DeregisterImage is refused. So "remove
 //!   it unless someone took it up meanwhile" is one request, which EC2 decides.
 //!
@@ -27,10 +29,8 @@ pub const IDLE_MS: u64 = 14 * 86_400_000;
 /// then every start from it since shows, or took it up again.
 pub const RELEASED_MS: u64 = 48 * 3_600_000;
 
-/// How long a control plane lets an image just asked for go unlisted before it takes it as not there (the round's
-/// token was one whose image was removed): two minutes, and twice as long with each round. (EC2 lists a new image
-/// within seconds. Should one take longer than whoever asked waits, a second is made, and `settled` removes it.)
-pub const UNSEEN_MS: u64 = 120_000;
+/// How long everyone who wants a copy of an image in a region asks for it with one token (see `want`).
+pub const ASKED_AS_ONE_MS: u64 = 600_000;
 
 /// A copy as EC2 lists it: its state (`pending` while AWS copies, then `available`), the snapshots that hold it,
 /// whether it is kept from removal, when it was let go of, and when a machine was last started from it (EC2 says
@@ -65,55 +65,53 @@ pub async fn copies(http: &dyn Http, region: &str, creds: &Credentials, now_ms: 
     }).filter(|c| aws::aws_id(&c.id, "ami-")).collect())
 }
 
-/// The token of a round's request for a copy: the same for whoever asks for that image there in that round.
-pub fn token(name: &str, region: &str, round: u32) -> String { crate::crypto::sha256_hex(format!("superci runner image {name} in {region}, round {round}").as_bytes()) }
+/// The token of a request for a copy: the same for whoever asks for that image there within the same ten minutes.
+pub fn token(name: &str, region: &str, now_ms: u64) -> String { crate::crypto::sha256_hex(format!("superci runner image {name} in {region}, {}", now_ms / ASKED_AS_ONE_MS).as_bytes()) }
 
-/// A copy asked for and not seen listed yet: the image EC2 named (none: another had asked that round's with another
-/// source, and EC2 does not say which image that made), the round, and when.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Sent { pub id: String, pub round: u32, pub at_ms: u64 }
-
-/// What came of wanting a copy: it is there, it is being made, or it was asked for and is not listed yet (kept by
-/// whoever asked, and given at the next look).
+/// What came of wanting a copy: it is there, it is being made, or it was asked for and EC2 does not list it yet (the
+/// image EC2 named; see `copy` for when it names none).
 #[derive(Debug, Clone, PartialEq)]
-pub enum Wanted { There(Copy), Coming(Copy), Sent(Sent) }
+pub enum Wanted { There(Copy), Coming(Copy), Asked(Option<String>) }
 
-/// The one copy of a name in a region, once any other is removed: the first made (by its time, then its id, so
-/// that everyone who looks keeps the same one). A second comes only of an image that went unlisted for longer than
-/// `UNSEEN_MS` after it was asked for.
-async fn settled(http: &dyn Http, region: &str, creds: &Credentials, name: &str, now_ms: u64) -> Result<Option<Copy>> {
-    let mut named: Vec<Copy> = copies(http, region, creds, now_ms).await?.into_iter().filter(|c| c.name == name && c.live()).collect();
-    named.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
-    let mut named = named.into_iter();
-    let first = named.next();
-    for second in named { remove(http, region, creds, &second.id, now_ms).await? }
-    Ok(first)
+/// Of a region's copies, each that is one too many: a second of a name. The first made stays (by its time, then its
+/// id), so that everyone who looks keeps the same one, in whatever state each is.
+pub fn surplus(copies: &[Copy]) -> Vec<&Copy> {
+    let mut live: Vec<&Copy> = copies.iter().filter(|c| c.live()).collect();
+    live.sort_by(|a, b| (&a.name, a.created_ms, &a.id).cmp(&(&b.name, b.created_ms, &b.id)));
+    live.windows(2).filter(|two| two[0].name == two[1].name).map(|two| two[1]).collect()
 }
 
-/// Sees to it that a region has a copy of an image (`from`: a region it is in, and its id there; `name`: its name,
-/// which the copy keeps so that jobs find it as they find its maker's). Whoever calls this at once, for the same
-/// image and region, gets the same image. `sent`: what an earlier call answered while the copy was not listed, and
-/// `unseen_ms` how long such a one is waited for (see `UNSEEN_MS`).
-///
-/// A copy is kept from removal from the moment it is asked for.
-pub async fn want(http: &dyn Http, region: &str, creds: &Credentials, from: (&str, &str), name: &str, sent: Option<&Sent>, unseen_ms: u64, now_ms: u64) -> Result<Wanted> {
-    if let Some(copy) = settled(http, region, creds, name, now_ms).await? { return Ok(if copy.state == "available" { Wanted::There(copy) } else { Wanted::Coming(copy) }) }
-    // (Asked for a moment ago: EC2 may not list it yet.)
-    if let Some(s) = sent.filter(|s| now_ms < s.at_ms + (unseen_ms << s.round.min(5))) { return Ok(Wanted::Sent(s.clone())) }
-    let round = sent.map_or(0, |s| s.round + 1);
+/// The one copy of a name in a region, once any other is removed (see `surplus`).
+async fn settled(http: &dyn Http, region: &str, creds: &Credentials, name: &str, now_ms: u64) -> Result<Option<Copy>> {
+    let all = copies(http, region, creds, now_ms).await?;
+    let second: Vec<String> = surplus(&all).into_iter().filter(|c| c.name == name).map(|c| c.id.clone()).collect();
+    for id in &second { remove(http, region, creds, id, now_ms).await? }
+    Ok(all.into_iter().find(|c| c.name == name && c.live() && !second.contains(&c.id)))
+}
+
+/// Asks EC2 for a copy of an image in a region (`from`: a region it is in, and its id there; `name`: its name, which
+/// the copy keeps so that jobs find it as they find its maker's), kept from removal from the moment it is asked for.
+/// With a `token`, EC2 makes one image of every request that carries it, and gives each that image; the image, or
+/// none when another asked with this token from another region: EC2 refuses to say which image that made, and it
+/// shows when it is listed. A token whose image was removed gives that image, which is not there.
+pub async fn copy(http: &dyn Http, region: &str, creds: &Credentials, from: (&str, &str), name: &str, token: Option<&str>, now_ms: u64) -> Result<Option<String>> {
     let tags = |kind: &str| serde_json::json!({ "ResourceType": kind, "Tag": [{ "Key": IMAGE_TAG.0, "Value": IMAGE_TAG.1 }] });
-    let asked = ec2(http, region, creds, "CopyImage", serde_json::json!({ "SourceRegion": from.0, "SourceImageId": from.1, "Name": name,
-        "Description": format!("The image SuperCI's jobs run on, copied from {} ({})", from.0, from.1), "ClientToken": token(name, region, round),
-        "TagSpecification": [tags("image"), tags("snapshot")] }), now_ms).await;
-    let id = match asked {
+    let mut asked = serde_json::json!({ "SourceRegion": from.0, "SourceImageId": from.1, "Name": name,
+        "Description": format!("The image SuperCI's jobs run on, copied from {} ({})", from.0, from.1), "TagSpecification": [tags("image"), tags("snapshot")] });
+    if let Some(token) = token { asked["ClientToken"] = token.into() }
+    let id = match ec2(http, region, creds, "CopyImage", asked, now_ms).await {
         Ok(xml) => xml_tag(&xml, "imageId").map(str::to_string).ok_or("CopyImage without an imageId")?,
-        // (Another asked this round's from another region: one image was made of it, which shows when it is listed.)
-        Err(e) if e.starts_with("IdempotentParameterMismatch") => String::new(),
+        Err(e) if e.starts_with("IdempotentParameterMismatch") => return Ok(None),
         Err(e) => return Err(e),
     };
-    // (Not there: the round's token was an image's that has been removed. The next round's is asked once that shows.)
-    if !id.is_empty() { match ec2(http, region, creds, "EnableImageDeregistrationProtection", serde_json::json!({ "ImageId": id }), now_ms).await { Err(e) if !gone(&e) => return Err(e), _ => {} } }
-    Ok(Wanted::Sent(Sent { id, round, at_ms: now_ms }))
+    match ec2(http, region, creds, "EnableImageDeregistrationProtection", serde_json::json!({ "ImageId": id }), now_ms).await { Err(e) if !gone(&e) => Err(e), _ => Ok(Some(id)) }
+}
+
+/// Sees to it that a region has a copy of an image (see `copy`). Whoever calls this within the same ten minutes, for
+/// the same image and region, gets the same image: they ask with one token (`token`).
+pub async fn want(http: &dyn Http, region: &str, creds: &Credentials, from: (&str, &str), name: &str, now_ms: u64) -> Result<Wanted> {
+    if let Some(copy) = settled(http, region, creds, name, now_ms).await? { return Ok(if copy.state == "available" { Wanted::There(copy) } else { Wanted::Coming(copy) }) }
+    Ok(Wanted::Asked(copy(http, region, creds, from, name, Some(&token(name, region, now_ms)), now_ms).await?))
 }
 
 /// Takes a copy up: it is kept from removal, and no longer let go of. Before machines are started from it, each time
@@ -130,10 +128,18 @@ pub async fn take_up(http: &dyn Http, region: &str, creds: &Credentials, id: &st
 pub fn removed(e: &str) -> bool { gone(e) }
 
 /// Removes a copy with the snapshots that hold it, kept from removal or not: asked for by a person, or of a second
-/// copy of a name. One that is not there any more is removed.
+/// copy of a name. One that is not there any more is removed. One kept again between the two requests this takes (by
+/// whoever had just asked for it, or took it up) is let go of once more, and twice: then EC2's refusal is said.
 pub async fn remove(http: &dyn Http, region: &str, creds: &Credentials, id: &str, now_ms: u64) -> Result<()> {
-    match ec2(http, region, creds, "DisableImageDeregistrationProtection", serde_json::json!({ "ImageId": id }), now_ms).await { Err(e) if !gone(&e) => return Err(e), _ => {} }
-    match deregister(http, region, creds, id, now_ms).await { Err(e) if !gone(&e) => Err(e), _ => Ok(()) }
+    let mut kept_again = 0;
+    loop {
+        match ec2(http, region, creds, "DisableImageDeregistrationProtection", serde_json::json!({ "ImageId": id }), now_ms).await { Err(e) if !gone(&e) => return Err(e), _ => {} }
+        match deregister(http, region, creds, id, now_ms).await {
+            Err(e) if e.starts_with("OperationNotPermitted") && kept_again < 2 => kept_again += 1,
+            Err(e) if !gone(&e) => return Err(e),
+            _ => return Ok(()),
+        }
+    }
 }
 
 /// One request: the image and its snapshots. (Two requests left a snapshot behind, paid for and found by nothing,
@@ -172,13 +178,11 @@ pub enum Kept {
 /// So a copy is removed only when no machine was started from it for `IDLE_MS`, none in the `RELEASED_MS` since it
 /// was let go of, and no control plane has looked it up since: whatever else happens meanwhile.
 pub async fn upkeep(http: &dyn Http, region: &str, creds: &Credentials, now_ms: u64) -> Result<Vec<(String, Kept)>> {
-    let mut all = copies(http, region, creds, now_ms).await?;
-    all.sort_by(|a, b| (&a.name, a.created_ms, &a.id).cmp(&(&b.name, b.created_ms, &b.id)));
+    let all = copies(http, region, creds, now_ms).await?;
+    let second = surplus(&all);
     let mut did = vec![];
-    let mut kept: Option<&str> = None;
     for c in &all {
-        if !c.live() || kept == Some(c.name.as_str()) { remove(http, region, creds, &c.id, now_ms).await?; did.push((c.id.clone(), Kept::Surplus)); continue }
-        kept = Some(&c.name);
+        if !c.live() || second.iter().any(|s| s.id == c.id) { remove(http, region, creds, &c.id, now_ms).await?; did.push((c.id.clone(), Kept::Surplus)); continue }
         if c.state != "available" { continue }
         match c.released_ms {
             Some(_) if c.protected => { ec2(http, region, creds, "DeleteTags", serde_json::json!({ "ResourceId": [c.id], "Tag": [{ "Key": RELEASED }] }), now_ms).await?; did.push((c.id.clone(), Kept::TakenUp)) }
@@ -372,12 +376,12 @@ mod tests {
     }
 
     /// The image a `want` answered with.
-    fn of(w: &Result<Wanted>) -> String { match w.as_ref().unwrap() { Wanted::There(c) | Wanted::Coming(c) => c.id.clone(), Wanted::Sent(s) => s.id.clone() } }
+    fn of(w: &Result<Wanted>) -> String { match w.as_ref().unwrap() { Wanted::There(c) | Wanted::Coming(c) => c.id.clone(), Wanted::Asked(id) => id.clone().unwrap_or_default() } }
 
     #[test]
     fn a_copy_wanted_by_three_at_once_is_one_image_whatever_the_order_of_their_requests() {
         let begun = Ec2 { clock_ms: NOW, ..Default::default() };
-        let orders = every_order(&begun, 3, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await }), &|ec2, got| {
+        let orders = every_order(&begun, 3, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, NOW).await }), &|ec2, got| {
             let live = ec2.live();
             assert_eq!(live.len(), 1, "{got:?}");
             assert!(live[0].protected && live[0].tags.get(IMAGE_TAG.0).map(String::as_str) == Some(IMAGE_TAG.1));
@@ -386,61 +390,77 @@ mod tests {
         assert!(orders > 500, "{orders}");
     }
 
-    /// A copy made before and removed since: its round's token gives the image that is gone. Each of two who want it
-    /// again is given that, waits for it to be listed, and asks the next round's: one image.
+    /// A copy made and removed since: its token gives the image that is gone, and copies nothing. Ten minutes on, each
+    /// of two who want it again asks with the next token: one image.
     #[test]
-    fn a_copy_wanted_again_after_it_was_removed_is_one_image_of_the_next_round() {
-        let (mut begun, was) = alone(&Ec2 { clock_ms: NOW - IDLE_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW - IDLE_MS).await }));
+    fn a_copy_wanted_again_after_it_was_removed_is_made_once_its_tokens_ten_minutes_are_over() {
+        let (mut begun, was) = alone(&Ec2 { clock_ms: NOW, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, NOW).await }));
         let gone = of(&was);
         begun.images.clear();
-        begun.clock_ms = NOW;
-        // Alone: the image that is gone is named, waited for as long as one may go unlisted, and then the next round asked.
-        let (alone_ec2, (first, waiting, then)) = alone(&begun, |ec2| Box::pin(async move {
-            let Wanted::Sent(first) = want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await.unwrap() else { panic!("listed") };
-            let waiting = want(ec2, REGION, &creds(), FROM, NAME, Some(&first), UNSEEN_MS, NOW + UNSEEN_MS - 1).await.unwrap();
-            let then = want(ec2, REGION, &creds(), FROM, NAME, Some(&first), UNSEEN_MS, NOW + UNSEEN_MS).await.unwrap();
-            (first.clone(), waiting, then)
-        }));
-        assert_eq!((first.clone(), waiting), (Sent { id: gone.clone(), round: 0, at_ms: NOW }, Wanted::Sent(first)));
-        assert!(matches!(&then, Wanted::Sent(Sent { id, round: 1, .. }) if *id != gone && alone_ec2.live()[0].id == *id), "{then:?}");
-        let orders = every_order(&begun, 2, &|_, ec2| Box::pin(async move {
-            let first = want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await.unwrap();
-            let Wanted::Sent(sent) = first else { return Ok(first) };
-            want(ec2, REGION, &creds(), FROM, NAME, Some(&sent), UNSEEN_MS, NOW + UNSEEN_MS).await
-        }), &|ec2, got| {
+        let (still, again) = alone(&begun, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, NOW + ASKED_AS_ONE_MS - 1).await }));
+        assert!(of(&again) == gone && still.images.is_empty(), "{again:?}");
+        let orders = every_order(&begun, 2, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, NOW + ASKED_AS_ONE_MS).await }), &|ec2, got| {
             let live = ec2.live();
             assert_eq!(live.len(), 1, "{got:?}");
             assert!(live[0].id != gone && got.iter().all(|w| of(w) == live[0].id), "{got:?}");
         });
-        assert!(orders > 500, "{orders}");
+        assert!(orders > 10, "{orders}");
     }
 
-    /// Two who ask the same round with another source each (one of them could not read the nearest region): the
+    /// Two who ask on either side of the turn of ten minutes, and one who asks with no token beside one who asks with
+    /// one (a person, beside a control plane): two images may be made. Whoever looks again keeps the first made.
+    #[test]
+    fn copies_asked_for_with_two_tokens_or_with_none_end_as_the_first_made() {
+        let begun = Ec2 { clock_ms: NOW, ..Default::default() };
+        let turn = NOW + ASKED_AS_ONE_MS;
+        let two = Cell::new(0);
+        every_order(&begun, 2, &|i, ec2| Box::pin(async move {
+            let at = turn - 1 + i as u64;
+            want(ec2, REGION, &creds(), FROM, NAME, at).await.unwrap();
+            want(ec2, REGION, &creds(), FROM, NAME, at + 60_000).await
+        }), &|ec2, got| {
+            let live = ec2.live();
+            assert!(live.len() == 1 && ec2.made <= 2 && got.iter().all(|w| of(w) == live[0].id), "{got:?} {:?}", ec2.images);
+        });
+        every_order(&begun, 2, &|i, ec2| Box::pin(async move {
+            if i == 0 { copy(ec2, REGION, &creds(), FROM, NAME, None, NOW).await.unwrap(); } else { want(ec2, REGION, &creds(), FROM, NAME, NOW).await.unwrap(); }
+            want(ec2, REGION, &creds(), FROM, NAME, NOW + 60_000).await
+        }), &|ec2, got| {
+            let live = ec2.live();
+            two.set(two.get() + (ec2.made == 2) as usize);
+            assert!(live.len() == 1 && got.iter().all(|w| of(w) == live[0].id), "{got:?} {:?}", ec2.images);
+        });
+        assert!(two.get() > 0, "some order makes two");
+    }
+
+    /// Two who ask with one token and another source each (one of them could not read the nearest region): the
     /// second's request is refused as not the first's, and it finds the first's image listed.
     #[test]
     fn a_copy_wanted_from_two_regions_at_once_is_the_firsts_image() {
         let begun = Ec2 { clock_ms: NOW, ..Default::default() };
+        let unsaid = Cell::new(0);
         every_order(&begun, 2, &|i, ec2| Box::pin(async move {
             let from = [FROM, ("eu-central-1", "ami-0cccccccccccccccc")][i];
-            let first = want(ec2, REGION, &creds(), from, NAME, None, UNSEEN_MS, NOW).await.unwrap();
-            let Wanted::Sent(sent) = first else { return Ok(first) };
-            want(ec2, REGION, &creds(), from, NAME, Some(&sent), UNSEEN_MS, NOW + 60_000).await
+            let first = want(ec2, REGION, &creds(), from, NAME, NOW).await.unwrap();
+            (first == Wanted::Asked(None), want(ec2, REGION, &creds(), from, NAME, NOW + 60_000).await)
         }), &|ec2, got| {
             let live = ec2.live();
+            unsaid.set(unsaid.get() + got.iter().filter(|(unsaid, _)| *unsaid).count());
             assert_eq!(live.len(), 1, "{got:?}");
-            assert!(got.iter().all(|w| of(w) == live[0].id), "{got:?}");
+            assert!(got.iter().all(|(_, w)| of(w) == live[0].id), "{got:?}");
         });
+        assert!(unsaid.get() > 0, "some order has the second refused");
     }
 
-    /// Two copies of a name (one went unlisted for longer than anyone waits): whoever looks keeps the first made, in
-    /// whatever state each is, so that two who look at once do not each remove the other's.
+    /// Two copies of a name: whoever looks keeps the first made, in whatever state each is, so that two who look at
+    /// once do not each remove the other's.
     #[test]
     fn of_two_copies_of_a_name_everyone_keeps_the_first_made() {
         let mut begun = Ec2 { clock_ms: NOW, ..Default::default() };
         begun.copy("ami-00000000000000002", "available", NOW - 1_000);
         begun.copy("ami-00000000000000001", "pending", NOW - 1_000).protected = true;
         begun.copy("ami-00000000000000003", "available", NOW - 500).protected = true;
-        every_order(&begun, 2, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await }), &|ec2, got| {
+        every_order(&begun, 2, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, NOW).await }), &|ec2, got| {
             assert_eq!(ec2.live().iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ami-00000000000000001"], "{got:?}");
             assert!(got.iter().all(|w| matches!(w, Ok(Wanted::Coming(c)) if c.id == "ami-00000000000000001")), "{got:?}");
         });
@@ -527,11 +547,11 @@ mod tests {
     }
 
     /// A job that wants a copy at the moment it is removed for not having been used: it finds the copy and takes it
-    /// up, or finds it gone and asks for it again (the next round, once the first's image is seen not to be there).
+    /// up, or finds it gone and asks for it again (with the next ten minutes' token, where its own gives the one gone).
     /// One copy is there in the end, the one the job was told of.
     #[test]
     fn a_copy_wanted_while_it_is_removed_is_kept_or_made_again() {
-        let made = alone(&Ec2 { clock_ms: NOW - IDLE_MS - RELEASED_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW - IDLE_MS - RELEASED_MS).await })).0;
+        let made = alone(&Ec2 { clock_ms: NOW - IDLE_MS - RELEASED_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, NOW - IDLE_MS - RELEASED_MS).await })).0;
         let mut begun = made;
         begun.clock_ms = NOW;
         let was = begun.images[0].id.clone();
@@ -539,12 +559,11 @@ mod tests {
         begun.images[0].tags.insert(RELEASED.into(), (NOW - RELEASED_MS).to_string());
         every_order(&begun, 2, &|i, ec2| Box::pin(async move {
             if i == 1 { upkeep(ec2, REGION, &creds(), NOW).await.unwrap(); return String::new() }
-            let mut sent: Option<Sent> = None;
             for look in 0..4u64 {
-                match want(ec2, REGION, &creds(), FROM, NAME, sent.as_ref(), UNSEEN_MS, NOW + look * 2 * UNSEEN_MS).await.unwrap() {
+                match want(ec2, REGION, &creds(), FROM, NAME, NOW + look * ASKED_AS_ONE_MS).await.unwrap() {
                     Wanted::There(c) => match take_up(ec2, REGION, &creds(), &c.id, c.released_ms.is_some(), NOW).await { Err(e) if removed(&e) => continue, taken => { taken.unwrap(); return c.id } },
                     Wanted::Coming(c) => return c.id,
-                    Wanted::Sent(s) => sent = Some(s),
+                    Wanted::Asked(_) => {}
                 }
             }
             panic!("not there after four looks")
@@ -593,8 +612,8 @@ mod tests {
 
         let mut ec2 = Ec2 { clock_ms: NOW, ..Default::default() };
         ec2.copy("ami-00000000000000009", "failed", NOW - 60_000);
-        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await.unwrap() }));
-        assert!(matches!(got, Wanted::Sent(_)) && ec2.live().len() == 1 && ec2.images.len() == 2, "{got:?}");
+        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, NOW).await.unwrap() }));
+        assert!(matches!(got, Wanted::Asked(Some(_))) && ec2.live().len() == 1 && ec2.images.len() == 2, "{got:?}");
         let (ec2, did) = looked(&ec2);
         assert_eq!((did.unwrap(), ec2.images.len(), ec2.live().len()), (vec![("ami-00000000000000009".to_string(), Kept::Surplus)], 1, 1));
 
@@ -618,8 +637,13 @@ mod tests {
         let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("DisableImageDeregistrationProtection", "RequestLimitExceeded")), ..Default::default() };
         ec2.copy("ami-00000000000000001", "available", NOW - 2_000);
         ec2.copy("ami-00000000000000002", "pending", NOW - 1_000);
-        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await }));
+        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, NOW).await }));
         assert!(got.unwrap_err().starts_with("RequestLimitExceeded") && ec2.images.len() == 2);
+        // One EC2 goes on keeping, however often it is let go of: its refusal, after three tries.
+        let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("DeregisterImage", "OperationNotPermitted")), ..Default::default() };
+        ec2.copy("ami-00000000000000001", "available", NOW - 2_000);
+        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { remove(http, REGION, &creds(), "ami-00000000000000001", NOW).await }));
+        assert!(got.unwrap_err().starts_with("OperationNotPermitted") && ec2.images.len() == 1);
     }
 
     /// Where a copy comes from: the nearest region its maker has the image in, asked in an order of the regions that
@@ -631,6 +655,6 @@ mod tests {
         let (_, from) = alone(&Ec2::default(), |ec2| Box::pin(async move { source(ec2, &creds(), MAKER, PATTERN, None, REGION, NOW).await.unwrap() }));
         assert_eq!((from.0, from.1.id.as_str(), from.1.name.as_str(), from.1.own, from.1.released), (FROM.0, FROM.1, NAME, false, false));
         assert_eq!(token(NAME, REGION, 0).len(), 64);
-        assert!(token(NAME, REGION, 0) != token(NAME, REGION, 1) && token(NAME, REGION, 0) != token(NAME, "eu-west-3", 0));
+        assert!(token(NAME, REGION, NOW) == token(NAME, REGION, NOW + ASKED_AS_ONE_MS - 1) && token(NAME, REGION, NOW) != token(NAME, REGION, NOW + ASKED_AS_ONE_MS) && token(NAME, REGION, NOW) != token(NAME, "eu-west-3", NOW));
     }
 }

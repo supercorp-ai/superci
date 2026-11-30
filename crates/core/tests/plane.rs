@@ -614,7 +614,7 @@ fn an_image_a_region_lacks_is_copied_in_when_a_job_asks_and_the_job_runs_elsewhe
     let (at, copy) = copies.last().unwrap();
     let name = format!("runs-on-v2.2-ubuntu24-full-arm64-{}", superci_core::aws::pinned_build("ubuntu24-full-arm64").unwrap());
     assert_eq!((at.as_str(), field(copy, "SourceRegion"), field(copy, "SourceImageId"), field(copy, "Name")), ("https://ec2.eu-north-1.amazonaws.com/", "eu-central-1".into(), "ami-0a0a0a0a0a0a0a0a0".into(), name.clone()));
-    assert_eq!((field(copy, "ClientToken"), field(copy, "TagSpecification.1.ResourceType"), field(copy, "TagSpecification.2.ResourceType"), field(copy, "TagSpecification.2.Tag.1.Key")), (superci_core::images::token(&name, "eu-north-1", 0), "image".into(), "snapshot".into(), "superci".into()));
+    assert_eq!((field(copy, "ClientToken"), field(copy, "TagSpecification.1.ResourceType"), field(copy, "TagSpecification.2.ResourceType"), field(copy, "TagSpecification.2.Tag.1.Key")), (superci_core::images::token(&name, "eu-north-1", 1_790_000_000_000), "image".into(), "snapshot".into(), "superci".into()));
     // Asked for again by the next jobs while it is made: nothing more is copied. One that names Stockholm waits.
     let (j, _) = queued(3, "superci/arch=arm64");
     assert_eq!((j["region"].as_str(), asked("CopyImage").len()), (Some("us-east-2"), 2), "the refused one, and the one made");
@@ -631,8 +631,8 @@ fn an_image_a_region_lacks_is_copied_in_when_a_job_asks_and_the_job_runs_elsewhe
     assert!(took < start, "taken up before anything starts from it");
 }
 
-/// A copy asked for that EC2 does not list yet is looked for again, not asked for again; one that is there by then
-/// is said as there. One removed by the time a job takes it up is no image, and nothing starts from it. And where the
+/// A copy asked for that EC2 does not list yet is asked for again as the same one (with its token, of which EC2 makes
+/// one image); one that is there by then is said as there. One removed by the time a job takes it up is no image, and nothing starts from it. And where the
 /// account's copy is of a build before the one this version boots, jobs start from it while the newer one is copied in.
 #[test]
 fn a_copy_is_followed_until_it_is_there_and_one_removed_or_of_an_older_build_is_seen_to() {
@@ -657,9 +657,10 @@ fn a_copy_is_followed_until_it_is_there_and_one_removed_or_of_an_older_build_is_
     let started_in_stockholm = || clouds.clouds.calls.borrow().iter().filter(|c| c.1.contains("eu-north-1") && c.2.contains("Action=RunInstances&")).count();
     clouds.made.set(Some("unlisted"));
     assert_eq!((queued(1), copied().len()), ((Some("us-east-2".into()), Some("copying".into())), 1));
-    assert_eq!((queued(2), copied().len()), ((Some("us-east-2".into()), Some("copying".into())), 1), "looked for again, not asked for again");
+    assert_eq!((queued(2), copied().len()), ((Some("us-east-2".into()), Some("copying".into())), 2));
+    assert_eq!(field(&copied()[0], "ClientToken"), field(&copied()[1], "ClientToken"), "asked for as the one asked for before");
     *clouds.copy.borrow_mut() = Some(("arriving", "2026-09-22T00:00:00.000Z"));
-    assert_eq!((queued(3), copied().len()), ((Some("us-east-2".into()), Some("there".into())), 1));
+    assert_eq!((queued(3), copied().len()), ((Some("us-east-2".into()), Some("there".into())), 2));
     // Removed by the time it is taken up: no image there, and nothing started from it.
     *clouds.copy.borrow_mut() = Some(("available", "2026-09-22T00:00:00.000Z"));
     clouds.gone.set(true);
@@ -667,7 +668,7 @@ fn a_copy_is_followed_until_it_is_there_and_one_removed_or_of_an_older_build_is_
     // Of an older build: the job starts from it, and the build this version boots is asked for beside it.
     clouds.gone.set(false);
     clouds.build.set(Some("20260101000000"));
-    assert_eq!((queued(5).0.as_deref(), started_in_stockholm(), copied().len()), (Some("eu-north-1"), 1, 2));
+    assert_eq!((queued(5).0.as_deref(), started_in_stockholm(), copied().len()), (Some("eu-north-1"), 1, 3));
     assert_eq!(field(copied().last().unwrap(), "Name"), format!("runs-on-v2.2-ubuntu24-full-arm64-{}", superci_core::aws::pinned_build("ubuntu24-full-arm64").unwrap()));
 }
 

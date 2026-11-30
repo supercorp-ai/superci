@@ -267,9 +267,9 @@ fn prices_images_and_quotas_read_hold_with_each_call_failing() {
     assert_eq!(swept(prices, |aws| futures::executor::block_on(offered_types(aws, "us-east-1", &creds(), &types, 0))), ["m7a.large"]);
     assert_eq!(swept(prices, |aws| futures::executor::block_on(image_for(aws, "us-east-1", &creds(), "1", "n-*", None, 0))), ("ami-2".to_string(), 0, None));
     // A copy of an image: asked for where none of its name is, found where one is, and each looked after and removed.
-    use crate::images::{copies, remove, upkeep, want, Sent, Wanted};
-    assert_eq!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "m", None, 0, 0))), Wanted::Sent(Sent { id: "ami-copy".into(), round: 0, at_ms: 0 }));
-    assert!(matches!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "n", None, 0, 0))), Wanted::There(c) if c.id == "ami-0123456789abcdef0"));
+    use crate::images::{copies, remove, upkeep, want, Wanted};
+    assert_eq!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "m", 0))), Wanted::Asked(Some("ami-copy".into())));
+    assert!(matches!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "n", 0))), Wanted::There(c) if c.id == "ami-0123456789abcdef0"));
     let all = swept(prices, |aws| futures::executor::block_on(copies(aws, "us-east-1", &creds(), 0)));
     assert_eq!((all.len(), all[0].snapshots.as_slice()), (1, &["snap-0123456789abcdef0".to_string()][..]));
     swept(prices, |aws| futures::executor::block_on(remove(aws, "us-east-1", &creds(), &all[0].id, 0)));
@@ -292,7 +292,7 @@ fn answers_without_what_was_asked_for_are_said_as_that() {
     assert!(said(empty(), &|aws| futures::executor::block_on(disk_price(aws, &creds(), "us-east-1", 0)).map(|p| p.to_string())).starts_with("no gp3 price"));
     assert_eq!(said(empty(), &|aws| futures::executor::block_on(cpu_quota(aws, "us-east-1", &creds(), SPOT_CPU_QUOTA, 0)).map(|p| p.to_string())), "Service Quotas answered without a value");
     assert!(said(empty(), &|aws| futures::executor::block_on(image_for(aws, "us-east-1", &creds(), "1", "n", None, 0)).map(|p| p.0)).starts_with("no image 1/n"));
-    assert_eq!(said(empty(), &|aws| futures::executor::block_on(crate::images::want(aws, "us-east-1", &creds(), ("a", "b"), "n", None, 0, 0)).map(|_| String::new())), "CopyImage without an imageId");
+    assert_eq!(said(empty(), &|aws| futures::executor::block_on(crate::images::want(aws, "us-east-1", &creds(), ("a", "b"), "n", 0)).map(|_| String::new())), "CopyImage without an imageId");
     assert_eq!(said(empty(), &|aws| futures::executor::block_on(assume_role_with_web_identity(aws, "us-east-1", "arn", "t", "s", 0)).map(|c| c.access_key_id)), "STS response without AccessKeyId");
     let half: Answer = Box::new(|_, _| (200, "<AccessKeyId>A</AccessKeyId>".into()));
     assert_eq!(said(half, &|aws| futures::executor::block_on(assume_role_with_web_identity(aws, "us-east-1", "arn", "t", "s", 0)).map(|c| c.access_key_id)), "STS response without SecretAccessKey");

@@ -594,24 +594,11 @@ pub fn copy_source_for(region: &str, kind: &str, from: Option<(&str, &str)>) -> 
     }
 }
 
-/// How long a copy just asked for is waited for to be listed, before it is asked for anew (see `images::UNSEEN_MS`:
-/// someone waits here), and how long at most for all of it.
-const COPY_UNSEEN_MS: u64 = 15_000;
-const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Copies a kind of image into a region, from a source `copy_source_for` gave: the copy's id, once EC2 lists it (a
-/// second or two). One that is there or on its way already, whoever asked for it, is that copy (see `images::want`).
+/// Starts copying a kind of image into a region, from a source `copy_source_for` gave: the copy's id. Kept from
+/// removal from the moment it is asked for (see `images::copy`).
 pub fn copy_image_into(creds: &Credentials, region: &str, kind: &str, (stamp, from_region, from_image): &(String, String, String)) -> Result<String> {
-    let (http, name, started) = (Blocking::new(), copy_name(kind, stamp), std::time::Instant::now());
-    let mut sent: Option<images::Sent> = None;
-    loop {
-        match futures::executor::block_on(images::want(&http, region, creds, (from_region, from_image), &name, sent.as_ref(), COPY_UNSEEN_MS, now_ms())).map_err(|e| format!("{region}: {e}"))? {
-            images::Wanted::There(copy) | images::Wanted::Coming(copy) => return Ok(copy.id),
-            // (Asked for and listed by nothing yet: AWS was told, and that much is said.)
-            images::Wanted::Sent(s) if started.elapsed() > COPY_WAIT => return Ok(s.id),
-            images::Wanted::Sent(s) => { if sent.is_some() { std::thread::sleep(std::time::Duration::from_secs(1)) } sent = Some(s) }
-        }
-    }
+    let made = futures::executor::block_on(images::copy(&Blocking::new(), region, creds, (from_region, from_image), &copy_name(kind, stamp), None, now_ms())).map_err(|e| format!("{region}: {e}"))?;
+    Ok(made.unwrap_or_default())
 }
 
 /// Removes the account's own copies in a region, of every kind or of one, with their snapshots. How many.
@@ -655,13 +642,14 @@ pub fn build_to_copy(kind: &str) -> Option<String> {
 }
 
 /// Removes the account's older copies of each kind in a region once a newer one of the kind is there (a copy that
-/// replaced them). The kind of each removed.
+/// replaced them), and a second copy of a name (two asked for at once: see `images::surplus`). The kind of each
+/// older one removed.
 pub fn tidy_copies(creds: &Credentials, region: &str) -> Result<Vec<String>> {
     let http = Blocking::new();
     let copies = copied_images(creds, region)?;
     let newest = |kind: &str| copies.iter().filter(|c| c.kind() == kind && c.state == "available").map(|c| build_of(&c.name)).filter(|b| !b.is_empty()).max();
     let older: Vec<&images::Copy> = copies.iter().filter(|c| { let b = build_of(&c.name); !b.is_empty() && newest(c.kind()).is_some_and(|n| b < n) }).collect();
-    for copy in &older { futures::executor::block_on(images::remove(&http, region, creds, &copy.id, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
+    for copy in older.iter().chain(&images::surplus(&copies)) { futures::executor::block_on(images::remove(&http, region, creds, &copy.id, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
     Ok(older.iter().map(|c| c.kind().to_string()).collect())
 }
 
@@ -1059,6 +1047,9 @@ mod answers {
         with(&clouds::serve(|_, _, _| answer(200, &releases("eu-west-1"))), || assert_eq!(build_to_copy("ubuntu24-full-x64").as_deref(), Some("20261006080949")));
         // (Each kind's own: another kind's is not known from it.)
         with(&clouds::closed(), || assert_eq!((build_to_copy("ubuntu24-full-x64").as_deref(), build_to_copy("ubuntu26-full-arm64")), (Some("20261006080949"), None)));
+        // Six hours on it is read again: not known while GitHub does not answer.
+        NEWEST.lock().unwrap()[0].1 = now_ms() - 6 * 3_600_000;
+        with(&clouds::closed(), || assert_eq!(build_to_copy("ubuntu24-full-x64"), None));
     }
 
     #[test]

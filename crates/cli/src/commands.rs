@@ -1077,7 +1077,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 // The image jobs run on unless they name another, then each other kind the account holds a copy of.
                 let mut kinds = vec![default.as_str()];
                 for c in &copies { if !kinds.contains(&c.kind()) { kinds.push(c.kind()) } }
-                for kind in kinds {
+                rows.extend(kinds.into_iter().map(|kind| {
                     let (of, other) = (copies.iter().filter(|c| c.kind() == kind).collect::<Vec<_>>(), if kind == default { String::new() } else { format!(" --kind={kind}") });
                     // Its maker builds the image anew every week or two; a copy stays the build it was made of.
                     let behind = if of.is_empty() { None } else { crate::aws::build_to_copy(kind).and_then(|newest| crate::aws::behind(&copies, kind, &newest).map(|have| (have.to_string(), newest))) };
@@ -1090,9 +1090,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                         (None, Some(false)) => format!("none: `superci images create {region}` copies it in"),
                         (None, None) => "not known".to_string(),
                     };
-                    rows.push(json!({ "region": region, "kind": kind, "published": of.is_empty() && kind == default && *there == Some(true), "copies": of, "newer_build": behind.as_ref().map(|(_, newest)| newest),
-                        "said": if kind == default { state } else { format!("{kind}: {state}") } }));
-                }
+                    json!({ "region": region, "kind": kind, "published": of.is_empty() && kind == default && *there == Some(true), "copies": of, "newer_build": behind.as_ref().map(|(_, newest)| newest),
+                        "said": if kind == default { state } else { format!("{kind}: {state}") } })
+                }));
             }
             let said = if rows.is_empty() { vec!["This account can use none of the regions SuperCI works in.".to_string()] } else { rows.iter().map(|r| format!("{:<15} {}", r["region"].as_str().unwrap_or_default(), r["said"].as_str().unwrap_or_default())).collect() };
             Ok(Done { said, data: json!({ "account": account, "images": rows }) })
