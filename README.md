@@ -70,12 +70,12 @@ The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS,
 
 ## Contributors
 
-- [Domas Bitvinskas](https://github.com/Nedomas)
-- [Taras Kornichuk](https://github.com/artile)
-- [Hogyny](https://github.com/hogyny)
-- [alen-hubora](https://github.com/alen-hubora)
-- [Nathan Palmer](https://github.com/nathanpalmer)
-- [Philipp](https://github.com/Tentoxa)
+- Domas Bitvinskas ([@Nedomas](https://github.com/Nedomas))
+- Taras Kornichuk ([@artile](https://github.com/artile))
+- Hogyny ([@hogyny](https://github.com/hogyny))
+- [@alen-hubora](https://github.com/alen-hubora)
+- Nathan Palmer ([@nathanpalmer](https://github.com/nathanpalmer))
+- Philipp ([@Tentoxa](https://github.com/Tentoxa))
 
 ## License
 
