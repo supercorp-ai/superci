@@ -262,9 +262,10 @@ pub fn pinned_build(kind: &str) -> Option<&'static str> { IMAGE_BUILDS.iter().fi
 /// The build an image is of, from the end of its name (`…-x64-20261006080949`); empty when it has none.
 pub fn build_of(name: &str) -> &str { name.rsplit('-').next().filter(|s| s.len() == 14 && s.bytes().all(|b| b.is_ascii_digit())).unwrap_or_default() }
 
-/// An image as DescribeImages lists it (`own`: the account's, a copy of its maker's).
+/// An image as DescribeImages lists it (`own`: the account's, a copy of its maker's; `released`: such a copy that
+/// was let go of, see `images::upkeep`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct Listed { pub created: String, pub id: String, pub gb: u32, pub name: String, pub own: bool }
+pub struct Listed { pub created: String, pub id: String, pub gb: u32, pub name: String, pub own: bool, pub released: bool }
 
 /// Of a kind's images in a region, the one jobs boot: the pinned build. Once its maker has deleted it (it keeps a
 /// kind's last three builds, a month or so), the oldest of the newer ones left: out the longest, so a fault in it has
@@ -281,10 +282,10 @@ pub fn pick_image<'a>(images: &'a [Listed], pinned: Option<&str>) -> Option<(&'a
 }
 
 /// The image jobs boot of those matching a name pattern (see `pick_image`): its id and name, the size of its disk (a
-/// machine's may not be smaller), whether it is the account's own copy, and the build taken in the pinned one's
-/// place, when it was.
+/// machine's may not be smaller), whether it is the account's own copy (and one let go of), and the build taken in
+/// the pinned one's place, when it was.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Picked { pub id: String, pub name: String, pub gb: u32, pub own: bool, pub instead: Option<String> }
+pub struct Picked { pub id: String, pub name: String, pub gb: u32, pub own: bool, pub released: bool, pub instead: Option<String> }
 
 /// The image of these owners (`maker`'s, and with `self` the account's own copies of it under the same name: a
 /// region the image is not published in has it once it is copied there) that jobs boot.
@@ -293,9 +294,9 @@ pub async fn image_picked(http: &dyn Http, region: &str, creds: &Credentials, ow
     let images: Vec<Listed> = xml.split("<imageId>").skip(1).filter_map(|chunk| Some(Listed {
         created: xml_tag(chunk, "creationDate")?.to_string(), id: upto_tag(chunk).to_string(),
         gb: xml_tag(chunk, "volumeSize").and_then(|v| v.parse().ok()).unwrap_or(0), name: xml_tag(chunk, "name").unwrap_or_default().to_string(),
-        own: xml_tag(chunk, "imageOwnerId").is_some_and(|o| o != maker),
+        own: xml_tag(chunk, "imageOwnerId").is_some_and(|o| o != maker), released: chunk.contains(&format!("<key>{}</key>", crate::images::RELEASED)),
     })).collect();
-    pick_image(&images, pinned).map(|(i, instead)| Picked { id: i.id.clone(), name: i.name.clone(), gb: i.gb, own: i.own, instead: instead.map(str::to_string) })
+    pick_image(&images, pinned).map(|(i, instead)| Picked { id: i.id.clone(), name: i.name.clone(), gb: i.gb, own: i.own, released: i.released, instead: instead.map(str::to_string) })
         .ok_or_else(|| format!("no image {maker}/{name} in {region}"))
 }
 

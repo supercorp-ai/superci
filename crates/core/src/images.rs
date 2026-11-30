@@ -116,11 +116,11 @@ pub async fn want(http: &dyn Http, region: &str, creds: &Credentials, from: (&st
 
 /// Takes a copy up: it is kept from removal, and no longer let go of. Before machines are started from it, each time
 /// it is looked up (asked whatever EC2 last said of it: that may be from before it was let go of). An error that
-/// says it is not there (see `gone`): it was removed first, and nothing may be started from it.
-pub async fn take_up(http: &dyn Http, region: &str, creds: &Credentials, id: &str, now_ms: u64) -> Result<()> {
+/// says it is not there (see `removed`): it was removed first, and nothing may be started from it. `released`: it was
+/// listed with the mark of one let go of, which is taken off (one missed here, `upkeep` takes off an image that is kept).
+pub async fn take_up(http: &dyn Http, region: &str, creds: &Credentials, id: &str, released: bool, now_ms: u64) -> Result<()> {
     ec2(http, region, creds, "EnableImageDeregistrationProtection", serde_json::json!({ "ImageId": id }), now_ms).await?;
-    // (Its mark from being let go of may stay: `upkeep` takes it off an image that is kept.)
-    let _ = ec2(http, region, creds, "DeleteTags", serde_json::json!({ "ResourceId": [id], "Tag": [{ "Key": RELEASED }] }), now_ms).await;
+    if released { let _ = ec2(http, region, creds, "DeleteTags", serde_json::json!({ "ResourceId": [id], "Tag": [{ "Key": RELEASED }] }), now_ms).await; }
     Ok(())
 }
 
@@ -181,7 +181,7 @@ pub async fn upkeep(http: &dyn Http, region: &str, creds: &Credentials, now_ms: 
         match c.released_ms {
             Some(_) if c.protected => { ec2(http, region, creds, "DeleteTags", serde_json::json!({ "ResourceId": [c.id], "Tag": [{ "Key": RELEASED }] }), now_ms).await?; did.push((c.id.clone(), Kept::TakenUp)) }
             Some(at) if now_ms >= at + RELEASED_MS => {
-                if !c.idle(now_ms) { take_up(http, region, creds, &c.id, now_ms).await?; did.push((c.id.clone(), Kept::TakenUp)); continue }
+                if !c.idle(now_ms) { take_up(http, region, creds, &c.id, true, now_ms).await?; did.push((c.id.clone(), Kept::TakenUp)); continue }
                 match deregister(http, region, creds, &c.id, now_ms).await {
                     // (Taken up between this look and now: EC2 keeps it.)
                     Err(e) if e.starts_with("OperationNotPermitted") => did.push((c.id.clone(), Kept::TakenUp)),
@@ -453,7 +453,7 @@ mod tests {
     /// What came of it: nothing found, the image gone before it was taken up, or a machine started (or not).
     async fn started(ec2: &dyn Http) -> &'static str {
         let Ok(image) = aws::image_picked(ec2, REGION, &creds(), &[MAKER, "self"], MAKER, PATTERN, None, NOW).await else { return "none there" };
-        match take_up(ec2, REGION, &creds(), &image.id, NOW).await { Err(e) if removed(&e) => return "gone", taken => taken.unwrap() }
+        match take_up(ec2, REGION, &creds(), &image.id, image.released, NOW).await { Err(e) if removed(&e) => return "gone", taken => taken.unwrap() }
         match aws::ec2(ec2, REGION, &creds(), "RunInstances", serde_json::json!({ "ImageId": image.id }), NOW).await { Ok(_) => "started", Err(_) => "not there to start from" }
     }
 
@@ -540,7 +540,7 @@ mod tests {
             let mut sent: Option<Sent> = None;
             for look in 0..4u64 {
                 match want(ec2, REGION, &creds(), FROM, NAME, sent.as_ref(), NOW + look * 2 * UNSEEN_MS).await.unwrap() {
-                    Wanted::There(c) => match take_up(ec2, REGION, &creds(), &c.id, NOW).await { Err(e) if removed(&e) => continue, taken => { taken.unwrap(); return c.id } },
+                    Wanted::There(c) => match take_up(ec2, REGION, &creds(), &c.id, c.released_ms.is_some(), NOW).await { Err(e) if removed(&e) => continue, taken => { taken.unwrap(); return c.id } },
                     Wanted::Coming(c) => return c.id,
                     Wanted::Sent(s) => sent = Some(s),
                 }
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!((&sources("eu-north-1")[..3], &sources("eu-south-2")[..3]), (&["eu-central-1", "eu-west-1", "eu-west-2"][..], &["eu-west-1", "eu-west-2", "eu-central-1"][..]));
         assert!(!sources("us-east-1").contains(&"us-east-1") && sources("mars-1").len() == crate::page::REGIONS.len());
         let (_, from) = alone(&Ec2::default(), |ec2| Box::pin(async move { source(ec2, &creds(), MAKER, PATTERN, None, REGION, NOW).await.unwrap() }));
-        assert_eq!((from.0, from.1.id.as_str(), from.1.name.as_str(), from.1.own), (FROM.0, FROM.1, NAME, false));
+        assert_eq!((from.0, from.1.id.as_str(), from.1.name.as_str(), from.1.own, from.1.released), (FROM.0, FROM.1, NAME, false, false));
         assert_eq!(token(NAME, REGION, 0).len(), 64);
         assert!(token(NAME, REGION, 0) != token(NAME, REGION, 1) && token(NAME, REGION, 0) != token(NAME, "eu-west-3", 0));
     }
