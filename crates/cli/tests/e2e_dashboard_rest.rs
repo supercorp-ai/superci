@@ -783,7 +783,8 @@ fn an_image_copy_aws_refuses_is_said_with_its_region() {
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     let (status, said) = sent(&link, "/aws/image", &[("region", "ca-central-1")]);
     assert!(status >= 400 && said.contains("ca-central-1") && said.contains("does not exist"), "{status} {said}");
-    // The maker's list of images not read: nothing to copy from, said.
+    // The maker's list of images not read: nothing to copy from, said. (The region as before anything was asked for.)
+    served.aws.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[]);
     served.github.fail("GET", "runner-images-for-aws/releases", 503, "unavailable");
     let (status, said) = sent(&link, "/aws/image", &[("region", "ca-central-1")]);
     assert!(status >= 400 && said.contains("list of runner images could not be read"), "{status} {said}");

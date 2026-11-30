@@ -2775,12 +2775,11 @@ impl<'a> ControlPlane<'a> {
     /// one is. Nothing is asked of an account that has no copy but their listing.
     async fn images_upkeep(&self, plane_url: &str, now: u64) {
         let accounts: Vec<AwsConnection> = self.aws_connection().await.ok().flatten().into_iter().chain(self.further_aws().await.unwrap_or_default()).filter(|a| a.connected).collect();
-        for a in accounts {
-            let Ok(creds) = self.aws_creds(plane_url, &a).await else { continue };
-            for region in self.aws_regions(&a) {
-                let kept = crate::images::upkeep(self.http, &region, &creds, now).await;
-                self.note_permission(a.account(), "KeepRunnerImages", &kept).await;
-            }
+        let places: Vec<(&AwsConnection, String)> = accounts.iter().flat_map(|a| self.aws_regions(a).into_iter().map(move |region| (a, region))).collect();
+        for (a, region) in places {
+            let Ok(creds) = self.aws_creds(plane_url, a).await else { continue };
+            let kept = crate::images::upkeep(self.http, &region, &creds, now).await;
+            self.note_permission(a.account(), "KeepRunnerImages", &kept).await;
         }
     }
 
@@ -2812,7 +2811,7 @@ impl<'a> ControlPlane<'a> {
             }
             Err(e) => (asked.state, asked.name, asked.sent, asked.error) = ("failed".into(), was.as_ref().and_then(|w| w.name.clone()), was.and_then(|w| w.sent), Some(e.chars().take(300).collect())),
         }
-        if let Ok(kept) = serde_json::to_string(&asked) { let _ = self.store.put_until(&key, kept, now + crate::images::IDLE_MS).await; }
+        let _ = self.store.put_until(&key, crate::io::json(&asked), now + crate::images::IDLE_MS).await;
     }
 
     /// The types among these that a region has, in their order (asked at most every six hours). One a region does

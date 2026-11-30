@@ -60,7 +60,7 @@ pub async fn copies(http: &dyn Http, region: &str, creds: &Credentials, now_ms: 
         snapshots: chunk.split("<snapshotId>").skip(1).filter_map(|s| s.split('<').next()).filter(|s| aws::aws_id(s, "snap-")).map(str::to_string).collect(),
         created_ms: xml_tag(chunk, "creationDate").and_then(aws::parse_iso_ms).unwrap_or(0),
         protected: xml_tag(chunk, "deregistrationProtection").is_some_and(|p| p.starts_with("enabled")),
-        released_ms: chunk.split_once(&format!("<key>{RELEASED}</key>")).and_then(|(_, after)| xml_tag(after, "value")?.parse().ok()),
+        released_ms: chunk.split_once(&format!("<key>{RELEASED}</key>")).and_then(|(_, after)| xml_tag(after, "value")).and_then(|at| at.parse().ok()),
         launched_ms: xml_tag(chunk, "lastLaunchedTime").and_then(aws::parse_iso_ms),
     }).filter(|c| aws::aws_id(&c.id, "ami-")).collect())
 }
@@ -210,22 +210,20 @@ pub async fn upkeep(http: &dyn Http, region: &str, creds: &Credentials, now_ms: 
 pub fn sources(to: &str) -> Vec<&'static str> {
     let part = to.split('-').next().unwrap_or_default();
     let (near, far): (Vec<&'static str>, Vec<&'static str>) = crate::page::REGIONS.iter().partition(|r| r.split('-').next() == Some(part));
-    let mut from: Vec<&'static str> = vec![];
-    for r in crate::page::nearby_regions(to).iter().copied().chain(near).chain(far) { if r != to && !from.contains(&r) { from.push(r) } }
-    from
+    crate::page::nearby_regions(to).iter().copied().chain(near).chain(far).fold(vec![], |mut from, r| { if r != to && !from.contains(&r) { from.push(r) } from })
 }
 
 /// Where a region's copy of an image comes from: the first of `sources` its maker has it in, and the image there
 /// (the one jobs boot there: the pinned build, see `aws::pick_image`). The copy takes that image's name.
 pub async fn source(http: &dyn Http, creds: &Credentials, maker: &str, pattern: &str, pinned: Option<&str>, to: &str, now_ms: u64) -> Result<(&'static str, aws::Picked)> {
-    let mut last = format!("no image {maker}/{pattern} to copy into {to}");
-    for from in sources(to) {
+    let (mut regions, mut last) = (sources(to).into_iter(), format!("no image {maker}/{pattern} to copy into {to}"));
+    loop {
+        let Some(from) = regions.next() else { return Err(last) };
         match aws::image_picked(http, from, creds, &[maker], maker, pattern, pinned, now_ms).await {
             Ok(image) => return Ok((from, image)),
             Err(e) => last = e,
         }
     }
-    Err(last)
 }
 
 #[cfg(test)]
@@ -253,9 +251,10 @@ mod tests {
     struct Image { id: String, name: String, state: String, created_ms: u64, protected: bool, tags: BTreeMap<String, String>, launched_ms: Option<u64> }
 
     /// EC2's images in the region copies go to, its maker's in the regions it publishes in, and the tokens it has
-    /// taken (each with the image it made and what was asked with it), which it keeps when the image goes.
+    /// taken (each with the image it made and what was asked with it), which it keeps when the image goes. `refuse`:
+    /// an action it answers with an error of this code.
     #[derive(Clone, Default)]
-    struct Ec2 { images: Vec<Image>, tokens: BTreeMap<String, (String, String)>, made: u32, started: Vec<String>, clock_ms: u64 }
+    struct Ec2 { images: Vec<Image>, tokens: BTreeMap<String, (String, String)>, made: u32, started: Vec<String>, clock_ms: u64, refuse: Option<(&'static str, &'static str)> }
 
     impl Ec2 {
         fn copy(&mut self, id: &str, state: &str, created_ms: u64) -> &mut Image {
@@ -272,6 +271,7 @@ mod tests {
             let refused = |code: &str| Response::new(400, "text/xml", format!("<Response><Errors><Error><Code>{code}</Code><Message>as EC2 says it</Message></Error></Errors></Response>"));
             let here = r.url.contains(&format!("ec2.{REGION}."));
             let id = get("ImageId");
+            if let Some((_, code)) = self.refuse.filter(|(action, _)| get("Action") == *action) { return refused(code) }
             match get("Action").as_str() {
                 // Its maker's, where it publishes: the one image, there.
                 "DescribeImages" if !here => ok(if r.url.contains(&format!("ec2.{}.", FROM.0)) { format!("<item><imageId>{}</imageId><imageState>available</imageState><imageOwnerId>{MAKER}</imageOwnerId><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>{NAME}</name><volumeSize>30</volumeSize></item>", FROM.1) } else { String::new() }),
@@ -578,6 +578,48 @@ mod tests {
         // As `copies` reads them: the one left, its kind by its name.
         let (_, left) = alone(&ec2, |http| Box::pin(async move { copies(http, REGION, &creds(), NOW).await.unwrap() }));
         assert_eq!((left.len(), left[0].kind(), left[0].live(), left[0].snapshots.as_slice(), left[0].created_ms), (1, "ubuntu24-full-x64", true, &["snap-00000000000000002".to_string()][..], NOW - 3 * IDLE_MS));
+    }
+
+    /// A copy made yesterday stays, never started from as it is. One AWS failed to make is not one that is there: it
+    /// is made again, and the failed one goes at the next look. What EC2 refuses of a removal for a reason of its own
+    /// is said, and nothing taken for done.
+    #[test]
+    fn a_new_copy_stays_a_failed_one_goes_and_a_removal_ec2_refuses_is_said() {
+        let looked = |ec2: &Ec2| alone(ec2, |http| Box::pin(async move { upkeep(http, REGION, &creds(), NOW).await }));
+        let mut ec2 = Ec2 { clock_ms: NOW, ..Default::default() };
+        ec2.copy("ami-00000000000000001", "available", NOW - 86_400_000).protected = true;
+        let (ec2, did) = looked(&ec2);
+        assert!(did.unwrap().is_empty() && ec2.images[0].protected);
+
+        let mut ec2 = Ec2 { clock_ms: NOW, ..Default::default() };
+        ec2.copy("ami-00000000000000009", "failed", NOW - 60_000);
+        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await.unwrap() }));
+        assert!(matches!(got, Wanted::Sent(_)) && ec2.live().len() == 1 && ec2.images.len() == 2, "{got:?}");
+        let (ec2, did) = looked(&ec2);
+        assert_eq!((did.unwrap(), ec2.images.len(), ec2.live().len()), (vec![("ami-00000000000000009".to_string(), Kept::Surplus)], 1, 1));
+
+        let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("DeregisterImage", "RequestLimitExceeded")), ..Default::default() };
+        ec2.copy("ami-00000000000000001", "available", NOW - 3 * IDLE_MS).tags.insert(RELEASED.into(), (NOW - RELEASED_MS).to_string());
+        let (ec2, did) = looked(&ec2);
+        assert!(did.unwrap_err().starts_with("RequestLimitExceeded") && ec2.images.len() == 1);
+        // So is each other step of looking after one: a copy AWS failed to make that it will not remove, a mark it
+        // will not take off one that is kept, and one started from since it was let go of that it will not keep.
+        let refused = |action: &'static str, state: &str, protected: bool, launched: Option<u64>| {
+            let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some((action, "RequestLimitExceeded")), ..Default::default() };
+            let copy = ec2.copy("ami-00000000000000001", state, NOW - 3 * IDLE_MS);
+            (copy.protected, copy.launched_ms) = (protected, launched);
+            copy.tags.insert(RELEASED.into(), (NOW - RELEASED_MS).to_string());
+            looked(&ec2).1.unwrap_err()
+        };
+        for (action, state, protected, launched) in [("DisableImageDeregistrationProtection", "failed", false, None), ("DeleteTags", "available", true, None), ("EnableImageDeregistrationProtection", "available", false, Some(NOW - 1_000))] {
+            assert!(refused(action, state, protected, launched).starts_with("RequestLimitExceeded"), "{action}");
+        }
+        // And of two copies of a name, the second it will not remove: said to whoever wants the image.
+        let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("DisableImageDeregistrationProtection", "RequestLimitExceeded")), ..Default::default() };
+        ec2.copy("ami-00000000000000001", "available", NOW - 2_000);
+        ec2.copy("ami-00000000000000002", "pending", NOW - 1_000);
+        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await }));
+        assert!(got.unwrap_err().starts_with("RequestLimitExceeded") && ec2.images.len() == 2);
     }
 
     /// Where a copy comes from: the nearest region its maker has the image in, asked in an order of the regions that
