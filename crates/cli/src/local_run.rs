@@ -203,7 +203,8 @@ fn event_payload(root: &Path, text: &str, e: &Event, reference: &str, sha: &str,
     let default_branch = git(root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok().and_then(|b| b.strip_prefix("origin/").map(str::to_string)).unwrap_or_else(|| "main".into());
     let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference).to_string();
     let subject = git(root, &["log", "-1", "--format=%s"]).unwrap_or_default();
-    let mut payload = json!({ "repository": { "full_name": repo, "name": name, "owner": { "login": owner }, "default_branch": default_branch }, "sender": { "login": actor } });
+    let repository = json!({ "full_name": repo, "name": name, "owner": { "login": owner }, "default_branch": default_branch });
+    let mut payload = json!({ "repository": repository, "sender": { "login": actor } });
     let mut inputs = json!({});
     match e.name.as_str() {
         "push" => { payload["ref"] = reference.into(); payload["before"] = "0".repeat(40).into(); payload["after"] = sha.into(); payload["head_commit"] = json!({ "id": sha, "message": git(root, &["log", "-1", "--format=%B"]).unwrap_or_default() }); payload["pusher"] = json!({ "name": actor }) }
@@ -211,7 +212,12 @@ fn event_payload(root: &Path, text: &str, e: &Event, reference: &str, sha: &str,
             // (Labelled: as GitHub sends a label's adding, the last one the label added.)
             payload["action"] = if e.labels.is_empty() { "synchronize" } else { "labeled" }.into();
             payload["number"] = 1.into();
-            payload["pull_request"] = json!({ "number": 1, "title": subject, "state": "open", "draft": false, "user": { "login": actor }, "head": { "ref": branch, "sha": sha }, "base": { "ref": default_branch },
+            // One of the repository's own branches into its default branch, each side with its repository as GitHub
+            // names it: a job that runs only for the repository's own pull requests (`head.repo.full_name ==
+            // github.repository`) runs. (The base's commit: origin's, when the checkout has it.)
+            let side = |branch: &str, sha: Value| json!({ "label": format!("{owner}:{branch}"), "ref": branch, "sha": sha, "user": { "login": owner }, "repo": repository });
+            let base_sha = git(root, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{default_branch}")]).ok();
+            payload["pull_request"] = json!({ "number": 1, "title": subject, "state": "open", "draft": false, "user": { "login": actor }, "head": side(&branch, sha.into()), "base": side(&default_branch, json!(base_sha)),
                 "labels": e.labels.iter().map(|l| json!({ "name": l })).collect::<Vec<_>>() });
             if let Some(l) = e.labels.last() { payload["label"] = json!({ "name": l }) }
         }

@@ -372,6 +372,16 @@ fn what_a_control_plane_keeps_of_jobs_usage_and_its_cache_is_said_as_it_stands()
     assert!(code == 0 && said.contains("Docker images: not kept"), "{said}");
     let (code, said) = run(&reading_plane("0.19.19", status.clone(), caches(Value::Null)), &["caches", "retrieve"]);
     assert!(code == 0 && !said.contains("Docker images"), "{said}");
+    // A day's jobs: a control plane that fails to give them is said as it answered; one from before it could, as that.
+    let failing = scripted(|_, target, _| match target {
+        "/health" => Act::Say(200, json!({ "version": "0.20.5", "plane": "testplane0001" }).to_string()),
+        t if t.starts_with("/status") => Act::Say(200, json!({ "jobs": [] }).to_string()),
+        _ => Act::Say(500, "its store did not answer".into()),
+    }).0;
+    let (code, said) = run(&failing, &["jobs", "list", "--day=2026-09-21"]);
+    assert!(code != 0 && said.contains("the control plane answered 500") && said.contains("its store did not answer"), "{said}");
+    let (code, said) = run(&reading_plane("0.19.19", status.clone(), Value::Null), &["jobs", "list", "--day=2026-09-21"]);
+    assert!(code != 0 && said.contains("A day's jobs are listed by a newer control plane: `superci planes update`."), "{said}");
     // One too old for artifacts.
     let (code, said) = run(&reading_plane("0.17.0", status, Value::Null), &["artifacts", "list", "--run=1"]);
     assert!(code != 0 && said.contains("runs from a computer need 0.18.0 or newer"), "{said}");

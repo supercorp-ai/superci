@@ -176,7 +176,8 @@ async fn pulled(socket: &std::path::Path, blobs: &[Vec<u8>], extra: &[(&str, &st
         while a.message().await.unwrap().is_some() {}
     } };
     for (i, b) in blobs.iter().enumerate() {
-        // (Where they came from: a registry and repositories, one with none, one with an empty name between.)
+        // (Where they came from: a registry and repositories, one with none, one with an empty name between; every
+        // third from no registry, as a layer the job built.)
         let labels = match i % 3 { 0 => [("containerd.io/distribution.source.ghcr.io".to_string(), "acme/app,,acme/other".to_string())].into_iter().collect(), 1 => [("containerd.io/distribution.source.docker.io".to_string(), String::new())].into_iter().collect(), _ => HashMap::new() };
         write(b.clone(), labels).await;
     }
@@ -214,7 +215,8 @@ async fn keep_says_what_was_kept_whatever_the_control_plane_answers() {
     let o = keep(&at, &dir, &[]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let last = p.lock().unwrap().reports.last().cloned().unwrap();
-    assert_eq!((last["served"].as_u64(), last["pulled"].as_u64()), (Some(1), Some(5)), "{last}");
+    // (Four of the five came from a registry. The one the job built is neither counted as pulled nor offered.)
+    assert_eq!((last["served"].as_u64(), last["pulled"].as_u64(), last["pulled_bytes"].as_u64()), (Some(1), Some(4), Some(4 * blobs[0].len() as u64)), "{last}");
     assert!(last["uploaded"].as_u64().unwrap() >= 1 && last["had"].as_u64().unwrap() >= 1 && last["refused"].as_u64().unwrap() >= 1 && last["failed"].as_u64().unwrap() >= 1, "{last}");
     // (What was uploaded counted in bytes too: never none for a layer that went.)
     assert!(last["uploaded_bytes"].as_u64().unwrap_or(0) > 0, "{last}");
@@ -224,7 +226,7 @@ async fn keep_says_what_was_kept_whatever_the_control_plane_answers() {
     let d512 = format!("sha512:{}", sha2::Sha512::digest(&big).iter().map(|x| format!("{x:02x}")).collect::<String>());
     {
         let mut c = capi::content_client::ContentClient::new(superci_layers::client::channel(&s.socket()).await.unwrap());
-        let m = capi::WriteContentRequest { action: capi::WriteAction::Commit as i32, r#ref: "big".into(), total: big.len() as i64, expected: d512.clone(), offset: 0, data: big.clone(), labels: HashMap::new() };
+        let m = capi::WriteContentRequest { action: capi::WriteAction::Commit as i32, r#ref: "big".into(), total: big.len() as i64, expected: d512.clone(), offset: 0, data: big.clone(), labels: [("containerd.io/distribution.source.ghcr.io".to_string(), "acme/app".to_string())].into_iter().collect() };
         let mut a = c.write(tokio_stream::iter(vec![m])).await.unwrap().into_inner();
         while a.message().await.unwrap().is_some() {}
     }

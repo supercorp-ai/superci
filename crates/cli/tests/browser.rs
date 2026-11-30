@@ -12930,7 +12930,7 @@ mod runs_suite_in_browser {
 
     #[test]
     fn a_run_is_started_as_a_labelled_pull_request_or_a_manual_start_with_its_inputs_as_github_would_send_them() {
-        let workflow = "on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      record:\n        type: boolean\n        default: false\njobs:\n  tests:\n    if: contains(github.event.pull_request.labels.*.name, 'e2e-recordings') || inputs.record\n    runs-on: superci\n    steps:\n      - run: make test\n";
+        let workflow = "on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      record:\n        type: boolean\n        default: false\njobs:\n  tests:\n    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (contains(github.event.pull_request.labels.*.name, 'e2e-recordings') || inputs.record)\n    runs-on: superci\n    steps:\n      - run: make test\n";
         let started = |args: &[&str], runs: bool| {
             let served = serve(|_| {});
             let dir = checkout();
@@ -12950,9 +12950,13 @@ mod runs_suite_in_browser {
             let _ = std::fs::remove_dir_all(&dir);
             (said, kept, taken)
         };
-        // A pull request with the label: its job runs, the payload labelled; without it, skipped.
+        // A pull request with the label: its job runs, the payload labelled; without it, skipped. It is one of the
+        // repository's own branches, said as GitHub says it: a job kept from forks' pull requests runs.
         let (_, kept, taken) = started(&["--event=pull_request", "--label=wip", "--label=e2e-recordings"], true);
         assert!(taken.contains("e2e-recordings") && taken.contains("head_ref"), "{taken}");
+        let (pr, repository) = (&kept["event"]["pull_request"], &kept["event"]["repository"]);
+        assert!(repository["full_name"].is_string() && pr["head"]["repo"] == *repository && pr["base"]["repo"] == *repository && pr["base"]["ref"] == repository["default_branch"], "{kept}");
+        assert_eq!(pr["head"]["label"].as_str(), Some(format!("{}:{}", repository["owner"]["login"].as_str().unwrap(), pr["head"]["ref"].as_str().unwrap()).as_str()), "{kept}");
         assert_eq!((kept["event"]["action"].as_str(), kept["event"]["label"]["name"].as_str(), kept["event"]["pull_request"]["labels"][1]["name"].as_str(), kept["event"]["pull_request"]["head"]["ref"].is_string()), (Some("labeled"), Some("e2e-recordings"), Some("e2e-recordings"), true), "{kept}");
         let (said, _, _) = started(&["--event=pull_request"], false);
         assert!(said.contains("skipped"), "{said}");
