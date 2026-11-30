@@ -171,6 +171,9 @@ fn the_regions_offered_are_the_ones_aws_lists_for_the_account() {
         assert!(std::time::Instant::now() < end, "{}", common::words(&html));
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
+    // Runners asked for in Milan all the same: said as not turned on, with where to turn it on, and nothing made there.
+    let (status, _, said) = common::post(&link, "/aws/connect", &[("region", "eu-south-1")]);
+    assert!(status == 409 && common::words(&said).contains("has not turned on Milan"), "{status} {}", common::words(&said));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

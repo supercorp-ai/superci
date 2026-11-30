@@ -535,8 +535,8 @@ pub fn look_with<H: Http>(http: &(dyn Fn() -> H + Sync), creds: &Credentials) ->
 /// AWS's list of regions split into the ones the account has turned on and the ones it has not, each in the order
 /// they are offered in.
 fn account_regions(listed: &[(String, bool)]) -> (Vec<String>, Vec<String>) {
-    let (mut on, mut off): (Vec<String>, Vec<String>) = (vec![], vec![]);
-    for (region, enabled) in listed { if *enabled { on.push(region.clone()) } else { off.push(region.clone()) } }
+    let of = |enabled: bool| listed.iter().filter(|(_, e)| *e == enabled).map(|(region, _)| region.clone()).collect::<Vec<String>>();
+    let (mut on, mut off) = (of(true), of(false));
     superci_core::page::sort_regions(&mut on);
     superci_core::page::sort_regions(&mut off);
     (on, off)
