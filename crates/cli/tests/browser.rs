@@ -1532,7 +1532,7 @@ fn an_update_from_before_actions_says_it_asks_for_one_new_permission_in_github()
     served.answer_as("0.9.28", &[]);
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 5 new permissions in AWS, 1 new permission in GitHub."));
+    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 8 new permissions in AWS, 1 new permission in GitHub."));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2061,10 +2061,10 @@ fn modal_signed_in_again_after_its_sign_in_ended_is_taken_as_signed_in() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// An update whose version asks for nothing new, of a control plane whose role was found to lack only what lets it
-/// read: said as that many new read permissions in AWS.
+/// An update of a control plane whose role was found to lack what lets it read prices: counted with what this version
+/// asks for that the control plane's did not (its copies of the runner image, three).
 #[test]
-fn an_update_for_a_role_that_lacks_only_a_read_permission_says_it_asks_for_a_read_permission() {
+fn an_update_for_a_role_that_lacks_a_read_permission_counts_it_with_what_the_version_adds() {
     let served = serve(|_| {});
     let mut policy = superci_core::permissions::aws_runner_policy(superci_testkit::ACCOUNT, PLANE);
     policy["Statement"].as_array_mut().unwrap().retain(|s| s["Sid"] != "Prices");
@@ -2074,7 +2074,7 @@ fn an_update_for_a_role_that_lacks_only_a_read_permission_says_it_asks_for_a_rea
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     until("the role read", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("1 permission to allow"));
-    until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("1 new read permission in AWS"));
+    until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("4 new permissions in AWS"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -5365,7 +5365,7 @@ fn an_accounts_look_says_its_organizations_policy_without_a_management_account_a
 fn an_image_copy_comes_from_another_region_of_the_same_continent_of_those_the_makers_list_writes_as_aws_does() {
     let served = serve(|_| {});
     let home = signed_in(&served);
-    let body = "### `ubuntu24-full-x64`\n\n| Region | AMI ID |\n| --- | --- |\n| US-EAST-1 | `ami-0123456789abcdef0` |\n| us_east_2 | `ami-0123456789abcdef1` |\n| ca-central-1 | `ami-0123456789abcdef2` |\n| ca-west-1 | `ami-0123456789abcdef3` |\n| us-east-1 | `ami-0123456789abcdef4` |\n";
+    let body = "### `ubuntu26-full-x64`\n\n| Region | AMI ID |\n| --- | --- |\n| US-EAST-1 | `ami-0123456789abcdef0` |\n| us_east_2 | `ami-0123456789abcdef1` |\n| ca-central-1 | `ami-0123456789abcdef2` |\n| ca-west-1 | `ami-0123456789abcdef3` |\n| us-east-1 | `ami-0123456789abcdef4` |\n";
     let releases = serde_json::json!([{ "tag_name": "linux-20261006080844", "body": body }]).to_string();
     served.github.answer_with("GET", "runner-images-for-aws/releases", 200, &[("content-type", "application/json")], &releases);
     let o = common::superci(&home, &["images", "create", "ca-central-1", "--dry-run"]);
