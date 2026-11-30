@@ -6,9 +6,13 @@ name: Coverage
 # The browser suite and the end-to-end suites are measured in eight shards side by side (GitHub's runners are free for
 # a public repository), their runs merged into one.
 # On a pull request to main, every test is measured, and it merges only at 100% (the merge job's last step).
+# In main's merge queue, every test is measured on what main would become; that code (its git tree) tested already,
+# with main's own workflows, passes at once (the `tested` job): a pull request that was up to date with main costs
+# no second run, and only pull requests merged together are tested together.
 on:
   pull_request:
     branches: [main]
+  merge_group:
   workflow_dispatch:
     inputs:
       tests:
@@ -51,9 +55,47 @@ env:
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
 
 jobs:
+  # Whether this very code (its git tree) already passed every test here, measured: a merge queue's group that is one
+  # pull request on main as it was tested, or a pull request pushed again with nothing changed. Then nothing runs
+  # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
+  # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      by: ${{ steps.find.outputs.by }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - id: find
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          TREE: ${{ steps.tree.outputs.tree }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE"
+          if [ "$(git rev-parse 'HEAD:.github')" != "$(git rev-parse "$BASE:.github")" ]; then echo "Its workflows are not its base's: tested in full."; exit 0; fi
+          # (A run of this workflow that passed and kept the mark of this tree: see the last step of "100% coverage".)
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$TREE&per_page=20" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); do
+            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.conclusion == "success" and .path == ".github/workflows/coverage.yml") | .id')" = "$run" ]; then
+              echo "Tested already, every test measured: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "by=$run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "Not tested before: tested in full."
+
   # The programs built (or kept from before); for the browser suite or every end-to-end suite, the tests listed and
   # dealt into eight shards.
   prepare:
+    needs: tested
+    if: needs.tested.outputs.by == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     outputs:
@@ -239,41 +281,59 @@ jobs:
   # The shards' runs, as one: what the tests reach, and each file's conditions still to show.
   merge:
     name: 100% coverage
-    needs: [shard, all]
-    # (Also when a shard was cut off at its time limit: the others' runs, merged, still say what they reach.)
-    if: ${{ always() && (needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
+    needs: [tested, shard, all]
+    # (Also when a shard was cut off at its time limit: the others' runs, merged, still say what they reach. And when
+    # this code was tested already: passed at once, see `tested`.)
+    if: ${{ always() && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
+      - name: Tested already
+        if: needs.tested.outputs.by != ''
+        run: echo "This code passed every test, measured, in run ${{ needs.tested.outputs.by }}."
       - uses: actions/checkout@v6
+        if: needs.tested.outputs.by == ''
       - uses: actions/download-artifact@v4
+        if: needs.tested.outputs.by == ''
         with:
           pattern: coverage-shard-*
           path: .supercov/runs
           merge-multiple: true
       - name: The shards' runs merged
+        if: needs.tested.outputs.by == ''
         run: npx -y supercov@4.29.18 merge
       - name: What the tests reach
+        if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
       # Every test: each part passed, and every line, branch and MC/DC condition reached (a pull request to main
       # merges only then).
       - name: Every test passed
-        if: (inputs.tests || 'all') == 'all'
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         run: test "${{ needs.all.result }}" = success || { echo "A part of the tests failed or did not finish (${{ needs.all.result }})" >&2; exit 1; }
       - name: 100% of lines, branches and MC/DC conditions
-        if: (inputs.tests || 'all') == 'all'
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         run: .github/coverage-gate.sh
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && needs.tested.outputs.by == ''
         with:
           name: coverage
           path: .supercov/runs
           include-hidden-files: true
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && needs.tested.outputs.by == ''
         with:
           name: gaps
           path: gaps
+      # This tree passed every test, measured: kept a month, for `tested` to find.
+      - name: The mark of this tree
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
+        run: mkdir -p mark && echo "${{ needs.tested.outputs.tree }} passed every test, measured, in run $GITHUB_RUN_ID" > mark/tested.txt
+      - uses: actions/upload-artifact@v4
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
+        with:
+          name: tested-${{ needs.tested.outputs.tree }}
+          path: mark
+          retention-days: 30
 
   # The merged run's mutants (cargo-mutants' own) tested, in sixteen shares of about the same cost side by side: each
   # mutant built into one switched copy, and run against only the tests that reached it, by their exact names, until
