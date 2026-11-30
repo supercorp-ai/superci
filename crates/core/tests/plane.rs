@@ -3117,6 +3117,41 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(json(&ask("GET", "/job/log?id=1977&gl=", agent))["log"], "$ make test\nok\n");
     assert_eq!(ask("GET", "/job/log?id=1", "superci_read_one-that-ended").status, 401);
     assert_eq!(block_on(plane.handle(get("/job/log?id=1"))).status, 404);
+
+    // One job by its id, as the status shows the newest: for one no longer among those (a record is kept ninety
+    // days, the status holds fifty). None such is said as none; what names no job, as the asker's mistake.
+    let kept = json(&ask("GET", "/job?id=1", agent));
+    assert_eq!((kept["job"]["job_id"].as_u64(), kept["job"]["state"].as_str()), (Some(1), Some("failed")), "{kept}");
+    assert!(json(&ask("GET", "/job?id=99", agent))["job"].is_null());
+    assert_eq!(json(&ask("GET", "/job?id=1977&gl=", dashboard))["job"]["repo"], "acme/web");
+    assert_eq!((ask("GET", "/job?id=x", agent).status, ask("GET", "/job?id=1&gl=no/such", agent).status, ask("GET", "/job?id=1", "superci_read_one-that-ended").status, block_on(plane.handle(get("/job?id=1"))).status), (400, 400, 401, 404));
+    // A day's jobs (UTC), the newest first. Before the jobs' indexes are built, from the jobs themselves.
+    let at = 1_789_999_000_000u64;
+    let date = |day: u64| { let (y, m, d) = superci_core::plane::civil(day as i64); format!("{y}-{m:02}-{d:02}") };
+    let of_day = |day: &str| json(&ask("GET", &format!("/jobs?day={day}"), agent));
+    let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>();
+    let today = date(at / 86_400_000);
+    assert_eq!((today.as_str(), superci_core::plane::day_of(&today)), ("2026-09-21", Some(at / 86_400_000)));
+    let mut listed = ids(&of_day(&today));
+    listed.sort();
+    assert_eq!(listed, [1, 2, 1977]);
+    assert!(ids(&of_day(&date(at / 86_400_000 - 1))).is_empty() && ids(&of_day("2026-02-28")).is_empty());
+    // With them: by when each was queued, as the index says it (a key that says none is no job's).
+    store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/app", "state": "running", "at_ms": at + 5_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+    for key in [format!("recent:{at:013}:1"), format!("recent:{:013}:2", at + 5_000), format!("recent:{at:013}:gl1977"), format!("recent:{:013}:1", at - 86_400_000), "recent:1789999-not-a-time".to_string(), "recent:178999-no-time:7".to_string(), "indexed".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
+    let listed = of_day(&today);
+    assert_eq!((ids(&listed)[0], ids(&listed).len(), listed["more"].as_bool()), (2, 3, Some(false)), "{listed}");
+    assert_eq!(ids(&of_day(&date(at / 86_400_000 - 1))), [1], "by the index's time, the day before");
+    // More than are given at once: the newest of them, and that there are more.
+    for id in 9_000..9_500u64 {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": at + 1_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        store.0.borrow_mut().insert(format!("recent:{:013}:{id}", at + 1_000), String::new());
+    }
+    let listed = of_day(&today);
+    assert_eq!((ids(&listed).len(), ids(&listed)[0], listed["more"].as_bool(), ids(&listed).contains(&1)), (500, 2, Some(true), false), "the oldest are the ones left out");
+    // What is no day, or one before any job could be: the asker's mistake.
+    for day in ["nope", "2026-02-30", "2026-13-01", "1969-12-31", "2026-09", "2026", "99999-01-01", "2026-xx-01", "2026-09-xx", "2026-09-21-1"] { assert_eq!(ask("GET", &format!("/jobs?day={day}"), agent).status, 400, "{day}"); }
+    assert_eq!((ask("GET", "/jobs", agent).status, ask("GET", &format!("/jobs?day={today}"), "superci_read_one-that-ended").status), (400, 401));
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that

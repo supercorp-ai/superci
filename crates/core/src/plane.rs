@@ -1112,6 +1112,34 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Own }
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
 enum Placement { Run(Vec<(String, Runner, Size)>), Wait(String), Fail(String) }
 
+/// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
+fn recent_of(key: &str) -> Option<(u64, String)> {
+    let (at, id) = key["recent:".len()..].split_once(':')?;
+    Some((at.parse().ok()?, id.to_string()))
+}
+
+/// How many of a day's jobs are given at once (see `jobs_of_day`).
+const DAY_SHOWN: usize = 500;
+
+/// The record a request names by `id` (a GitLab job is kept under its connection's name and its id: `gl`, the name,
+/// nothing for the first). What names no job is the asker's mistake: said as that, not as the control plane's failure.
+fn job_named(url: &url::Url) -> std::result::Result<String, Response> {
+    let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
+    let Some(id) = q("id").filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return Err(Response::text(400, "which job?")) };
+    match q("gl") { Some(g) if gitlab::valid_id(&g) || g.is_empty() => Ok(format!("job:gl{}", gitlab::local(&g, id.parse().unwrap_or_default()))), Some(_) => Err(Response::text(400, "which GitLab?")), None => Ok(format!("job:{id}")) }
+}
+
+/// The day a date names (`YYYY-MM-DD`), counted from 1970-01-01 (UTC), if it is a date since then: `civil` the other
+/// way (Howard Hinnant's algorithm), and only what `civil` gives back as the same date.
+pub fn day_of(date: &str) -> Option<u64> {
+    let parts: Vec<Option<i64>> = date.split('-').map(|p| p.parse::<u16>().ok().map(i64::from)).collect();
+    let [Some(y), Some(m), Some(d)] = parts[..] else { return None };
+    let (year, mp) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let (era, yoe) = (year.div_euclid(400), year.rem_euclid(400));
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1 - 719_468;
+    (days >= 0 && civil(days) == (y, m as u32, d as u32)).then_some(days as u64)
+}
+
 /// The calendar date of a day counted from 1970-01-01 (UTC): year, month (1–12), day of the month (1–31), by
 /// Howard Hinnant's algorithm.
 pub fn civil(days: i64) -> (i64, u32, u32) {
@@ -1716,6 +1744,9 @@ impl<'a> ControlPlane<'a> {
             // GitLab's projects, for the dashboard: which send their jobs here; switching one on or off; after the
             // connection changes, every webhook here gets the new secret.
             ("GET", "/job/log") if self.reader(&req) => self.job_log(&url).await,
+            // One job by its id, and a day's jobs: those no longer among the newest, which the status holds.
+            ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
+            ("GET", "/jobs") if self.reader(&req) => self.jobs_of_day(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
             ("GET", "/github/deliveries") if self.reader(&req) => {
@@ -2108,14 +2139,55 @@ impl<'a> ControlPlane<'a> {
         })
     }
 
+    /// Jobs as the status shows them: each without its machine's own link, and with what its machine said of its own
+    /// start, where one did (kept apart: see `MachineStart`).
+    async fn shown(&self, jobs: &[Job]) -> Vec<serde_json::Value> {
+        let hello_keys: Vec<String> = jobs.iter().map(|j| format!("hello:{}", job_key(j).trim_start_matches("job:"))).collect();
+        let hellos: Vec<Option<serde_json::Value>> = self.store.get_many(&hello_keys).await.unwrap_or_default().into_iter().map(|v| v.and_then(|v| serde_json::from_str(&v).ok())).collect();
+        jobs.iter().enumerate().map(|(i, j)| {
+            // (Its link is the machine's alone.)
+            let mut v = serde_json::to_value(Job { hello: None, ..j.clone() }).unwrap_or_default();
+            if let Some(Some(m)) = hellos.get(i) { v["machine"] = m.clone() }
+            v
+        }).collect()
+    }
+
+    /// `GET /job?id=`: one job as the status shows the newest (`job`: null when none such is kept), for one no longer
+    /// among those. A job's record is kept `JOB_KEPT_MS`; the status holds the newest fifty.
+    async fn job_kept(&self, url: &url::Url) -> Result<Response> {
+        let key = match job_named(url) { Ok(key) => key, Err(said) => return Ok(said) };
+        let kept: Vec<Job> = get_json::<Job>(self.store, &key).await?.into_iter().collect();
+        Ok(Response::json(&serde_json::json!({ "job": self.shown(&kept).await.pop() })))
+    }
+
+    /// `GET /jobs?day=YYYY-MM-DD`: the jobs queued that day (UTC, as the limits count a day), the newest first, as
+    /// the status shows them; `more` when the day had over `DAY_SHOWN`.
+    async fn jobs_of_day(&self, url: &url::Url) -> Result<Response> {
+        let Some(day) = url.query_pairs().find(|(k, _)| k == "day").and_then(|(_, d)| day_of(&d)) else { return Ok(Response::text(400, "which day? (day=YYYY-MM-DD)")) };
+        let (from, to) = (day * 86_400_000, (day + 1) * 86_400_000);
+        let mut jobs: Vec<Job> = if self.indexed().await {
+            // (`recent:<when>:<id>`, when in thirteen digits of milliseconds: under three hours of them begin with
+            // the same six, so a day's are a few short listings, on any store.)
+            let (mut names, mut parts) = (vec![], from / 10_000_000..=(to - 1) / 10_000_000);
+            loop {
+                let Some(part) = parts.next() else { break };
+                names.extend(self.store.list(&format!("recent:{part:06}")).await?.iter().filter_map(|(k, _)| recent_of(k)).filter(|(at, _)| (from..to).contains(at)).map(|(_, id)| format!("job:{id}")));
+            }
+            self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
+        } else {
+            self.store.list("job:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).filter(|j| (from..to).contains(&j.at_ms)).collect()
+        };
+        jobs.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+        let more = jobs.len() > DAY_SHOWN;
+        jobs.truncate(DAY_SHOWN);
+        Ok(Response::json(&serde_json::json!({ "jobs": self.shown(&jobs).await, "more": more })))
+    }
+
     /// A job's log, for whoever may read: GitHub's for the job (with the App's token for its repository), or GitLab's
     /// trace. Its end (`bytes`: how much, a megabyte at most), since the end says why a job failed.
     async fn job_log(&self, url: &url::Url) -> Result<Response> {
         let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
-        // (What names no job is the asker's mistake: said as that, not as the control plane's failure.)
-        let Some(id) = q("id").filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return Ok(Response::text(400, "which job?")) };
-        // A GitLab job is kept under its connection's name and its id (`gl`: the name; nothing for the first).
-        let key = match q("gl") { Some(g) if gitlab::valid_id(&g) || g.is_empty() => format!("job:gl{}", gitlab::local(&g, id.parse().unwrap_or_default())), Some(_) => return Ok(Response::text(400, "which GitLab?")), None => format!("job:{id}") };
+        let key = match job_named(url) { Ok(key) => key, Err(said) => return Ok(said) };
         let Some(j) = get_json::<Job>(self.store, &key).await? else { return Ok(Response::json(&serde_json::json!({ "error": "This control plane has no such job (it keeps the latest ones)." }))) };
         // With `link`: where GitHub keeps a job's whole log, for it to be fetched from there whatever its size.
         // (`link=steps`: its run's logs, each step's apart, for steps run side by side.)
@@ -2220,15 +2292,7 @@ impl<'a> ControlPlane<'a> {
         let (month_spend, day_spend) = month_and_day(now, by_day);
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
-        // Each with what its machine said of its own start, where one did (kept apart: see `MachineStart`).
-        let hello_keys: Vec<String> = jobs.iter().map(|j| format!("hello:{}", job_key(j).trim_start_matches("job:"))).collect();
-        let hellos: Vec<Option<serde_json::Value>> = self.store.get_many(&hello_keys).await.unwrap_or_default().into_iter().map(|v| v.and_then(|v| serde_json::from_str(&v).ok())).collect();
-        let with_machines: Vec<serde_json::Value> = jobs.iter().enumerate().map(|(i, j)| {
-            // (Its link is the machine's alone.)
-            let mut v = serde_json::to_value(Job { hello: None, ..j.clone() }).unwrap_or_default();
-            if let Some(Some(m)) = hellos.get(i) { v["machine"] = m.clone() }
-            v
-        }).collect();
+        let with_machines = self.shown(&jobs).await;
         Ok(Response::json(&serde_json::json!({
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
@@ -3338,8 +3402,7 @@ impl<'a> ControlPlane<'a> {
         let newest = match was.as_deref().map(serde_json::from_str::<Vec<(u64, String)>>) {
             Some(read) => read.map_err(|e| format!("{NEWEST}: {e}"))?,
             // (`recent:<when>:<id>`.)
-            None => self.store.list_last("recent:", NEWEST_KEPT).await?.into_iter()
-                .filter_map(|(k, _)| { let (at, id) = k["recent:".len()..].split_once(':')?; Some((at.parse().ok()?, id.to_string())) }).collect(),
+            None => self.store.list_last("recent:", NEWEST_KEPT).await?.iter().filter_map(|(k, _)| recent_of(k)).collect(),
         };
         Ok((was, newest))
     }
