@@ -1119,7 +1119,7 @@ mod answers {
         use std::sync::{Arc, Mutex};
         let (x64, arm) = (aws::pinned_build("ubuntu26-full-x64").unwrap(), aws::pinned_build("ubuntu26-full-arm64").unwrap());
         let table = |kind: &str, ami: &str| format!("### `{kind}`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n");
-        let list = serde_json::json!([{ "tag_name": format!("linux-{}", aws::IMAGE_RELEASE), "body": format!("{}{}", table("ubuntu26-full-x64", "ami-0000000000000000a"), table("ubuntu26-full-arm64", "ami-0000000000000000b")) }]).to_string();
+        let list = serde_json::json!([{ "tag_name": format!("linux-{}", aws::IMAGE_RELEASE), "body": format!("{}{}{}", table("ubuntu26-full-x64", "ami-0000000000000000a"), table("ubuntu26-full-arm64", "ami-0000000000000000b"), table("ubuntu24-full-x64", "ami-0000000000000000c")) }]).to_string();
         let item = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>{name}</name></item>");
         // (The account's copies there, what its maker publishes there, and what each copy asked for was named.)
         let at = |copies: String, published: &'static str, fail: Option<&'static str>| {
@@ -1152,6 +1152,12 @@ mod answers {
         let (url, asked) = at(format!("{}{}{}", item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), item("ami-0c000000000000002", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000"), item("ami-0c000000000000003", "runs-on-v2.2-ubuntu26-full-arm64-20260901000000")), "", None);
         with(&url, || assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), ["ubuntu26-full-arm64"]));
         assert_eq!(asked.lock().unwrap().as_slice(), [format!("runs-on-v2.2-ubuntu26-full-arm64-{arm}")]);
+        // A region set up by 0.20.5: its copy of Ubuntu 24.04, the kind jobs booted then, of an older build (tagged as
+        // the image alone, its snapshot not). An update keeps that kind, at the build this version boots, and copies
+        // in the kind jobs boot now; the old copy stays until the new one is there.
+        let (url, asked) = at(item("ami-0c000000000000024", "runs-on-v2.2-ubuntu24-full-x64-20261006080949"), "", None);
+        with(&url, || assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), ["ubuntu24-full-x64".to_string(), default_kind()]));
+        assert_eq!(asked.lock().unwrap().as_slice(), [format!("runs-on-v2.2-ubuntu24-full-x64-{}", aws::pinned_build("ubuntu24-full-x64").unwrap()), format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")]);
         // A copy asked for of a build there already: that copy, and nothing copied.
         let (url, asked) = at(item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), "", None);
         with(&url, || assert_eq!(copy_image_into(&creds(), "eu-north-1", "ubuntu26-full-x64", &(x64.to_string(), "eu-west-1".to_string(), "ami-0000000000000000a".to_string())).unwrap(), "ami-0c000000000000001"));
@@ -1174,6 +1180,40 @@ mod answers {
         // Six hours on it is read again: not known while GitHub does not answer.
         NEWEST.lock().unwrap()[0].1 = now_ms() - 6 * 3_600_000;
         with(&clouds::closed(), || assert_eq!(build_to_copy("ubuntu24-full-x64"), None));
+    }
+
+    /// Once a newer build of a kind is there, the older copies of it go (0.20.5's among them), with their snapshots
+    /// (theirs untagged, so removed with the image); so do a second copy of a name and one AWS failed to make. One
+    /// still being made, and the newest, stay.
+    #[test]
+    fn older_copies_go_once_the_new_one_is_there() {
+        use std::sync::{Arc, Mutex};
+        let pinned = aws::pinned_build("ubuntu24-full-x64").unwrap();
+        let item = |id: &str, name: &str, state: &str, at: &str| format!("<item><imageId>{id}</imageId><imageState>{state}</imageState><creationDate>{at}</creationDate><name>{name}</name></item>");
+        let listed = format!("<DescribeImagesResponse><imagesSet>{}{}{}{}{}</imagesSet></DescribeImagesResponse>",
+            item("ami-0c000000000000001", "runs-on-v2.2-ubuntu24-full-x64-20261006080949", "available", "2026-10-07T10:00:00.000Z"),
+            item("ami-0c000000000000002", &format!("runs-on-v2.2-ubuntu24-full-x64-{pinned}"), "available", "2026-11-26T10:00:00.000Z"),
+            item("ami-0c000000000000003", &format!("runs-on-v2.2-ubuntu24-full-x64-{pinned}"), "available", "2026-11-26T11:00:00.000Z"),
+            item("ami-0c000000000000004", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000", "failed", "2026-10-02T10:00:00.000Z"),
+            item("ami-0c000000000000005", "runs-on-v2.2-ubuntu26-full-x64-20261001000000", "pending", "2026-10-02T10:00:00.000Z"));
+        let removed = Arc::new(Mutex::new(vec![]));
+        let kept = removed.clone();
+        let at = clouds::serve_aws(move |what, body| {
+            let body = String::from_utf8_lossy(body).to_string();
+            match what {
+                "DescribeImages" => answer(200, &listed),
+                "DeregisterImage" => {
+                    assert!(body.contains("DeleteAssociatedSnapshots=true"), "{body}");
+                    kept.lock().unwrap().push(body.split('&').find_map(|kv| kv.strip_prefix("ImageId=")).unwrap_or_default().to_string());
+                    answer(200, "<DeregisterImageResponse><return>true</return></DeregisterImageResponse>")
+                }
+                other => panic!("{other}"),
+            }
+        });
+        with(&at, || assert_eq!(tidy_copies(&creds(), "eu-west-1").unwrap(), ["ubuntu24-full-x64"]));
+        let mut gone = removed.lock().unwrap().clone();
+        gone.sort();
+        assert_eq!(gone, ["ami-0c000000000000001", "ami-0c000000000000003", "ami-0c000000000000004"]);
     }
 
     #[test]
