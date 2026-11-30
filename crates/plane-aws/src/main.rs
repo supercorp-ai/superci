@@ -307,10 +307,16 @@ fn parameters(http: &dyn Http, creds: &Credentials, region: &str, plane_id: &str
 
 /// The secrets under /superci/<id>/, looked at at most every 15 seconds, and decrypted only when one of them was
 /// written, added or removed since they were last read. Each value is kept with the mark it was read with, from the
-/// same answer; a look reads the marks alone, and the values again unless every mark is as kept. So a change is
-/// taken at the look after it, as it was when each look decrypted them all, and KMS is asked once for each secret
-/// when the function starts and when a secret changes: not at every look (seven secrets read each minute were
-/// 300,000 requests to KMS a month, with nothing running).
+/// same answer; a look reads the marks alone, and the values again unless every mark is as kept.
+///
+/// SSM answers a read with what one of its hosts has, which for some seconds after a write may be what was there
+/// before (seen at AWS: the new version, then one several writes old, then the new one again). Such an answer is
+/// kept as what it is, its values with their own marks, and the first look that finds other marks reads again: what
+/// is held is always the values of the marks held, and the newest once SSM's hosts agree, as it was when every look
+/// decrypted them all.
+///
+/// KMS is asked once for each secret when the function starts and when one changes: not at every look (seven
+/// secrets read each minute were 300,000 requests to KMS a month, with nothing running).
 struct Secrets { at: Option<Instant>, values: Vec<(String, String)>, marks: Option<Vec<(String, Mark)>> }
 
 impl Secrets {
@@ -773,7 +779,10 @@ mod tests {
         /// An answer with values is an error meanwhile (KMS refusing, say).
         refusing: RefCell<bool>,
         /// Parameters are answered without their versions.
-        unmarked: RefCell<bool> }
+        unmarked: RefCell<bool>,
+        /// What the next calls are answered from, each in its turn: the parameters as they were then (a host of SSM's
+        /// that does not have a write yet), or as they are (None).
+        behind: RefCell<std::collections::VecDeque<Option<BTreeMap<String, (String, u64, f64)>>>> }
 
     impl FakeSsm {
         /// A parameter written: its version one more, at this time.
@@ -794,7 +803,8 @@ mod tests {
             let (decrypt, from) = (b["WithDecryption"] == true, b["NextToken"].as_str().map_or(0, |t| t.parse::<usize>().unwrap()));
             self.asked.borrow_mut().push(decrypt);
             if decrypt && *self.refusing.borrow() { return Ok(Response::new(400, "application/x-amz-json-1.1", json!({ "__type": "AccessDeniedException", "message": "The ciphertext refers to a customer master key that does not exist" }).to_string())) }
-            let kept = self.kept.borrow();
+            let (then, now) = (self.behind.borrow_mut().pop_front().flatten(), self.kept.borrow());
+            let kept = then.as_ref().unwrap_or(&*now);
             let under: Vec<_> = kept.iter().filter(|(n, _)| n.starts_with(b["Path"].as_str().unwrap())).collect();
             let page: Vec<Value> = under.iter().skip(from).take(10).map(|(name, (value, version, at))| {
                 if decrypt { *self.decrypted.borrow_mut() += 1 }
@@ -894,5 +904,37 @@ mod tests {
         let (none, mut empty) = (FakeSsm::default(), Secrets { at: None, values: vec![], marks: None });
         for _ in 0..2 { look(&mut empty, &none, 15, false).unwrap() }
         assert_eq!((none.asked(), *none.decrypted.borrow(), empty.values.len()), (vec![true, false], 0, 0));
+    }
+
+    /// SSM answering a read with what was there before a write, as its hosts do for some seconds after one (seen at
+    /// AWS, 30 November 2026: of 116 looks after 29 writes, 38 were answered so). What is held is always the value of
+    /// the version held, never one's value with another's version, and the look that finds another version reads again.
+    #[test]
+    fn an_answer_from_before_a_write_is_kept_as_what_it_is_and_put_right_at_the_next_look() {
+        let ssm = FakeSsm::default();
+        ssm.put("/superci/p1/KEY", "one", 1_764_000_000.25);
+        let mut secrets = Secrets { at: None, values: vec![], marks: None };
+        secrets.refresh(&ssm, &creds(), "us-east-1", "p1", false).unwrap();
+        let before = ssm.kept.borrow().clone();
+        ssm.put("/superci/p1/KEY", "two", 1_764_000_100.5);
+        ssm.asked();
+        // What a look asked, and what is held after it: the value, and the version it is held as.
+        let mut looked = |behind: &[bool]| {
+            ssm.behind.borrow_mut().extend(behind.iter().map(|b| b.then(|| before.clone())));
+            look(&mut secrets, &ssm, 15, false).unwrap();
+            (ssm.asked(), value(&secrets, "KEY").map(str::to_string), secrets.marks.as_ref().map(|m| m[0].1 .0))
+        };
+        let (one, two) = (|asked: Vec<bool>| (asked, Some("one".to_string()), Some(1)), |asked: Vec<bool>| (asked, Some("two".to_string()), Some(2)));
+        // The marks read have the write, the values read after them are from before it: kept as the version they are.
+        assert_eq!(looked(&[false, true]), one(vec![false, true]));
+        // So the next look finds another version than it holds, and reads again.
+        assert_eq!(looked(&[]), two(vec![false, true]));
+        // Marks from before the write, the values as they are now: read again, and what is held stays the newest.
+        assert_eq!(looked(&[true, false]), two(vec![false, true]));
+        // Both from before: taken as SSM said them, as a look that decrypted everything took them, and put right at
+        // the next. Then nothing more is decrypted.
+        assert_eq!(looked(&[true, true]), one(vec![false, true]));
+        assert_eq!(looked(&[]), two(vec![false, true]));
+        assert_eq!(looked(&[]), two(vec![false]));
     }
 }
