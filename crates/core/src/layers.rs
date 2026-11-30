@@ -385,6 +385,8 @@ impl ControlPlane<'_> {
             return Ok(Response::text(409, "not that layer"))
         }
         self.store.put_until(&grant_key(&up.ns, &up.digest), now.to_string(), now + cache::MAX_AGE_DAYS as u64 * 86_400_000).await?;
+        // (There, in its machine's region, as S3 just said: sent for nothing, and not in the machine's cost.)
+        self.note_own_sent(machine, &id, up.size, now).await;
         let has = get_json::<Layer>(self.store, &layer_key(&up.region, &up.digest)).await?.is_some_and(|l| l.current(now));
         let under_way = self.store.get(&converting_key(&up.region, &up.digest)).await?.is_some() || self.store.get(&wanted_key(&up.region, &up.digest)).await?.is_some();
         if has || under_way {

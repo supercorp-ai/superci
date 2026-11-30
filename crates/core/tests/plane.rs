@@ -5224,6 +5224,10 @@ fn machines_fill_the_layer_store_and_each_repository_reads_only_what_it_may() {
     let alpine_up = answers["layers"][ALPINE].clone();
     http.uploaded_as(&alpine_up, ALPINE, 3792075);
     assert_eq!(json(&post(&app, "layers-uploaded", serde_json::json!({ "id": alpine_up["id"] })))["do"], "converting");
+    // What S3 says is there went into the bucket of the machine's own region: noted by its machine and its upload,
+    // for the machine's cost (AWS charges nothing for it, see `settle_sent`).
+    let noted = |job_id: u64, up: &serde_json::Value| store.0.borrow().get(&format!("sent-own:{}:{}", job(&store, job_id)["machine_id"].as_str().unwrap(), up["id"].as_str().unwrap())).cloned();
+    assert_eq!(noted(1, &alpine_up).as_deref(), Some("3792075"));
     let given = http.converted.borrow()[0].clone();
     assert!(given["source"]["key"].as_str().unwrap().starts_with(&format!("layers/staging/{}-", &ALPINE[7..])), "{given}");
     assert_eq!((given["region"].as_str(), given["bucket"].as_str(), given["size"].as_u64()), (Some("us-east-1"), Some(format!("superci-plane-{PLANE_ID}-us-east-1").as_str()), Some(3792075)));
@@ -5274,6 +5278,7 @@ fn machines_fill_the_layer_store_and_each_repository_reads_only_what_it_may() {
     assert_eq!(theirs["do"], "upload");
     http.uploaded(&theirs, &blob);
     assert_eq!(json(&post(&other, "layers-uploaded", serde_json::json!({ "id": theirs["id"] })))["do"], "granted");
+    assert_eq!(noted(2, &theirs), Some(blob.len().to_string()), "sent all the same, though the store had it");
     assert_eq!(http.converted.borrow().len(), 2);
     assert!(http.objects.borrow().keys().all(|k| !k.starts_with("layers/staging/")), "its blob is not kept twice");
     assert_eq!(digests(&get(&other, "layers.json")), both);
@@ -5318,6 +5323,16 @@ fn machines_fill_the_layer_store_and_each_repository_reads_only_what_it_may() {
     assert_eq!(digests(&get(&link(), "layers.json")), [ALPINE]);
     let alpine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("layer:us-east-1:{ALPINE}")]).unwrap();
     assert_eq!(alpine["public"]["checked"].as_u64(), Some(clock.0.get()), "asked again");
+    // (A machine whose record has no machine's id leaves no note: its upload is taken, and stays counted as sent out.)
+    let mut unknown = job(&store, 4);
+    unknown.as_object_mut().unwrap().remove("machine_id");
+    store.0.borrow_mut().insert("job:4".into(), unknown.to_string());
+    let late_blob = b"a layer pulled late".repeat(10);
+    let late = format!("sha256:{}", hex(&Sha256::digest(&late_blob)));
+    let up = json(&post(&link(), "layers-propose", serde_json::json!({ "layers": [{ "digest": late, "size": late_blob.len() }] })))["layers"][&late].clone();
+    http.uploaded(&up, &late_blob);
+    assert_eq!(json(&post(&link(), "layers-uploaded", serde_json::json!({ "id": up["id"] })))["do"], "converting");
+    assert!(!store.0.borrow().keys().any(|k| k.ends_with(up["id"].as_str().unwrap()) && k.starts_with("sent-own:")));
 }
 
 #[test]
@@ -5835,9 +5850,11 @@ impl Http for Sent {
     }
 }
 
+/// (What it put into the control plane's own bucket in its region, as noted when S3 was asked about each upload, is
+/// taken off: CloudWatch counts it, and AWS charges nothing for it. Never more than CloudWatch counted.)
 #[test]
 fn what_a_machine_sent_to_the_internet_is_added_to_its_jobs_cost_once_cloudwatch_has_counted_it() {
-    for (sum, said) in [(Some(2e9), Some(2.0)), (None, Some(-1.0))] {
+    for (sum, own, said, charged) in [(Some(2e9), vec![], Some(2.0), 2.0), (Some(2e9), vec![900_000_000u64, 300_000_000], Some(2.0), 0.8), (Some(2e9), vec![3_000_000_000], Some(2.0), 0.0), (None, vec![], Some(-1.0), 0.0)] {
         let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
         let http = Sent { clouds: FakeClouds::default(), sum };
         let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
@@ -5855,12 +5872,16 @@ fn what_a_machine_sent_to_the_internet_is_added_to_its_jobs_cost_once_cloudwatch
         clock.0.set(clock.0.get() + 12 * 60_000);
         block_on(plane.alarm()).unwrap();
         assert!(job(&store, 7).get("sent_gb").is_none());
+        let machine = job(&store, 7)["machine_id"].as_str().unwrap().to_string();
+        for (n, bytes) in own.iter().enumerate() { store.0.borrow_mut().insert(format!("sent-own:{machine}:upload-{n}"), bytes.to_string()); }
         clock.0.set(clock.0.get() + 36 * 3_600_000);
         block_on(plane.alarm()).unwrap();
         let j = job(&store, 7);
         assert_eq!(j["sent_gb"].as_f64(), said, "{j}");
-        let added = if said == Some(2.0) { 2.0 * superci_core::aws::DATA_OUT_USD_PER_GB } else { 0.0 };
-        assert!((j["cost_usd"].as_f64().unwrap() - (before + added)).abs() < 1e-9, "{j}");
+        assert!((j["cost_usd"].as_f64().unwrap() - (before + charged * superci_core::aws::DATA_OUT_USD_PER_GB)).abs() < 1e-9, "{j}");
+        // (How much of it was its own is on its record, and the notes are gone with the cost settled.)
+        assert_eq!(j["sent_own_gb"].as_f64().map(|gb| (gb * 10.0).round() / 10.0), (!own.is_empty()).then_some(2.0 - charged), "{j}");
+        assert!(!store.0.borrow().keys().any(|k| k.starts_with("sent-own:")));
     }
 }
 

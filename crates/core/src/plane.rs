@@ -362,6 +362,8 @@ pub struct Job {
     /// What its AWS machine sent (GB, CloudWatch's count, read a little after it ended; -1: AWS would not say); its
     /// cost is in `cost_usd`.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub sent_gb: Option<f64>,
+    /// Of that, what it put into this control plane's own bucket in its region (GB; see `OWN_SENT`): not in its cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub sent_own_gb: Option<f64>,
     /// Which attempt of its run it is in, as GitHub counts them (a run, or a job of it, run again is the next).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub attempt: Option<u32>,
     /// Nothing here could run it: a runner was started that failed it at once on GitHub, saying why (`fail_fast`).
@@ -475,6 +477,14 @@ pub struct MachineStart {
 /// with the same label), and how that stands ("pending", "asked", or why not).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Rerun { pub job_id: u64, pub run_id: u64, pub repo: String, pub name: String, pub state: String, pub at_ms: u64 }
+
+/// What an AWS machine put into this control plane's own bucket in the machine's region, noted by the machine's id
+/// and the upload's until its cost is settled (`settle_sent`): AWS charges nothing for data sent within a region, and
+/// CloudWatch counts it as sent all the same. Only what the bucket itself was asked about is noted (a layer for the
+/// store, see `layers_uploaded`): a cache entry's size is its machine's word, so it stays counted as sent out.
+const OWN_SENT: &str = "sent-own:";
+/// (Longer than a machine's cost may still be settled.)
+const OWN_SENT_KEPT_MS: u64 = 3 * 86_400_000;
 
 /// How long one request may go on trying AWS's regions for a machine before the rest is left for the job's next try.
 const LAUNCH_BUDGET_MS: u64 = 15_000;
@@ -3172,8 +3182,18 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    /// Adds what an AWS machine sent to its cost, at AWS's price for data sent out (an upper bound: CloudWatch counts
-    /// traffic within the region too). Whether it could.
+    /// Notes what a machine put into this control plane's bucket in its own region (`bytes`, as the caller found them
+    /// there), by its upload. Unnoted, they are counted as sent out, as all a machine sends was: nothing else goes
+    /// by the note.
+    pub(crate) async fn note_own_sent(&self, machine: &cache::Machine, upload: &str, bytes: u64, now: u64) {
+        let Some(id) = self.job_of_machine(machine).await.ok().flatten().and_then(|j| j.machine_id) else { return };
+        let _ = self.store.put_until(&format!("{OWN_SENT}{id}:{upload}"), bytes.to_string(), now + OWN_SENT_KEPT_MS).await;
+    }
+
+    /// Adds what an AWS machine sent to its cost, at AWS's price for data sent out. CloudWatch counts traffic within
+    /// the region too, which AWS does not charge for: what the machine put into this control plane's own bucket
+    /// there (see `OWN_SENT`) is taken off, never more than was counted. The rest stays an upper bound: where else it
+    /// went, CloudWatch does not say. Whether it could.
     async fn settle_sent(&self, plane_url: &str, j: &mut Job) -> bool {
         let (Some(region), Some(id), Some(end)) = (j.region.clone(), j.machine_id.clone(), j.ended_ms) else { return false };
         let Ok(Some(a)) = self.aws_connection_of(&j.cloud).await else { return false };
@@ -3186,9 +3206,12 @@ impl<'a> ControlPlane<'a> {
             Err(e) if e.contains("AccessDenied") => { j.sent_gb = Some(-1.0); return true }
             Err(_) => return false,
         };
-        let gb = bytes / 1e9;
-        j.sent_gb = Some(gb);
-        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + gb * aws::DATA_OUT_USD_PER_GB);
+        let noted = self.store.list(&format!("{OWN_SENT}{id}:")).await.unwrap_or_default();
+        let own = noted.iter().filter_map(|(_, bytes)| bytes.parse::<f64>().ok()).sum::<f64>().min(bytes);
+        for (key, _) in &noted { let _ = self.store.delete(key).await; }
+        j.sent_gb = Some(bytes / 1e9);
+        j.sent_own_gb = Some(own / 1e9).filter(|gb| *gb > 0.0);
+        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + (bytes - own) / 1e9 * aws::DATA_OUT_USD_PER_GB);
         true
     }
 
@@ -4335,7 +4358,7 @@ impl<'a> ControlPlane<'a> {
                         other.spot_refused = j.spot_refused.take();
                         // (Its machine's own link goes with it: what it sends of its log as it goes is this job's now.)
                         other.hello = j.hello.take();
-                        (other.cost_usd, other.cost_from, other.sent_gb, other.fail_pending, other.failed_fast) = (None, None, None, None, false);
+                        (other.cost_usd, other.cost_from, other.sent_gb, other.sent_own_gb, other.fail_pending, other.failed_fast) = (None, None, None, None, None, false);
                         other.state = "running".into();
                         (other.seen_in_progress, other.began) = (true, true);
                         other.error = None;
@@ -4359,7 +4382,7 @@ impl<'a> ControlPlane<'a> {
                             if let Some(e) = ended.filter(|_| j.state == "done") {
                                 (j.cloud, j.machine_id, j.machine_type, j.region, j.zone, j.disk_gb, j.cpu) = (e.cloud, e.machine_id, e.machine_type, e.region, e.zone, e.disk_gb, e.cpu);
                                 (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms, j.started_ms, j.ended_ms) = (e.usd_per_hour, e.waiting_usd_per_hour, e.launched_ms, e.started_ms, e.ended_ms);
-                                (j.cost_usd, j.cost_from, j.sent_gb, j.on_demand, j.private, j.seen_in_progress) = (e.cost_usd, e.cost_from, e.sent_gb, e.on_demand, e.private, true);
+                                (j.cost_usd, j.cost_from, j.sent_gb, j.sent_own_gb, j.on_demand, j.private, j.seen_in_progress) = (e.cost_usd, e.cost_from, e.sent_gb, e.sent_own_gb, e.on_demand, e.private, true);
                             }
                             return self.keep(&key, &j).await;
                         }
