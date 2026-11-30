@@ -1982,9 +1982,9 @@ fn a_spot_machine_taken_back_fails_its_job_at_once_and_the_job_is_run_again_on_d
     run(job_event("queued", 10, "acme/app", None));
     assert_eq!(field(&launches(&clouds.clouds)[3], "InstanceMarketOptions.MarketType"), "spot");
     assert_eq!(job(&store, 10).get("on_demand"), None);
-    // (Each noted with the pool it was in: its region, type and zone.)
+    // (Each noted with the pool it was in: its account, region, type and zone.)
     let noted: Vec<String> = store.0.borrow().keys().filter(|k| k.starts_with("spot:interrupted:")).cloned().collect();
-    assert!(noted.len() == 2 && noted.iter().all(|k| k.ends_with(":us-east-1:c8a.xlarge:us-east-1b")), "{noted:?}");
+    assert!(noted.len() == 2 && noted.iter().all(|k| k.ends_with(":aws:us-east-1:c8a.xlarge:us-east-1b")), "{noted:?}");
 }
 
 /// Spot machines AWS took back keep jobs off what took them back, and no further. Two of one pool (a type in a
@@ -1994,8 +1994,9 @@ fn a_spot_machine_taken_back_fails_its_job_at_once_and_the_job_is_run_again_on_d
 #[test]
 fn spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_spot_only_with_no_region_left() {
     let now = FixedClock.now_ms();
-    // What came of a job, with these machines taken back before (minutes ago, region, type, zone's letter): where its
-    // machine is, each request for one (region, spot or not, type, zone), and what the status says is passed over.
+    // What came of a job, with these machines taken back before (minutes ago, region, type, zone's letter; a region as
+    // `acme/us-east-2` for a further account's): where its machine is, each request for one (region, spot or not, type,
+    // zone), and what the status says is passed over.
     let tried = |taken: &[(u64, &str, &str, &str)], on_demand: bool| {
         let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
             let region = ["us-east-2", "us-east-1"].into_iter().find(|region| r.url == format!("https://ec2.{region}.amazonaws.com/"))?;
@@ -2011,7 +2012,8 @@ fn spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_s
         // (One with no region: as a version before pools were noted wrote it, with when alone.)
         for (n, (ago, region, kind, zone)) in taken.iter().enumerate() {
             let at = now - ago * 60_000;
-            store.0.borrow_mut().insert(if region.is_empty() { format!("spot:interrupted:{at}:{n}") } else { format!("spot:interrupted:{at}:{n}:{region}:{kind}:{region}{zone}") }, at.to_string());
+            let (account, region) = region.split_once('/').unwrap_or(("aws", region));
+            store.0.borrow_mut().insert(if region.is_empty() { format!("spot:interrupted:{at}:{n}") } else { format!("spot:interrupted:{at}:{n}:{account}:{region}:{kind}:{region}{zone}") }, at.to_string());
         }
         let mut config = Config::new(PLANE_ID.into());
         config.app = Some(app());
@@ -2032,18 +2034,23 @@ fn spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_s
     assert_eq!(tried(&[], true), ("us-east-2 spot".to_string(), vec!["spot c8a.xlarge us-east-2a".to_string()], none.clone()));
     // Two of one pool, together: another pool, there.
     let (job_at, asked, said) = tried(&[(1, "us-east-2", "c8a.xlarge", "a"), (1, "us-east-2", "c8a.xlarge", "a")], true);
-    assert_eq!((job_at.as_str(), asked, said), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2b".to_string()], serde_json::json!({ "everywhere": false, "regions": [], "pools": [{ "region": "us-east-2", "type": "c8a.xlarge", "zone": "us-east-2a" }] })));
+    assert_eq!((job_at.as_str(), asked, said), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2b".to_string()], serde_json::json!({ "everywhere": false, "regions": [], "pools": [{ "account": "aws", "region": "us-east-2", "type": "c8a.xlarge", "zone": "us-east-2a" }] })));
     // Two pools of Ohio within a quarter of an hour: N. Virginia, on a spot machine, and Ohio is not asked.
     let ohio = [(14, "us-east-2", "c8a.xlarge", "a"), (1, "us-east-2", "m8a.xlarge", "b")];
     let (job_at, asked, said) = tried(&ohio, true);
-    assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-1 spot", vec!["spot c8a.xlarge us-east-1a".to_string()], &serde_json::json!(["us-east-2"])));
+    assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-1 spot", vec!["spot c8a.xlarge us-east-1a".to_string()], &serde_json::json!([{ "account": "aws", "region": "us-east-2" }])));
+    // The same of a further account's machines: its own (another account's `us-east-2a` is another zone), not this
+    // one's, whose job stays in Ohio's first pool.
+    let theirs = [(14, "acme/us-east-2", "c8a.xlarge", "a"), (1, "acme/us-east-2", "m8a.xlarge", "b")];
+    let (job_at, asked, said) = tried(&theirs, true);
+    assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2a".to_string()], &serde_json::json!([{ "account": "acme", "region": "us-east-2" }])));
     // Longer apart than that: each pool for itself, and Ohio still.
     let (job_at, asked, said) = tried(&[(20, "us-east-2", "c8a.xlarge", "a"), (4, "us-east-2", "m8a.xlarge", "b")], true);
     assert_eq!((job_at.as_str(), asked, &said["regions"], said["pools"].as_array().map(Vec::len)), ("us-east-2 spot", vec!["spot c8a.xlarge us-east-2b".to_string()], &serde_json::json!([]), Some(2)));
     // N. Virginia too: no region left, so down the order, to an on-demand machine; no spot machine is asked for.
     let both = [ohio[0], ohio[1], (0, "us-east-2", "c8a.xlarge", "b"), (3, "us-east-1", "c8a.xlarge", "a"), (2, "us-east-1", "m8a.xlarge", "a")];
     let (job_at, asked, said) = tried(&both, true);
-    assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-2 on-demand", vec!["on-demand c8a.xlarge ".to_string()], &serde_json::json!(["us-east-1", "us-east-2"])));
+    assert_eq!((job_at.as_str(), asked, &said["regions"]), ("us-east-2 on-demand", vec!["on-demand c8a.xlarge ".to_string()], &serde_json::json!([{ "account": "aws", "region": "us-east-1" }, { "account": "aws", "region": "us-east-2" }])));
     // With nothing else in the order: a spot machine all the same, in a pool that took none back.
     let (job_at, asked, _) = tried(&both, false);
     assert_eq!((job_at.as_str(), asked), ("us-east-2 spot", vec!["spot m8a.xlarge us-east-2a".to_string()]));

@@ -9,8 +9,9 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - A job whose spot machine AWS took back, run again together with another job of its run, is said as run again. Once the new attempt passed, it was said as "not run again: its run passed without it".
 - `superci planes update` from a SuperCI older than the control plane is refused, saying to update SuperCI first, and so is the dashboard's Update. A teammate on an older SuperCI put the older version back on the control plane, with only a line saying from which version to which.
 - The dashboard's Usage shows its four figures and their charts for a period with no jobs, empty, instead of a line saying there were none.
+- Spot machines AWS takes back keep jobs off the type and zone that took them back, then off that region, and off spot machines only when no region is left, each AWS account by its own. Two taken back within 15 minutes sent every job to on-demand machines for half an hour before. A job run again on a spot machine, the order having nothing else for it, says so in its log and on its page, and the Runners page says what spot jobs are kept off for now. Found by alen-hubora (github.com/alen-hubora), fixed by Philipp (github.com/Tentoxa).
 
-Thanks to Philipp (github.com/Tentoxa), who found the regions, the requests to KMS and the copies by kind, and fixed each.
+Thanks to Philipp (github.com/Tentoxa), who found the regions, the requests to KMS, the copies by kind and the spot reclaims, and fixed each, and to alen-hubora (github.com/alen-hubora), who found jobs run again after a spot reclaim going back to spot.
 
 ## 0.20.5 — 2026-11-28
 - `superci keys create` on a Cloudflare control plane ends with the key taken, and `keys delete` with it gone. The Worker now hands its control plane the read keys as they are at each request: the control plane read them from what it started with, so a key written was not taken until it started again, and the command said it had not been taken. Found and fixed by Nathan Palmer (github.com/nathanpalmer).

@@ -6680,8 +6680,21 @@ fn pool_text(v: &PlaneView, pool: &Pool) -> (String, String, String) {
         c if v.records().provider_of(c) == "modal" => (c.to_string(), format!("Sandboxes in the Modal workspace {} · up to 64 CPU, x64", v.launchers().iter().find(|a| a.cloud == c).map_or("", |a| launcher_workspace(&a.url)))),
         c => (cloud_name(c).to_string(), String::new()),
     };
+    // (A spot row, while AWS's taking machines back keeps its jobs off some of them: what, for now.)
+    let what = if v.records().aws_spot(&pool.cloud) { format!("{what}{}", spot_avoided(v, v.records().account_of(&pool.cloud))) } else { what };
     // AWS's on-demand machines carry AWS's logo.
     (v.records().provider_of(&pool.cloud).to_string(), name, what)
+}
+
+/// What an AWS account's spot machines are kept off for now, as a row says it (see `PlaneView::spot_passed_over`):
+/// nothing, its regions, else its pools.
+fn spot_avoided(v: &PlaneView, account: &str) -> String {
+    match v.spot_passed_over(account) {
+        (true, ..) => " · for now passed over: AWS took back two spot machines within 15 minutes".into(),
+        (_, regions, _) if !regions.is_empty() => format!(" · for now kept out of {}: AWS took back spot machines of two kinds there", regions.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", ")),
+        (_, _, pools) if !pools.is_empty() => format!(" · for now asked last: {} (AWS took one back)", pools.join(", ")),
+        _ => String::new(),
+    }
 }
 
 /// What each pool can run, for the machine picker: its capacity (the largest machine, systems, standard machine and
@@ -11588,6 +11601,20 @@ mod rest_tests {
         assert!(section.contains("<dt>Image asked for</dt><dd>ubuntu26-full-arm64 in Stockholm<small>Jobs asked for it there (the last 2h ago) and ran elsewhere or waited") && section.contains(r#"<input type="hidden" name="kind" value="ubuntu26-full-arm64"><input type="hidden" name="next"><button class="button secondary sm">Copy into Stockholm</button>"#)
             && !section.contains("windows25"), "{section}");
         assert!(PlaneView { status: None, ..v.clone() }.images_asked().is_empty());
+    }
+
+    /// A spot row says what its account's jobs are kept off for now, for machines AWS took back (its regions, else its
+    /// pools, or spot everywhere from notes of before), and nothing of another account's.
+    #[test]
+    fn a_spot_row_says_what_its_jobs_are_kept_off_for_now() {
+        let row = |out: serde_json::Value| pool_text(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "spot_passed_over": out })), &Pool::of("aws")).2;
+        let pool = |account: &str| serde_json::json!({ "account": account, "region": "us-east-2", "type": "c8a.xlarge", "zone": "us-east-2a" });
+        assert!(!row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("acme")] })).contains("for now"));
+        assert!(row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("aws")] })).ends_with(" · for now asked last: c8a.xlarge in us-east-2a (AWS took one back)"));
+        assert!(row(serde_json::json!({ "everywhere": false, "regions": [{ "account": "aws", "region": "us-east-2" }], "pools": [pool("aws")] })).ends_with(" · for now kept out of Ohio: AWS took back spot machines of two kinds there"));
+        assert!(row(serde_json::json!({ "everywhere": true, "regions": [], "pools": [] })).ends_with(" · for now passed over: AWS took back two spot machines within 15 minutes"));
+        // (A control plane from before says none.)
+        assert!(!pool_text(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({})), &Pool::of("aws")).2.contains("for now"));
     }
 
     #[test]

@@ -498,16 +498,21 @@ fn is_zero(n: &u32) -> bool { *n == 0 }
 /// (see `spot_out`).
 const SPOT_PAUSE: (usize, u64, u64) = (2, 15 * 60_000, 30 * 60_000);
 
-/// Where spot machines are passed over now, for those AWS took back lately (see `ControlPlane::spot_out`): a region,
-/// each pool (its region, type and zone), or everywhere.
+/// Where spot machines are passed over now, for those AWS took back lately (see `ControlPlane::spot_out`): a region of
+/// an account (by its word), each pool (its account, region, type and zone), or everywhere. By account: a zone's name
+/// (`us-east-2a`) is another zone in another account, and one account short of machines says nothing of another's.
 #[derive(Default)]
-struct SpotOut { everywhere: bool, regions: Vec<String>, pools: Vec<(String, String, String)> }
+struct SpotOut { everywhere: bool, regions: Vec<(String, String)>, pools: Vec<(String, String, String, String)> }
 
 impl SpotOut {
     /// As the status says it.
     fn said(&self) -> serde_json::Value {
-        serde_json::json!({ "everywhere": self.everywhere, "regions": self.regions, "pools": self.pools.iter().map(|(region, kind, zone)| serde_json::json!({ "region": region, "type": kind, "zone": zone })).collect::<Vec<_>>() })
+        serde_json::json!({ "everywhere": self.everywhere, "regions": self.regions.iter().map(|(account, region)| serde_json::json!({ "account": account, "region": region })).collect::<Vec<_>>(),
+            "pools": self.pools.iter().map(|(account, region, kind, zone)| serde_json::json!({ "account": account, "region": region, "type": kind, "zone": zone })).collect::<Vec<_>>() })
     }
+
+    /// Whether an account's region is passed over.
+    fn region_out(&self, account: &str, region: &str) -> bool { self.regions.iter().any(|(a, r)| a == account && r == region) }
 }
 
 /// Where each Modal Function preempted is noted (`modal:preempted:<ms>:<job>`), and each job run again for one
@@ -1630,11 +1635,12 @@ impl<'a> ControlPlane<'a> {
                     j.interrupted = true;
                     self.keep(&job_key(&j), &j).await?;
                     // The pool that took it back is asked last for a while (it is short of machines now), and said
-                    // with the note of it, which `spot_out` goes by.
+                    // with the note of it, by its account, which `spot_out` goes by.
                     let mut pool = String::new();
                     if let (Some(region), Some(kind), Some(zone)) = (&j.region, &j.machine_type, &j.zone) {
-                        let _ = self.store.put(&pool_key(self.config.records.account_of(&j.cloud), region, kind, zone), self.clock.now_ms().to_string()).await;
-                        pool = format!(":{region}:{kind}:{zone}");
+                        let account = self.config.records.account_of(&j.cloud);
+                        let _ = self.store.put(&pool_key(account, region, kind, zone), self.clock.now_ms().to_string()).await;
+                        pool = format!(":{account}:{region}:{kind}:{zone}");
                     }
                     // One record each (two machines may say so at once), read by `spot_out`; Modal's apart (kept for
                     // the month's count, see `preempted`), so they never keep jobs off AWS's spot machines.
@@ -2715,7 +2721,7 @@ impl<'a> ControlPlane<'a> {
     async fn spot_steps(&self, a: &AwsConnection, place: &str, only: Option<&str>, types: &[String], os: &str, creds: &Credentials, out: &SpotOut, now: u64) -> Vec<(String, Vec<String>, Vec<(String, String)>)> {
         // (Not a region passed over for the machines it took back, see `spot_out`, while another is left.)
         let mut regions = self.place_regions(a, place, only);
-        if regions.iter().any(|r| !out.regions.contains(r)) { regions.retain(|r| !out.regions.contains(r)) }
+        if regions.iter().any(|r| !out.region_out(a.account(), r)) { regions.retain(|r| !out.region_out(a.account(), r)) }
         if regions.len() < 2 { return regions.into_iter().map(|r| (r, types.to_vec(), vec![])).collect() }
         let (mut seen, mut each) = (vec![], regions.iter().enumerate());
         loop {
@@ -2823,7 +2829,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn pools_to_avoid(&self, account: &str, region: &str, out: &SpotOut, now: u64) -> Vec<(String, String)> {
         // (And those that took a machine back in the last half hour: see `spot_out`.)
-        let mut pools: Vec<(String, String)> = out.pools.iter().filter(|(r, _, _)| r == region).map(|(_, kind, zone)| (kind.clone(), zone.clone())).collect();
+        let mut pools: Vec<(String, String)> = out.pools.iter().filter(|(a, r, _, _)| a == account && r == region).map(|(_, _, kind, zone)| (kind.clone(), zone.clone())).collect();
         for (key, at) in self.store.list(&format!("{}pool:{region}:", aws_notes(account))).await.unwrap_or_default() {
             if at.parse::<u64>().is_ok_and(|at| before(now, at + 900_000)) { pools.push(pool_of(&key)) } else { let _ = self.store.delete(&key).await; }
         }
@@ -2854,15 +2860,15 @@ impl<'a> ControlPlane<'a> {
             .filter_map(|(k, v)| v.parse().ok().map(|at| (at, k.split(':').skip(4).map(str::to_string).collect()))).collect();
         taken.sort();
         let lately = |at: u64| now.saturating_sub(at) < pause;
-        let (placed, unplaced): (Vec<&(u64, Vec<String>)>, Vec<&(u64, Vec<String>)>) = taken.iter().partition(|(_, pool)| pool.len() == 3);
+        let (placed, unplaced): (Vec<&(u64, Vec<String>)>, Vec<&(u64, Vec<String>)>) = taken.iter().partition(|(_, pool)| pool.len() == 4);
         let everywhere = unplaced.windows(count).any(|w| w[count - 1].0.saturating_sub(w[0].0) <= within && lately(w[count - 1].0));
-        // How many different pools of its region took a machine back in the quarter of an hour up to this one.
-        let pools_then = |at: u64, region: &str| placed.iter().filter(|(then, pool)| pool[0] == region && *then <= at && at - then <= within).map(|(_, pool)| pool).collect::<std::collections::BTreeSet<_>>().len();
+        // How many different pools of its account's region took a machine back in the quarter of an hour up to this one.
+        let pools_then = |at: u64, account: &str, region: &str| placed.iter().filter(|(then, pool)| pool[0] == account && pool[1] == region && *then <= at && at - then <= within).map(|(_, pool)| pool).collect::<std::collections::BTreeSet<_>>().len();
         let mut out = SpotOut { everywhere, ..Default::default() };
         placed.iter().filter(|(at, _)| lately(*at)).for_each(|(at, pool)| {
-            let taken = (pool[0].clone(), pool[1].clone(), pool[2].clone());
+            let taken = (pool[0].clone(), pool[1].clone(), pool[2].clone(), pool[3].clone());
             if !out.pools.contains(&taken) { out.pools.push(taken) }
-            if pools_then(*at, &pool[0]) >= count && !out.regions.contains(&pool[0]) { out.regions.push(pool[0].clone()) }
+            if pools_then(*at, &pool[0], &pool[1]) >= count && !out.region_out(&pool[0], &pool[1]) { out.regions.push((pool[0].clone(), pool[1].clone())) }
         });
         out
     }
@@ -2874,7 +2880,7 @@ impl<'a> ControlPlane<'a> {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) == "modal" { return again }
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| s.or(&self.config.machine)).unwrap_or_default();
-        match self.place(&spec, j.provider == "gitlab", true, &[], false, &[]).await {
+        match self.place(&spec, j.provider == "gitlab", true, &SpotOut::default(), false, &[]).await {
             Ok(Placement::Run(places)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -2981,7 +2987,7 @@ impl<'a> ControlPlane<'a> {
     /// `no_spot`: AWS's spot machines are passed over when another place can run it (see `Job::no_spot`, `spot_out`);
     /// `out`: so are those of a place whose regions are all passed over.
     /// `no_function`: Modal's Functions likewise, for a job Modal preempted.
-    async fn place(&self, spec: &Spec, gitlab: bool, no_spot: bool, out: &[String], no_function: bool, failed_at: &[String]) -> Result<Placement> {
+    async fn place(&self, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String]) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let mut connected = vec![];
@@ -3074,7 +3080,7 @@ impl<'a> ControlPlane<'a> {
             places.push((cloud.clone(), runner, size));
         }
         // Spot is passed over only when something else can take the job: with nothing else, a spot machine it is.
-        let all_out = |runner: &Runner, place: &str| matches!(runner, Runner::Aws(a) if self.place_regions(a, place, spec.region.as_deref()).iter().all(|r| out.contains(r)));
+        let all_out = |runner: &Runner, place: &str| matches!(runner, Runner::Aws(a) if self.place_regions(a, place, spec.region.as_deref()).iter().all(|r| out.region_out(a.account(), r)));
         let passed = |(c, runner, _): &(String, Runner, Size)| (no_spot || all_out(runner, c)) && self.config.records.aws_spot(c);
         if places.iter().any(|p| !passed(p)) { places.retain(|p| !passed(p)) }
         // (And Functions, for a job Modal preempted.)
@@ -3592,7 +3598,7 @@ impl<'a> ControlPlane<'a> {
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
-            let places = match self.place(&spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back.regions, job.no_spot, &job.failed_at).await? {
+            let places = match self.place(&spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
@@ -4002,7 +4008,7 @@ impl<'a> ControlPlane<'a> {
                     // limit not letting its machine start: a job larger than that limit would wait for room that
                     // never comes, when the spot limit it ran under a moment ago is free. A spot machine is asked
                     // for again (the pool that took one back is asked last, see `pools_to_avoid`).
-                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&spec, gitlab, false, &[], job.no_spot, &job.failed_at).await, Ok(Placement::Run(p)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
+                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at).await, Ok(Placement::Run(p)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
                         return Err(format!("{BACK_ON_SPOT}{}", answers.join("; ")))
                     }
                     if at_limit { return Err(format!("{AT_LIMIT}{}", answers.join("; "))) }
