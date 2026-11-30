@@ -1988,6 +1988,61 @@ fn a_control_plane_older_than_job_logs_and_deliveries_says_which_version_reads_t
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Jobs no longer among the latest (those come with what the control plane says of itself): one is read by its id,
+/// a day's are listed (`--day`), for as long as the control plane keeps them. A control plane from before it could
+/// says so.
+#[test]
+fn a_job_no_longer_among_the_latest_is_read_by_its_id_and_a_days_jobs_are_listed() {
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = home(&served);
+    let today = served.now_ms() / 86_400_000;
+    let day = |ago: u64| { let (y, m, d) = superci_core::plane::civil((today - ago) as i64); format!("{y}-{m:02}-{d:02}") };
+    // Kept as the control plane keeps them, each with when it was queued: one three days ago, sixty since (the
+    // latest are fifty), and one more two days ago than a day's are given at once.
+    {
+        let mut m = served.store.0.lock().unwrap();
+        let mut keep = |id: u64, at: u64| {
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 5, "repo": "acme/app", "name": "tests", "state": "done", "conclusion": "success", "at_ms": at, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+            m.insert(format!("recent:{at:013}:{id}"), String::new());
+        };
+        keep(777, (today - 3) * 86_400_000 + 3_600_000);
+        (0..60).for_each(|n| keep(1_000 + n, (today - 1) * 86_400_000 + 3_600_000 + n));
+        (0..501).for_each(|n| keep(2_000 + n, (today - 2) * 86_400_000 + 3_600_000 + n));
+    }
+    let said = |args: &[&str]| String::from_utf8_lossy(&superci(&home, args).stdout).into_owned();
+    let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["id"].to_string()).collect::<Vec<_>>();
+    // By its id: not among the latest, read all the same. One the control plane does not keep is said as that.
+    assert!(!ids(&json(&home, &["jobs", "list"]).1).contains(&"777".to_string()));
+    let (code, v) = json(&home, &["jobs", "retrieve", "777"]);
+    assert!(code == 0 && v["job"]["id"] == 777 && v["job"]["ended"] == "passed", "{v}");
+    let (code, v) = json(&home, &["jobs", "retrieve", "778"]);
+    assert!(code == 1 && v["error"].as_str().unwrap().starts_with("That job is not among those this control plane keeps (ids are in `superci jobs list`, a day's with --day"), "{v}");
+    // A day's: that one's; of a run's alone, with `--run`; none the day before.
+    let listed = json(&home, &["jobs", "list", &format!("--day={}", day(3))]).1;
+    assert_eq!((ids(&listed), listed["day"].as_str(), listed["more"].as_bool()), (vec!["777".to_string()], Some(day(3).as_str()), Some(false)), "{listed}");
+    assert_eq!(ids(&json(&home, &["jobs", "list", &format!("--day={}", day(3)), "--run=5"]).1), ["777"]);
+    assert!(said(&["jobs", "list", &format!("--day={}", day(3)), "--run=6"]).contains("No jobs of run 6 among the latest"));
+    assert!(said(&["jobs", "list", &format!("--day={}", day(4))]).contains(&format!("No jobs were queued on {} (UTC).", day(4))));
+    // More than are given at once: the newest of that day, every one said, and that there are more.
+    let many = said(&["jobs", "list", &format!("--day={}", day(2))]);
+    assert!(many.lines().count() == 501 && many.trim_end().ends_with("(More were queued that day: these are its newest 500.)") && !many.contains("2000 "), "{}", &many[many.len().saturating_sub(300)..]);
+    // What is no day is said before anything is asked.
+    let (code, v) = json(&home, &["jobs", "list", "--day=yesterday"]);
+    assert!(code == 2 && v["error"] == "--day takes a day as YYYY-MM-DD (UTC, as the limits count a day).", "{v}");
+    // A control plane from before either: a day's jobs need a newer one, and it gives only the latest by id.
+    let older = superci_testkit::without_routes(&served.url, &["/jobs?", "/job?"]);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept["plane"]["Aws"]["url"] = older.into();
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let (code, v) = json(&home, &["jobs", "list", &format!("--day={}", day(3))]);
+    assert!(code == 1 && v["error"] == "A day's jobs are listed by a newer control plane: `superci planes update`.", "{v}");
+    let (code, v) = json(&home, &["jobs", "retrieve", "777"]);
+    assert!(code == 1 && v["error"].as_str().unwrap().contains("an older control plane gives only the latest: `superci planes update`"), "{v}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Two control planes in the workspace's clouds that each serve GitHub: each is live, and neither is "the" one in
 /// use (commands name theirs).
 #[test]

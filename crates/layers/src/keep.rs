@@ -1,5 +1,6 @@
 //! After a job (its runner has exited, the machine not yet off): the image layers Docker pulled that SuperCI's store
-//! lacks, offered to the control plane and uploaded where it asks, so that the repository's next job has them; then
+//! lacks, offered to the control plane and uploaded where it asks, so that the repository's next job has them (a
+//! layer the job built, or loaded from a file, is not pulled by any later job: it is not offered); then
 //! what the job had from the store and what it pulled, said for the job's record. The job's own time is never
 //! touched, and nothing here can fail it: whatever goes wrong is logged, and the machine goes off as it would.
 //!
@@ -60,6 +61,10 @@ pub fn sources<'a>(labels: impl IntoIterator<Item = (&'a String, &'a String)>) -
     out
 }
 
+/// Whether a blob came from a registry: containerd labels what it pulls with where from (see `SOURCE`), and nothing
+/// else. A layer of an image the job built, or loaded from a file, has no such label.
+pub fn pulled(labels: &HashMap<String, String>) -> bool { labels.keys().any(|k| k.starts_with(SOURCE)) }
+
 /// Every blob containerd keeps in Docker's namespace, with its size and labels.
 async fn infos(socket: &Path) -> Result<BTreeMap<String, (u64, HashMap<String, String>)>, String> {
     let ch = channel(socket).await.and_then(crate::faults::said)?;
@@ -109,7 +114,9 @@ pub fn keep(o: &Options) -> i32 {
     // (Every layer the job's images have, but the machine's own: fetched ahead at its next run's start.)
     let used_digests: Vec<String> = layers_of(&infos).into_iter().map(|l| l.digest).filter(|d| !boot.contains(d)).take(500).collect();
     let mut offered = vec![];
-    for l in layers_of(&infos).into_iter().filter(|l| !(on && index.get(&l.digest).is_some()) && !boot.contains(&l.digest)) {
+    // (Only what a registry gave: what the job built is neither counted as pulled nor kept, however large.)
+    let from_registry = |digest: &str| infos.get(digest).is_some_and(|(_, labels)| pulled(labels));
+    for l in layers_of(&infos).into_iter().filter(|l| !(on && index.get(&l.digest).is_some()) && !boot.contains(&l.digest) && from_registry(&l.digest)) {
         done.pulled += 1;
         done.pulled_bytes += l.size;
         // (Pulled though the store has it: it was not switched in. Kept already.)
@@ -234,5 +241,7 @@ mod tests {
         ], "one layer named by two images is one; one containerd no longer has is none");
         assert_eq!(blob_path(Path::new("/c"), &format!("sha256:{}", "a".repeat(64))), Some(PathBuf::from(format!("/c/blobs/sha256/{}", "a".repeat(64)))));
         assert_eq!(blob_path(Path::new("/c"), "sha256:../x"), None);
+        // One a registry gave is pulled, whatever else its labels say; one built here has no such label.
+        assert!(pulled(&infos["sha256:a"].1) && !pulled(&infos["sha256:config"].1) && !pulled(&labels(&[("containerd.io/uncompressed", "sha256:x")])));
     }
 }

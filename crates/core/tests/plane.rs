@@ -3117,6 +3117,41 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(json(&ask("GET", "/job/log?id=1977&gl=", agent))["log"], "$ make test\nok\n");
     assert_eq!(ask("GET", "/job/log?id=1", "superci_read_one-that-ended").status, 401);
     assert_eq!(block_on(plane.handle(get("/job/log?id=1"))).status, 404);
+
+    // One job by its id, as the status shows the newest: for one no longer among those (a record is kept ninety
+    // days, the status holds fifty). None such is said as none; what names no job, as the asker's mistake.
+    let kept = json(&ask("GET", "/job?id=1", agent));
+    assert_eq!((kept["job"]["job_id"].as_u64(), kept["job"]["state"].as_str()), (Some(1), Some("failed")), "{kept}");
+    assert!(json(&ask("GET", "/job?id=99", agent))["job"].is_null());
+    assert_eq!(json(&ask("GET", "/job?id=1977&gl=", dashboard))["job"]["repo"], "acme/web");
+    assert_eq!((ask("GET", "/job?id=x", agent).status, ask("GET", "/job?id=1&gl=no/such", agent).status, ask("GET", "/job?id=1", "superci_read_one-that-ended").status, block_on(plane.handle(get("/job?id=1"))).status), (400, 400, 401, 404));
+    // A day's jobs (UTC), the newest first. Before the jobs' indexes are built, from the jobs themselves.
+    let at = 1_789_999_000_000u64;
+    let date = |day: u64| { let (y, m, d) = superci_core::plane::civil(day as i64); format!("{y}-{m:02}-{d:02}") };
+    let of_day = |day: &str| json(&ask("GET", &format!("/jobs?day={day}"), agent));
+    let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>();
+    let today = date(at / 86_400_000);
+    assert_eq!((today.as_str(), superci_core::plane::day_of(&today)), ("2026-09-21", Some(at / 86_400_000)));
+    let mut listed = ids(&of_day(&today));
+    listed.sort();
+    assert_eq!(listed, [1, 2, 1977]);
+    assert!(ids(&of_day(&date(at / 86_400_000 - 1))).is_empty() && ids(&of_day("2026-02-28")).is_empty());
+    // With them: by when each was queued, as the index says it (a key that says none is no job's).
+    store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/app", "state": "running", "at_ms": at + 5_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+    for key in [format!("recent:{at:013}:1"), format!("recent:{:013}:2", at + 5_000), format!("recent:{at:013}:gl1977"), format!("recent:{:013}:1", at - 86_400_000), "recent:1789999-not-a-time".to_string(), "recent:178999-no-time:7".to_string(), "indexed".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
+    let listed = of_day(&today);
+    assert_eq!((ids(&listed)[0], ids(&listed).len(), listed["more"].as_bool()), (2, 3, Some(false)), "{listed}");
+    assert_eq!(ids(&of_day(&date(at / 86_400_000 - 1))), [1], "by the index's time, the day before");
+    // More than are given at once: the newest of them, and that there are more.
+    for id in 9_000..9_500u64 {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": at + 1_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        store.0.borrow_mut().insert(format!("recent:{:013}:{id}", at + 1_000), String::new());
+    }
+    let listed = of_day(&today);
+    assert_eq!((ids(&listed).len(), ids(&listed)[0], listed["more"].as_bool(), ids(&listed).contains(&1)), (500, 2, Some(true), false), "the oldest are the ones left out");
+    // What is no day, or one before any job could be: the asker's mistake.
+    for day in ["nope", "2026-02-30", "2026-13-01", "1969-12-31", "2026-09", "2026", "99999-01-01", "2026-xx-01", "2026-09-xx", "2026-09-21-1"] { assert_eq!(ask("GET", &format!("/jobs?day={day}"), agent).status, 400, "{day}"); }
+    assert_eq!((ask("GET", "/jobs", agent).status, ask("GET", &format!("/jobs?day={today}"), "superci_read_one-that-ended").status), (400, 401));
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
@@ -4961,6 +4996,11 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     let message = &handed["message"];
     let local = message["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"].as_str().unwrap().to_string();
     assert_eq!(message["variables"]["actions_uses_cache_service_v2"]["value"], "true");
+    // Its token has what BuildKit's cache client asks of one before it reads a layer (`type=gha`): its scopes as a
+    // text, and from when until when it is good, as numbers. (Without `nbf` it is refused.)
+    let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(local.split('.').nth(1).unwrap()).unwrap()).unwrap();
+    let secs = FixedClock.now_ms() / 1000;
+    assert!(claims["ac"].is_string() && claims["nbf"] == secs && claims["exp"].as_u64().is_some_and(|exp| exp > secs), "{claims}");
     let (status, hit) = call("lookup", serde_json::json!({ "token": local, "key": "deps-1", "version": v }));
     assert_eq!((status, hit["hit"].as_bool(), hit["key"].as_str()), (200, Some(true), Some("deps-1")), "main's, found from the feature branch's run");
     assert_eq!(call("begin", serde_json::json!({ "token": local, "key": "deps-local", "version": v })).0, 200);
@@ -5219,6 +5259,10 @@ fn machines_fill_the_layer_store_and_each_repository_reads_only_what_it_may() {
     let alpine_up = answers["layers"][ALPINE].clone();
     http.uploaded_as(&alpine_up, ALPINE, 3792075);
     assert_eq!(json(&post(&app, "layers-uploaded", serde_json::json!({ "id": alpine_up["id"] })))["do"], "converting");
+    // What S3 says is there went into the bucket of the machine's own region: noted by its machine and its upload,
+    // for the machine's cost (AWS charges nothing for it, see `settle_sent`).
+    let noted = |job_id: u64, up: &serde_json::Value| store.0.borrow().get(&format!("sent-own:{}:{}", job(&store, job_id)["machine_id"].as_str().unwrap(), up["id"].as_str().unwrap())).cloned();
+    assert_eq!(noted(1, &alpine_up).as_deref(), Some("3792075"));
     let given = http.converted.borrow()[0].clone();
     assert!(given["source"]["key"].as_str().unwrap().starts_with(&format!("layers/staging/{}-", &ALPINE[7..])), "{given}");
     assert_eq!((given["region"].as_str(), given["bucket"].as_str(), given["size"].as_u64()), (Some("us-east-1"), Some(format!("superci-plane-{PLANE_ID}-us-east-1").as_str()), Some(3792075)));
@@ -5269,6 +5313,7 @@ fn machines_fill_the_layer_store_and_each_repository_reads_only_what_it_may() {
     assert_eq!(theirs["do"], "upload");
     http.uploaded(&theirs, &blob);
     assert_eq!(json(&post(&other, "layers-uploaded", serde_json::json!({ "id": theirs["id"] })))["do"], "granted");
+    assert_eq!(noted(2, &theirs), Some(blob.len().to_string()), "sent all the same, though the store had it");
     assert_eq!(http.converted.borrow().len(), 2);
     assert!(http.objects.borrow().keys().all(|k| !k.starts_with("layers/staging/")), "its blob is not kept twice");
     assert_eq!(digests(&get(&other, "layers.json")), both);
@@ -5313,6 +5358,16 @@ fn machines_fill_the_layer_store_and_each_repository_reads_only_what_it_may() {
     assert_eq!(digests(&get(&link(), "layers.json")), [ALPINE]);
     let alpine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("layer:us-east-1:{ALPINE}")]).unwrap();
     assert_eq!(alpine["public"]["checked"].as_u64(), Some(clock.0.get()), "asked again");
+    // (A machine whose record has no machine's id leaves no note: its upload is taken, and stays counted as sent out.)
+    let mut unknown = job(&store, 4);
+    unknown.as_object_mut().unwrap().remove("machine_id");
+    store.0.borrow_mut().insert("job:4".into(), unknown.to_string());
+    let late_blob = b"a layer pulled late".repeat(10);
+    let late = format!("sha256:{}", hex(&Sha256::digest(&late_blob)));
+    let up = json(&post(&link(), "layers-propose", serde_json::json!({ "layers": [{ "digest": late, "size": late_blob.len() }] })))["layers"][&late].clone();
+    http.uploaded(&up, &late_blob);
+    assert_eq!(json(&post(&link(), "layers-uploaded", serde_json::json!({ "id": up["id"] })))["do"], "converting");
+    assert!(!store.0.borrow().keys().any(|k| k.ends_with(up["id"].as_str().unwrap()) && k.starts_with("sent-own:")));
 }
 
 #[test]
@@ -5830,9 +5885,11 @@ impl Http for Sent {
     }
 }
 
+/// (What it put into the control plane's own bucket in its region, as noted when S3 was asked about each upload, is
+/// taken off: CloudWatch counts it, and AWS charges nothing for it. Never more than CloudWatch counted.)
 #[test]
 fn what_a_machine_sent_to_the_internet_is_added_to_its_jobs_cost_once_cloudwatch_has_counted_it() {
-    for (sum, said) in [(Some(2e9), Some(2.0)), (None, Some(-1.0))] {
+    for (sum, own, said, charged) in [(Some(2e9), vec![], Some(2.0), 2.0), (Some(2e9), vec![900_000_000u64, 300_000_000], Some(2.0), 0.8), (Some(2e9), vec![3_000_000_000], Some(2.0), 0.0), (None, vec![], Some(-1.0), 0.0)] {
         let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
         let http = Sent { clouds: FakeClouds::default(), sum };
         let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
@@ -5850,12 +5907,16 @@ fn what_a_machine_sent_to_the_internet_is_added_to_its_jobs_cost_once_cloudwatch
         clock.0.set(clock.0.get() + 12 * 60_000);
         block_on(plane.alarm()).unwrap();
         assert!(job(&store, 7).get("sent_gb").is_none());
+        let machine = job(&store, 7)["machine_id"].as_str().unwrap().to_string();
+        for (n, bytes) in own.iter().enumerate() { store.0.borrow_mut().insert(format!("sent-own:{machine}:upload-{n}"), bytes.to_string()); }
         clock.0.set(clock.0.get() + 36 * 3_600_000);
         block_on(plane.alarm()).unwrap();
         let j = job(&store, 7);
         assert_eq!(j["sent_gb"].as_f64(), said, "{j}");
-        let added = if said == Some(2.0) { 2.0 * superci_core::aws::DATA_OUT_USD_PER_GB } else { 0.0 };
-        assert!((j["cost_usd"].as_f64().unwrap() - (before + added)).abs() < 1e-9, "{j}");
+        assert!((j["cost_usd"].as_f64().unwrap() - (before + charged * superci_core::aws::DATA_OUT_USD_PER_GB)).abs() < 1e-9, "{j}");
+        // (How much of it was its own is on its record, and the notes are gone with the cost settled.)
+        assert_eq!(j["sent_own_gb"].as_f64().map(|gb| (gb * 10.0).round() / 10.0), (!own.is_empty()).then_some(2.0 - charged), "{j}");
+        assert!(!store.0.borrow().keys().any(|k| k.starts_with("sent-own:")));
     }
 }
 

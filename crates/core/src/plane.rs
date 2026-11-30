@@ -362,6 +362,8 @@ pub struct Job {
     /// What its AWS machine sent (GB, CloudWatch's count, read a little after it ended; -1: AWS would not say); its
     /// cost is in `cost_usd`.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub sent_gb: Option<f64>,
+    /// Of that, what it put into this control plane's own bucket in its region (GB; see `OWN_SENT`): not in its cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub sent_own_gb: Option<f64>,
     /// Which attempt of its run it is in, as GitHub counts them (a run, or a job of it, run again is the next).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub attempt: Option<u32>,
     /// Nothing here could run it: a runner was started that failed it at once on GitHub, saying why (`fail_fast`).
@@ -475,6 +477,14 @@ pub struct MachineStart {
 /// with the same label), and how that stands ("pending", "asked", or why not).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Rerun { pub job_id: u64, pub run_id: u64, pub repo: String, pub name: String, pub state: String, pub at_ms: u64 }
+
+/// What an AWS machine put into this control plane's own bucket in the machine's region, noted by the machine's id
+/// and the upload's until its cost is settled (`settle_sent`): AWS charges nothing for data sent within a region, and
+/// CloudWatch counts it as sent all the same. Only what the bucket itself was asked about is noted (a layer for the
+/// store, see `layers_uploaded`): a cache entry's size is its machine's word, so it stays counted as sent out.
+const OWN_SENT: &str = "sent-own:";
+/// (Longer than a machine's cost may still be settled.)
+const OWN_SENT_KEPT_MS: u64 = 3 * 86_400_000;
 
 /// How long one request may go on trying AWS's regions for a machine before the rest is left for the job's next try.
 const LAUNCH_BUDGET_MS: u64 = 15_000;
@@ -1102,6 +1112,34 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Own }
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
 enum Placement { Run(Vec<(String, Runner, Size)>), Wait(String), Fail(String) }
 
+/// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
+fn recent_of(key: &str) -> Option<(u64, String)> {
+    let (at, id) = key["recent:".len()..].split_once(':')?;
+    Some((at.parse().ok()?, id.to_string()))
+}
+
+/// How many of a day's jobs are given at once (see `jobs_of_day`).
+const DAY_SHOWN: usize = 500;
+
+/// The record a request names by `id` (a GitLab job is kept under its connection's name and its id: `gl`, the name,
+/// nothing for the first). What names no job is the asker's mistake: said as that, not as the control plane's failure.
+fn job_named(url: &url::Url) -> std::result::Result<String, Response> {
+    let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
+    let Some(id) = q("id").filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return Err(Response::text(400, "which job?")) };
+    match q("gl") { Some(g) if gitlab::valid_id(&g) || g.is_empty() => Ok(format!("job:gl{}", gitlab::local(&g, id.parse().unwrap_or_default()))), Some(_) => Err(Response::text(400, "which GitLab?")), None => Ok(format!("job:{id}")) }
+}
+
+/// The day a date names (`YYYY-MM-DD`), counted from 1970-01-01 (UTC), if it is a date since then: `civil` the other
+/// way (Howard Hinnant's algorithm), and only what `civil` gives back as the same date.
+pub fn day_of(date: &str) -> Option<u64> {
+    let parts: Vec<Option<i64>> = date.split('-').map(|p| p.parse::<u16>().ok().map(i64::from)).collect();
+    let [Some(y), Some(m), Some(d)] = parts[..] else { return None };
+    let (year, mp) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let (era, yoe) = (year.div_euclid(400), year.rem_euclid(400));
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1 - 719_468;
+    (days >= 0 && civil(days) == (y, m as u32, d as u32)).then_some(days as u64)
+}
+
 /// The calendar date of a day counted from 1970-01-01 (UTC): year, month (1–12), day of the month (1–31), by
 /// Howard Hinnant's algorithm.
 pub fn civil(days: i64) -> (i64, u32, u32) {
@@ -1706,6 +1744,9 @@ impl<'a> ControlPlane<'a> {
             // GitLab's projects, for the dashboard: which send their jobs here; switching one on or off; after the
             // connection changes, every webhook here gets the new secret.
             ("GET", "/job/log") if self.reader(&req) => self.job_log(&url).await,
+            // One job by its id, and a day's jobs: those no longer among the newest, which the status holds.
+            ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
+            ("GET", "/jobs") if self.reader(&req) => self.jobs_of_day(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
             ("GET", "/github/deliveries") if self.reader(&req) => {
@@ -2098,14 +2139,55 @@ impl<'a> ControlPlane<'a> {
         })
     }
 
+    /// Jobs as the status shows them: each without its machine's own link, and with what its machine said of its own
+    /// start, where one did (kept apart: see `MachineStart`).
+    async fn shown(&self, jobs: &[Job]) -> Vec<serde_json::Value> {
+        let hello_keys: Vec<String> = jobs.iter().map(|j| format!("hello:{}", job_key(j).trim_start_matches("job:"))).collect();
+        let hellos: Vec<Option<serde_json::Value>> = self.store.get_many(&hello_keys).await.unwrap_or_default().into_iter().map(|v| v.and_then(|v| serde_json::from_str(&v).ok())).collect();
+        jobs.iter().enumerate().map(|(i, j)| {
+            // (Its link is the machine's alone.)
+            let mut v = serde_json::to_value(Job { hello: None, ..j.clone() }).unwrap_or_default();
+            if let Some(Some(m)) = hellos.get(i) { v["machine"] = m.clone() }
+            v
+        }).collect()
+    }
+
+    /// `GET /job?id=`: one job as the status shows the newest (`job`: null when none such is kept), for one no longer
+    /// among those. A job's record is kept `JOB_KEPT_MS`; the status holds the newest fifty.
+    async fn job_kept(&self, url: &url::Url) -> Result<Response> {
+        let key = match job_named(url) { Ok(key) => key, Err(said) => return Ok(said) };
+        let kept: Vec<Job> = get_json::<Job>(self.store, &key).await?.into_iter().collect();
+        Ok(Response::json(&serde_json::json!({ "job": self.shown(&kept).await.pop() })))
+    }
+
+    /// `GET /jobs?day=YYYY-MM-DD`: the jobs queued that day (UTC, as the limits count a day), the newest first, as
+    /// the status shows them; `more` when the day had over `DAY_SHOWN`.
+    async fn jobs_of_day(&self, url: &url::Url) -> Result<Response> {
+        let Some(day) = url.query_pairs().find(|(k, _)| k == "day").and_then(|(_, d)| day_of(&d)) else { return Ok(Response::text(400, "which day? (day=YYYY-MM-DD)")) };
+        let (from, to) = (day * 86_400_000, (day + 1) * 86_400_000);
+        let mut jobs: Vec<Job> = if self.indexed().await {
+            // (`recent:<when>:<id>`, when in thirteen digits of milliseconds: under three hours of them begin with
+            // the same six, so a day's are a few short listings, on any store.)
+            let (mut names, mut parts) = (vec![], from / 10_000_000..=(to - 1) / 10_000_000);
+            loop {
+                let Some(part) = parts.next() else { break };
+                names.extend(self.store.list(&format!("recent:{part:06}")).await?.iter().filter_map(|(k, _)| recent_of(k)).filter(|(at, _)| (from..to).contains(at)).map(|(_, id)| format!("job:{id}")));
+            }
+            self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
+        } else {
+            self.store.list("job:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).filter(|j| (from..to).contains(&j.at_ms)).collect()
+        };
+        jobs.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+        let more = jobs.len() > DAY_SHOWN;
+        jobs.truncate(DAY_SHOWN);
+        Ok(Response::json(&serde_json::json!({ "jobs": self.shown(&jobs).await, "more": more })))
+    }
+
     /// A job's log, for whoever may read: GitHub's for the job (with the App's token for its repository), or GitLab's
     /// trace. Its end (`bytes`: how much, a megabyte at most), since the end says why a job failed.
     async fn job_log(&self, url: &url::Url) -> Result<Response> {
         let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
-        // (What names no job is the asker's mistake: said as that, not as the control plane's failure.)
-        let Some(id) = q("id").filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return Ok(Response::text(400, "which job?")) };
-        // A GitLab job is kept under its connection's name and its id (`gl`: the name; nothing for the first).
-        let key = match q("gl") { Some(g) if gitlab::valid_id(&g) || g.is_empty() => format!("job:gl{}", gitlab::local(&g, id.parse().unwrap_or_default())), Some(_) => return Ok(Response::text(400, "which GitLab?")), None => format!("job:{id}") };
+        let key = match job_named(url) { Ok(key) => key, Err(said) => return Ok(said) };
         let Some(j) = get_json::<Job>(self.store, &key).await? else { return Ok(Response::json(&serde_json::json!({ "error": "This control plane has no such job (it keeps the latest ones)." }))) };
         // With `link`: where GitHub keeps a job's whole log, for it to be fetched from there whatever its size.
         // (`link=steps`: its run's logs, each step's apart, for steps run side by side.)
@@ -2210,15 +2292,7 @@ impl<'a> ControlPlane<'a> {
         let (month_spend, day_spend) = month_and_day(now, by_day);
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
-        // Each with what its machine said of its own start, where one did (kept apart: see `MachineStart`).
-        let hello_keys: Vec<String> = jobs.iter().map(|j| format!("hello:{}", job_key(j).trim_start_matches("job:"))).collect();
-        let hellos: Vec<Option<serde_json::Value>> = self.store.get_many(&hello_keys).await.unwrap_or_default().into_iter().map(|v| v.and_then(|v| serde_json::from_str(&v).ok())).collect();
-        let with_machines: Vec<serde_json::Value> = jobs.iter().enumerate().map(|(i, j)| {
-            // (Its link is the machine's alone.)
-            let mut v = serde_json::to_value(Job { hello: None, ..j.clone() }).unwrap_or_default();
-            if let Some(Some(m)) = hellos.get(i) { v["machine"] = m.clone() }
-            v
-        }).collect();
+        let with_machines = self.shown(&jobs).await;
         Ok(Response::json(&serde_json::json!({
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
@@ -3172,8 +3246,18 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    /// Adds what an AWS machine sent to its cost, at AWS's price for data sent out (an upper bound: CloudWatch counts
-    /// traffic within the region too). Whether it could.
+    /// Notes what a machine put into this control plane's bucket in its own region (`bytes`, as the caller found them
+    /// there), by its upload. Unnoted, they are counted as sent out, as all a machine sends was: nothing else goes
+    /// by the note.
+    pub(crate) async fn note_own_sent(&self, machine: &cache::Machine, upload: &str, bytes: u64, now: u64) {
+        let Some(id) = self.job_of_machine(machine).await.ok().flatten().and_then(|j| j.machine_id) else { return };
+        let _ = self.store.put_until(&format!("{OWN_SENT}{id}:{upload}"), bytes.to_string(), now + OWN_SENT_KEPT_MS).await;
+    }
+
+    /// Adds what an AWS machine sent to its cost, at AWS's price for data sent out. CloudWatch counts traffic within
+    /// the region too, which AWS does not charge for: what the machine put into this control plane's own bucket
+    /// there (see `OWN_SENT`) is taken off, never more than was counted. The rest stays an upper bound: where else it
+    /// went, CloudWatch does not say. Whether it could.
     async fn settle_sent(&self, plane_url: &str, j: &mut Job) -> bool {
         let (Some(region), Some(id), Some(end)) = (j.region.clone(), j.machine_id.clone(), j.ended_ms) else { return false };
         let Ok(Some(a)) = self.aws_connection_of(&j.cloud).await else { return false };
@@ -3186,9 +3270,12 @@ impl<'a> ControlPlane<'a> {
             Err(e) if e.contains("AccessDenied") => { j.sent_gb = Some(-1.0); return true }
             Err(_) => return false,
         };
-        let gb = bytes / 1e9;
-        j.sent_gb = Some(gb);
-        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + gb * aws::DATA_OUT_USD_PER_GB);
+        let noted = self.store.list(&format!("{OWN_SENT}{id}:")).await.unwrap_or_default();
+        let own = noted.iter().filter_map(|(_, bytes)| bytes.parse::<f64>().ok()).sum::<f64>().min(bytes);
+        for (key, _) in &noted { let _ = self.store.delete(key).await; }
+        j.sent_gb = Some(bytes / 1e9);
+        j.sent_own_gb = Some(own / 1e9).filter(|gb| *gb > 0.0);
+        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + (bytes - own) / 1e9 * aws::DATA_OUT_USD_PER_GB);
         true
     }
 
@@ -3315,8 +3402,7 @@ impl<'a> ControlPlane<'a> {
         let newest = match was.as_deref().map(serde_json::from_str::<Vec<(u64, String)>>) {
             Some(read) => read.map_err(|e| format!("{NEWEST}: {e}"))?,
             // (`recent:<when>:<id>`.)
-            None => self.store.list_last("recent:", NEWEST_KEPT).await?.into_iter()
-                .filter_map(|(k, _)| { let (at, id) = k["recent:".len()..].split_once(':')?; Some((at.parse().ok()?, id.to_string())) }).collect(),
+            None => self.store.list_last("recent:", NEWEST_KEPT).await?.iter().filter_map(|(k, _)| recent_of(k)).collect(),
         };
         Ok((was, newest))
     }
@@ -4335,7 +4421,7 @@ impl<'a> ControlPlane<'a> {
                         other.spot_refused = j.spot_refused.take();
                         // (Its machine's own link goes with it: what it sends of its log as it goes is this job's now.)
                         other.hello = j.hello.take();
-                        (other.cost_usd, other.cost_from, other.sent_gb, other.fail_pending, other.failed_fast) = (None, None, None, None, false);
+                        (other.cost_usd, other.cost_from, other.sent_gb, other.sent_own_gb, other.fail_pending, other.failed_fast) = (None, None, None, None, None, false);
                         other.state = "running".into();
                         (other.seen_in_progress, other.began) = (true, true);
                         other.error = None;
@@ -4359,7 +4445,7 @@ impl<'a> ControlPlane<'a> {
                             if let Some(e) = ended.filter(|_| j.state == "done") {
                                 (j.cloud, j.machine_id, j.machine_type, j.region, j.zone, j.disk_gb, j.cpu) = (e.cloud, e.machine_id, e.machine_type, e.region, e.zone, e.disk_gb, e.cpu);
                                 (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms, j.started_ms, j.ended_ms) = (e.usd_per_hour, e.waiting_usd_per_hour, e.launched_ms, e.started_ms, e.ended_ms);
-                                (j.cost_usd, j.cost_from, j.sent_gb, j.on_demand, j.private, j.seen_in_progress) = (e.cost_usd, e.cost_from, e.sent_gb, e.on_demand, e.private, true);
+                                (j.cost_usd, j.cost_from, j.sent_gb, j.sent_own_gb, j.on_demand, j.private, j.seen_in_progress) = (e.cost_usd, e.cost_from, e.sent_gb, e.sent_own_gb, e.on_demand, e.private, true);
                             }
                             return self.keep(&key, &j).await;
                         }
@@ -5150,7 +5236,9 @@ impl<'a> ControlPlane<'a> {
         let mut claims = cache::local_claims(run["cache"]["ns"].as_str().unwrap_or_default(), who, &reference, run["cache"]["default_branch"].as_str().unwrap_or("main"), &run_id.to_string(), &job_id.to_string());
         let secs = now / 1000;
         (claims["iss"], claims["aud"], claims["sub"]) = (plane_url.into(), "superci-cache".into(), format!("run:{run_id}").into());
-        (claims["iat"], claims["exp"]) = (secs.into(), (secs + (self.machine_minutes("aws") as u64 + 60) * 60).into());
+        // (Good from now, said as well: BuildKit's cache client takes no token without `nbf`, and says of one that it
+        // has no expiration time.)
+        (claims["iat"], claims["nbf"], claims["exp"]) = (secs.into(), secs.into(), (secs + (self.machine_minutes("aws") as u64 + 60) * 60).into());
         let access_token = self.identity().await?.signing.jwt(&claims)?;
         let given = crate::runner_service::Given { workflow: &own_text, path: &path, job: key_name, secrets, vars: &vars, github, service: &service,
             access_token: &access_token, ids: crate::runner_service::Ids::new(1), matrix: inst["matrix"].clone(),
