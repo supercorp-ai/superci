@@ -2796,7 +2796,7 @@ impl<'a> ControlPlane<'a> {
             let (from, image) = crate::images::source(self.http, creds, &self.config.image_owner, pattern, pinned, region, now).await?;
             // (What was sent for another build's image says nothing of this one's.)
             let sent = was.as_ref().filter(|w| w.name.as_deref() == Some(image.name.as_str())).and_then(|w| w.sent.as_ref());
-            let wanted = crate::images::want(self.http, region, creds, (from, &image.id), &image.name, sent, now).await?;
+            let wanted = crate::images::want(self.http, region, creds, (from, &image.id), &image.name, sent, crate::images::UNSEEN_MS, now).await?;
             Ok::<_, String>((image.name, wanted))
         }.await;
         self.note_permission(account, "CopyRunnerImages", &seen).await;

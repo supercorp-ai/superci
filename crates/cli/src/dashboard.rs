@@ -3418,7 +3418,8 @@ impl Dashboard {
                 });
                 Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { "/?p=planes" }))
             }
-            // The image jobs run on, copied into a region of the account in hand that lacks it (see `aws::copy_image`).
+            // The image jobs run on (or the kind named), copied into a region of the account in hand that lacks it (see
+            // `aws::copy_image_into`).
             ("POST", "/aws/image") => {
                 let region = field("region");
                 if !REGIONS.contains(&region.as_str()) { return Ok(message(400, "Choose a region from the list", "")) }
@@ -3427,11 +3428,12 @@ impl Dashboard {
                 let creds = self.aws_creds()?;
                 // (One copy is enough: with one there or on its way, nothing more is asked for. But for a newer
                 // build, asked for where the copy is of an older one: copied in beside it, which then goes.)
-                let copies = aws::copied_images(&creds, &region)?;
-                let newer = field("newer") == "1" && !copies.iter().any(|c| c.state == "pending") && aws::build_to_copy().is_some_and(|newest| aws::behind(&copies, &newest).is_some());
+                let kind = match field("kind") { k if k.is_empty() => aws::default_kind(), k if aws::image_kinds().contains(&k.as_str()) => k, _ => return Ok(message(400, "Choose a kind of image from the list", "")) };
+                let copies: Vec<superci_core::images::Copy> = aws::copied_images(&creds, &region)?.into_iter().filter(|c| c.kind() == kind && c.live()).collect();
+                let newer = field("newer") == "1" && !copies.iter().any(|c| c.state == "pending") && aws::build_to_copy(&kind).is_some_and(|newest| aws::behind(&copies, &kind, &newest).is_some());
                 if copies.is_empty() || newer {
-                    let source = aws::copy_source_for(&region, None)?;
-                    aws::copy_image_into(&creds, &region, &source)?;
+                    let source = aws::copy_source_for(&region, &kind, None)?;
+                    aws::copy_image_into(&creds, &region, &kind, &source)?;
                 }
                 if field("newer") == "1" {
                     if let Some(b) = self.aws_behind.get_mut(&account).and_then(|b| b.iter_mut().find(|b| b.0 == region)) { b.3 = true }
@@ -6832,20 +6834,20 @@ fn clouds_card(v: &PlaneView, signed_in: &[&str]) -> String {
 /// runner image is on its way, and where the account's own copy is of an older build than the one this SuperCI uses.
 /// About three seconds of asking AWS.
 fn look_all(creds: &superci_core::aws::Credentials) -> (aws::Look, Vec<String>, Vec<(String, String, String, bool)>) {
-    let look = aws::look_at(creds);
+    let (look, kind) = (aws::look_at(creds), aws::default_kind());
     // Where the image is missing: whether a copy of it is on its way there.
-    let copying: Vec<String> = look.regions_without_image().into_iter().filter(|r| aws::copied_images(creds, r).is_ok_and(|copies| copies.iter().any(|c| c.state == "pending"))).map(str::to_string).collect();
+    let copying: Vec<String> = look.regions_without_image().into_iter().filter(|r| aws::copied_images(creds, r).is_ok_and(|copies| copies.iter().any(|c| c.kind() == kind && c.state == "pending"))).map(str::to_string).collect();
     // Where the account's own copy is what jobs start from: whether its maker has a newer build out (a
     // copy stays the build it was made of), and whether that one is on its way in. A copy that a newer
     // one replaced goes, once the newer one is there.
     let mut behind = vec![];
     for region in look.usable_regions() {
         let _ = aws::tidy_copies(creds, region);
-        let Ok(copies) = aws::copied_images(creds, region) else { continue };
+        let Ok(copies) = aws::copied_images(creds, region).map(|copies| copies.into_iter().filter(|c| c.kind() == kind).collect::<Vec<_>>()) else { continue };
         if copies.is_empty() { continue }
-        let Some(newest) = aws::build_to_copy() else { break };
+        let Some(newest) = aws::build_to_copy(&kind) else { break };
         let have = copies.iter().filter(|c| c.state == "available").map(|c| aws::build_of(&c.name)).max().unwrap_or_default().to_string();
-        if !have.is_empty() && have < newest { behind.push((region.to_string(), have, newest.clone(), aws::behind(&copies, &newest).is_none())) }
+        if !have.is_empty() && have < newest { behind.push((region.to_string(), have, newest.clone(), aws::behind(&copies, &kind, &newest).is_none())) }
     }
     (look, copying, behind)
 }
@@ -9471,12 +9473,12 @@ mod tests {
         // An older control plane: its update says what it also asks for.
         let mut old = view(status(serde_json::json!({})));
         old.version = Some("0.9.11".into());
-        assert!(side_update(&old, None, &[], true).contains("It also asks for 9 new permissions in AWS, 1 new permission in GitHub."));
+        assert!(side_update(&old, None, &[], true).contains("It also asks for 12 new permissions in AWS, 1 new permission in GitHub."));
         // Its cloud's sign-in ended: the card signs in first (and comes back), not an Update that cannot go on.
         let card = side_update(&old, None, &[], false);
         assert!(card.contains(&format!(r#"<form method="post" action="/{}/signin"><input type="hidden" name="next"><button class="button primary sm">Sign in with {} to update</button></form>"#, old.plane.cloud(), provider_name(old.plane.cloud()))) && !card.contains(r#"action="/plane/update""#), "{card}");
         old.version = Some("0.9.20".into());
-        assert!(side_update(&old, None, &[], true).contains("It also asks for 7 new permissions in AWS, 1 new permission in GitHub."), "reading its network, and the network; one request for many spot pools (four); its cache buckets; running a job again");
+        assert!(side_update(&old, None, &[], true).contains("It also asks for 10 new permissions in AWS, 1 new permission in GitHub."), "reading its network, and the network; one request for many spot pools (four); its cache buckets; copies of the runner image (three); running a job again");
         // While it updates, on every page: says so (also when the control plane does not answer a moment, or already
         // answers with the new version); once done, that it is.
         let mut u = Update { plane: "p1".into(), steps: &UPDATE_CLOUDFLARE, at: 1, result: None, ended_ms: 0, note: String::new() };
@@ -9502,8 +9504,9 @@ mod tests {
         // Its version had them, but its role was found to lack them (made before): the update says so too.
         old.version = Some("0.9.29".into());
         let lacks: Vec<_> = AWS_RUNNER.iter().filter(|n| n.since == "0.9.12").collect();
-        // (Beside what came since its version: one request for many spot pools, four permissions, and its cache buckets.)
-        assert!(side_update(&old, None, &lacks, true).contains("It also asks for 6 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 5 new permissions in AWS."));
+        // (Beside what came since its version: one request for many spot pools, four permissions, its cache buckets, and
+        // copies of the runner image, three.)
+        assert!(side_update(&old, None, &lacks, true).contains("It also asks for 9 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 8 new permissions in AWS."));
     }
 
     #[test]

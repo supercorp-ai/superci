@@ -27,8 +27,9 @@ pub const IDLE_MS: u64 = 14 * 86_400_000;
 /// then every start from it since shows, or took it up again.
 pub const RELEASED_MS: u64 = 48 * 3_600_000;
 
-/// How long an image just asked for may go unlisted before it is taken as not there (the round's token was one whose
-/// image was removed): two minutes, and twice as long with each round.
+/// How long a control plane lets an image just asked for go unlisted before it takes it as not there (the round's
+/// token was one whose image was removed): two minutes, and twice as long with each round. (EC2 lists a new image
+/// within seconds. Should one take longer than whoever asked waits, a second is made, and `settled` removes it.)
 pub const UNSEEN_MS: u64 = 120_000;
 
 /// A copy as EC2 lists it: its state (`pending` while AWS copies, then `available`), the snapshots that hold it,
@@ -91,13 +92,14 @@ async fn settled(http: &dyn Http, region: &str, creds: &Credentials, name: &str,
 
 /// Sees to it that a region has a copy of an image (`from`: a region it is in, and its id there; `name`: its name,
 /// which the copy keeps so that jobs find it as they find its maker's). Whoever calls this at once, for the same
-/// image and region, gets the same image. `sent`: what an earlier call answered while the copy was not listed.
+/// image and region, gets the same image. `sent`: what an earlier call answered while the copy was not listed, and
+/// `unseen_ms` how long such a one is waited for (see `UNSEEN_MS`).
 ///
 /// A copy is kept from removal from the moment it is asked for.
-pub async fn want(http: &dyn Http, region: &str, creds: &Credentials, from: (&str, &str), name: &str, sent: Option<&Sent>, now_ms: u64) -> Result<Wanted> {
+pub async fn want(http: &dyn Http, region: &str, creds: &Credentials, from: (&str, &str), name: &str, sent: Option<&Sent>, unseen_ms: u64, now_ms: u64) -> Result<Wanted> {
     if let Some(copy) = settled(http, region, creds, name, now_ms).await? { return Ok(if copy.state == "available" { Wanted::There(copy) } else { Wanted::Coming(copy) }) }
     // (Asked for a moment ago: EC2 may not list it yet.)
-    if let Some(s) = sent.filter(|s| now_ms < s.at_ms + (UNSEEN_MS << s.round.min(5))) { return Ok(Wanted::Sent(s.clone())) }
+    if let Some(s) = sent.filter(|s| now_ms < s.at_ms + (unseen_ms << s.round.min(5))) { return Ok(Wanted::Sent(s.clone())) }
     let round = sent.map_or(0, |s| s.round + 1);
     let tags = |kind: &str| serde_json::json!({ "ResourceType": kind, "Tag": [{ "Key": IMAGE_TAG.0, "Value": IMAGE_TAG.1 }] });
     let asked = ec2(http, region, creds, "CopyImage", serde_json::json!({ "SourceRegion": from.0, "SourceImageId": from.1, "Name": name,
@@ -375,7 +377,7 @@ mod tests {
     #[test]
     fn a_copy_wanted_by_three_at_once_is_one_image_whatever_the_order_of_their_requests() {
         let begun = Ec2 { clock_ms: NOW, ..Default::default() };
-        let orders = every_order(&begun, 3, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, NOW).await }), &|ec2, got| {
+        let orders = every_order(&begun, 3, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await }), &|ec2, got| {
             let live = ec2.live();
             assert_eq!(live.len(), 1, "{got:?}");
             assert!(live[0].protected && live[0].tags.get(IMAGE_TAG.0).map(String::as_str) == Some(IMAGE_TAG.1));
@@ -388,23 +390,23 @@ mod tests {
     /// again is given that, waits for it to be listed, and asks the next round's: one image.
     #[test]
     fn a_copy_wanted_again_after_it_was_removed_is_one_image_of_the_next_round() {
-        let (mut begun, was) = alone(&Ec2 { clock_ms: NOW - IDLE_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, NOW - IDLE_MS).await }));
+        let (mut begun, was) = alone(&Ec2 { clock_ms: NOW - IDLE_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW - IDLE_MS).await }));
         let gone = of(&was);
         begun.images.clear();
         begun.clock_ms = NOW;
         // Alone: the image that is gone is named, waited for as long as one may go unlisted, and then the next round asked.
         let (alone_ec2, (first, waiting, then)) = alone(&begun, |ec2| Box::pin(async move {
-            let Wanted::Sent(first) = want(ec2, REGION, &creds(), FROM, NAME, None, NOW).await.unwrap() else { panic!("listed") };
-            let waiting = want(ec2, REGION, &creds(), FROM, NAME, Some(&first), NOW + UNSEEN_MS - 1).await.unwrap();
-            let then = want(ec2, REGION, &creds(), FROM, NAME, Some(&first), NOW + UNSEEN_MS).await.unwrap();
+            let Wanted::Sent(first) = want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await.unwrap() else { panic!("listed") };
+            let waiting = want(ec2, REGION, &creds(), FROM, NAME, Some(&first), UNSEEN_MS, NOW + UNSEEN_MS - 1).await.unwrap();
+            let then = want(ec2, REGION, &creds(), FROM, NAME, Some(&first), UNSEEN_MS, NOW + UNSEEN_MS).await.unwrap();
             (first.clone(), waiting, then)
         }));
         assert_eq!((first.clone(), waiting), (Sent { id: gone.clone(), round: 0, at_ms: NOW }, Wanted::Sent(first)));
         assert!(matches!(&then, Wanted::Sent(Sent { id, round: 1, .. }) if *id != gone && alone_ec2.live()[0].id == *id), "{then:?}");
         let orders = every_order(&begun, 2, &|_, ec2| Box::pin(async move {
-            let first = want(ec2, REGION, &creds(), FROM, NAME, None, NOW).await.unwrap();
+            let first = want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await.unwrap();
             let Wanted::Sent(sent) = first else { return Ok(first) };
-            want(ec2, REGION, &creds(), FROM, NAME, Some(&sent), NOW + UNSEEN_MS).await
+            want(ec2, REGION, &creds(), FROM, NAME, Some(&sent), UNSEEN_MS, NOW + UNSEEN_MS).await
         }), &|ec2, got| {
             let live = ec2.live();
             assert_eq!(live.len(), 1, "{got:?}");
@@ -420,9 +422,9 @@ mod tests {
         let begun = Ec2 { clock_ms: NOW, ..Default::default() };
         every_order(&begun, 2, &|i, ec2| Box::pin(async move {
             let from = [FROM, ("eu-central-1", "ami-0cccccccccccccccc")][i];
-            let first = want(ec2, REGION, &creds(), from, NAME, None, NOW).await.unwrap();
+            let first = want(ec2, REGION, &creds(), from, NAME, None, UNSEEN_MS, NOW).await.unwrap();
             let Wanted::Sent(sent) = first else { return Ok(first) };
-            want(ec2, REGION, &creds(), from, NAME, Some(&sent), NOW + 60_000).await
+            want(ec2, REGION, &creds(), from, NAME, Some(&sent), UNSEEN_MS, NOW + 60_000).await
         }), &|ec2, got| {
             let live = ec2.live();
             assert_eq!(live.len(), 1, "{got:?}");
@@ -438,7 +440,7 @@ mod tests {
         begun.copy("ami-00000000000000002", "available", NOW - 1_000);
         begun.copy("ami-00000000000000001", "pending", NOW - 1_000).protected = true;
         begun.copy("ami-00000000000000003", "available", NOW - 500).protected = true;
-        every_order(&begun, 2, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, NOW).await }), &|ec2, got| {
+        every_order(&begun, 2, &|_, ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW).await }), &|ec2, got| {
             assert_eq!(ec2.live().iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ami-00000000000000001"], "{got:?}");
             assert!(got.iter().all(|w| matches!(w, Ok(Wanted::Coming(c)) if c.id == "ami-00000000000000001")), "{got:?}");
         });
@@ -529,7 +531,7 @@ mod tests {
     /// One copy is there in the end, the one the job was told of.
     #[test]
     fn a_copy_wanted_while_it_is_removed_is_kept_or_made_again() {
-        let made = alone(&Ec2 { clock_ms: NOW - IDLE_MS - RELEASED_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, NOW - IDLE_MS - RELEASED_MS).await })).0;
+        let made = alone(&Ec2 { clock_ms: NOW - IDLE_MS - RELEASED_MS, ..Default::default() }, |ec2| Box::pin(async move { want(ec2, REGION, &creds(), FROM, NAME, None, UNSEEN_MS, NOW - IDLE_MS - RELEASED_MS).await })).0;
         let mut begun = made;
         begun.clock_ms = NOW;
         let was = begun.images[0].id.clone();
@@ -539,7 +541,7 @@ mod tests {
             if i == 1 { upkeep(ec2, REGION, &creds(), NOW).await.unwrap(); return String::new() }
             let mut sent: Option<Sent> = None;
             for look in 0..4u64 {
-                match want(ec2, REGION, &creds(), FROM, NAME, sent.as_ref(), NOW + look * 2 * UNSEEN_MS).await.unwrap() {
+                match want(ec2, REGION, &creds(), FROM, NAME, sent.as_ref(), UNSEEN_MS, NOW + look * 2 * UNSEEN_MS).await.unwrap() {
                     Wanted::There(c) => match take_up(ec2, REGION, &creds(), &c.id, c.released_ms.is_some(), NOW).await { Err(e) if removed(&e) => continue, taken => { taken.unwrap(); return c.id } },
                     Wanted::Coming(c) => return c.id,
                     Wanted::Sent(s) => sent = Some(s),

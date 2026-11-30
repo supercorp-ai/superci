@@ -253,7 +253,7 @@ pub const IMAGE_BUILDS: [(&str, &str); 7] = [
 ];
 
 /// The maker's release of the pinned Ubuntu 24.04 build (the stamp of its tag, `linux-20261125104721`, a little before
-/// its images' own): where a copy into a region the maker does not publish in comes from.
+/// its images' own): what Publish checks its maker still keeps.
 pub const IMAGE_RELEASE: &str = "20261125104721";
 
 /// The build this version boots of a kind of image (`ubuntu26-full-x64`; see `image_flavor`), when it pins one.
