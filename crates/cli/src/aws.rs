@@ -397,8 +397,11 @@ pub const PROJECT_REGIONS: [&str; 3] = ["us-east-2", "eu-north-1", "ap-southeast
 /// started or changed.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Look {
-    /// Each region SuperCI offers: whether machines' networks can be read there (the first thing a set-up does).
+    /// Each region the account has turned on, as AWS lists them (where it would not list them, the ones every account
+    /// has that SuperCI offers): whether machines' networks can be read there (the first thing a set-up does).
     pub regions: Vec<(String, Answer)>,
+    /// The regions AWS has that the account has not turned on (opt-in regions, as Spain's): nothing is asked there.
+    pub not_enabled: Vec<String>,
     /// The region the questions below were asked in: the first one allowed.
     pub asked_in: Option<String>,
     /// Whether a spot machine and an on-demand one of the default size could be started.
@@ -417,6 +420,14 @@ pub struct Look {
 
 impl Look {
     pub fn allowed_regions(&self) -> Vec<&str> { self.regions.iter().filter(|(_, a)| a.allowed()).map(|(r, _)| r.as_str()).collect() }
+
+    /// The regions to offer for this account, in the order they are offered in: the ones it has turned on, and the
+    /// ones it has not (shown, and not to be chosen until it has).
+    pub fn offered(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.regions.iter().map(|(r, _)| r.clone()).chain(self.not_enabled.iter().cloned()).collect();
+        superci_core::page::sort_regions(&mut all);
+        all
+    }
 
     /// The regions jobs can run in as things are: allowed, and with the image jobs run on.
     pub fn usable_regions(&self) -> Vec<&str> { self.images.iter().filter(|(_, there)| *there == Some(true)).map(|(r, _)| r.as_str()).collect() }
@@ -464,20 +475,26 @@ impl Look {
     }
 }
 
-/// Asks an AWS account what it allows (see `Look`): a read in each region at once, then, in the first region
-/// allowed, whether a spot and an on-demand machine could be started (dry runs) and how many vCPUs it may run.
+/// Asks an AWS account what it allows (see `Look`): which regions it has, a read in each of them at once, then, in
+/// the first region allowed, whether a spot and an on-demand machine could be started (dry runs) and how many vCPUs
+/// it may run.
 pub fn look_at(creds: &Credentials) -> Look { look_with(&Blocking::new, creds) }
 
 /// As `look_at`, over whatever answers for AWS (`http` makes a client for each question, asked side by side).
 pub fn look_with<H: Http>(http: &(dyn Fn() -> H + Sync), creds: &Credentials) -> Look {
+    // The regions the account has, as AWS lists them; where it would not, the ones every account has.
+    let (asked, not_enabled) = match futures::executor::block_on(aws::regions(&http(), creds, now_ms())) {
+        Ok(listed) => account_regions(&listed),
+        Err(_) => (superci_core::page::REGIONS.iter().map(|r| r.to_string()).collect(), vec![]),
+    };
     let regions: Vec<(String, Answer)> = std::thread::scope(|s| {
-        let each: Vec<_> = superci_core::page::REGIONS.iter().map(|r| s.spawn(move || {
+        let each: Vec<_> = asked.iter().map(|r| s.spawn(move || {
             let read = futures::executor::block_on(aws::ec2(&http(), r, creds, "DescribeVpcs", serde_json::json!({ "MaxResults": 5 }), now_ms())).map(|_| ());
-            (r.to_string(), Answer::of(read))
+            (r.clone(), Answer::of(read))
         })).collect();
         each.into_iter().filter_map(|h| h.join().ok()).collect()
     });
-    let mut look = Look { regions, asked_in: None, spot: None, on_demand: None, spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
+    let mut look = Look { regions, not_enabled, asked_in: None, spot: None, on_demand: None, spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
     // The organization it is in, if any (a member may read this much of it; never its policies).
     if let Ok(org) = futures::executor::block_on(aws::json_call(&http(), "POST", "https://organizations.us-east-1.amazonaws.com/", "us-east-1", "organizations", Some("AWSOrganizationsV20161128.DescribeOrganization"), "application/x-amz-json-1.1", Some(&serde_json::json!({})), creds, now_ms())) {
         look.organization_id = org["Organization"]["Id"].as_str().map(str::to_string);
@@ -513,6 +530,16 @@ pub fn look_with<H: Http>(http: &(dyn Fn() -> H + Sync), creds: &Credentials) ->
         (look.spot_cpus, look.on_demand_cpus) = (spot_cpus.join().ok().flatten(), on_demand_cpus.join().ok().flatten());
     });
     look
+}
+
+/// AWS's list of regions split into the ones the account has turned on and the ones it has not, each in the order
+/// they are offered in.
+fn account_regions(listed: &[(String, bool)]) -> (Vec<String>, Vec<String>) {
+    let of = |enabled: bool| listed.iter().filter(|(_, e)| *e == enabled).map(|(region, _)| region.clone()).collect::<Vec<String>>();
+    let (mut on, mut off) = (of(true), of(false));
+    superci_core::page::sort_regions(&mut on);
+    superci_core::page::sort_regions(&mut off);
+    (on, off)
 }
 
 /// Whether a control plane with runners can be set up in a region, asked before anything is made there: the region
@@ -990,7 +1017,7 @@ mod answers {
     #[test]
     fn a_low_limit_is_not_known_without_the_on_demand_limit_where_spot_is_refused_and_no_region_is_no_answer() {
         let refused = aws::Refusal { action: "ec2:RunInstances".into(), by: aws::By::Identity, policy: String::new() };
-        let look = Look { regions: vec![], asked_in: Some("us-east-1".into()), spot: Some(Answer::Refused(refused)), on_demand: None, spot_cpus: Some(5), on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
+        let look = Look { regions: vec![], not_enabled: vec![], asked_in: Some("us-east-1".into()), spot: Some(Answer::Refused(refused)), on_demand: None, spot_cpus: Some(5), on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
         assert_eq!((look.low_limit(), look.unanswered()), (None, None));
     }
 
@@ -1047,7 +1074,7 @@ mod look_tests {
     fn a_look_aws_did_not_answer_is_not_taken_for_an_account_with_nothing_refused() {
         // As AWS answered every region once the sign-in's credentials were over (13 October 2026).
         let said = "RequestExpired: Request has expired.";
-        let look = Look { regions: superci_core::page::REGIONS.iter().map(|r| (r.to_string(), Answer::Unknown(said.into()))).collect(), asked_in: None, spot: None, on_demand: None, spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
+        let look = Look { regions: superci_core::page::REGIONS.iter().map(|r| (r.to_string(), Answer::Unknown(said.into()))).collect(), not_enabled: vec![], asked_in: None, spot: None, on_demand: None, spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
         assert_eq!((look.kind(), look.unanswered()), (Kind::Unanswered, Some(said)));
         assert!(look.allowed_regions().is_empty());
         // That answer, and the one other services give, mean the credentials are over; a refusal does not.
@@ -1149,6 +1176,39 @@ mod look_tests {
             "At once       spot 96 vCPUs · on-demand 64 vCPUs",
             "Runner image  not in ca-central-1, eu-north-1: jobs cannot start there until it is copied in",
         ]);
+    }
+
+    /// The same account having turned Spain on (a region AWS keeps off until the account's owner turns it on), and
+    /// not Milan: the regions asked about are the ones AWS lists for it, Spain in its place among them, where the
+    /// runner image is to be copied in; Milan is said as not turned on, and nothing is asked there.
+    #[test]
+    fn the_regions_asked_about_are_the_ones_aws_lists_for_the_account() {
+        let classic = include_str!("../fixtures/aws/classic/look.jsonl");
+        // (Spain answering as Stockholm did: the account's to use, with no runner image published there. AWS's list cut
+        // to the regions recorded, in no order of SuperCI's.)
+        let spain: String = classic.lines().filter(|l| l.contains("https://ec2.eu-north-1.amazonaws.com/")).map(|l| l.replace("eu-north-1", "eu-south-2") + "\n").collect();
+        let item = |name: &str, status: &str| format!("<item><regionName>{name}</regionName><regionEndpoint>ec2.{name}.amazonaws.com</regionEndpoint><optInStatus>{status}</optInStatus></item>");
+        let listed: String = superci_core::page::REGIONS.iter().rev().map(|r| item(r, "opt-in-not-required")).chain([item("eu-south-2", "opted-in"), item("eu-south-1", "not-opted-in")]).collect();
+        let answer = format!(r#"<?xml version="1.0" encoding="UTF-8"?><DescribeRegionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>00000000-0000-4000-8000-000000000000</requestId><regionInfo>{listed}</regionInfo></DescribeRegionsResponse>"#);
+        let regions = serde_json::json!({ "method": "POST", "url": "https://ec2.us-east-1.amazonaws.com/", "target": "", "asked": "Action=DescribeRegions&Version=2016-11-15&AllRegions=true", "status": 200, "answer": answer });
+        let l = look(format!("{classic}\n{spain}{regions}\n").leak());
+        assert_eq!(l.regions.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>(), ["us-east-1", "us-east-2", "us-west-2", "ca-central-1", "eu-west-1", "eu-west-2", "eu-central-1", "eu-north-1", "eu-south-2", "ap-south-1", "ap-northeast-1", "ap-southeast-1", "ap-southeast-2"]);
+        assert_eq!((l.not_enabled.as_slice(), l.kind(), l.allowed_regions().len()), (&["eu-south-1".to_string()][..], Kind::Open, 13));
+        assert_eq!(l.regions_without_image(), ["ca-central-1", "eu-north-1", "eu-south-2"]);
+        assert_eq!(&l.offered()[6..10], ["eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2"]);
+        let said = crate::commands::aws_look_lines("111111111111", "arn:aws:iam::111111111111:root", &l);
+        assert!(said.contains(&"              not turned on in this account: eu-south-1 (AWS's console: Account → AWS Regions)".to_string()), "{said:#?}");
+    }
+
+    /// AWS's list of regions as a real account answered it (29 November 2026, Spain turned on): split into the ones it
+    /// has turned on and the ones it has not, each region it lists named by SuperCI.
+    #[test]
+    fn a_real_accounts_list_of_regions_is_split_into_the_ones_it_has_turned_on_and_the_others() {
+        let listed = futures::executor::block_on(aws::regions(&Replay::of(include_str!("../fixtures/aws/regions/describe-regions.jsonl")), &creds(), 0)).unwrap();
+        let (on, off) = account_regions(&listed);
+        assert_eq!(on, ["us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "sa-east-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1", "eu-south-2", "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2"]);
+        assert_eq!(off, ["ca-west-1", "mx-central-1", "eu-central-2", "eu-south-1", "il-central-1", "me-south-1", "me-central-1", "af-south-1", "ap-south-2", "ap-east-1", "ap-east-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7"]);
+        assert!(listed.iter().all(|(r, _)| superci_core::page::AWS_REGIONS.iter().any(|n| n.id == r)), "{listed:?}");
     }
 
     /// The image maker's public list as GitHub served it on 12 October 2026: the newest build of the image jobs run
