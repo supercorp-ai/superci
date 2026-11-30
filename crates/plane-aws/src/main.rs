@@ -277,26 +277,55 @@ impl Timer for Scheduled<'_> {
     fn later(&self, what: &str) -> bool { self.later.borrow_mut().push(what.to_string()); true }
 }
 
-/// The secrets under /superci/<id>/, read at most every 15 seconds.
-struct Secrets { at: Option<Instant>, values: Vec<(String, String)> }
+/// What marks a parameter's value in SSM: its version (one more with each write) and when it was written (a parameter
+/// removed and made again starts at version 1 again, at another time). Two answers with the same mark for a parameter
+/// hold the same value.
+type Mark = (u64, u64);
+
+/// Each parameter's mark, by name, of an answer's parameters. None when one of them has none: nothing is told by
+/// such an answer.
+fn marks(parameters: &[Value]) -> Option<Vec<(String, Mark)>> {
+    let mut all = parameters.iter().map(|p| Some((p["Name"].as_str()?.to_string(), (p["Version"].as_u64()?, p["LastModifiedDate"].as_f64()?.to_bits())))).collect::<Option<Vec<_>>>()?;
+    all.sort();
+    Some(all)
+}
+
+/// The parameters under /superci/<id>/ as SSM has them now (it gives ten at a time). `decrypted`: with their values,
+/// for which SSM asks KMS once for each; without, as they are kept (encrypted), which asks KMS nothing.
+fn parameters(http: &dyn Http, creds: &Credentials, region: &str, plane_id: &str, decrypted: bool) -> io::Result<Vec<Value>> {
+    let (mut all, mut next) = (vec![], None::<String>);
+    loop {
+        let mut body = json!({ "Path": format!("/superci/{plane_id}/"), "Recursive": false, "WithDecryption": decrypted, "MaxResults": 10 });
+        if let Some(n) = &next { body["NextToken"] = json!(n) }
+        let mut v = block_on(aws::json_call(http, "POST", &format!("https://ssm.{region}.amazonaws.com/"), region, "ssm", Some("AmazonSSM.GetParametersByPath"), "application/x-amz-json-1.1", Some(&body), creds, now_ms()))?;
+        if let Some(page) = v["Parameters"].as_array_mut() { all.append(page) }
+        next = v["NextToken"].as_str().map(str::to_string);
+        if next.is_none() { break }
+    }
+    Ok(all)
+}
+
+/// The secrets under /superci/<id>/, looked at at most every 15 seconds, and decrypted only when one of them was
+/// written, added or removed since they were last read. Each value is kept with the mark it was read with, from the
+/// same answer; a look reads the marks alone, and the values again unless every mark is as kept. So a change is
+/// taken at the look after it, as it was when each look decrypted them all, and KMS is asked once for each secret
+/// when the function starts and when a secret changes: not at every look (seven secrets read each minute were
+/// 300,000 requests to KMS a month, with nothing running).
+struct Secrets { at: Option<Instant>, values: Vec<(String, String)>, marks: Option<Vec<(String, Mark)>> }
 
 impl Secrets {
-    /// `fresh`: a dashboard key not seen yet arrived (a new session just set it): read again now, at most every second.
-    fn refresh(&mut self, http: &Blocking, region: &str, plane_id: &str, fresh: bool) -> io::Result<()> {
+    /// `fresh`: a dashboard key not seen yet arrived (a new session just set it): looked at again now, at most every second.
+    fn refresh(&mut self, http: &dyn Http, creds: &Credentials, region: &str, plane_id: &str, fresh: bool) -> io::Result<()> {
         let within = if fresh { Duration::from_secs(1) } else { Duration::from_secs(15) };
         if self.at.is_some_and(|t| t.elapsed() < within) { return Ok(()) }
-        let (mut values, mut next) = (vec![], None::<String>);
-        loop {
-            let mut body = json!({ "Path": format!("/superci/{plane_id}/"), "Recursive": false, "WithDecryption": true, "MaxResults": 10 });
-            if let Some(n) = &next { body["NextToken"] = json!(n) }
-            let v = block_on(aws::json_call(http, "POST", &format!("https://ssm.{region}.amazonaws.com/"), region, "ssm", Some("AmazonSSM.GetParametersByPath"), "application/x-amz-json-1.1", Some(&body), &own_credentials(), now_ms()))?;
-            for p in v["Parameters"].as_array().into_iter().flatten() {
-                if let (Some(n), Some(val)) = (p["Name"].as_str(), p["Value"].as_str()) { values.push((n.rsplit('/').next().unwrap_or(n).to_string(), val.to_string())) }
-            }
-            next = v["NextToken"].as_str().map(str::to_string);
-            if next.is_none() { break }
+        // (Nothing kept to go by, at the first read or after an answer without marks: read whole, as before.)
+        let as_kept = match &self.marks { Some(kept) => marks(&parameters(http, creds, region, plane_id, false)?).is_some_and(|now| now == *kept), None => false };
+        if !as_kept {
+            // (Kept only once the whole of it is read: a read that fails leaves what was kept, and the next look reads again.)
+            let read = parameters(http, creds, region, plane_id, true)?;
+            self.values = read.iter().filter_map(|p| { let n = p["Name"].as_str()?; Some((n.rsplit('/').next().unwrap_or(n).to_string(), p["Value"].as_str()?.to_string())) }).collect();
+            self.marks = marks(&read);
         }
-        self.values = values;
         self.at = Some(Instant::now());
         Ok(())
     }
@@ -355,7 +384,7 @@ fn main() {
     let plane_id = std::env::var("PLANE_ID").unwrap_or_default();
     let function = std::env::var("AWS_LAMBDA_FUNCTION_NAME").unwrap_or_default();
     let cache = Cache::default();
-    let mut secrets = Secrets { at: None, values: vec![] };
+    let mut secrets = Secrets { at: None, values: vec![], marks: None };
     loop {
         let Ok(mut next) = runtime.get(&format!("http://{api}/2018-06-01/runtime/invocation/next")).call() else { continue };
         let id = next.headers().get("lambda-runtime-aws-request-id").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
@@ -370,7 +399,7 @@ fn main() {
         let unknown = bearer.len() >= 16;
         // A move's steps need what the dashboard wrote a moment ago (the App, GitLab): read fresh for them too.
         let moving = event["rawPath"].as_str().is_some_and(|p| p.starts_with("/move/"));
-        let refreshed = secrets.refresh(&http, &region, &plane_id, unknown || moving);
+        let refreshed = secrets.refresh(&http, &own_credentials(), &region, &plane_id, unknown || moving);
         let config = config(&secrets, &account_id);
         let store = Dynamo { http: &http, table: table.clone(), region: region.clone(), old: std::cell::Cell::new(None) };
         let later = std::cell::RefCell::new(vec![]);
@@ -735,5 +764,135 @@ mod tests {
         block_on(timer.wake_in(1_000)).unwrap();
         assert!(lambda.called.borrow().is_empty());
         assert_eq!(block_on(s.get(WAKING)).unwrap(), None);
+    }
+
+    /// SSM's parameters in memory, answered as SSM answers GetParametersByPath (ten at a time; a value only when asked
+    /// with decryption, else what stands for its ciphertext), with how many values it decrypted: each is a request to KMS.
+    #[derive(Default)]
+    struct FakeSsm { kept: RefCell<BTreeMap<String, (String, u64, f64)>>, asked: RefCell<Vec<bool>>, decrypted: RefCell<usize>,
+        /// An answer with values is an error meanwhile (KMS refusing, say).
+        refusing: RefCell<bool>,
+        /// Parameters are answered without their versions.
+        unmarked: RefCell<bool> }
+
+    impl FakeSsm {
+        /// A parameter written: its version one more, at this time.
+        fn put(&self, name: &str, value: &str, at: f64) {
+            let mut kept = self.kept.borrow_mut();
+            let version = kept.get(name).map_or(1, |(_, v, _)| v + 1);
+            kept.insert(name.to_string(), (value.to_string(), version, at));
+        }
+        /// What was asked since the last time this was: each call, with whether it asked for values.
+        fn asked(&self) -> Vec<bool> { std::mem::take(&mut *self.asked.borrow_mut()) }
+    }
+
+    #[async_trait(?Send)]
+    impl Http for FakeSsm {
+        async fn send(&self, r: Request) -> io::Result<Response> {
+            assert_eq!((r.url.as_str(), r.header("x-amz-target")), ("https://ssm.us-east-1.amazonaws.com/", Some("AmazonSSM.GetParametersByPath")));
+            let b: Value = serde_json::from_slice(&r.body).unwrap();
+            let (decrypt, from) = (b["WithDecryption"] == true, b["NextToken"].as_str().map_or(0, |t| t.parse::<usize>().unwrap()));
+            self.asked.borrow_mut().push(decrypt);
+            if decrypt && *self.refusing.borrow() { return Ok(Response::new(400, "application/x-amz-json-1.1", json!({ "__type": "AccessDeniedException", "message": "The ciphertext refers to a customer master key that does not exist" }).to_string())) }
+            let kept = self.kept.borrow();
+            let under: Vec<_> = kept.iter().filter(|(n, _)| n.starts_with(b["Path"].as_str().unwrap())).collect();
+            let page: Vec<Value> = under.iter().skip(from).take(10).map(|(name, (value, version, at))| {
+                if decrypt { *self.decrypted.borrow_mut() += 1 }
+                let mut p = json!({ "Name": name, "Type": "SecureString", "Value": if decrypt { value.clone() } else { format!("AQICAHh{name}{version}") }, "Version": version, "LastModifiedDate": at, "DataType": "text" });
+                if *self.unmarked.borrow() { p.as_object_mut().unwrap().remove("Version"); }
+                p
+            }).collect();
+            let mut out = json!({ "Parameters": page });
+            if from + 10 < under.len() { out["NextToken"] = json!((from + 10).to_string()) }
+            Ok(Response::new(200, "application/x-amz-json-1.1", out.to_string()))
+        }
+    }
+
+    fn creds() -> Credentials { Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: None, expires_at_ms: u64::MAX } }
+
+    /// The secrets, twelve of them (two pages), as a function that just started holds them, with the SSM they are in.
+    fn secrets_read() -> (FakeSsm, Secrets) {
+        let ssm = FakeSsm::default();
+        for i in 0..12 { ssm.put(&format!("/superci/p1/KEY_{i:02}"), &format!("value {i}"), 1_764_000_000.25) }
+        ssm.put("/superci/other/KEY", "another control plane's", 1_764_000_000.25);
+        let mut secrets = Secrets { at: None, values: vec![], marks: None };
+        secrets.refresh(&ssm, &creds(), "us-east-1", "p1", false).unwrap();
+        assert_eq!((ssm.asked(), *ssm.decrypted.borrow(), secrets.values.len()), (vec![true, true], 12, 12));
+        (ssm, secrets)
+    }
+
+    /// The next look, as one that long after the last.
+    fn look(secrets: &mut Secrets, ssm: &FakeSsm, after_s: u64, fresh: bool) -> io::Result<()> {
+        secrets.at = secrets.at.map(|t| t.checked_sub(Duration::from_secs(after_s)).expect("a clock that began before this test"));
+        secrets.refresh(ssm, &creds(), "us-east-1", "p1", fresh)
+    }
+
+    fn value<'a>(secrets: &'a Secrets, name: &str) -> Option<&'a str> { secrets.values.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str()) }
+
+    /// Looked at again with nothing changed, the secrets are not decrypted again: SSM is asked what it keeps, and KMS
+    /// nothing. One written, added, removed, or removed and made again is read at the look after it.
+    #[test]
+    fn secrets_are_decrypted_again_only_when_one_changed_and_a_change_is_taken_at_the_next_look() {
+        let (ssm, mut secrets) = secrets_read();
+        // Within the time between looks nothing is asked: one second for a request that came with a key, fifteen else.
+        look(&mut secrets, &ssm, 0, true).unwrap();
+        look(&mut secrets, &ssm, 14, false).unwrap();
+        assert_eq!(ssm.asked(), Vec::<bool>::new());
+        // After it, as often as it is looked at: what SSM keeps is asked for (its two pages), no value.
+        look(&mut secrets, &ssm, 1, false).unwrap();
+        for _ in 0..5 { look(&mut secrets, &ssm, 15, false).unwrap() }
+        assert_eq!((ssm.asked(), *ssm.decrypted.borrow(), value(&secrets, "KEY_03")), (vec![false; 12], 12, Some("value 3")));
+        // One written (its version one more): all read again at the next look, and not at the one after.
+        ssm.put("/superci/p1/KEY_03", "written", 1_764_000_100.5);
+        look(&mut secrets, &ssm, 1, true).unwrap();
+        assert_eq!((ssm.asked(), *ssm.decrypted.borrow(), value(&secrets, "KEY_03")), (vec![false, false, true, true], 24, Some("written")));
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!((ssm.asked(), *ssm.decrypted.borrow()), (vec![false, false], 24));
+        // One added (a new session's key), and one removed.
+        ssm.put("/superci/p1/DEVICE_KEY_1", "a new session's", 1_764_000_200.0);
+        look(&mut secrets, &ssm, 1, true).unwrap();
+        assert_eq!((value(&secrets, "DEVICE_KEY_1"), secrets.values.len(), *ssm.decrypted.borrow()), (Some("a new session's"), 13, 37));
+        ssm.kept.borrow_mut().remove("/superci/p1/KEY_00");
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!((value(&secrets, "KEY_00"), secrets.values.len(), *ssm.decrypted.borrow()), (None, 12, 49));
+        // One removed and made again with another value: version 1 as it was, written at another time.
+        ssm.kept.borrow_mut().remove("/superci/p1/KEY_11");
+        ssm.put("/superci/p1/KEY_11", "made again", 1_764_000_300.0);
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!((value(&secrets, "KEY_11"), *ssm.decrypted.borrow()), (Some("made again"), 61));
+        // Another control plane's are not this one's to look at.
+        ssm.put("/superci/other/KEY", "written", 1_764_000_400.0);
+        ssm.asked();
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!((ssm.asked(), *ssm.decrypted.borrow()), (vec![false, false], 61));
+    }
+
+    /// A change that could not be read (KMS refusing, SSM failing) is said, what was kept stays whole, and the next
+    /// request reads again without waiting; an answer that leaves the versions out tells nothing, and every look
+    /// decrypts as it did before.
+    #[test]
+    fn a_change_that_cannot_be_read_is_read_at_the_next_request_and_answers_without_versions_are_never_gone_by() {
+        let (ssm, mut secrets) = secrets_read();
+        ssm.put("/superci/p1/KEY_03", "written", 1_764_000_100.5);
+        *ssm.refusing.borrow_mut() = true;
+        assert!(look(&mut secrets, &ssm, 15, false).unwrap_err().starts_with("AccessDeniedException"));
+        assert_eq!((ssm.asked(), value(&secrets, "KEY_03"), secrets.values.len()), (vec![false, false, true], Some("value 3"), 12));
+        // (The look that failed does not count as one: the next comes at once.)
+        *ssm.refusing.borrow_mut() = false;
+        look(&mut secrets, &ssm, 0, false).unwrap();
+        assert_eq!((ssm.asked(), value(&secrets, "KEY_03")), (vec![false, false, true, true], Some("written")));
+        // Without versions: read whole at every look, and gone by again once they are back.
+        *ssm.unmarked.borrow_mut() = true;
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!((ssm.asked(), secrets.values.len()), (vec![false, false, true, true, true, true], 12));
+        *ssm.unmarked.borrow_mut() = false;
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        look(&mut secrets, &ssm, 15, false).unwrap();
+        assert_eq!(ssm.asked(), vec![true, true, false, false]);
+        // No parameters at all are none changed.
+        let (none, mut empty) = (FakeSsm::default(), Secrets { at: None, values: vec![], marks: None });
+        for _ in 0..2 { look(&mut empty, &none, 15, false).unwrap() }
+        assert_eq!((none.asked(), *none.decrypted.borrow(), empty.values.len()), (vec![true, false], 0, 0));
     }
 }
