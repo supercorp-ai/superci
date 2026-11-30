@@ -1,12 +1,13 @@
 name: Test
 
-# Builds everything the program carries inside it and the program, and runs the tests, on every push to main. On a
-# pull request the tests and sweeps are left to the Coverage workflow, which runs every one of them measured (and main
-# takes only what passes there): here, what it does not do. By hand (Actions → Test), `only` runs just the tests a
+# Builds everything the program carries inside it and the program, and runs the tests and sweeps, on main once a
+# week (each test's time, kept for Coverage's parts) and by hand. Main itself takes only what passed Coverage in its
+# merge queue, which measures every test and sweep on what main becomes: run again on every push to main, they were
+# run twice. On a pull request: what Coverage does not do. By hand (Actions → Test), `only` runs just the tests a
 # nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run.
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "41 5 * * 1"
   pull_request:
   workflow_dispatch:
     inputs:
@@ -208,7 +209,7 @@ jobs:
   # take longer than all the others together, so its faults are shared out, not the sweeps).
   sweeps:
     needs: build
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.only == '')
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
