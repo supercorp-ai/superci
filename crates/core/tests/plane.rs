@@ -538,6 +538,162 @@ fn a_label_naming_a_region_starts_its_machine_there_alone() {
     assert!(job(&store, 4)["error"].as_str().unwrap().contains("region is an AWS region (us-east-1), not “virginia”"), "{}", job(&store, 4));
 }
 
+/// The fake clouds, where the arm64 runner image is not published in Stockholm: its maker has it in Frankfurt, and
+/// Stockholm has the account's own copy once one is asked for (`pending`, then `available` when the test says so;
+/// `unlisted`: asked for a moment ago, and EC2 lists it to no one yet; `arriving`: there by the time its copies are
+/// listed, not when a job looked for it a moment before). With `refused`, the role may not copy images; with `gone`,
+/// the copy is removed by the time it is taken up; `build`: the build its copy is of, if not the one pinned.
+#[derive(Default)]
+struct Copies { clouds: FakeClouds, copy: RefCell<Option<(&'static str, &'static str)>>, refused: std::cell::Cell<bool>, made: std::cell::Cell<Option<&'static str>>, gone: std::cell::Cell<bool>, build: std::cell::Cell<Option<&'static str>> }
+const COPY: &str = "ami-0c0c0c0c0c0c0c0c0";
+#[async_trait(?Send)]
+impl Http for Copies {
+    async fn send(&self, r: Request) -> io::Result<Response> {
+        let (_outer, failed) = faults::call(&r); if let Some(f) = failed { return f }
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        let name = format!("runs-on-v2.2-ubuntu24-full-arm64-{}", superci_core::aws::pinned_build("ubuntu24-full-arm64").unwrap());
+        let xml = |s: String| Ok(Response::new(200, "text/xml", s));
+        let (stockholm, frankfurt) = (r.url == "https://ec2.eu-north-1.amazonaws.com/", r.url == "https://ec2.eu-central-1.amazonaws.com/");
+        if !(stockholm || frankfurt && body.contains("Action=DescribeImages")) { return self.clouds.send(r).await }
+        self.clouds.calls.borrow_mut().push((r.method.clone(), r.url.clone(), body.clone()));
+        let action = |a: &str| body.contains(&format!("Action={a}&"));
+        if frankfurt { return xml(format!("<imagesSet><item><imageId>ami-0a0a0a0a0a0a0a0a0</imageId><imageOwnerId>135269210855</imageOwnerId><creationDate>2026-08-01T00:00:00.000Z</creationDate><name>{name}</name><volumeSize>30</volumeSize></item></imagesSet>")) }
+        if action("DescribeImages") {
+            let (wanted, held) = (body.contains("Value.1=available"), self.build.get().map(|b| name.replace(superci_core::aws::pinned_build("ubuntu24-full-arm64").unwrap(), b)).unwrap_or(name.clone()));
+            let listed = self.copy.borrow().filter(|(state, _)| *state != "unlisted" && (*state == "available" || !wanted)).map(|(state, made)| (if state == "arriving" { "available" } else { state }, made));
+            return xml(format!("<imagesSet>{}</imagesSet>", listed.map(|(state, made)| format!("<item><imageId>{COPY}</imageId><imageState>{state}</imageState><imageOwnerId>123456789012</imageOwnerId><creationDate>{made}</creationDate><name>{held}</name><volumeSize>30</volumeSize><tagSet><item><key>superci</key><value>runner-image</value></item></tagSet><deregistrationProtection>enabled-without-cooldown</deregistrationProtection></item>")).unwrap_or_default()));
+        }
+        if action("EnableImageDeregistrationProtection") && self.gone.get() { return Ok(Response::new(400, "text/xml", format!("<Response><Errors><Error><Code>InvalidAMIID.Unavailable</Code><Message>The image ID '{COPY}' is no longer available</Message></Error></Errors></Response>"))) }
+        if action("CopyImage") && self.refused.get() { return Ok(Response::new(403, "text/xml", "<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>You are not authorized to perform this operation. User: arn:aws:sts::123456789012:assumed-role/superci-plane-p/s is not authorized to perform: ec2:CopyImage on resource: arn:aws:ec2:eu-north-1::image/* because no identity-based policy allows the ec2:CopyImage action</Message></Error></Errors></Response>")) }
+        if action("CopyImage") { *self.copy.borrow_mut() = Some((self.made.get().unwrap_or("pending"), "2026-09-22T00:00:00.000Z")); return xml(format!("<CopyImageResponse><imageId>{COPY}</imageId></CopyImageResponse>")) }
+        if action("RunInstances") { return xml("<RunInstancesResponse><instancesSet><item><instanceId>i-0stockholm</instanceId></item></instancesSet></RunInstancesResponse>".into()) }
+        if action("DescribeSpotPriceHistory") { return xml("<spotPriceHistorySet><item><spotPrice>0.0400</spotPrice></item></spotPriceHistorySet>".into()) }
+        if action("DescribeVpcs") { return xml("<DescribeVpcsResponse><vpcSet/></DescribeVpcsResponse>".into()) }
+        xml("<return>true</return>".into())
+    }
+}
+
+/// An image a job asks for in a region its maker does not publish it in: the account's own copy is asked for (once,
+/// however many jobs ask), the job goes to the next region meanwhile, or waits when it names the region, and the
+/// next job starts there from the copy, which is taken up before. The status says what was asked for and what came
+/// of it; a role that may not copy images is said as that, and jobs go on elsewhere.
+#[test]
+fn an_image_a_region_lacks_is_copied_in_when_a_job_asks_and_the_job_runs_elsewhere_meanwhile() {
+    let store = Mem::default();
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.aws_regions = vec!["eu-north-1".into(), "us-east-2".into()];
+    let (wakes, clouds) = (Wakes::default(), Copies::default());
+    // (Each job as a control plane just started: nothing of an image kept from the one before.)
+    let queued = |job_id: u64, label: &str| {
+        let cache = Cache::default();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(labelled("queued", job_id, "acme/app", None, label)));
+        let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        (job(&store, job_id), status)
+    };
+    let asked = |what: &str| clouds.clouds.calls.borrow().iter().filter(|c| c.2.contains(&format!("Action={what}&"))).map(|c| (c.1.clone(), url::form_urlencoded::parse(c.2.as_bytes()).into_owned().collect::<Vec<(String, String)>>())).collect::<Vec<_>>();
+    // Refused at first: said, and the job runs in Ohio.
+    clouds.refused.set(true);
+    let (j, status) = queued(1, "superci/arch=arm64");
+    assert_eq!((j["region"].as_str(), j["state"].as_str()), (Some("us-east-2"), Some("launched")), "{j}");
+    assert_eq!((status["images_asked"][0]["state"].as_str(), status["images_asked"][0]["kind"].as_str(), status["images_asked"][0]["region"].as_str()), (Some("failed"), Some("ubuntu24-full-arm64"), Some("eu-north-1")), "{status}");
+    assert!(status["images_asked"][0]["error"].as_str().unwrap().contains("ec2:CopyImage") && !status["permissions"]["denied"]["aws:CopyRunnerImages"].is_null(), "{}", status["permissions"]);
+    // Allowed (a minute on: an image is looked into once a minute at most): asked for from Frankfurt, the nearest
+    // region its maker has it in, under its maker's name, tagged as SuperCI's with its snapshots.
+    clouds.refused.set(false);
+    let mut note: serde_json::Value = serde_json::from_str(&store.0.borrow()["image:asked:aws:eu-north-1:ubuntu24-full-arm64"]).unwrap();
+    note["looked_ms"] = 0.into();
+    store.0.borrow_mut().insert("image:asked:aws:eu-north-1:ubuntu24-full-arm64".into(), note.to_string());
+    let (j, status) = queued(2, "superci/arch=arm64");
+    assert_eq!((j["region"].as_str(), status["images_asked"][0]["state"].as_str(), status["images_asked"][0]["image"].as_str()), (Some("us-east-2"), Some("copying"), Some(COPY)), "{status}");
+    assert!(status["permissions"]["denied"]["aws:CopyRunnerImages"].is_null(), "{}", status["permissions"]);
+    let copies = asked("CopyImage");
+    let (at, copy) = copies.last().unwrap();
+    let name = format!("runs-on-v2.2-ubuntu24-full-arm64-{}", superci_core::aws::pinned_build("ubuntu24-full-arm64").unwrap());
+    assert_eq!((at.as_str(), field(copy, "SourceRegion"), field(copy, "SourceImageId"), field(copy, "Name")), ("https://ec2.eu-north-1.amazonaws.com/", "eu-central-1".into(), "ami-0a0a0a0a0a0a0a0a0".into(), name.clone()));
+    assert_eq!((field(copy, "ClientToken"), field(copy, "TagSpecification.1.ResourceType"), field(copy, "TagSpecification.2.ResourceType"), field(copy, "TagSpecification.2.Tag.1.Key")), (superci_core::images::token(&name, "eu-north-1", 1_790_000_000_000), "image".into(), "snapshot".into(), "superci".into()));
+    // Asked for again by the next jobs while it is made: nothing more is copied. One that names Stockholm waits.
+    let (j, _) = queued(3, "superci/arch=arm64");
+    assert_eq!((j["region"].as_str(), asked("CopyImage").len()), (Some("us-east-2"), 2), "the refused one, and the one made");
+    let (j, _) = queued(4, "superci/arch=arm64/region=eu-north-1");
+    assert_eq!((j["state"].as_str(), asked("CopyImage").len()), (Some("waiting"), 2), "{j}");
+    // There: the next job starts in Stockholm from the copy, taken up first; x64 jobs never asked for anything.
+    *clouds.copy.borrow_mut() = Some(("available", "2026-09-22T00:00:00.000Z"));
+    let (j, _) = queued(5, "superci/arch=arm64");
+    assert_eq!((j["region"].as_str(), j["machine_id"].as_str()), (Some("eu-north-1"), Some("i-0stockholm")), "{j}");
+    let (taken, started) = (asked("EnableImageDeregistrationProtection"), asked("RunInstances"));
+    assert_eq!((field(&taken.last().unwrap().1, "ImageId"), field(&started.last().unwrap().1, "ImageId"), asked("CopyImage").len()), (COPY.into(), COPY.into(), 2));
+    let calls = clouds.clouds.calls.borrow();
+    let (took, start) = (calls.iter().rposition(|c| c.2.contains("Action=EnableImageDeregistrationProtection&")).unwrap(), calls.iter().rposition(|c| c.2.contains("Action=RunInstances&")).unwrap());
+    assert!(took < start, "taken up before anything starts from it");
+}
+
+/// A copy asked for that EC2 does not list yet is asked for again as the same one (with its token, of which EC2 makes
+/// one image); one that is there by then is said as there. One removed by the time a job takes it up is no image, and nothing starts from it. And where the
+/// account's copy is of a build before the one this version boots, jobs start from it while the newer one is copied in.
+#[test]
+fn a_copy_is_followed_until_it_is_there_and_one_removed_or_of_an_older_build_is_seen_to() {
+    let store = Mem::default();
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.aws_regions = vec!["eu-north-1".into(), "us-east-2".into()];
+    let (wakes, clouds) = (Wakes::default(), Copies::default());
+    // (Each job as a control plane just started, a minute after the one before: an image is looked into once a minute.)
+    let queued = |job_id: u64| {
+        let note = store.0.borrow().get("image:asked:aws:eu-north-1:ubuntu24-full-arm64").cloned();
+        if let Some(mut note) = note.and_then(|n| serde_json::from_str::<serde_json::Value>(&n).ok()) { note["looked_ms"] = 0.into(); store.0.borrow_mut().insert("image:asked:aws:eu-north-1:ubuntu24-full-arm64".into(), note.to_string()); }
+        let cache = Cache::default();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(labelled("queued", job_id, "acme/app", None, "superci/arch=arm64")));
+        let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        (job(&store, job_id)["region"].as_str().map(str::to_string), status["images_asked"][0]["state"].as_str().map(str::to_string))
+    };
+    let copied = || clouds.clouds.calls.borrow().iter().filter(|c| c.2.contains("Action=CopyImage&")).map(|c| url::form_urlencoded::parse(c.2.as_bytes()).into_owned().collect::<Vec<(String, String)>>()).collect::<Vec<_>>();
+    let started_in_stockholm = || clouds.clouds.calls.borrow().iter().filter(|c| c.1.contains("eu-north-1") && c.2.contains("Action=RunInstances&")).count();
+    clouds.made.set(Some("unlisted"));
+    assert_eq!((queued(1), copied().len()), ((Some("us-east-2".into()), Some("copying".into())), 1));
+    assert_eq!((queued(2), copied().len()), ((Some("us-east-2".into()), Some("copying".into())), 2));
+    assert_eq!(field(&copied()[0], "ClientToken"), field(&copied()[1], "ClientToken"), "asked for as the one asked for before");
+    *clouds.copy.borrow_mut() = Some(("arriving", "2026-09-22T00:00:00.000Z"));
+    assert_eq!((queued(3), copied().len()), ((Some("us-east-2".into()), Some("there".into())), 2));
+    // Removed by the time it is taken up: no image there, and nothing started from it.
+    *clouds.copy.borrow_mut() = Some(("available", "2026-09-22T00:00:00.000Z"));
+    clouds.gone.set(true);
+    assert_eq!((queued(4).0.as_deref(), started_in_stockholm()), (Some("us-east-2"), 0));
+    // Of an older build: the job starts from it, and the build this version boots is asked for beside it.
+    clouds.gone.set(false);
+    clouds.build.set(Some("20260101000000"));
+    assert_eq!((queued(5).0.as_deref(), started_in_stockholm(), copied().len()), (Some("eu-north-1"), 1, 3));
+    assert_eq!(field(copied().last().unwrap(), "Name"), format!("runs-on-v2.2-ubuntu24-full-arm64-{}", superci_core::aws::pinned_build("ubuntu24-full-arm64").unwrap()));
+}
+
+/// Its accounts' own copies of the runner image are looked after once an hour by the sweep: one no machine started
+/// from for a fortnight is let go of (marked, and no longer kept from removal).
+#[test]
+fn a_copy_no_job_started_from_for_a_fortnight_is_let_go_of_by_the_sweep_once_an_hour() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.aws_regions = vec!["eu-north-1".into(), "us-east-2".into()];
+    let clouds = Copies { copy: Some(("available", "2026-08-01T00:00:00.000Z")).into(), ..Default::default() };
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.alarm()).unwrap();
+    let did = |what: &str| clouds.clouds.calls.borrow().iter().filter(|c| c.1.contains("eu-north-1") && c.2.contains(&format!("Action={what}&"))).map(|c| url::form_urlencoded::parse(c.2.as_bytes()).into_owned().collect::<Vec<(String, String)>>()).collect::<Vec<_>>();
+    let (marked, let_go) = (did("CreateTags"), did("DisableImageDeregistrationProtection"));
+    assert_eq!((marked.len(), field(&marked[0], "ResourceId.1"), field(&marked[0], "Tag.1.Key"), field(&marked[0], "Tag.1.Value")), (1, COPY.into(), "superci-released".into(), "1790000000000".into()));
+    assert_eq!((let_go.len(), field(&let_go[0], "ImageId"), did("DeregisterImage").len()), (1, COPY.into(), 0));
+    // Within the hour nothing more is looked at.
+    let listed = did("DescribeImages").len();
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(did("DescribeImages").len(), listed);
+}
+
 #[test]
 fn moving_hands_everything_to_the_new_control_plane_once_and_the_old_one_says_where() {
     let key = "dashboard-session-key-0123";
@@ -8109,6 +8265,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         functions_are_a_row_a_label_and_a_preemption_go_past,
         a_modal_launcher_in_function_mode_starts_a_function_or_says_to_update_it,
         a_label_naming_a_region_starts_its_machine_there_alone,
+        an_image_a_region_lacks_is_copied_in_when_a_job_asks_and_the_job_runs_elsewhere_meanwhile,
+        a_copy_is_followed_until_it_is_there_and_one_removed_or_of_an_older_build_is_seen_to,
+        a_copy_no_job_started_from_for_a_fortnight_is_let_go_of_by_the_sweep_once_an_hour,
         jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for
     ];

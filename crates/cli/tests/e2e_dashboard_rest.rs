@@ -772,6 +772,36 @@ fn an_accounts_copy_is_looked_at_while_the_build_to_copy_cannot_be_read() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A kind of image other than the one jobs run on unless they ask, copied in from the dashboard, into a region that
+/// holds a copy of another kind on its way and copies AWS failed to make: none of them is that kind's copy, nor the
+/// image jobs run on on its way. A kind there is none of is refused.
+#[test]
+fn an_image_of_a_kind_named_is_copied_in_beside_copies_of_other_kinds() {
+    let served = serve(|_| {});
+    let home = common::aws_only(&served.aws);
+    served.aws.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[]);
+    let image = |id: &str, name: &str, state: &str| format!("<item><imageId>{id}</imageId><imageState>{state}</imageState><name>runs-on-v2.2-{name}-20261006080844</name></item>");
+    let listed = |more: &str| format!("<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><imagesSet>{}{}{}{more}</imagesSet></DescribeImagesResponse>",
+        image("ami-0c000000000000001", "ubuntu26-full-arm64", "failed"), image("ami-0c000000000000002", "ubuntu24-full-x64", "pending"), image("ami-0c000000000000003", "ubuntu26-full-x64", "failed"));
+    served.aws.fail("DescribeImages|tag%3Asuperci|ec2.ca-central-1.", 200, &listed(""), None);
+    // (Once asked for, the copy is listed, as EC2 lists it.)
+    let (aws, with_copy) = (served.aws.clone(), listed(&image("ami-0b06a7f20e2ef116d", "ubuntu26-full-arm64", "pending")));
+    served.aws.during("CopyImage", move || { aws.fail_none(); aws.fail("DescribeImages|tag%3Asuperci|ec2.ca-central-1.", 200, &with_copy, None) });
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    until("the account looked at", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("AWS account"));
+    assert!(!common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("It is being copied in"), "a copy of another kind is not the image jobs run on");
+    let (status, said) = sent(&link, "/aws/image", &[("region", "ca-central-1"), ("kind", "ubuntu12")]);
+    assert!(status == 400 && said.contains("Choose a kind of image from the list"), "{status} {said}");
+    let (status, said) = sent(&link, "/aws/image", &[("region", "ca-central-1"), ("kind", "ubuntu26-full-arm64")]);
+    assert!(status < 400, "{status} {said}");
+    let copied: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["asked"].as_str().filter(|s| s.starts_with("Action=CopyImage")).map(str::to_string)).collect();
+    assert!(copied.len() == 1 && copied[0].contains("&Name=runs-on-v2.2-ubuntu26-full-arm64-20261006080844&") && copied[0].contains("&TagSpecification.2.ResourceType=snapshot&"), "{copied:?}");
+    // Asked for again: the one on its way is that copy, and nothing more is copied.
+    let (status, _) = sent(&link, "/aws/image", &[("region", "ca-central-1"), ("kind", "ubuntu26-full-arm64")]);
+    assert!(status < 400 && served.aws.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=CopyImage"))).count() == 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The image copied into a region, AWS refusing the copy: what AWS said, with the region it was asked for in; the
 /// maker's list of images not read: said.
 #[test]
