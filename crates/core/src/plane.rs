@@ -1644,7 +1644,10 @@ impl<'a> ControlPlane<'a> {
                 }
                 // What the machine runs with this answer: the reason, in the job's own log on GitHub, where it is
                 // otherwise only "The runner has received a shutdown signal" (a GitHub job: GitLab's says its own).
-                let said = if !j.gitlab.is_empty() || q.contains_key("gl") || self.config.records.provider_of(&j.cloud) == "modal" { String::new() } else if j.provider == "local" { aws::reclaim_said("SuperCI starts the job again by itself at once, off spot machines.") } else { aws::reclaim_said("SuperCI runs the job again by itself, off spot machines, once its run has finished.") };
+                let said = if !j.gitlab.is_empty() || q.contains_key("gl") || self.config.records.provider_of(&j.cloud) == "modal" { String::new() } else {
+                    let again = self.again_said(&j).await;
+                    aws::reclaim_said(&if j.provider == "local" { format!("SuperCI starts the job again by itself at once, {again}.") } else { format!("SuperCI runs the job again by itself, {again}, once its run has finished.") })
+                };
                 Ok(Response::new(200, "text/x-shellscript", said))
             }
             // A machine saying how its own start went (see `MachineStart`): with its link, and only what it may say.
@@ -2564,7 +2567,8 @@ impl<'a> ControlPlane<'a> {
                             put_json(self.store, &rerun_key(&project, ev.pipeline_id, &ev.name), &now).await?;
                             let asked = gitlab::retry_job(self.http, gl, ev.project_id, ev.job_id).await;
                             if asked.is_err() { self.store.delete(&rerun_key(&project, ev.pipeline_id, &ev.name)).await?; }
-                            j.error = Some(match &asked { Ok(()) => "AWS took back its spot machine; SuperCI ran the job again by itself, off spot machines".to_string(), Err(e) => format!("AWS took back its spot machine; not run again: {e}").chars().take(300).collect() });
+                            let again = self.again_said(&j).await;
+                            j.error = Some(match &asked { Ok(()) => format!("AWS took back its spot machine; SuperCI ran the job again by itself, {again}"), Err(e) => format!("AWS took back its spot machine; not run again: {e}").chars().take(300).collect() });
                             j.rerun = Some(Rerun { job_id: ev.job_id, run_id: ev.pipeline_id, repo: ev.project.clone(), name: ev.name.clone(), state: if asked.is_ok() { "asked".into() } else { "not run again".into() }, at_ms: now });
                         }
                         self.settle(plane_url, &mut j).await;
@@ -2831,6 +2835,19 @@ impl<'a> ControlPlane<'a> {
         out
     }
 
+    /// Where a job that lost its runner is run again, as its log and its record say it. One whose spot machine AWS
+    /// took back: off spot machines, or, with nothing else in the order that can run it now (turned off, at a
+    /// limit, not for its label), on a spot machine again: `place` passes spot over only for another place.
+    async fn again_said(&self, j: &Job) -> &'static str {
+        let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
+        if self.config.records.provider_of(&j.cloud) == "modal" { return again }
+        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| s.or(&self.config.machine)).unwrap_or_default();
+        match self.place(&spec, j.provider == "gitlab", true, &[], false, &[]).await {
+            Ok(Placement::Run(places)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
+            _ => again,
+        }
+    }
+
     /// A job whose spot machine AWS took back, its run finished: run again (GitHub makes a new attempt of that job and
     /// of those that need it), noted so the new attempt is not on a spot machine again. Whether it is settled.
     async fn run_again(&self, j: &mut Job, mut r: Rerun, now: u64) -> bool {
@@ -2871,7 +2888,7 @@ impl<'a> ControlPlane<'a> {
             None
         }.await;
         let Some(state) = settled else { return false };
-        let (lost, again) = lost_said(self.config.records.provider_of(&j.cloud));
+        let (lost, again) = (lost_said(self.config.records.provider_of(&j.cloud)).0, self.again_said(j).await);
         j.error = Some(if state == "asked" { format!("{lost}; SuperCI ran the job again by itself, {again} (the run's next attempt)") } else { format!("{lost}; {state}") });
         // (Modal's counted for the month, see `preempted`.)
         if state == "asked" && self.config.records.provider_of(&j.cloud) == "modal" { let _ = put_json(self.store, &format!("{PREEMPTED_RERUN}{now}:{}", j.job_id), &now).await; }
@@ -5354,7 +5371,7 @@ impl<'a> ControlPlane<'a> {
             // (A run from a computer's is started again by its run, at once: see `advance_run`.)
             if j.interrupted && j.rerun.is_none() && !matches!(ev.conclusion.as_deref(), Some("success" | "skipped" | "neutral")) {
                 j.state = "failed".into();
-                let (lost, again) = lost_said(self.config.records.provider_of(&j.cloud));
+                let (lost, again) = (lost_said(self.config.records.provider_of(&j.cloud)).0, self.again_said(&j).await);
                 if j.provider == "local" {
                     j.error = Some(format!("{lost}; SuperCI starts the job again by itself, {again}"));
                 } else {

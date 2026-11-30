@@ -1146,7 +1146,8 @@ fn aws_machine(j: &serde_json::Value) -> Option<(String, String, String)> {
     };
     let market = if j["on_demand"] == true {
         match off_spot(j) { Some((why, _)) => format!("On-demand · {}", why.strip_prefix("On-demand: ").unwrap_or(&why)), None => "On-demand".to_string() }
-    } else if j["spot_again"] == true { "Spot · an on-demand machine did not fit your AWS account's on-demand limit".to_string() } else {
+    } else if j["spot_again"] == true { "Spot · an on-demand machine did not fit your AWS account's on-demand limit".to_string()
+    } else if j["after_reclaim"] == true { "Spot · run again after AWS took back its spot machine, with nothing else in the order to run it".to_string() } else {
         // Why this one: its price, and the cheaper choice it was not, when that had no machine; and what was not asked
         // for at all, priced over an on-demand machine.
         let asks = j["asks"].as_array().cloned().unwrap_or_default();
@@ -1176,6 +1177,8 @@ fn aws_machine(j: &serde_json::Value) -> Option<(String, String, String)> {
 fn off_spot(j: &serde_json::Value) -> Option<(String, Option<String>)> {
     // (Or why one kept off spot machines is on one after all: its on-demand machine did not fit the account's limit.)
     if j["spot_again"] == true && j["on_demand"] != true && (j["cloud"] == "aws" || j["cloud"] == "") { return Some(("On a spot machine again: an on-demand one does not fit your AWS account's on-demand limit".into(), None)) }
+    // (Or run again after AWS took its spot machine back, where nothing else in the order could run it.)
+    if j["after_reclaim"] == true && j["on_demand"] != true && j["cloud"] == "aws" { return Some(("On a spot machine again: run again after AWS took back its spot machine, with nothing else in the order to run it".into(), None)) }
     if j["on_demand"] != true || j["cloud"] != "aws" { return None }
     // Run again after AWS took its spot machine back: SuperCI's own choice, whatever spot machines there were.
     if j["after_reclaim"] == true { return Some(("On-demand: run again after AWS took back its spot machine".into(), None)) }
@@ -8798,6 +8801,9 @@ mod tests {
         assert_eq!(aws_machine(&spot), Some(("r8a.16xlarge · 64 CPU · RAM disk".into(), "Spot".into(), "N. Virginia · us-east-1a".into())));
         let again = serde_json::json!({ "cloud": "aws", "machine_type": "c8a.xlarge", "cpu": 4, "on_demand": true, "after_reclaim": true, "region": "us-east-2" });
         assert_eq!(aws_machine(&again), Some(("c8a.xlarge · 4 CPU".into(), "On-demand · run again after AWS took back its spot machine".into(), "Ohio · us-east-2".into())));
+        // (And one run again on a spot machine, the order having nothing else for it.)
+        let on_spot = serde_json::json!({ "cloud": "aws", "machine_type": "c8a.xlarge", "cpu": 4, "no_spot": true, "after_reclaim": true, "region": "us-east-2", "zone": "us-east-2b" });
+        assert_eq!(aws_machine(&on_spot), Some(("c8a.xlarge · 4 CPU".into(), "Spot · run again after AWS took back its spot machine, with nothing else in the order to run it".into(), "Ohio · us-east-2b".into())));
         // Why this one: its price, the cheaper first choice that had no machine, and what was not asked for its price.
         let why = serde_json::json!({ "cloud": "aws", "machine_type": "c8a.16xlarge", "cpu": 64, "region": "us-east-1", "zone": "us-east-1b", "priced_out": ["r7a.16xlarge"], "asks": [
             { "kind": "m7a.16xlarge", "zone": "us-east-1a", "spot": true, "said": "InsufficientInstanceCapacity", "usd": 0.7339 },
@@ -9049,6 +9055,13 @@ mod tests {
         assert_eq!(job_words(&again)["why"], "On-demand: run again after AWS took back its spot machine");
         (again["on_demand"], again["spot_again"]) = (false.into(), true.into());
         assert_eq!(job_words(&again)["why"], "On a spot machine again: an on-demand one does not fit your AWS account's on-demand limit");
+        // So does one run again on a spot machine because the order had nothing else for it; one run again in another
+        // cloud says nothing of spot machines.
+        again["spot_again"] = false.into();
+        assert_eq!(job_words(&again)["why"], "On a spot machine again: run again after AWS took back its spot machine, with nothing else in the order to run it");
+        again["cloud"] = "cloudflare".into();
+        assert_eq!(job_words(&again)["why"], "");
+        (again["cloud"], again["spot_again"]) = ("aws".into(), true.into());
         // A disk that is not the standard one is in the job's row, beside its machine.
         (again["disk_gb"], again["machine_type"], again["cpu"]) = (120.into(), "r8a.8xlarge".into(), 32.into());
         assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 120 GB disk");

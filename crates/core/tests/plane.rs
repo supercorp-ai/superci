@@ -1984,6 +1984,54 @@ fn spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_s
     }
 }
 
+/// A job whose spot machine AWS took back, where the order has nothing but spot machines for it (on-demand turned
+/// off): its log and its record say it is run again on a spot machine, not off them. The new attempt is on one, in
+/// another pool than the one that took its machine back.
+#[test]
+fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_spot_and_is_in_another_pool() {
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if r.url == "https://api.github.com/repos/acme/app/actions/runs/3" { return Some(Response::new(200, "application/json", serde_json::json!({ "status": "completed", "conclusion": "failure" }).to_string())) }
+        if r.url.ends_with("/rerun") { return Some(Response::new(201, "application/json", "{}")) }
+        if r.url != "https://ec2.us-east-1.amazonaws.com/" { return None }
+        if body.contains("Action=DescribeSpotPriceHistory") {
+            let items = ["c8a.xlarge", "m8a.xlarge"].iter().flat_map(|t| ["a", "b"].map(|z| format!("<item><instanceType>{t}</instanceType><availabilityZone>us-east-1{z}</availabilityZone><spotPrice>0.10</spotPrice></item>"))).collect::<String>();
+            return Some(Response::new(200, "text/xml", format!("<spotPriceHistorySet>{items}</spotPriceHistorySet>")))
+        }
+        // (A machine of the type and in the zone asked for.)
+        let asked: Vec<(String, String)> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+        body.contains("Action=RunInstances").then(|| Response::new(200, "text/xml", format!("<RunInstancesResponse><instancesSet><item><instanceId>i-0there</instanceId><placement><availabilityZone>{}</availabilityZone></placement></item></instancesSet></RunInstancesResponse>", field(&asked, "Placement.AvailabilityZone"))))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.instance_types = ["c8a.xlarge", "m8a.xlarge"].map(String::from).to_vec();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let asked = |n: usize| { let l = &launches(&clouds.0)[n]; format!("{} {} {}", field(l, "InstanceMarketOptions.MarketType"), field(l, "InstanceType"), field(l, "Placement.AvailabilityZone")) };
+    const AGAIN: &str = "on a spot machine again as nothing else in the order can run it";
+
+    run(webhook("queued", None));
+    assert_eq!(asked(0), "spot c8a.xlarge us-east-1a");
+    let (runner, token) = (format!("superci-{PLANE_ID}-7"), job(&store, 7)["notice"].as_str().unwrap().to_string());
+    run(webhook("in_progress", Some(&runner)));
+    // AWS's notice: what the job's log says is what will happen.
+    let said = String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/interrupted?runner={runner}&t={token}"))).body).unwrap();
+    assert!(said.contains(&format!("(two minutes’ notice). SuperCI runs the job again by itself, {AGAIN}, once its run has finished.")), "{said}");
+    // So does its record, as it fails and once GitHub is asked to run it again.
+    run(webhook("completed", Some(&runner)));
+    assert_eq!(job(&store, 7)["error"], format!("AWS took back its spot machine; SuperCI runs the job again by itself, {AGAIN}, once its run has finished (GitHub runs a job again only then)"));
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(job(&store, 7)["error"], format!("AWS took back its spot machine; SuperCI ran the job again by itself, {AGAIN} (the run's next attempt)"));
+    // The new attempt: a spot machine (there is nothing else), of the pool that took none back, and watching for
+    // AWS's notice as any spot machine does. Its record says what it is.
+    run(job_event("queued", 8, "acme/app", None));
+    assert_eq!(asked(1), "spot c8a.xlarge us-east-1b");
+    let j = job(&store, 8);
+    assert_eq!((j["no_spot"].as_bool(), j["after_reclaim"].as_bool(), j.get("on_demand"), j["notice"].is_string()), (Some(true), Some(true), None, true), "{j}");
+}
+
 /// Modal's Functions (the `modal-functions` row): a job's runner is a preemptible Modal Function, at Function prices, with
 /// a link of its own to say Modal preempted it. Then its job fails on GitHub (its runner gone), is run again once its
 /// run has finished, on a sandbox (so once at most), and the month's count says both. Other jobs stay on Functions,
@@ -8207,6 +8255,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_modal_launcher_in_function_mode_starts_a_function_or_says_to_update_it,
         a_label_naming_a_region_starts_its_machine_there_alone,
         spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_spot_only_with_no_region_left,
+        a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_spot_and_is_in_another_pool,
         jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for
     ];
