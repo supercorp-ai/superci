@@ -1532,7 +1532,7 @@ fn an_update_from_before_actions_says_it_asks_for_one_new_permission_in_github()
     served.answer_as("0.9.28", &[]);
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 8 new permissions in AWS, 1 new permission in GitHub."));
+    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 5 new permissions in AWS, 1 new permission in GitHub."));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2061,10 +2061,10 @@ fn modal_signed_in_again_after_its_sign_in_ended_is_taken_as_signed_in() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// An update of a control plane whose role was found to lack what lets it read prices: counted with what this version
-/// asks for that the control plane's did not (its copies of the runner image, three).
+/// An update whose version asks for nothing new, of a control plane whose role was found to lack only what lets it
+/// read: said as that many new read permissions in AWS.
 #[test]
-fn an_update_for_a_role_that_lacks_a_read_permission_counts_it_with_what_the_version_adds() {
+fn an_update_for_a_role_that_lacks_only_a_read_permission_says_it_asks_for_a_read_permission() {
     let served = serve(|_| {});
     let mut policy = superci_core::permissions::aws_runner_policy(superci_testkit::ACCOUNT, PLANE);
     policy["Statement"].as_array_mut().unwrap().retain(|s| s["Sid"] != "Prices");
@@ -2074,7 +2074,7 @@ fn an_update_for_a_role_that_lacks_a_read_permission_counts_it_with_what_the_ver
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     until("the role read", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("1 permission to allow"));
-    until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("4 new permissions in AWS"));
+    until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("1 new read permission in AWS"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -6841,7 +6841,7 @@ fn a_control_plane_that_stops_taking_the_key_while_its_reading_is_kept_is_read_a
 }
 
 #[test]
-fn an_account_that_may_run_only_where_the_image_is_not_is_offered_the_copy_first_then_waits_for_it() {
+fn an_account_that_may_run_only_where_the_image_is_not_is_set_up_there_with_the_image_copied_in() {
     // As a project of AWS's new sign-up answered (Stockholm alone allowed), without the image jobs run on there yet.
     let account = superci_testkit::Aws::serve();
     let none = r#"<?xml version="1.0" encoding="UTF-8"?><DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>"#;
@@ -6850,14 +6850,15 @@ fn an_account_that_may_run_only_where_the_image_is_not_is_offered_the_copy_first
     let home = common::aws_only(&account);
     let (mut child, link) = common::dashboard(&home);
     let page = || common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    // Set up there all the same: its image is copied in as it is set up, and said.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !page().contains("Needed before Set up: about ten minutes Copy the image into Stockholm") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
-    // Copied in (as AWS copied it into Canada): the row waits for the copy.
+    while !page().contains("Stockholm · its runner image is copied in Set up") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    // Copied in by itself (as AWS copied it into Canada): the account's section says it is on its way.
     account.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[("ca-central-1", "eu-north-1")]);
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "eu-north-1")]);
     assert!(status == 303 && to == "/?p=plane", "{status} {to} {}", common::words(&said));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !page().contains("Copying the image into Stockholm: about ten minutes") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    while !page().contains("It is being copied in: about ten minutes.") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

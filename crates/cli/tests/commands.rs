@@ -1344,10 +1344,10 @@ fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is
     assert!(line("eu-west-1").contains("the build of 2 October 2026; this SuperCI uses the build of 6 October 2026") && !line("eu-west-1").contains("removed"), "{listed}");
     let other = listed.lines().filter(|l| l.starts_with("eu-west-1")).nth(1).unwrap_or_default();
     assert!(other.ends_with("ubuntu26-full-arm64: your copy ami-0b00000000000002 (runs-on-v2.2-ubuntu26-full-arm64-20261006080844)"), "{listed}");
-    // (Only the second of a name and the older build are removed, each with its snapshot in one request: not those
-    // whose names carry none, nor a copy of another kind.)
+    // (Only the second of a name, the older build and one AWS failed to make are removed, each with its snapshot in
+    // one request: not those whose names carry none, nor a copy of another kind.)
     let asked: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["asked"].as_str().filter(|s| s.contains("DeregisterImage") || s.contains("DeleteSnapshot")).map(str::to_string)).collect();
-    assert_eq!(asked, ["Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0c0000000000000b", "Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0a00000000000002"]);
+    assert_eq!(asked, ["Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0c0000000000000b", "Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0c0000000000000f", "Action=DeregisterImage&Version=2016-11-15&DeleteAssociatedSnapshots=true&ImageId=ami-0a00000000000002"]);
     let (code, update) = said(&["images", "update", "eu-west-2", "--dry-run"]);
     assert!(code == Some(0) && update.starts_with("Would copy the build of 6 October 2026 into eu-west-2, from eu-west-1 (") && update.contains("in place of your copy of 2 October 2026. Nothing was changed."), "{update}");
     let (code, create) = said(&["images", "create", "eu-west-2"]);
