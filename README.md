@@ -70,16 +70,12 @@ The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS,
 
 ## Contributors
 
-Everyone who opened a pull request or an issue, or said what they found in one:
-
 - [Domas Bitvinskas](https://github.com/Nedomas)
-- [Taras Kornichuk](https://github.com/artile): Modal deploys in a new workspace and Modal sign-ins, images of your own and preemptible Functions on Modal, several Modal workspaces, a Modal control plane kept through an idle week, preempted Functions stopped in seconds, and the dashboard on a remote server ([#2](https://github.com/supercorp-ai/superci/pull/2), [#3](https://github.com/supercorp-ai/superci/issues/3), [#4](https://github.com/supercorp-ai/superci/pull/4), [#6](https://github.com/supercorp-ai/superci/pull/6), [#7](https://github.com/supercorp-ai/superci/pull/7), [#8](https://github.com/supercorp-ai/superci/issues/8), [#9](https://github.com/supercorp-ai/superci/pull/9), [#10](https://github.com/supercorp-ai/superci/pull/10), [#11](https://github.com/supercorp-ai/superci/pull/11), [#22](https://github.com/supercorp-ai/superci/pull/22), [#23](https://github.com/supercorp-ai/superci/pull/23), [#26](https://github.com/supercorp-ai/superci/pull/26), [#27](https://github.com/supercorp-ai/superci/pull/27), [#29](https://github.com/supercorp-ai/superci/pull/29))
-- [Johannes Nicolai](https://github.com/jonico): the awesome-runners badge ([#15](https://github.com/supercorp-ai/superci/pull/15))
-- [Laith Shadeed](https://github.com/l3eo0): tagging AWS resources for cost ownership ([#32](https://github.com/supercorp-ai/superci/pull/32), [#33](https://github.com/supercorp-ai/superci/pull/33), [#34](https://github.com/supercorp-ai/superci/pull/34), [#35](https://github.com/supercorp-ai/superci/pull/35), [#36](https://github.com/supercorp-ai/superci/pull/36))
-- [Hogyny](https://github.com/hogyny): holding a job to one AWS region, and a fixed outbound address ([#39](https://github.com/supercorp-ai/superci/issues/39), [#44](https://github.com/supercorp-ai/superci/issues/44))
-- [alen-hubora](https://github.com/alen-hubora): jobs at once shown as the control plane counts them, the AWS function's time kept at updates, and jobs run again after a spot reclaim ([#40](https://github.com/supercorp-ai/superci/issues/40), [#41](https://github.com/supercorp-ai/superci/issues/41), [#51](https://github.com/supercorp-ai/superci/issues/51))
-- [Nathan Palmer](https://github.com/nathanpalmer): `superci keys create` on Cloudflare control planes ([#42](https://github.com/supercorp-ai/superci/pull/42))
-- [Philipp](https://github.com/Tentoxa): every region an AWS account has, secrets decrypted only when one changed, copies of the runner image by kind, and spot reclaims kept to their pool ([#47](https://github.com/supercorp-ai/superci/issues/47), [#48](https://github.com/supercorp-ai/superci/pull/48), [#49](https://github.com/supercorp-ai/superci/pull/49), [#50](https://github.com/supercorp-ai/superci/pull/50), [#52](https://github.com/supercorp-ai/superci/pull/52))
+- [Taras Kornichuk](https://github.com/artile)
+- [Hogyny](https://github.com/hogyny)
+- [alen-hubora](https://github.com/alen-hubora)
+- [Nathan Palmer](https://github.com/nathanpalmer)
+- [Philipp](https://github.com/Tentoxa)
 
 ## License
 
