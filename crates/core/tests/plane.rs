@@ -4961,6 +4961,11 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     let message = &handed["message"];
     let local = message["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"].as_str().unwrap().to_string();
     assert_eq!(message["variables"]["actions_uses_cache_service_v2"]["value"], "true");
+    // Its token has what BuildKit's cache client asks of one before it reads a layer (`type=gha`): its scopes as a
+    // text, and from when until when it is good, as numbers. (Without `nbf` it is refused.)
+    let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(local.split('.').nth(1).unwrap()).unwrap()).unwrap();
+    let secs = FixedClock.now_ms() / 1000;
+    assert!(claims["ac"].is_string() && claims["nbf"] == secs && claims["exp"].as_u64().is_some_and(|exp| exp > secs), "{claims}");
     let (status, hit) = call("lookup", serde_json::json!({ "token": local, "key": "deps-1", "version": v }));
     assert_eq!((status, hit["hit"].as_bool(), hit["key"].as_str()), (200, Some(true), Some("deps-1")), "main's, found from the feature branch's run");
     assert_eq!(call("begin", serde_json::json!({ "token": local, "key": "deps-local", "version": v })).0, 200);

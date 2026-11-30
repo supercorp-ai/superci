@@ -5150,7 +5150,9 @@ impl<'a> ControlPlane<'a> {
         let mut claims = cache::local_claims(run["cache"]["ns"].as_str().unwrap_or_default(), who, &reference, run["cache"]["default_branch"].as_str().unwrap_or("main"), &run_id.to_string(), &job_id.to_string());
         let secs = now / 1000;
         (claims["iss"], claims["aud"], claims["sub"]) = (plane_url.into(), "superci-cache".into(), format!("run:{run_id}").into());
-        (claims["iat"], claims["exp"]) = (secs.into(), (secs + (self.machine_minutes("aws") as u64 + 60) * 60).into());
+        // (Good from now, said as well: BuildKit's cache client takes no token without `nbf`, and says of one that it
+        // has no expiration time.)
+        (claims["iat"], claims["nbf"], claims["exp"]) = (secs.into(), secs.into(), (secs + (self.machine_minutes("aws") as u64 + 60) * 60).into());
         let access_token = self.identity().await?.signing.jwt(&claims)?;
         let given = crate::runner_service::Given { workflow: &own_text, path: &path, job: key_name, secrets, vars: &vars, github, service: &service,
             access_token: &access_token, ids: crate::runner_service::Ids::new(1), matrix: inst["matrix"].clone(),
