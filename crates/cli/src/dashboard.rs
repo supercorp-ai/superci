@@ -113,6 +113,8 @@ pub struct Dashboard {
     job_shown: (String, String),
     /// The run its page shows (`?p=run&repo=…&id=…&attempt=…`).
     run_shown: (String, String, String),
+    /// The Runs and Jobs pages' filter and the id to go on after, as their address says them.
+    list_shown: (String, String),
     aws_pending: Option<aws::Pending>,
     /// When the sign-in with AWS under way was started (see `aws_stuck`).
     aws_asked_ms: u64,
@@ -466,7 +468,7 @@ fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
 
 /// The dashboard's time. In a debug build, `SUPERCI_LATER` names a file holding how many milliseconds a test moved it
 /// on: what it does after minutes is tested without waiting them.
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     #[cfg(debug_assertions)]
     if let Some(file) = std::env::var_os("SUPERCI_LATER") { return now + std::fs::read_to_string(file).ok().and_then(|ms| ms.trim().parse::<u64>().ok()).unwrap_or(0) }
@@ -496,38 +498,42 @@ pub enum Background { Deploy, Update, Move }
 /// job itself ended, as its code host said: Passed, or Failed when its own steps failed. Done, when that was not
 /// said (a job from before it was kept). Failed is also a job SuperCI could not run or finish; its row says why.
 fn job_ended(j: &serde_json::Value) -> (&'static str, &'static str) {
-    match (j["state"].as_str().unwrap_or_default(), j["conclusion"].as_str()) {
-        ("done", Some("success")) => ("good", "Passed"),
-        ("done", Some("failure" | "timed_out" | "startup_failure")) => ("bad", "Failed"),
-        ("done", Some("cancelled")) => ("", "Cancelled"),
-        ("done", Some("skipped" | "neutral")) => ("", "Skipped"),
-        ("done", _) => ("good", "Done"),
-        ("failed" | "swept", _) => ("bad", "Failed"),
-        // (An orphan is a job cancelled while its machine came up: that machine is ended unless it takes another job.)
-        ("cancelled" | "orphan", _) => ("", "Cancelled"),
-        ("running", _) => ("accent", "Running"),
-        ("waiting", _) => ("open", "Waiting"),
-        _ => ("open", "Starting"),
+    match superci_core::records::job_status(j) {
+        "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "skipped" => ("", "Skipped"), "done" => ("good", "Done"),
+        "running" => ("accent", "Running"), "waiting" => ("open", "Waiting"), _ => ("open", "Starting"),
     }
 }
 
-/// A job as commands say it: how it stands, what it is (its name, repository and workflow), the runner it got, how
-/// long it ran, what it cost, and why (when it failed or waits): the words the Jobs page has.
+/// A job as commands give it: its record (`superci_core::records::job`, what a filter reads), and words for people:
+/// its machine in words, why it failed or waits (or went off spot), the choice made for it, its Docker images, its
+/// disk, how its start went, and where its code host shows it.
 pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
-    let state = match j["state"].as_str().unwrap_or_default() { "done" => "done", "failed" | "swept" => "failed", "cancelled" | "orphan" => "cancelled", "running" => "running", "waiting" => "waiting", _ => "starting" };
-    let (title, sub) = job_names(j);
-    let why = if ["failed", "waiting"].contains(&state) { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
-    // (How the job itself ended, where a machine ran it to its end: `passed`, `failed`, …; apart from `state`.)
-    let ended = Some(job_ended(j).1.to_lowercase()).filter(|_| state == "done" && j["conclusion"].is_string());
-    serde_json::json!({ "id": j["job_id"], "state": state, "ended": ended, "job": title, "in": sub, "runner": runner_text(j).1, "disk": job_disk(j), "choice": choice_said(j), "images": images_said(j), "start": job_start(j), "cloud": j["cloud"], "took": duration(j), "usd": job_cost(j).filter(|c| *c > 0.0), "why": why, "link": job_link(j), "at_ms": j["at_ms"] })
+    let mut r = superci_core::records::job(j, now_ms());
+    let why = if ["failed", "waiting"].contains(&r["status"].as_str().unwrap_or_default()) && j["state"] != "done" { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
+    let said = [("machine_words", runner_text(j).1), ("why", why), ("link", job_link(j))];
+    for (k, v) in said { if !v.is_empty() { r[k] = v.into() } }
+    for (k, v) in [("choice", choice_said(j)), ("images", images_said(j))] { if let Some(v) = v { r[k] = v.into() } }
+    for (k, v) in [("disk", job_disk(j)), ("start", job_start(j))] { if !v.is_null() { r[k] = v } }
+    r
 }
 
-/// A run as commands say it: how it stands, what it is, how many of its jobs ran here, how long it took (ms, from its
-/// first job queued to its last one over), what it cost, and the job that was over last.
+/// A job's name for people and the line under it, from its record: "four" with "superci-bench · sizes".
+pub fn job_title(r: &serde_json::Value) -> (String, String) {
+    let repo = r["repo"].as_str().unwrap_or_default();
+    let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
+    match (r["job"].as_str(), r["workflow"].as_str()) {
+        (None, _) => (short, repo.split('/').next().unwrap_or_default().to_string()),
+        (Some(name), Some(w)) => (name.to_string(), format!("{short} · {w}")),
+        (Some(name), None) => (name.to_string(), short),
+    }
+}
+
+/// A run as commands give it: its record (`superci_core::records::runs`, what a filter reads), and the job it waited
+/// for, in words.
 pub fn run_words(r: &serde_json::Value) -> serde_json::Value {
-    let (title, sub) = run_names(r);
-    serde_json::json!({ "id": r["id"], "attempt": r["attempt"], "state": r["state"], "run": title, "in": sub, "jobs": r["jobs"], "job_ids": r["job_ids"], "took": r["took_ms"].as_u64().map(span), "took_ms": r["took_ms"],
-        "usd": r["usd"], "last": r["last"], "last_said": Some(run_last(r)).filter(|l| !l.is_empty()), "link": r["link"], "at_ms": r["at_ms"] })
+    let mut w = r.clone();
+    if let Some(last) = Some(run_last(r)).filter(|l| !l.is_empty()) { w["last_said"] = last.into() }
+    w
 }
 
 /// A control plane as commands say it.
@@ -610,6 +616,9 @@ fn steered_before(status: &serde_json::Value) -> String {
     if let (Some(d), false) = (routing["default"].as_str(), routing["order"].as_array().is_some_and(|o| !o.is_empty())) { said.push(rule("Every repository", d)) }
     if said.is_empty() { String::new() } else { format!("Repository rules are gone. {}", said.join(" ")) }
 }
+
+/// A record's time (ISO 8601) in milliseconds; 0 for none.
+fn time_ms(v: &serde_json::Value) -> u64 { v.as_str().and_then(superci_core::aws::parse_iso_ms).unwrap_or_default() }
 
 fn ago(at_ms: u64) -> String {
     let s = now_ms().saturating_sub(at_ms) / 1000;
@@ -715,21 +724,7 @@ fn pill(kind: &str, text: &str) -> String {
 }
 
 /// A job's machine cost (estimated, the control plane's own estimate): its price per hour over the time it was paid for.
-fn job_cost(j: &serde_json::Value) -> Option<f64> {
-    j["machine_id"].as_str()?;
-    let mut job: superci_core::plane::Job = serde_json::from_value(j.clone()).ok()?;
-    // Jobs recorded before prices were: the price of the machines started then.
-    if job.usd_per_hour.is_none() {
-        job.usd_per_hour = match job.cloud.as_str() { "cloudflare" => Some(superci_core::plane::CLOUDFLARE_CONTAINER_USD_PER_HOUR), "modal" => Some(superci_core::plane::MODAL_SANDBOX_USD_PER_HOUR), _ => None };
-        job.started_ms = job.started_ms.or(Some(job.at_ms));
-    }
-    // A Cloudflare container while its runner waits: memory and disk only (CPU is billed as used).
-    if job.cloud == "cloudflare" && job.waiting_usd_per_hour.is_none() {
-        job.waiting_usd_per_hour = job.usd_per_hour.map(|p| (p - job.cpu.unwrap_or(4) as f64 * 0.000020 * 3600.0).max(0.0));
-    }
-    job.usd_per_hour?;
-    Some(superci_core::plane::job_usd(&job, now_ms()))
-}
+fn job_cost(j: &serde_json::Value) -> Option<f64> { superci_core::records::job_cost(j, now_ms()) }
 
 /// What the same job would have cost on GitHub's hosted runner of its size (from when it began, in whole minutes).
 fn github_cost(j: &serde_json::Value) -> Option<f64> {
@@ -843,7 +838,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
 }
 
 /// A span of time in words: "45s", "6m 12s", "25m".
-fn span(ms: u64) -> String {
+pub fn span(ms: u64) -> String {
     let s = ms / 1000;
     if s < 60 { format!("{s}s") } else if s % 60 == 0 || s >= 600 { format!("{}m", s / 60) } else { format!("{}m {}s", s / 60, s % 60) }
 }
@@ -852,47 +847,7 @@ fn span(ms: u64) -> String {
 /// control plane kept which), newest first. Each with how it stands, how long it took from its first job queued to
 /// its last one over, what its machines cost together, and the job that was over last: the one the run waited for.
 /// Only the jobs SuperCI ran are counted: a run's jobs on other runners are not known here.
-pub fn runs_of(jobs: &[serde_json::Value]) -> Vec<serde_json::Value> {
-    let key = |j: &serde_json::Value| (j["repo"].as_str().unwrap_or_default().to_string(), j["run_id"].as_u64().unwrap_or_default(), j["attempt"].as_u64().unwrap_or_default());
-    let mut order: Vec<(String, u64, u64)> = vec![];
-    let mut by: HashMap<(String, u64, u64), Vec<&serde_json::Value>> = HashMap::new();
-    for j in jobs.iter().filter(|j| j["run_id"].as_u64().is_some_and(|r| r > 0)) {
-        let k = key(j);
-        if !by.contains_key(&k) { order.push(k.clone()) }
-        by.entry(k).or_default().push(j);
-    }
-    let now = now_ms();
-    let mut runs: Vec<serde_json::Value> = order.into_iter().map(|k| {
-        let rows = &by[&k];
-        let n = |j: &serde_json::Value, f: &str| j[f].as_u64();
-        // (A first attempt its machine was taken back from, which SuperCI starts again by itself: the run is as its next
-        // attempt is, once there is one.)
-        let again = |j: &&&serde_json::Value| j["provider"] == "local" && j["interrupted"] == true && j["no_spot"] != true && job_ended(j).1 == "Failed";
-        let words: Vec<&str> = rows.iter().filter(|j| !again(j)).map(|j| job_ended(j).1).collect();
-        let going = words.is_empty() || words.iter().any(|w| ["Running", "Waiting", "Starting"].contains(w));
-        let state = if going { "running" } else if words.contains(&"Failed") { "failed" } else if words.contains(&"Cancelled") { "cancelled" }
-            else if words.iter().all(|w| ["Passed", "Skipped"].contains(w)) { "passed" } else { "done" };
-        let at = rows.iter().filter_map(|j| n(j, "at_ms")).min().unwrap_or_default();
-        // (A job that never got a machine has no end of its own: the run is over when its last machine was.)
-        let end = if going { None } else { rows.iter().filter_map(|j| n(j, "ended_ms")).max() };
-        let took_ms = match end { Some(end) => Some(end.saturating_sub(at)), None if going => Some(now.saturating_sub(at)), None => None };
-        let usd: f64 = rows.iter().filter_map(|j| job_cost(j)).sum::<f64>() + 0.0;
-        // The one over last, with how long it waited for a machine and how long it ran.
-        let last = rows.iter().filter(|j| n(j, "ended_ms").is_some() && n(j, "started_ms").is_some()).max_by_key(|j| n(j, "ended_ms")).map(|j| {
-            let (queued, started, ended) = (n(j, "at_ms").unwrap_or_default(), n(j, "started_ms").unwrap_or_default(), n(j, "ended_ms").unwrap_or_default());
-            serde_json::json!({ "id": j["job_id"], "job": job_names(j).0, "waited_ms": started.saturating_sub(queued), "ran_ms": ended.saturating_sub(started) })
-        });
-        let mut ids: Vec<u64> = rows.iter().filter_map(|j| n(j, "job_id")).collect();
-        ids.sort_unstable(); ids.dedup();
-        let first = rows[0];
-        let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
-            else { format!("{}/{}/actions/runs/{}{}", first["github_web"].as_str().unwrap_or("https://github.com"), k.0, k.1, if k.2 > 1 { format!("/attempts/{}", k.2) } else { String::new() }) };
-        serde_json::json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"], "provider": first["provider"], "state": state, "jobs": ids.len(), "job_ids": ids,
-            "took_ms": took_ms, "usd": Some(usd).filter(|c| *c > 0.0), "last": last, "link": link, "at_ms": at })
-    }).collect();
-    runs.sort_by_key(|r| std::cmp::Reverse(r["at_ms"].as_u64().unwrap_or_default()));
-    runs
-}
+pub fn runs_of(jobs: &[serde_json::Value]) -> Vec<serde_json::Value> { superci_core::records::runs(jobs, now_ms()) }
 
 /// What is said of the job a run waited for: "Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine".
 pub fn run_last(r: &serde_json::Value) -> String {
@@ -907,7 +862,7 @@ pub fn run_names(r: &serde_json::Value) -> (String, String) {
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
     let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(" · attempt {a}")).unwrap_or_default();
     // (A GitLab job keeps its stage where a GitHub job keeps its workflow: a pipeline goes by its number.)
-    if r["provider"] == "gitlab" { return (format!("Pipeline {}", r["id"].as_u64().unwrap_or_default()), format!("{short}{again}")) }
+    if r["host"] == "gitlab" { return (format!("Pipeline {}", r["id"].as_u64().unwrap_or_default()), format!("{short}{again}")) }
     match r["workflow"].as_str().filter(|w| !w.is_empty()) { Some(w) => (w.to_string(), format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
 }
 
@@ -915,13 +870,13 @@ pub fn run_names(r: &serde_json::Value) -> (String, String) {
 /// how it stands, and when. Each row opens the run's page here.
 fn run_table(runs: &[serde_json::Value]) -> String {
     let rows = runs.iter().map(|r| {
-        let (kind, word) = match r["state"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
+        let (kind, word) = match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
         let (title, sub) = run_names(r);
-        let host = if r["provider"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let host = if r["host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
         let last = Some(run_last(r)).filter(|l| !l.is_empty()).map(|l| format!(r#"<small class="jt-why held">{}</small>"#, esc(&l))).unwrap_or_default();
         let count = r["jobs"].as_u64().unwrap_or_default();
         format!(r#"<a class="jt-row" href="{}"><span class="jt-job"><strong>{}</strong><small>{host}{}</small>{last}</span><span class="jt-runner count">{count} {}</span><span class="jt-num">{}</span><span class="jt-num">{}</span><span class="jt-state {kind}"><i></i>{word}</span><span class="jt-when">{}</span></a>"#,
-            esc(&run_page_link(r)), esc(&title), esc(&sub), if count == 1 { "job" } else { "jobs" }, r["took_ms"].as_u64().map(span).unwrap_or_default(), r["usd"].as_f64().map(usd_fine).unwrap_or_default(), ago(r["at_ms"].as_u64().unwrap_or_default()))
+            esc(&run_page_link(r)), esc(&title), esc(&sub), if count == 1 { "job" } else { "jobs" }, r["duration_ms"].as_u64().map(span).unwrap_or_default(), r["cost_usd"].as_f64().map(usd_fine).unwrap_or_default(), ago(time_ms(&r["created_at"])))
     }).collect::<String>();
     format!(r#"<div class="jt"><div class="jt-head"><span>Run</span><span>Jobs here</span><span class="jt-num">Time</span><span class="jt-num">Cost</span><span>Status</span><span class="jt-when"></span></div>{rows}</div>"#)
 }
@@ -1239,7 +1194,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), run_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -4828,10 +4783,10 @@ mark();load()})();</script>"#;
             // (With what the AWS account in hand allows, when that is not everything.)
             "add-runners" => (format!("{}{}", self.add_runners_page(current), self.aws_account_section()), self.modal_pending.is_some()),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
-            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Jobs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), jobs_card(current, 200)), false),
+            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Jobs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), self.listed_card("jobs", current)), false),
             "job" => (self.job_page(current), false),
             "run" => (self.run_page(current), false),
-            "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(true), runs_card(current)), false),
+            "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(true), self.listed_card("runs", current)), false),
             "planes" => (self.planes_page(views), self.deploy_running()),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
@@ -5400,25 +5355,25 @@ mark();load()})();</script>"#;
             return format!(r#"<div class="bar"><h1 class="page-title">Run</h1>{back}</div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
         };
         let (title, sub) = run_names(&r);
-        let (kind, word) = match r["state"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
+        let (kind, word) = match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
         let ids: Vec<u64> = r["job_ids"].as_array().into_iter().flatten().filter_map(|i| i.as_u64()).collect();
         let mut its: Vec<serde_json::Value> = jobs.into_iter().filter(|j| j["repo"] == r["repo"] && j["run_id"] == r["id"] && j["job_id"].as_u64().is_some_and(|i| ids.contains(&i))
             && j["attempt"].as_u64().filter(|a| *a > 0) == r["attempt"].as_u64()).collect();
         its.sort_by_key(|j| j["at_ms"].as_u64().unwrap_or_default());
         let link = r["link"].as_str().unwrap_or_default().to_string();
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
-            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}On {} ›</a>"#, esc(&link), crate::logos::bare(if r["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
+            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}On {} ›</a>"#, esc(&link), crate::logos::bare(if r["host"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["host"] == "gitlab" { "GitLab" } else { "GitHub" }) };
         let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div class="limit"><span class="limit-text"><strong>{label}</strong></span><span class="limit-do">{value}</span></div>"#) };
         let facts = [
             row("Status", format!(r#"<span class="jt-state {kind}"><i></i>{word}</span>"#)),
             row("Jobs here", its.len().to_string()),
-            row("Time", r["took_ms"].as_u64().map(span).unwrap_or_default()),
-            row("Cost", r["usd"].as_f64().map(usd).unwrap_or_default()),
+            row("Time", r["duration_ms"].as_u64().map(span).unwrap_or_default()),
+            row("Cost", r["cost_usd"].as_f64().map(usd).unwrap_or_default()),
             row("Last to end", esc(run_last(&r).trim_start_matches("Last to end: "))),
         ].concat();
         let going = kind == "accent";
         // While it runs: Cancel, as GitHub's does (a run of GitHub's, cancelled by GitHub; one from a computer, here).
-        let at = if going && r["provider"] != "gitlab" {
+        let at = if going && r["host"] != "gitlab" {
             format!(r#"{at}<form method="post" action="/run/cancel"><input type="hidden" name="id" value="{}"><input type="hidden" name="repo" value="{}"><input type="hidden" name="attempt" value="{}"><button class="button secondary sm">Cancel run</button></form>"#,
                 r["id"], esc(r["repo"].as_str().unwrap_or_default()), r["attempt"].as_u64().unwrap_or(0))
         } else { at };
@@ -7473,7 +7428,7 @@ const ICON_ALERT: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 3.5 2.5 20h19L
 
 const LOADING: &str = r#"<span class="loading-note"><span class="mini-spin"></span>Reading your control plane…</span>"#;
 
-fn jobs_card(v: Option<&PlaneView>, limit: usize) -> String {
+fn jobs_card(v: Option<&PlaneView>, limit: usize, form: &str) -> String {
     let jobs = v.map(|v| v.jobs()).unwrap_or_default();
     // Each job links to where its GitHub or GitLab is.
     let listed: Vec<serde_json::Value> = v.map(|v| jobs.iter().take(limit).map(|j| with_hosts(v, j)).collect()).unwrap_or_default();
@@ -7488,7 +7443,54 @@ fn jobs_card(v: Option<&PlaneView>, limit: usize) -> String {
         Some(_) => format!("{}{rows}", spot_limit_notice(&jobs)),
         None => empty_state(&icon("play"), "No jobs yet", "Once setup is done, every job with this label shows up here, with the machine it ran on:", &snippet),
     };
-    format!(r#"<section class="card"><div class="card-head"><h2>Recent jobs</h2></div>{body}</section>"#)
+    format!(r#"<section class="card"><div class="card-head"><h2>Recent jobs</h2>{form}</div>{body}</section>"#)
+}
+
+/// A page of jobs or runs from the control plane (`path`: `/jobs` or `/runs`), as a filter, a limit and an id to go
+/// on after ask: their jobs, whether there are more, the id to go on after, and whether the control plane is one from
+/// before lists were paged (its latest jobs then, the filter held here: for jobs, a run's are kept whole).
+pub fn list_page(v: &PlaneView, key: &str, path: &str, (filter, limit, after): &(String, usize, Option<String>)) -> Result<(Vec<serde_json::Value>, bool, serde_json::Value, bool)> {
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let asked = format!("{path}?filter={}&limit={limit}{}", enc(filter), after.as_ref().map(|a| format!("&after={a}")).unwrap_or_default());
+    match cloudflare::plane_get(v.plane.url(), key, &asked) {
+        Ok(got) => Ok((got["jobs"].as_array().cloned().unwrap_or_default(), got["has_more"] == true, got["next"].clone(), false)),
+        // (Before 0.21.0: its latest jobs, as its status gives them.)
+        Err(e) if e.contains("answered 404") => {
+            let jobs = v.jobs();
+            let held = if path == "/jobs" {
+                let f = superci_core::filter::parse(filter, superci_core::records::JOB_FIELDS, now_ms()).unwrap_or_default();
+                jobs.into_iter().filter(|j| f.matches(&superci_core::records::job(j, now_ms()))).take(*limit).collect()
+            } else { jobs };
+            Ok((held, false, serde_json::Value::Null, true))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl Dashboard {
+    /// The Runs or Jobs page's card: with no filter and no page asked, the latest (as the control plane's status gives
+    /// them); else that page, from the control plane. A filter box above, the same words as `--filter` takes, its
+    /// keys a tooltip away; "Show more" for the page after.
+    fn listed_card(&self, list: &str, v: Option<&PlaneView>) -> String {
+        let (filter, after) = self.list_shown.clone();
+        let fields = if list == "runs" { superci_core::records::RUN_FIELDS } else { superci_core::records::JOB_FIELDS };
+        let keys = fields.iter().map(|f| f.key()).collect::<Vec<_>>().join(" ");
+        let form = format!(r#"<form class="list-filter" method="get" action="/"><input type="hidden" name="p" value="{list}"><input class="log-search" name="filter" value="{}" placeholder="repo:acme/app status:failed created:>=-7d" aria-label="Filter" title="Keys: {keys}"><button class="chip">Filter</button>{}</form>"#,
+            esc(&filter), if filter.is_empty() { String::new() } else { format!(r#"<a class="chip" href="/?p={list}">Clear</a>"#) });
+        let head = |body: String| format!(r#"<section class="card"><div class="card-head"><h2>{}</h2>{form}</div>{body}</section>"#, if list == "runs" { "Runs" } else { "Jobs" });
+        let (Some(v), false) = (v, filter.is_empty() && after.is_empty()) else { return if list == "runs" { runs_card(v, &form) } else { jobs_card(v, 200, &form) } };
+        if let Err(e) = superci_core::filter::parse(&filter, fields, now_ms()) { return head(format!(r#"<p class="note bad-text" style="margin:10px 8px">{}.</p>"#, esc(&e))) }
+        let page = (filter.clone(), 50, Some(after.clone()).filter(|a| !a.is_empty()));
+        let (got, more, next, older) = match list_page(v, &self.status_key, &format!("/{list}"), &page) { Ok(got) => got, Err(e) => return head(format!(r#"<p class="note bad-text" style="margin:10px 8px">The control plane did not answer: {}.</p>"#, esc(&e.to_string()))) };
+        let jobs: Vec<serde_json::Value> = got.iter().map(|j| with_hosts(v, j)).collect();
+        let f = superci_core::filter::parse(&filter, fields, now_ms()).unwrap_or_default();
+        let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { run_table(&runs) } }
+            else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
+        let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
+        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), next.as_u64().map(|n| n.to_string()).or_else(|| next.as_str().map(str::to_string)).unwrap_or_default()) } else { String::new() };
+        let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
+        head(format!("{body}{more}{older}"))
+    }
 }
 
 /// The Jobs page's two ways to look: job by job, or by the run they are of.
@@ -7497,7 +7499,7 @@ fn jobs_tabs(runs: bool) -> String {
 }
 
 /// The latest runs, of the jobs the control plane keeps.
-fn runs_card(v: Option<&PlaneView>) -> String {
+fn runs_card(v: Option<&PlaneView>, form: &str) -> String {
     let jobs: Vec<serde_json::Value> = v.map(|v| v.jobs().iter().map(|j| with_hosts(v, j)).collect()).unwrap_or_default();
     let runs = runs_of(&jobs);
     // (As for jobs: one whose status is not read never gets here.)
@@ -7505,7 +7507,7 @@ fn runs_card(v: Option<&PlaneView>) -> String {
         _ if runs.is_empty() => empty_state(&icon("play"), "No runs yet", "A workflow's jobs that ran here show up together, with how long the run took and what it cost.", ""),
         _ => format!(r#"{}<p class="note" style="margin:10px 8px 0">A run's time is from its first job queued here to its last one over. Jobs of it on other runners are not counted.</p>"#, run_table(&runs)),
     };
-    format!(r#"<section class="card"><div class="card-head"><h2>Recent runs</h2></div>{body}</section>"#)
+    format!(r#"<section class="card"><div class="card-head"><h2>Recent runs</h2>{form}</div>{body}</section>"#)
 }
 
 const ICON_OVERVIEW: &str = r#"<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>"#;
@@ -7931,6 +7933,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
+            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), q("after").chars().filter(|c| c.is_ascii_digit()).take(20).collect()) }
             if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
             if q("p") == "job" { lock(&shared).job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref()))
@@ -11401,7 +11404,7 @@ mod rest_tests {
         // Networks: a region with nothing after it.
         assert!(given_networks("us-east-1").unwrap_err().contains("name at least one subnet and one security group"));
         // Jobs before there is a control plane, and a week or a month with none.
-        assert!(plain(&jobs_card(None, 5)).contains("Once setup is done"));
+        assert!(plain(&jobs_card(None, 5, "")).contains("Once setup is done"));
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "usage": { "day": { "jobs": 0 }, "week": { "jobs": 0 }, "month": { "jobs": 0 } } }));
         let long_ago = [serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/web", "state": "done", "at_ms": 1 })];
         assert!(plain(&overview_cards(&v, &long_ago, "week")).contains("No jobs in the last 7 days") && plain(&overview_cards(&v, &long_ago, "month")).contains("No jobs in the last 30 days"));

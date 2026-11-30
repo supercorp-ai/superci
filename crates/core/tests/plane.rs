@@ -3064,33 +3064,61 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert!(json(&ask("GET", "/job?id=99", agent))["job"].is_null());
     assert_eq!(json(&ask("GET", "/job?id=1977&gl=", dashboard))["job"]["repo"], "acme/web");
     assert_eq!((ask("GET", "/job?id=x", agent).status, ask("GET", "/job?id=1&gl=no/such", agent).status, ask("GET", "/job?id=1", "superci_read_one-that-ended").status, block_on(plane.handle(get("/job?id=1"))).status), (400, 400, 401, 404));
-    // A day's jobs (UTC), the newest first. Before the jobs' indexes are built, from the jobs themselves.
+    // Jobs as a filter holds them, the newest first, a page at a time. Before the jobs' indexes are built, from the
+    // jobs themselves.
     let at = 1_789_999_000_000u64;
-    let date = |day: u64| { let (y, m, d) = superci_core::plane::civil(day as i64); format!("{y}-{m:02}-{d:02}") };
-    let of_day = |day: &str| json(&ask("GET", &format!("/jobs?day={day}"), agent));
+    let list = |path: &str| json(&ask("GET", path, agent));
     let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>();
-    let today = date(at / 86_400_000);
-    assert_eq!((today.as_str(), superci_core::plane::day_of(&today)), ("2026-09-21", Some(at / 86_400_000)));
-    let mut listed = ids(&of_day(&today));
-    listed.sort();
-    assert_eq!(listed, [1, 2, 1977]);
-    assert!(ids(&of_day(&date(at / 86_400_000 - 1))).is_empty() && ids(&of_day("2026-02-28")).is_empty());
-    // With them: by when each was queued, as the index says it (a key that says none is no job's).
-    store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/app", "state": "running", "at_ms": at + 5_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
-    for key in [format!("recent:{at:013}:1"), format!("recent:{:013}:2", at + 5_000), format!("recent:{at:013}:gl1977"), format!("recent:{:013}:1", at - 86_400_000), "recent:1789999-not-a-time".to_string(), "recent:178999-no-time:7".to_string(), "indexed".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
-    let listed = of_day(&today);
-    assert_eq!((ids(&listed)[0], ids(&listed).len(), listed["more"].as_bool()), (2, 3, Some(false)), "{listed}");
-    assert_eq!(ids(&of_day(&date(at / 86_400_000 - 1))), [1], "by the index's time, the day before");
-    // More than are given at once: the newest of them, and that there are more.
-    for id in 9_000..9_500u64 {
-        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": at + 1_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
-        store.0.borrow_mut().insert(format!("recent:{:013}:{id}", at + 1_000), String::new());
+    let all = list("/jobs");
+    assert_eq!((ids(&all), all["has_more"].as_bool(), all["next"].is_null()), (vec![1977, 2, 1], Some(false), true), "{all}");
+    assert_eq!(ids(&list("/jobs?filter=status:failed")), [1]);
+    assert_eq!(ids(&list("/jobs?filter=repo:acme/web")), [1977]);
+    assert_eq!(ids(&list("/jobs?filter=-host:gitlab%20created:2026-09-21")), [2, 1]);
+    assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
+    let first = list("/jobs?limit=2");
+    assert_eq!((ids(&first), first["has_more"].as_bool(), first["next"].as_u64()), (vec![1977, 2], Some(true), Some(2)), "{first}");
+    let then = list("/jobs?limit=2&after=2");
+    assert_eq!((ids(&then), then["has_more"].as_bool()), (vec![1], Some(false)));
+    // What is not taken is said, as the asker's mistake; a job to go on after that is not kept, as none.
+    for path in ["/jobs?filter=nope:1", "/jobs?filter=status:gone", "/jobs?limit=0", "/jobs?limit=101", "/jobs?limit=x", "/jobs?after=x", "/runs?filter=job:tests", "/runs?limit=0", "/run?id=x", "/run?id=0", "/run"] {
+        assert_eq!(ask("GET", path, agent).status, 400, "{path}");
     }
-    let listed = of_day(&today);
-    assert_eq!((ids(&listed).len(), ids(&listed)[0], listed["more"].as_bool(), ids(&listed).contains(&1)), (500, 2, Some(true), false), "the oldest are the ones left out");
-    // What is no day, or one before any job could be: the asker's mistake.
-    for day in ["nope", "2026-02-30", "2026-13-01", "1969-12-31", "2026-09", "2026", "99999-01-01", "2026-xx-01", "2026-09-xx", "2026-09-21-1"] { assert_eq!(ask("GET", &format!("/jobs?day={day}"), agent).status, 400, "{day}"); }
-    assert_eq!((ask("GET", "/jobs", agent).status, ask("GET", &format!("/jobs?day={today}"), "superci_read_one-that-ended").status), (400, 401));
+    assert!(String::from_utf8_lossy(&ask("GET", "/jobs?filter=nope:1", agent).body).contains("no key `nope` here"));
+    assert_eq!((ask("GET", "/jobs?after=99", agent).status, ask("GET", "/runs?after=99", agent).status, ask("GET", "/jobs", "superci_read_one-that-ended").status, block_on(plane.handle(get("/jobs"))).status), (404, 404, 401, 404));
+    // Runs: each one's jobs, every one kept (before the run index is built, from every job); one not kept, none.
+    let runs = list("/runs");
+    assert_eq!((runs["runs"].clone(), ids(&runs).len(), runs["has_more"].as_bool()), (serde_json::json!([1]), 3, Some(false)), "{runs}");
+    assert_eq!(ids(&list("/run?id=1")).len(), 3);
+    assert!(ids(&list("/run?id=5")).is_empty());
+    assert_eq!(list("/runs?filter=status:passed")["runs"], serde_json::json!([]), "none of its records holds");
+    // With the indexes: by when each was queued, as the index says it (a key that says none is no job's); a run's
+    // jobs from the run index.
+    store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/app", "state": "running", "at_ms": at + 5_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+    for key in [format!("recent:{at:013}:1"), format!("recent:{:013}:2", at + 5_000), format!("recent:{at:013}:gl1977"), "recent:1789999-not-a-time".to_string(), "recent:178999-no-time:7".to_string(), "indexed".to_string(), "runs-indexed".to_string(), "runjob:1:0:1".to_string(), "runjob:1:0:2".to_string(), "runjob:1:0:gl1977".to_string()] {
+        store.0.borrow_mut().insert(key, String::new());
+    }
+    assert_eq!(ids(&list("/jobs")), [2, 1977, 1]);
+    assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
+    assert_eq!(ids(&list("/run?id=1")), [1, 2, 1977], "as the run index has them");
+    // A filter few jobs hold: a request reads so many at most, and says where to go on from.
+    for id in 9_000..11_100u64 {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "done", "at_ms": at + 1_000 + id - 9_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        store.0.borrow_mut().insert(format!("recent:{:013}:{id}", at + 1_000 + id - 9_000), String::new());
+        store.0.borrow_mut().insert(format!("runjob:{id}:0:{id}"), String::new());
+    }
+    let capped = list("/jobs?filter=repo:acme/web");
+    assert!(ids(&capped).is_empty() && capped["has_more"] == true && capped["next"] == 9_101, "{capped}");
+    let on = list(&format!("/jobs?filter=repo:acme/web&after={}", capped["next"]));
+    assert_eq!((ids(&on), on["has_more"].as_bool()), (vec![1977], Some(false)), "{on}");
+    // Runs a page at a time, the newest first; where a filter holds none of those read, where to go on from.
+    let page = list("/runs?limit=2");
+    assert_eq!((page["runs"].clone(), page["has_more"].as_bool(), page["next"].as_u64()), (serde_json::json!([11_099, 11_098]), Some(true), Some(11_098)), "{page}");
+    assert_eq!(list(&format!("/runs?limit=2&after={}", page["next"]))["runs"], serde_json::json!([11_097, 11_096]));
+    let few = list("/runs?filter=repo:acme/web");
+    assert!(few["runs"] == serde_json::json!([]) && few["has_more"] == true && few["next"].is_u64(), "{few}");
+    let rest = list(&format!("/runs?filter=repo:acme/web&after={}", few["next"]));
+    assert_eq!((rest["runs"].clone(), rest["has_more"].as_bool()), (serde_json::json!([1]), Some(false)), "{rest}");
+    assert_eq!(list("/runs?filter=created:2026-09-20")["runs"], serde_json::json!([]));
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
@@ -6422,6 +6450,40 @@ fn a_damaged_signing_key_or_no_aws_credentials_fail_what_needs_them_saying_why()
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
     assert!(job(&store, 9)["error"].as_str().is_some_and(|e| e.contains("no AWS credentials in this runtime")), "{}", job(&store, 9));
+}
+
+/// Jobs kept before the run index (0.21.0) are put in it over sweeps, a part at a time, once; until then runs are
+/// read from every job.
+#[test]
+fn jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    for key in ["indexed", "runs-counted"] { store.0.borrow_mut().insert(key.into(), String::new()); }
+    // More than a sweep puts in at once (300): one damaged, one of no run.
+    for id in 1..=305u64 {
+        store.0.borrow_mut().insert(format!("job:{id:04}"), serde_json::json!({ "job_id": id, "run_id": if id == 7 { 0 } else { 1_000 + id % 3 }, "attempt": 1, "repo": "acme/app", "state": "done", "at_ms": t - 3_600_000 - id, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+    }
+    store.0.borrow_mut().insert("job:0050".into(), "not a job".into());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ran = |run: u64| json(&block_on(plane.handle(get(&format!("/run?id={run}")).with_header("authorization", "Bearer dashboard-session-key-1"))))["jobs"].as_array().map(Vec::len);
+    assert_eq!(ran(1_001), Some(101), "from every job, before");
+    block_on(plane.alarm()).unwrap();
+    assert!(!store.0.borrow().contains_key("runs-indexed") && store.0.borrow().contains_key("runs-index-at"), "a part at a time");
+    assert_eq!(ran(1_001), Some(101), "still from every job");
+    block_on(plane.alarm()).unwrap();
+    assert!(store.0.borrow().contains_key("runs-indexed") && !store.0.borrow().contains_key("runs-index-at"));
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("runjob:")).count(), 303);
+    assert!(store.0.borrow().contains_key("runjob:1001:1:0001"));
+    assert_eq!(ran(1_001), Some(101), "from the index");
+    // Once: nothing more to do.
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("runjob:")).count(), 303);
+    // A job from now on is put in it as it is kept.
+    block_on(plane.handle(job_event("queued", 9_999, "acme/app", None)));
+    assert!(store.0.borrow().contains_key("runjob:3:0:9999"), "{:?}", store.0.borrow().keys().filter(|k| k.contains("9999")).collect::<Vec<_>>());
 }
 
 #[test]

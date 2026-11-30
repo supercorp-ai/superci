@@ -192,15 +192,16 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     // The run, with its jobs.
     let got = json(&home, &["runs", "retrieve", &run_id]).1;
     let one = &got["runs"][0];
-    assert_eq!((one["state"].as_str(), one["run"].as_str(), one["job_list"][0]["job"].as_str(), one["job_list"][0]["ended"].as_str()), (Some("passed"), Some(".github/workflows/ci.yml"), Some("tests"), Some("passed")), "{got}");
+    assert_eq!((one["status"].as_str(), one["workflow"].as_str(), one["job_list"][0]["job"].as_str(), one["job_list"][0]["status"].as_str()), (Some("passed"), Some(".github/workflows/ci.yml"), Some("tests"), Some("passed")), "{got}");
     let said = text(&["runs", "retrieve", &run_id]);
     assert!(said.contains(".github/workflows/ci.yml") && said.contains("tests") && said.contains("passed"), "{said}");
-    // Its jobs, and none of another run's (`--run`).
-    let listed = json(&home, &["jobs", "list", &format!("--run={run_id}")]).1;
+    // Its jobs, and none of another run's (`--filter=run:ID`).
+    let listed = json(&home, &["jobs", "list", &format!("--filter=run:{run_id}")]).1;
     assert_eq!(listed["jobs"].as_array().map(|j| j.iter().map(|j| j["id"].to_string()).collect::<Vec<_>>()), Some(vec![job_id.clone()]), "{listed}");
-    assert!(json(&home, &["jobs", "list", "--run=12345"]).1["jobs"].as_array().is_some_and(|j| j.is_empty()));
-    assert!(text(&["jobs", "list", "--run=12345"]).contains("No jobs of run 12345 among the latest"));
-    assert_eq!(json(&home, &["jobs", "list", "--run=latest"]).0, 2);
+    assert!(json(&home, &["jobs", "list", "--filter=run:12345"]).1["jobs"].as_array().is_some_and(|j| j.is_empty()));
+    assert!(text(&["jobs", "list", "--filter=run:12345"]).contains("No jobs hold to that filter."));
+    let (code, v) = json(&home, &["jobs", "list", "--filter=run:latest"]);
+    assert!(code == 2 && v["error"] == "--filter: `run:latest`: run is an id, as the list gives them.", "{v}");
     // Its job, with how its start went and its log (its last 1,000 bytes at least: here all of it).
     let job = json(&home, &["jobs", "retrieve", &job_id, "--bytes=200"]).1;
     assert_eq!(job["job"]["start"]["steps"].as_array().map(Vec::len), Some(2), "{job}");
@@ -435,7 +436,7 @@ fn each_command_says_what_it_needs_and_what_it_would_do_and_changes_nothing() {
     }
     // A run not among those kept; deliveries GitHub has (none here).
     let (code, v) = json(&home, &["runs", "retrieve", "999"]);
-    assert!(code != 0 && v["error"].as_str().unwrap_or_default().contains("not among the latest"), "{v}");
+    assert!(code != 0 && v["error"].as_str().unwrap_or_default().contains("No such run is kept"), "{v}");
     let (code, v) = json(&home, &["deliveries", "list"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(settings(), before, "nothing changed");
@@ -2017,57 +2018,75 @@ fn a_control_plane_older_than_job_logs_and_deliveries_says_which_version_reads_t
 }
 
 /// Jobs no longer among the latest (those come with what the control plane says of itself): one is read by its id,
-/// a day's are listed (`--day`), for as long as the control plane keeps them. A control plane from before it could
-/// says so.
+/// and any kept are listed by a filter, a page at a time, for as long as the control plane keeps them; runs alike. A
+/// control plane from before gives its latest, said as that.
 #[test]
-fn a_job_no_longer_among_the_latest_is_read_by_its_id_and_a_days_jobs_are_listed() {
+fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filter_a_page_at_a_time() {
     let served = serve(|_| {});
     served.connect_github();
     let home = home(&served);
     let today = served.now_ms() / 86_400_000;
     let day = |ago: u64| { let (y, m, d) = superci_core::plane::civil((today - ago) as i64); format!("{y}-{m:02}-{d:02}") };
-    // Kept as the control plane keeps them, each with when it was queued: one three days ago, sixty since (the
-    // latest are fifty), and one more two days ago than a day's are given at once.
+    // Kept as the control plane keeps them, each with when it was queued: one three days ago (of run 5), sixty since
+    // (the latest are fifty, each of a run of its own), and thirty more two days ago, one failed.
     {
         let mut m = served.store.0.lock().unwrap();
-        let mut keep = |id: u64, at: u64| {
-            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 5, "repo": "acme/app", "name": "tests", "state": "done", "conclusion": "success", "at_ms": at, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        let mut keep = |id: u64, run: u64, at: u64, conclusion: &str| {
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "name": "tests", "workflow": "CI", "state": "done", "conclusion": conclusion, "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
             m.insert(format!("recent:{at:013}:{id}"), String::new());
+            m.insert(format!("runjob:{run}:1:{id}"), String::new());
         };
-        keep(777, (today - 3) * 86_400_000 + 3_600_000);
-        (0..60).for_each(|n| keep(1_000 + n, (today - 1) * 86_400_000 + 3_600_000 + n));
-        (0..501).for_each(|n| keep(2_000 + n, (today - 2) * 86_400_000 + 3_600_000 + n));
+        keep(777, 5, (today - 3) * 86_400_000 + 3_600_000, "success");
+        (0..60).for_each(|n| keep(1_000 + n, 100 + n, (today - 1) * 86_400_000 + 3_600_000 + n, "success"));
+        (0..30).for_each(|n| keep(2_000 + n, 200 + n, (today - 2) * 86_400_000 + 3_600_000 + n, if n == 7 { "failure" } else { "success" }));
+        m.insert("runs-indexed".into(), String::new());
     }
     let said = |args: &[&str]| String::from_utf8_lossy(&superci(&home, args).stdout).into_owned();
-    let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["id"].to_string()).collect::<Vec<_>>();
+    let ids = |listed: &serde_json::Value, of: &str| listed[of].as_array().unwrap().iter().map(|j| j["id"].to_string()).collect::<Vec<_>>();
     // By its id: not among the latest, read all the same. One the control plane does not keep is said as that.
-    assert!(!ids(&json(&home, &["jobs", "list"]).1).contains(&"777".to_string()));
+    assert!(!ids(&json(&home, &["jobs", "list"]).1, "jobs").contains(&"777".to_string()), "past the first page");
     let (code, v) = json(&home, &["jobs", "retrieve", "777"]);
-    assert!(code == 0 && v["job"]["id"] == 777 && v["job"]["ended"] == "passed", "{v}");
+    assert!(code == 0 && v["job"]["id"] == 777 && v["job"]["status"] == "passed", "{v}");
     let (code, v) = json(&home, &["jobs", "retrieve", "778"]);
-    assert!(code == 1 && v["error"].as_str().unwrap().starts_with("That job is not among those this control plane keeps (ids are in `superci jobs list`, a day's with --day"), "{v}");
-    // A day's: that one's; of a run's alone, with `--run`; none the day before.
-    let listed = json(&home, &["jobs", "list", &format!("--day={}", day(3))]).1;
-    assert_eq!((ids(&listed), listed["day"].as_str(), listed["more"].as_bool()), (vec!["777".to_string()], Some(day(3).as_str()), Some(false)), "{listed}");
-    assert_eq!(ids(&json(&home, &["jobs", "list", &format!("--day={}", day(3)), "--run=5"]).1), ["777"]);
-    assert!(said(&["jobs", "list", &format!("--day={}", day(3)), "--run=6"]).contains("No jobs of run 6 among the latest"));
-    assert!(said(&["jobs", "list", &format!("--day={}", day(4))]).contains(&format!("No jobs were queued on {} (UTC).", day(4))));
-    // More than are given at once: the newest of that day, every one said, and that there are more.
-    let many = said(&["jobs", "list", &format!("--day={}", day(2))]);
-    assert!(many.lines().count() == 501 && many.trim_end().ends_with("(More were queued that day: these are its newest 500.)") && !many.contains("2000 "), "{}", &many[many.len().saturating_sub(300)..]);
-    // What is no day is said before anything is asked.
-    let (code, v) = json(&home, &["jobs", "list", "--day=yesterday"]);
-    assert!(code == 2 && v["error"] == "--day takes a day as YYYY-MM-DD (UTC, as the limits count a day).", "{v}");
-    // A control plane from before either: a day's jobs need a newer one, and it gives only the latest by id.
-    let older = superci_testkit::without_routes(&served.url, &["/jobs?", "/job?"]);
+    assert!(code == 1 && v["error"].as_str().unwrap().starts_with("That job is not among those this control plane keeps (ids are in `superci jobs list`"), "{v}");
+    let (code, v) = json(&home, &["runs", "retrieve", "5"]);
+    assert!(code == 0 && v["runs"][0]["id"] == 5 && v["runs"][0]["job_list"][0]["id"] == 777, "{v}");
+    // A day's, by a filter; of a run's alone; none the day before; a failed one.
+    let listed = json(&home, &["jobs", "list", &format!("--filter=created:{}", day(3))]).1;
+    assert_eq!((ids(&listed, "jobs"), listed["has_more"].as_bool(), listed["next"].is_null()), (vec!["777".to_string()], Some(false), true), "{listed}");
+    assert_eq!(ids(&json(&home, &["jobs", "list", &format!("--filter=created:{} run:5", day(3))]).1, "jobs"), ["777"]);
+    assert!(said(&["jobs", "list", &format!("--filter=created:{}", day(4))]).contains("No jobs hold to that filter."));
+    assert_eq!(ids(&json(&home, &["jobs", "list", "--filter=status:failed"]).1, "jobs"), ["2007"]);
+    assert_eq!(ids(&json(&home, &["runs", "list", "--filter=status:failed"]).1, "runs"), ["207"]);
+    // A page at a time: the newest first, and the command for the next page.
+    let page = said(&["jobs", "list", &format!("--filter=created:{}", day(2)), "--limit=25"]);
+    assert!(page.lines().count() == 26 && page.lines().next().unwrap().starts_with("2029 ") && page.trim_end().ends_with(&format!("More: superci jobs list --filter='created:{}' --limit=25 --after=2005", day(2))), "{page}");
+    let rest = json(&home, &["jobs", "list", &format!("--filter=created:{}", day(2)), "--limit=25", "--after=2005"]).1;
+    assert_eq!((ids(&rest, "jobs").len(), rest["has_more"].as_bool()), (5, Some(false)), "{rest}");
+    let runs = json(&home, &["runs", "list", "--limit=2"]).1;
+    assert_eq!((ids(&runs, "runs"), runs["has_more"].as_bool(), runs["next"].as_u64()), (vec!["159".to_string(), "158".to_string()], Some(true), Some(158)), "{runs}");
+    assert!(said(&["runs", "list", "--limit=2"]).trim_end().ends_with("More: superci runs list --limit=2 --after=158"));
+    assert_eq!(ids(&json(&home, &["runs", "list", "--limit=2", "--after=158"]).1, "runs"), ["157", "156"]);
+    // What is not taken is said before anything is asked.
+    for (args, e) in [(&["jobs", "list", "--filter=day:2026-09-21"][..], "--filter: no key `day` here"), (&["runs", "list", "--filter=job:tests"], "--filter: no key `job` here"),
+        (&["jobs", "list", "--limit=0"], "--limit is 1 to 100."), (&["runs", "list", "--limit=101"], "--limit is 1 to 100."), (&["jobs", "list", "--after=x"], "--after takes an id, as the list gives them.")] {
+        let (code, v) = json(&home, args);
+        assert!(code == 2 && v["error"].as_str().unwrap().starts_with(e), "{args:?}: {v}");
+    }
+    // A control plane from before either: its latest, the filter held here, said as that; by id, only the latest.
+    let older = superci_testkit::without_routes(&served.url, &["/jobs?", "/runs?", "/job?", "/run?"]);
     let file = home.join("workspaces/default/sign-ins.json");
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     kept["plane"]["Aws"]["url"] = older.into();
     std::fs::write(&file, kept.to_string()).unwrap();
-    let (code, v) = json(&home, &["jobs", "list", &format!("--day={}", day(3))]);
-    assert!(code == 1 && v["error"] == "A day's jobs are listed by a newer control plane: `superci planes update`.", "{v}");
+    let (code, v) = json(&home, &["jobs", "list", "--filter=status:passed", "--limit=3"]);
+    assert!(code == 0 && ids(&v, "jobs").len() == 3 && v["has_more"] == false, "{v}");
+    assert!(said(&["jobs", "list"]).contains("(Its latest jobs only: an older control plane. `superci planes update` lists them all, page by page.)"));
+    assert!(said(&["runs", "list", "--limit=1"]).contains("(Its latest runs only: an older control plane."));
     let (code, v) = json(&home, &["jobs", "retrieve", "777"]);
     assert!(code == 1 && v["error"].as_str().unwrap().contains("an older control plane gives only the latest: `superci planes update`"), "{v}");
+    let (code, v) = json(&home, &["runs", "retrieve", "5"]);
+    assert!(code == 1 && v["error"].as_str().unwrap().starts_with("No such run is kept"), "{v}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

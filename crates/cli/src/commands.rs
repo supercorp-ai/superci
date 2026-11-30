@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use crate::dashboard::{day_of, job_start_lines, job_words, plane_json, read_keys, run_words, runs_of, with_hosts, Background, Dashboard, Task, AWS_ENDED, NOT_SIGNED_IN};
+use crate::dashboard::{day_of, now_ms, job_start_lines, job_words, plane_json, read_keys, run_words, runs_of, with_hosts, Background, Dashboard, Task, AWS_ENDED, NOT_SIGNED_IN};
 use crate::plane::Plane;
 use crate::view::{PlaneView, DASHBOARD_VERSION};
 use crate::store;
@@ -25,10 +25,10 @@ const HELP: &[(&str, &str, &str)] = &[
         "It also asks Cloudflare to end its sign-in, and the control plane to forget this machine's key. Your control plane\nand runners keep working."),
     ("status", "  superci status                    The control plane in use: where, its version, whether jobs can run.",
         "With --json: the control plane, and under \"status\" everything it says of itself (repositories, runner providers,\nlimits, the latest jobs)."),
-    ("jobs", "  superci jobs list [--run=ID] [--day=YYYY-MM-DD]\n  superci jobs retrieve ID [--bytes=N] [--out=FILE] [--tests]\n  superci jobs retrieve --run=ID [--job=NAME] [--out=FILE] [--tests]",
-        "list      The latest jobs: each one's id, how it ended, where it ran, how long, its cost, and why it failed. --run=ID:\n          that run's jobs only. --day=YYYY-MM-DD: the jobs queued that day (UTC, as the limits count a day), for as\n          long as the control plane keeps a job (ninety days).\nretrieve  One job the control plane keeps, the latest or an older one: how its start went step by step (what AWS was asked and answered, when its machine booted, when\n          its runner listened), and the end of its log: GitHub's (read with your App's token) or GitLab's, as far back as --bytes\n          says (200000 unless given, four million at most). --out=FILE: its whole log into FILE, whatever its size. GitHub keeps a job's log once the job has ended.\n          --tests: its tests instead, from its whole log: the ones that failed, each with its file and error, and how many\n          passed, failed and were skipped (what Vitest, Jest, Playwright, pytest, cargo and Go say in their output)."),
-    ("runs", "  superci runs list\n  superci runs retrieve ID [--tests]\n  superci runs create --workflow=FILE [--job=NAME] [--event=push|pull_request|workflow_dispatch] [--repo=OWNER/NAME] [--quiet] [--detach]\n  superci runs wait ID [--quiet]\n  superci runs cancel ID",
-        "A run is a workflow's jobs together (on GitLab, a pipeline's).\n\nlist      The latest runs: each one's id, how it stands, how many of its jobs ran here, how long it took (from its\n          first job queued to its last one over), what its machines cost together, and the job that was over last:\n          the one the run waited for.\nretrieve  One run with its jobs (every attempt of it, when it was run again). --tests: each failed job's tests too,\n          from its whole log: the ones that failed, with their files and errors, and where its artifacts are.\ncreate    Runs a workflow's job from this computer, as GitHub would run it, on a machine as any job here: the working\n          tree as it is (what git tracks, and new files it does not ignore), with nothing pushed. --workflow=FILE runs its\n          jobs (each combination of a matrix a job of its own, each job once those it needs have ended); --job=NAME\n          runs that job and those it needs. --event=push|pull_request|workflow_dispatch (push unless given), with the\n          payload GitHub would send (`github.event`) made from the working tree: --label=NAME, as often as needed,\n          a pull request's labels (added: its action labeled); --input=NAME=VALUE, a manual start's inputs (the rest\n          their defaults); --event-payload=FILE, JSON put over the payload. And what GitHub would give it and cannot\n          here: --secret=NAME=VALUE and --var=NAME=VALUE, as often as needed. --repo=OWNER/NAME: the GitHub repository
+    ("jobs", "  superci jobs list [--filter='KEY:VALUE …'] [--limit=N] [--after=ID]\n  superci jobs retrieve ID [--bytes=N] [--out=FILE] [--tests]\n  superci jobs retrieve --run=ID [--job=NAME] [--out=FILE] [--tests]",
+        "list      Jobs, the newest first: each one's id, how it stands, where it ran, how long, its cost, and why it failed.\n          --filter: only those it holds, as GitHub's search writes it (keys below): `repo:acme/app status:failed\n          created:>=-7d`; a value with spaces in double quotes; `key:a,b` either; `-key:a` not; times, numbers and\n          money compared (`>`, `<=`, `a..b`). --limit: how many (20 unless said, 100 at most). --after=ID: the page\n          after that job (the last line says the command). Any job the control plane keeps (ninety days).\nretrieve  One job the control plane keeps, the latest or an older one: how its start went step by step (what AWS was asked and answered, when its machine booted, when\n          its runner listened), and the end of its log: GitHub's (read with your App's token) or GitLab's, as far back as --bytes\n          says (200000 unless given, four million at most). --out=FILE: its whole log into FILE, whatever its size. GitHub keeps a job's log once the job has ended.\n          --tests: its tests instead, from its whole log: the ones that failed, each with its file and error, and how many\n          passed, failed and were skipped (what Vitest, Jest, Playwright, pytest, cargo and Go say in their output)."),
+    ("runs", "  superci runs list [--filter='KEY:VALUE …'] [--limit=N] [--after=ID]\n  superci runs retrieve ID [--tests]\n  superci runs create --workflow=FILE [--job=NAME] [--event=push|pull_request|workflow_dispatch] [--repo=OWNER/NAME] [--quiet] [--detach]\n  superci runs wait ID [--quiet]\n  superci runs cancel ID",
+        "A run is a workflow's jobs together (on GitLab, a pipeline's).\n\nlist      Runs, the newest first: each one's id, how it stands, how many of its jobs ran here, how long it took (from\n          its first job queued to its last one over), what its machines cost together, and the job that was over last:\n          the one the run waited for. --filter, --limit and --after as `superci jobs list` takes them (keys below).\nretrieve  One run kept (ninety days) with its jobs (every attempt of it, when it was run again). --tests: each failed job's tests too,\n          from its whole log: the ones that failed, with their files and errors, and where its artifacts are.\ncreate    Runs a workflow's job from this computer, as GitHub would run it, on a machine as any job here: the working\n          tree as it is (what git tracks, and new files it does not ignore), with nothing pushed. --workflow=FILE runs its\n          jobs (each combination of a matrix a job of its own, each job once those it needs have ended); --job=NAME\n          runs that job and those it needs. --event=push|pull_request|workflow_dispatch (push unless given), with the\n          payload GitHub would send (`github.event`) made from the working tree: --label=NAME, as often as needed,\n          a pull request's labels (added: its action labeled); --input=NAME=VALUE, a manual start's inputs (the rest\n          their defaults); --event-payload=FILE, JSON put over the payload. And what GitHub would give it and cannot\n          here: --secret=NAME=VALUE and --var=NAME=VALUE, as often as needed. --repo=OWNER/NAME: the GitHub repository
           it is of, when the checkout's origin is not GitHub's (else its cache is its own, apart from GitHub's jobs').\n          It waits for the run and prints its jobs' lines, then each step's result and time and what its machines cost;\n          it fails when the run does.\n          --quiet: each step's result, and the last lines of one that failed, not every line (for a coding agent).\n          --detach: says the run's id and ends; `superci runs wait ID` follows it.\nwait      Follows a run from a computer to its end, as create does.\ncancel    Stops a run, as GitHub's Cancel does: its jobs not started end (one whose `if` holds after a cancel, as\n          `always()`, runs), and a running one is told to stop (its steps have five minutes), then its machine ends. A GitHub run is cancelled by GitHub, asked with your App's token.\n\nOnly the jobs SuperCI ran are counted: a run's jobs on other runners are not known here."),
     ("planes", "  superci planes list\n  superci planes create aws --region=us-east-1 [--account=ID] | cloudflare [--account=ID] | modal [--account=WORKSPACE]\n  superci planes update [ID]\n  superci planes move ID\n  superci planes allow [ID]\n  superci planes delete ID --confirm",
         "list      Every control plane found in the clouds signed in to. One is in use at a time.\ncreate    Puts a control plane in a cloud you are signed in to. Nothing else is needed first.\nupdate    Brings the control plane in use (or the one named) to this program's version.\nmove      Moves to another control plane you created: settings, history and runner providers go along, then\n          GitHub and GitLab are switched over. No job is lost.\nallow     Gives its AWS role what this version asks for (the dashboard's Control plane → Permissions → Allow).\ndelete    Deletes one that is not in use, with what was made for it in its cloud."),
@@ -83,7 +83,12 @@ Status: 0 done · 1 failed · 2 not a command, or not a whole one · 3 a person 
 /// `superci help`, `superci help RESOURCE`, `superci RESOURCE --help`, and a resource alone.
 pub fn help(topic: &str) -> String {
     match HELP.iter().find(|(word, ..)| *word == topic) {
-        Some((_, usage, more)) => format!("{usage}\n\n{more}\n\n{FLAGS}"),
+        Some((word, usage, more)) => {
+            // (A list a filter takes: its keys, from its records' own fields.)
+            let keys = match *word { "jobs" => Some(superci_core::records::JOB_FIELDS), "runs" => Some(superci_core::records::RUN_FIELDS), _ => None };
+            let keys = keys.map(|k| format!("\n\nWhat --filter takes ({word} list):\n{}", superci_core::filter::help(k))).unwrap_or_default();
+            format!("{usage}\n\n{more}{keys}\n\n{FLAGS}")
+        }
         None => {
             let group = |words: &[&str]| HELP.iter().filter(|(w, ..)| words.contains(w)).map(|(_, usage, _)| *usage).collect::<Vec<_>>().join("\n");
             format!("SuperCI — GitHub Actions and GitLab CI jobs on your own clouds
@@ -150,7 +155,7 @@ pub struct Args { pub words: Vec<String>, flags: HashMap<String, Vec<String>> }
 
 /// Flags that stand alone; every other flag takes the word after it.
 const SWITCHES: [&str; 14] = ["json", "confirm", "dry-run", "no-browser", "all", "only-here", "stop-jobs", "help", "version", "add", "runs", "quiet", "detach", "tests"];
-const VALUES: [&str; 63] = ["day", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
+const VALUES: [&str; 65] = ["filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
 
 impl Args {
     pub fn parse(raw: &[String]) -> Result<Args> {
@@ -517,7 +522,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
             Ok(Done { said: status_lines(&v), data: v })
         }
-        ("jobs", "list") => jobs(args.get("run"), args.get("day")),
+        ("jobs", "list") => jobs(&page_asked(args, superci_core::records::JOB_FIELDS)?),
         ("jobs", "retrieve") => {
             let id = w(2);
             // Or by its run and its name (`--run=ID --job=NAME`; the name may be left out when the run has one job), for
@@ -542,7 +547,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 None => match v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id)) {
                     Some(j) => j,
                     None => crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/job?id={id}")).ok().map(|got| got["job"].clone()).filter(|j| j.is_object())
-                        .ok_or("That job is not among those this control plane keeps (ids are in `superci jobs list`, a day's with --day; an older control plane gives only the latest: `superci planes update`).")?,
+                        .ok_or("That job is not among those this control plane keeps (ids are in `superci jobs list`, older ones with --filter='created:YYYY-MM-DD'; an older control plane gives only the latest: `superci planes update`).")?,
                 },
             };
             let words = job_words(&j);
@@ -654,19 +659,34 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if operation == "list" { Ok(crate::local_run::artifacts(v.plane.url(), &key, run)?) } else { Ok(crate::local_run::artifact(v.plane.url(), &key, run, &w(2), args.get("out"))?) }
         }
         ("runs", "list") => {
+            let page = page_asked(args, superci_core::records::RUN_FIELDS)?;
             let mut d = signed_in();
-            let runs: Vec<Value> = runs(&view(&mut d)?).iter().map(run_words).collect();
-            let said = runs.iter().take(40).map(run_line).collect::<Vec<_>>();
-            Ok(Done { said: if said.is_empty() { vec!["No runs yet.".into()] } else { said }, data: json!({ "runs": runs }) })
+            let (v, key) = look(&mut d)?;
+            let (got, more, next, older) = crate::dashboard::list_page(&v, &key, "/runs", &page)?;
+            // (A run's attempts come together: each one the filter holds is listed.)
+            let filter = superci_core::filter::parse(&page.0, superci_core::records::RUN_FIELDS, now_ms()).unwrap_or_default();
+            let jobs: Vec<Value> = got.iter().map(|j| with_hosts(&v, j)).collect();
+            let mut runs: Vec<Value> = runs_of(&jobs).into_iter().filter(|r| filter.matches(r)).map(|r| run_words(&r)).collect();
+            if older { runs.truncate(page.1) }
+            let mut said = runs.iter().map(run_line).collect::<Vec<_>>();
+            if said.is_empty() { said.push(if page.0.is_empty() { "No runs yet.".into() } else { "No runs hold to that filter.".into() }) }
+            said.extend(page_end("runs", &page, more, &next, older));
+            Ok(Done { said, data: json!({ "runs": runs, "has_more": more, "next": next }) })
         }
         ("runs", "retrieve") => {
             let id = w(2);
             if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return usage("Say which: `superci runs retrieve ID` (ids are in `superci runs list`).") }
             let mut d = signed_in();
             let (v, key) = look(&mut d)?;
-            let of: Vec<Value> = runs(&v).iter().filter(|r| r["id"].as_u64().is_some_and(|n| n.to_string() == id)).map(run_words).collect();
-            if of.is_empty() { return Err("That run is not among the latest this control plane keeps (ids are in `superci runs list`).".into()) }
-            let jobs = v.jobs();
+            // (Among the latest, which came with what the control plane says of itself; else asked for by its id: a
+            // run's jobs are kept ninety days.)
+            let latest: Vec<Value> = v.jobs().into_iter().filter(|j| j["run_id"].as_u64().is_some_and(|n| n.to_string() == id)).collect();
+            let jobs: Vec<Value> = if !latest.is_empty() { latest } else {
+                crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/run?id={id}")).ok().and_then(|got| got["jobs"].as_array().cloned()).unwrap_or_default()
+            };
+            let jobs: Vec<Value> = jobs.iter().map(|j| with_hosts(&v, j)).collect();
+            let of: Vec<Value> = runs_of(&jobs).iter().map(run_words).collect();
+            if of.is_empty() { return Err("No such run is kept (ids are in `superci runs list`; an older control plane gives only its latest: `superci planes update`).".into()) }
             let (mut said, mut data) = (vec![], vec![]);
             // (Each run found has its jobs: a run is made of them.)
             of.iter().rev().for_each(|r| {
@@ -1859,54 +1879,57 @@ fn workspaces(args: &Args) -> Result<Done> {
     }
 }
 
-/// The latest jobs (`run`: that run's only).
-fn jobs(run: Option<&str>, day: Option<&str>) -> Result<Done> {
-    if run.is_some_and(|r| r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit())) { return usage("--run takes a run's id (they are in `superci runs list`).") }
-    if day.is_some_and(|d| superci_core::plane::day_of(d).is_none()) { return usage("--day takes a day as YYYY-MM-DD (UTC, as the limits count a day).") }
+/// What a list's page asks: its filter (checked against `fields` here, as the control plane checks it), how many,
+/// and the id to go on after.
+fn page_asked(args: &Args, fields: &[superci_core::filter::Field]) -> Result<(String, usize, Option<String>)> {
+    let filter = args.get("filter").unwrap_or_default().to_string();
+    if let Err(e) = superci_core::filter::parse(&filter, fields, now_ms()) { return usage(format!("--filter: {e}.")) }
+    let limit = match args.get("limit") {
+        None => superci_core::plane::PAGE.0,
+        Some(n) => match n.parse::<usize>().ok().filter(|n| (1..=superci_core::plane::PAGE.1).contains(n)) { Some(n) => n, None => return usage(format!("--limit is 1 to {}.", superci_core::plane::PAGE.1)) },
+    };
+    let after = args.get("after").map(str::to_string);
+    if after.as_deref().is_some_and(|a| a.is_empty() || !a.bytes().all(|b| b.is_ascii_digit())) { return usage("--after takes an id, as the list gives them.") }
+    Ok((filter, limit, after))
+}
+
+/// How a page of a list ends: the command for the next, or (an older control plane) what it gives.
+fn page_end(list: &str, (filter, limit, _): &(String, usize, Option<String>), more: bool, next: &Value, older: bool) -> Vec<String> {
+    if older { return vec![format!("(Its latest {list} only: an older control plane. `superci planes update` lists them all, page by page.)")] }
+    if !more { return vec![] }
+    let filter = if filter.is_empty() { String::new() } else { format!(" --filter='{filter}'") };
+    let limit = if *limit == superci_core::plane::PAGE.0 { String::new() } else { format!(" --limit={limit}") };
+    vec![format!("More: superci {list} list{filter}{limit} --after={next}")]
+}
+
+/// A page of jobs, the newest first, as `--filter`, `--limit` and `--after` ask.
+fn jobs(page: &(String, usize, Option<String>)) -> Result<Done> {
     let mut d = signed_in();
     let (v, key) = look(&mut d)?;
-    // The latest came with what the control plane says of itself. A day's are asked for: it keeps a job ninety days.
-    let (listed, more) = match day {
-        None => (v.jobs(), false),
-        Some(day) => {
-            let got = crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/jobs?day={day}"))
-                .map_err(|e| if e.contains("404") { "A day's jobs are listed by a newer control plane: `superci planes update`.".to_string() } else { e })?;
-            (got["jobs"].as_array().cloned().unwrap_or_default(), got["more"] == true)
-        }
-    };
-    let jobs: Vec<Value> = listed.iter().filter(|j| run.is_none_or(|r| j["run_id"].as_u64().is_some_and(|n| n.to_string() == r))).map(job_words).collect();
-    let mut said = jobs.iter().take(if day.is_some() { jobs.len() } else { 40 }).map(job_line).collect::<Vec<_>>();
-    if more { said.push(format!("(More were queued that day: these are its newest {}.)", listed.len())) }
-    let none = match (run, day) {
-        (Some(r), _) => format!("No jobs of run {r} among the latest this control plane keeps (ids are in `superci runs list`)."),
-        (None, Some(day)) => format!("No jobs were queued on {day} (UTC)."),
-        (None, None) => "No jobs yet.".into(),
-    };
-    let mut data = json!({ "jobs": jobs });
-    if let Some(day) = day { (data["day"], data["more"]) = (day.into(), more.into()) }
-    Ok(Done { said: if said.is_empty() { vec![none] } else { said }, data })
+    let (got, more, next, older) = crate::dashboard::list_page(&v, &key, "/jobs", page)?;
+    let jobs: Vec<Value> = got.iter().map(job_words).collect();
+    let mut said = jobs.iter().map(job_line).collect::<Vec<_>>();
+    if said.is_empty() { said.push(if page.0.is_empty() { "No jobs yet.".into() } else { "No jobs hold to that filter.".into() }) }
+    said.extend(page_end("jobs", page, more, &next, older));
+    Ok(Done { said, data: json!({ "jobs": jobs, "has_more": more, "next": next }) })
 }
 
 /// A job in a line: its id, how it stands, what it is, and (its runner, how long, its cost, why it failed or waits).
-/// The control plane's latest jobs by run, each linked to where its code host is.
-fn runs(v: &crate::view::PlaneView) -> Vec<Value> {
-    let jobs: Vec<Value> = v.jobs().iter().map(|j| with_hosts(v, j)).collect();
-    runs_of(&jobs)
-}
 
 fn run_line(r: &Value) -> String {
-    let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
     let count = r["jobs"].as_u64().unwrap_or_default();
-    let tail: Vec<String> = [format!("{count} {}", if count == 1 { "job" } else { "jobs" }), s("took"), r["usd"].as_f64().map(|c| format!("${c:.3}")).unwrap_or_default(), s("last_said")].into_iter().filter(|t| !t.is_empty()).collect();
-    format!("{:<12} {:<9} {} · {}  ({})", r["id"].as_u64().unwrap_or_default(), s("state"), s("run"), s("in"), tail.join(" · "))
+    let (title, sub) = crate::dashboard::run_names(r);
+    let tail: Vec<String> = [format!("{count} {}", if count == 1 { "job" } else { "jobs" }), r["duration_ms"].as_u64().map(crate::dashboard::span).unwrap_or_default(),
+        r["cost_usd"].as_f64().map(|c| format!("${c:.3}")).unwrap_or_default(), r["last_said"].as_str().unwrap_or_default().to_string()].into_iter().filter(|t| !t.is_empty()).collect();
+    format!("{:<12} {:<9} {} · {}  ({})", r["id"].as_u64().unwrap_or_default(), r["status"].as_str().unwrap_or_default(), title, sub, tail.join(" · "))
 }
 
 fn job_line(j: &Value) -> String {
     let s = |k: &str| j[k].as_str().unwrap_or_default().to_string();
-    let tail: Vec<String> = [s("runner"), s("took"), j["usd"].as_f64().map(|c| format!("${c:.3}")).unwrap_or_default(), s("why"), s("choice")].into_iter().filter(|t| !t.is_empty()).collect();
-    // (A job a machine ran to its end is said by how the job itself ended, when that is known: passed, failed.)
-    let stands = Some(s("ended")).filter(|e| !e.is_empty()).unwrap_or_else(|| s("state"));
-    format!("{:<12} {:<9} {} · {}{}", j["id"].as_u64().unwrap_or_default(), stands, s("job"), s("in"), if tail.is_empty() { String::new() } else { format!("  ({})", tail.join(" · ")) })
+    let (title, sub) = crate::dashboard::job_title(j);
+    let tail: Vec<String> = [s("machine_words"), j["duration_ms"].as_u64().map(crate::dashboard::span).unwrap_or_default(), j["cost_usd"].as_f64().map(|c| format!("${c:.3}")).unwrap_or_default(), s("why"), s("choice")]
+        .into_iter().filter(|t| !t.is_empty()).collect();
+    format!("{:<12} {:<9} {} · {}{}", j["id"].as_u64().unwrap_or_default(), s("status"), title, sub, if tail.is_empty() { String::new() } else { format!("  ({})", tail.join(" · ")) })
 }
 
 fn machine_words(m: &Value) -> String {

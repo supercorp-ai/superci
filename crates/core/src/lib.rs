@@ -17,6 +17,8 @@ pub mod permissions;
 pub mod spec;
 pub mod workflow;
 pub mod expression;
+pub mod filter;
+pub mod records;
 pub mod runner_service;
 pub mod secrets;
 pub mod settings;

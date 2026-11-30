@@ -1121,8 +1121,31 @@ fn recent_of(key: &str) -> Option<(u64, String)> {
     Some((at.parse().ok()?, id.to_string()))
 }
 
-/// How many of a day's jobs are given at once (see `jobs_of_day`).
-const DAY_SHOWN: usize = 500;
+/// How many a page of a list holds unless it asks (`limit=`), and at most.
+pub const PAGE: (usize, usize) = (20, 100);
+/// How many jobs one request for a list reads at most: a page a filter few jobs match ends there, saying where to go
+/// on from (`next`), so no request reads ninety days at once.
+pub const LIST_READS: usize = 2_000;
+/// Where it is said that every job kept is in the `runjob:` index (`index_runs`).
+const RUNS_INDEXED: &str = "runs-indexed";
+
+/// A job's place in the `runjob:` index: its run, the run's attempt, and the job (`runjob:<run>:<attempt>:<id>`), so that a
+/// run's jobs are read by its id alone. A pointer to the job's record (empty), kept as long as the job.
+fn run_index(j: &Job, id: &str) -> String { format!("runjob:{}:{}:{id}", j.run_id, j.attempt.unwrap_or(0)) }
+
+/// What a list asks: its filter, read against `fields` (as of `now`), how many, and the id to go on after. A filter
+/// or a limit not taken is said.
+fn list_asked(url: &url::Url, fields: &[crate::filter::Field], now: u64) -> std::result::Result<(crate::filter::Filter, usize, Option<String>), Response> {
+    let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
+    let filter = crate::filter::parse(&q("filter").unwrap_or_default(), fields, now).map_err(|e| Response::text(400, &e))?;
+    let limit = match q("limit") {
+        None => PAGE.0,
+        Some(n) => n.parse::<usize>().ok().filter(|n| (1..=PAGE.1).contains(n)).ok_or_else(|| Response::text(400, &format!("limit is 1 to {}", PAGE.1)))?,
+    };
+    let after = q("after").filter(|a| !a.is_empty());
+    if after.as_deref().is_some_and(|a| !a.bytes().all(|b| b.is_ascii_digit())) { return Err(Response::text(400, "after is an id (as a list gives them)")) }
+    Ok((filter, limit, after))
+}
 
 /// The record a request names by `id` (a GitLab job is kept under its connection's name and its id: `gl`, the name,
 /// nothing for the first). What names no job is the asker's mistake: said as that, not as the control plane's failure.
@@ -1748,9 +1771,12 @@ impl<'a> ControlPlane<'a> {
             // GitLab's projects, for the dashboard: which send their jobs here; switching one on or off; after the
             // connection changes, every webhook here gets the new secret.
             ("GET", "/job/log") if self.reader(&req) => self.job_log(&url).await,
-            // One job by its id, and a day's jobs: those no longer among the newest, which the status holds.
+            // One job or run by its id, and pages of jobs and runs by a filter: those no longer among the newest too,
+            // which the status holds.
             ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
-            ("GET", "/jobs") if self.reader(&req) => self.jobs_of_day(&url).await,
+            ("GET", "/jobs") if self.reader(&req) => self.jobs_listed(&url).await,
+            ("GET", "/runs") if self.reader(&req) => self.runs_listed(&url).await,
+            ("GET", "/run") if self.reader(&req) => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
             ("GET", "/github/deliveries") if self.reader(&req) => {
@@ -2164,27 +2190,155 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::json(&serde_json::json!({ "job": self.shown(&kept).await.pop() })))
     }
 
-    /// `GET /jobs?day=YYYY-MM-DD`: the jobs queued that day (UTC, as the limits count a day), the newest first, as
-    /// the status shows them; `more` when the day had over `DAY_SHOWN`.
-    async fn jobs_of_day(&self, url: &url::Url) -> Result<Response> {
-        let Some(day) = url.query_pairs().find(|(k, _)| k == "day").and_then(|(_, d)| day_of(&d)) else { return Ok(Response::text(400, "which day? (day=YYYY-MM-DD)")) };
-        let (from, to) = (day * 86_400_000, (day + 1) * 86_400_000);
-        let mut jobs: Vec<Job> = if self.indexed().await {
-            // (`recent:<when>:<id>`, when in thirteen digits of milliseconds: under three hours of them begin with
-            // the same six, so a day's are a few short listings, on any store.)
-            let (mut names, mut parts) = (vec![], from / 10_000_000..=(to - 1) / 10_000_000);
-            loop {
-                let Some(part) = parts.next() else { break };
-                names.extend(self.store.list(&format!("recent:{part:06}")).await?.iter().filter_map(|(k, _)| recent_of(k)).filter(|(at, _)| (from..to).contains(at)).map(|(_, id)| format!("job:{id}")));
-            }
-            self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
-        } else {
-            self.store.list("job:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).filter(|j| (from..to).contains(&j.at_ms)).collect()
+    /// The parts of the `recent:` index a span covers, the newest first (`None`: before the indexes are built, every
+    /// job at once). A part is ten million milliseconds: `recent:<when>:<id>`, when in thirteen digits, under three
+    /// hours of them beginning with the same six, so a span is a few short listings on any store.
+    async fn recent_parts(&self, from: u64, to: u64) -> Vec<Option<u64>> {
+        if !self.indexed().await { return vec![None] }
+        (from / 10_000_000..=(to.max(1) - 1) / 10_000_000).rev().map(Some).collect()
+    }
+
+    /// One part's jobs (see `recent_parts`) between two times (`from` inclusive, `to` exclusive) and below a job's
+    /// (its time and id), the newest first: each one's time and id.
+    async fn recent_part(&self, part: Option<u64>, from: u64, to: u64, below: &Option<(u64, String)>) -> Result<Vec<(u64, String)>> {
+        let mut keys: Vec<(u64, String)> = match part {
+            Some(part) => self.store.list(&format!("recent:{part:06}")).await?.iter().filter_map(|(k, _)| recent_of(k)).collect(),
+            None => self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((serde_json::from_str::<Job>(&v).ok()?.at_ms, k.trim_start_matches("job:").to_string()))).collect(),
         };
-        jobs.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
-        let more = jobs.len() > DAY_SHOWN;
-        jobs.truncate(DAY_SHOWN);
-        Ok(Response::json(&serde_json::json!({ "jobs": self.shown(&jobs).await, "more": more })))
+        keys.retain(|(at, id)| (from..to).contains(at) && below.as_ref().is_none_or(|(b_at, b_id)| (*at, id.as_str()) < (*b_at, b_id.as_str())));
+        keys.sort_by(|a, b| b.cmp(a));
+        Ok(keys)
+    }
+
+    /// Jobs by their ids in the `recent:` index, as the status shows them.
+    async fn recent_jobs(&self, keys: &[(u64, String)]) -> Result<Vec<serde_json::Value>> {
+        let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
+        let jobs: Vec<Job> = self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect();
+        Ok(self.shown(&jobs).await)
+    }
+
+    /// The span a list reads: from a time (else as far back as jobs are kept) to one (else now).
+    fn list_span(&self, from: Option<u64>, to: Option<u64>) -> (u64, u64) {
+        let now = self.clock.now_ms();
+        (from.unwrap_or(now.saturating_sub(JOB_KEPT_MS + 86_400_000)), to.unwrap_or(u64::MAX).min(now + 86_400_000))
+    }
+
+    /// A job by its id as lists give it (a GitLab job's record is kept under its connection's name too: looked for
+    /// among those when no other has the id).
+    async fn job_by_id(&self, id: &str) -> Result<Option<Job>> {
+        if let Some(j) = get_json::<Job>(self.store, &format!("job:{id}")).await? { return Ok(Some(j)) }
+        Ok(self.store.list("job:gl").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).find(|j| j.job_id.to_string() == id))
+    }
+
+    /// `GET /jobs?filter=&limit=&after=`: the jobs a filter holds (see `records::JOB_FIELDS`), the newest first (by
+    /// when each was queued), a page of them as the status shows jobs; `has_more` and `next` (the id to go on after)
+    /// when there are more, or when `LIST_READS` jobs were read first.
+    async fn jobs_listed(&self, url: &url::Url) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let (filter, limit, after) = match list_asked(url, crate::records::JOB_FIELDS, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
+        let below = match after {
+            None => None,
+            Some(id) => match self.job_by_id(&id).await? { Some(j) => Some((j.at_ms, job_key(&j).trim_start_matches("job:").to_string())), None => return Ok(Response::text(404, "no such job kept")) },
+        };
+        let (from, to) = self.list_span(filter.between("created_at").0, filter.between("created_at").1);
+        let (mut found, mut read, mut last) = (vec![], 0usize, serde_json::Value::Null);
+        'parts: for part in self.recent_parts(from, to).await {
+            for keys in self.recent_part(part, from, to, &below).await?.chunks(100) {
+                for j in self.recent_jobs(keys).await? {
+                    read += 1;
+                    last = j["job_id"].clone();
+                    if filter.matches(&crate::records::job(&j, now)) { found.push(j) }
+                    if found.len() > limit || read >= LIST_READS { break 'parts }
+                }
+            }
+        }
+        let more = found.len() > limit || read >= LIST_READS;
+        found.truncate(limit);
+        let next = if !more { serde_json::Value::Null } else if found.len() == limit { found[limit - 1]["job_id"].clone() } else { last };
+        Ok(Response::json(&serde_json::json!({ "jobs": found, "has_more": more, "next": next })))
+    }
+
+    /// Every job kept, by its run, for reading runs before the `runjob:` index is complete (`index_runs`); None once it is.
+    async fn runs_unindexed(&self) -> Result<Option<HashMap<u64, Vec<Job>>>> {
+        if self.store.get(RUNS_INDEXED).await?.is_some() { return Ok(None) }
+        let mut by: HashMap<u64, Vec<Job>> = HashMap::new();
+        self.store.list("job:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).for_each(|j| by.entry(j.run_id).or_default().push(j));
+        Ok(Some(by))
+    }
+
+    /// A run's jobs, every attempt's, every one kept, as the status shows jobs (`unindexed`: see `runs_unindexed`).
+    async fn run_jobs(&self, run: u64, unindexed: &Option<HashMap<u64, Vec<Job>>>) -> Result<Vec<serde_json::Value>> {
+        let jobs: Vec<Job> = match unindexed {
+            Some(by) => by.get(&run).cloned().unwrap_or_default(),
+            None => {
+                let names: Vec<String> = self.store.list(&format!("runjob:{run}:")).await?.iter().filter_map(|(k, _)| k.splitn(4, ':').nth(3).map(|id| format!("job:{id}"))).collect();
+                self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
+            }
+        };
+        Ok(self.shown(&jobs).await)
+    }
+
+    /// `GET /run?id=`: a run kept, every attempt of it, its jobs as the status shows them (`jobs` empty when none).
+    async fn run_kept(&self, url: &url::Url) -> Result<Response> {
+        let Some(id) = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|r| *r > 0) else { return Ok(Response::text(400, "which run?")) };
+        let unindexed = self.runs_unindexed().await?;
+        Ok(Response::json(&serde_json::json!({ "jobs": self.run_jobs(id, &unindexed).await? })))
+    }
+
+    /// `GET /runs?filter=&limit=&after=`: the runs a filter holds (see `records::RUN_FIELDS`: each attempt a run of
+    /// its own), the newest first by when each run's first job was ever queued (its attempts together), a page of
+    /// them: their jobs, every one kept, as the status shows jobs. `next` is the run to go on after.
+    ///
+    /// Read from the newest jobs back. Each run met is made whole from the `runjob:` index, and is in its place once
+    /// the jobs read are older than its first: no run not met yet can come before it.
+    async fn runs_listed(&self, url: &url::Url) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let (filter, limit, after) = match list_asked(url, crate::records::RUN_FIELDS, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
+        // (A run: its first job's time ever, its id, the records of its attempts that the filter holds, its jobs.)
+        type Met = (u64, u64, usize, Vec<serde_json::Value>);
+        let first_ever = |jobs: &[serde_json::Value]| jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min();
+        let unindexed = self.runs_unindexed().await?;
+        let below: Option<(u64, u64)> = match after.as_deref().and_then(|a| a.parse::<u64>().ok()) {
+            None => None,
+            Some(run) => match first_ever(&self.run_jobs(run, &unindexed).await?) { Some(at) => Some((at, run)), None => return Ok(Response::text(404, "no such run kept")) },
+        };
+        // (A run that began before `to` may have jobs after it, but its first is before it: reading jobs up to `to`
+        // meets every run there is to list.)
+        let (from, to) = filter.between("created_at");
+        let upper = match (to, below.map(|(at, _)| at + 1)) { (Some(t), Some(b)) => Some(t.min(b)), (t, b) => t.or(b) };
+        let (from, to) = self.list_span(from, upper);
+        let (mut met, mut seen, mut read, mut position) = (Vec::<Met>::new(), std::collections::HashSet::new(), 0usize, u64::MAX);
+        // (In its place: older jobs read than its first; holding to the filter and coming after `below`.)
+        let placed = |m: &Met, position: u64| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b) && m.2 > 0;
+        let mut capped = false;
+        'parts: for part in self.recent_parts(from, to).await {
+            for keys in self.recent_part(part, from, to, &None).await?.chunks(100) {
+                for j in self.recent_jobs(keys).await? {
+                    read += 1;
+                    position = j["at_ms"].as_u64().unwrap_or_default();
+                    let run = j["run_id"].as_u64().unwrap_or_default();
+                    if run > 0 && seen.insert(run) {
+                        let jobs = self.run_jobs(run, &unindexed).await?;
+                        let holding = crate::records::runs(&jobs, now).iter().filter(|r| filter.matches(r)).count();
+                        met.push((first_ever(&jobs).unwrap_or(position), run, holding, jobs));
+                    }
+                    if met.iter().filter(|m| placed(m, position)).count() > limit { break 'parts }
+                    if read >= LIST_READS { capped = true; break 'parts }
+                }
+            }
+        }
+        // (Every job read: every run met is in its place.)
+        if !capped && met.iter().filter(|m| placed(m, position)).count() <= limit { position = 0 }
+        let mut placed_runs: Vec<&Met> = met.iter().filter(|m| placed(m, position)).collect();
+        placed_runs.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        let more = placed_runs.len() > limit || capped;
+        placed_runs.truncate(limit);
+        // (Where to go on from: the last run given, or with none to give the oldest run met in its place, so that
+        // the next page reads on from there.)
+        let next = if !more { None } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1) }
+            else { met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)).map(|m| m.1) };
+        let jobs: Vec<&serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter()).collect();
+        Ok(Response::json(&serde_json::json!({ "jobs": jobs, "runs": placed_runs.iter().map(|m| m.1).collect::<Vec<_>>(), "has_more": more, "next": next })))
     }
 
     /// A job's log, for whoever may read: GitHub's for the job (with the App's token for its repository), or GitLab's
@@ -3494,6 +3648,7 @@ impl<'a> ControlPlane<'a> {
         else { self.store.put_until(&format!("live:{id}"), String::new(), now + LIVE_AFTER_MS).await? }
         if new {
             self.store.put_until(&format!("recent:{:013}:{id}", j.at_ms), String::new(), j.at_ms + JOB_KEPT_MS).await?;
+            if j.run_id > 0 { self.store.put_until(&run_index(j, id), String::new(), j.at_ms + JOB_KEPT_MS).await? }
             // (Not put in it, the record goes: the next read makes it again from the index, this job among them.)
             if self.note_newest(j.at_ms, id).await.is_err() { self.store.delete(NEWEST).await? }
             // A repository's newest job of GitHub's, for the look for jobs GitHub never told of (two weeks of them).
@@ -3543,6 +3698,21 @@ impl<'a> ControlPlane<'a> {
         self.store.put(INDEXED, now.to_string()).await?;
         self.store.delete("reindex-at").await?;
         self.cache.indexed.set(true);
+        Ok(true)
+    }
+
+    /// Puts the jobs kept before the `runjob:` index (0.21.0) in it, `budget` jobs at a time (the first one not done yet
+    /// is kept, to go on from), once: until then runs are read from every job (`runs_unindexed`).
+    async fn index_runs(&self, budget: usize) -> Result<bool> {
+        if self.store.get(RUNS_INDEXED).await?.is_some() { return Ok(true) }
+        let after = self.store.get("runs-index-at").await?.unwrap_or_default();
+        for (done, (key, v)) in self.store.list("job:").await?.into_iter().filter(|(k, _)| *k >= after).enumerate() {
+            if done == budget { self.store.put("runs-index-at", key).await?; return Ok(false) }
+            let Ok(j) = serde_json::from_str::<Job>(&v) else { continue };
+            if j.run_id > 0 { self.store.put_until(&run_index(&j, key.trim_start_matches("job:")), String::new(), j.at_ms + JOB_KEPT_MS).await? }
+        }
+        self.store.put(RUNS_INDEXED, self.clock.now_ms().to_string()).await?;
+        self.store.delete("runs-index-at").await?;
         Ok(true)
     }
 
@@ -5593,7 +5763,7 @@ impl<'a> ControlPlane<'a> {
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
         // (And the runs of jobs counted before runs were, once the indexes are there.)
-        if self.indexed().await { let _ = self.recount_runs(150).await; }
+        if self.indexed().await { let _ = self.recount_runs(150).await; let _ = self.index_runs(300).await; }
         let kept = self.live_jobs().await?;
         *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs

@@ -126,15 +126,71 @@ fn jobs_kept_without_how_they_ended_their_price_their_cloud_or_their_runner_are_
     assert_eq!(code, 0, "{listed}");
     let of = |id: u64| listed["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).cloned().unwrap_or_default();
     // Ended, how not said: done, and nothing more.
-    assert!(of(unsaid)["state"] == "done" && of(unsaid)["ended"].is_null(), "{}", of(unsaid));
+    assert!(of(unsaid)["status"] == "done", "{}", of(unsaid));
     // Its price as Cloudflare's containers were priced then.
-    assert!(of(unpriced)["usd"].as_f64().is_some_and(|u| u > 0.0), "{}", of(unpriced));
+    assert!(of(unpriced)["cost_usd"].as_f64().is_some_and(|u| u > 0.0), "{}", of(unpriced));
     // Its container not kept running, the cloud unsaid: Cloudflare's, whose containers those are.
     assert_eq!(of(nowhere)["why"], "Cloudflare could not keep its container running", "{listed}");
     // Its start as far as its machine said it: made and booted, no runner yet.
     let (code, one) = common::json(&home, &["jobs", "retrieve", &booted.to_string()]);
     let steps: Vec<String> = one["job"]["start"]["steps"].as_array().into_iter().flatten().filter_map(|s| s["what"].as_str().map(str::to_string)).collect();
     assert!(code == 0 && steps.contains(&"it booted".to_string()) && !steps.iter().any(|s| s.contains("runner")), "{one}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The Runs and Jobs pages take a filter, as `--filter` does, in their address: what it holds a page at a time,
+/// "Show more" for the next, what it does not take said; with none, the latest as before. An older control plane
+/// gives its latest, said as that.
+#[test]
+fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let now = served.now_ms();
+    {
+        let mut m = served.store.0.lock().unwrap();
+        for n in 0..60u64 {
+            let (id, at) = (5_000 + n, now - 3_600_000 + n);
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 600 + n, "repo": if n == 3 { "acme/web" } else { "acme/app" }, "name": format!("tests {n}"), "workflow": "CI", "state": "done", "conclusion": if n == 3 { "failure" } else { "success" }, "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+            m.insert(format!("recent:{at:013}:{id}"), String::new());
+            m.insert(format!("runjob:{}:0:{id}", 600 + n), String::new());
+        }
+        m.insert("runs-indexed".into(), String::new());
+    }
+    let (mut child, link) = dashboard(&home);
+    let shown = |path: &str| { let (status, page) = common::part(&link, path); assert_eq!(status, 200, "{path}"); page };
+    // None: the latest, the box empty.
+    let page = shown("/?p=runs&fragment=1");
+    assert!(page.contains("<h2>Recent runs</h2>") && page.contains(r#"name="filter" value="""#) && !page.contains(">Clear<"), "{page}");
+    // One: what it holds, the box keeping it.
+    let page = shown("/?p=jobs&filter=status%3Afailed&fragment=1");
+    assert!(page.contains("tests 3") && !page.contains("tests 4") && page.contains(r#"value="status:failed""#) && page.contains(">Clear<") && !page.contains("Show more"), "{}", common::words(&page));
+    let page = shown("/?p=runs&filter=repo%3Aacme%2Fweb&fragment=1");
+    assert!(common::words(&page).contains("web") && !page.contains("Show more"), "{}", common::words(&page));
+    // More than a page: the newest fifty, and the next page from where it ended.
+    let page = shown("/?p=jobs&filter=repo%3Aacme%2Fapp&fragment=1");
+    assert!(page.contains("tests 59") && !page.contains("tests 9<") && page.contains("Show more ›") && page.contains("&after=5010\""), "{}", &page[page.len().saturating_sub(800)..]);
+    let page = shown("/?p=jobs&filter=repo%3Aacme%2Fapp&after=5010&fragment=1");
+    assert!(page.contains("tests 9") && page.contains("tests 0") && !page.contains("tests 10<") && !page.contains("Show more"), "{}", common::words(&page));
+    let page = shown("/?p=runs&filter=status%3Apassed&fragment=1");
+    assert!(page.contains("Show more ›"), "{}", common::words(&page));
+    // Nothing held, and what is not taken: said, with the box to change it.
+    assert!(common::words(&shown("/?p=jobs&filter=status%3Acancelled&fragment=1")).contains("No jobs hold to that filter"));
+    let page = common::words(&shown("/?p=runs&filter=nope%3A1&fragment=1"));
+    assert!(page.contains("no key `nope` here (the keys: id, attempt, repo"), "{page}");
+    let _ = child.kill();
+    // An older control plane: its latest, said as that.
+    let older = superci_testkit::without_routes(&served.url, &["/jobs?", "/runs?"]);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept["plane"]["Aws"]["url"] = older.into();
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let (mut child, link) = dashboard(&home);
+    let (_, page) = common::part(&link, "/?p=jobs&filter=status%3Apassed&fragment=1");
+    assert!(common::words(&page).contains("Its latest only: an older control plane") && page.contains("tests 59") && !page.contains("Show more"), "{}", common::words(&page));
+    let (_, page) = common::part(&link, "/?p=runs&filter=status%3Afailed&fragment=1");
+    assert!(common::words(&page).contains("Its latest only: an older control plane"), "{}", common::words(&page));
+    let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
 
