@@ -12,6 +12,9 @@
 //!   beside a control plane: of two of a name everyone keeps the first made, and removes the other.
 //! - An image with deregistration protection cannot be removed, whoever asks: DeregisterImage is refused. So "remove
 //!   it unless someone took it up meanwhile" is one request, which EC2 decides.
+//! - An image removed while AWS still copies it leaves the snapshot it is copied into, which no image holds any
+//!   more and the account pays for. So a copy is removed only once it is there: one still being made is left for
+//!   the next look.
 //!
 //! What is read from EC2 may be a moment behind what was written. Nothing here is right only when it is not: a
 //! reading from before a change leads to a request EC2 refuses, or to one more look.
@@ -84,9 +87,9 @@ pub fn surplus(copies: &[Copy]) -> Vec<&Copy> {
 /// The one copy of a name in a region, once any other is removed (see `surplus`).
 async fn settled(http: &dyn Http, region: &str, creds: &Credentials, name: &str, now_ms: u64) -> Result<Option<Copy>> {
     let all = copies(http, region, creds, now_ms).await?;
-    let second: Vec<String> = surplus(&all).into_iter().filter(|c| c.name == name).map(|c| c.id.clone()).collect();
-    for id in &second { remove(http, region, creds, id, now_ms).await? }
-    Ok(all.into_iter().find(|c| c.name == name && c.live() && !second.contains(&c.id)))
+    let second: Vec<&Copy> = surplus(&all).into_iter().filter(|c| c.name == name).collect();
+    for copy in &second { remove(http, region, creds, copy, now_ms).await?; }
+    Ok(all.iter().find(|c| c.name == name && c.live() && !second.iter().any(|s| s.id == c.id)).cloned())
 }
 
 /// Asks EC2 for a copy of an image in a region (`from`: a region it is in, and its id there; `name`: its name, which
@@ -128,16 +131,19 @@ pub async fn take_up(http: &dyn Http, region: &str, creds: &Credentials, id: &st
 pub fn removed(e: &str) -> bool { gone(e) }
 
 /// Removes a copy with the snapshots that hold it, kept from removal or not: asked for by a person, or of a second
-/// copy of a name. One that is not there any more is removed. One kept again between the two requests this takes (by
-/// whoever had just asked for it, or took it up) is let go of once more, and twice: then EC2's refusal is said.
-pub async fn remove(http: &dyn Http, region: &str, creds: &Credentials, id: &str, now_ms: u64) -> Result<()> {
+/// copy of a name. Whether it is removed: one still being made is left (its snapshot would be left behind, see the
+/// module's own words), to be removed at a look once it is there. One that is not there any more is removed. One
+/// kept again between the two requests this takes (by whoever had just asked for it, or took it up) is let go of
+/// once more, and twice: then EC2's refusal is said.
+pub async fn remove(http: &dyn Http, region: &str, creds: &Credentials, copy: &Copy, now_ms: u64) -> Result<bool> {
+    if copy.state == "pending" { return Ok(false) }
     let mut kept_again = 0;
     loop {
-        match ec2(http, region, creds, "DisableImageDeregistrationProtection", serde_json::json!({ "ImageId": id }), now_ms).await { Err(e) if !gone(&e) => return Err(e), _ => {} }
-        match deregister(http, region, creds, id, now_ms).await {
+        match ec2(http, region, creds, "DisableImageDeregistrationProtection", serde_json::json!({ "ImageId": copy.id }), now_ms).await { Err(e) if !gone(&e) => return Err(e), _ => {} }
+        match deregister(http, region, creds, &copy.id, now_ms).await {
             Err(e) if e.starts_with("OperationNotPermitted") && kept_again < 2 => kept_again += 1,
             Err(e) if !gone(&e) => return Err(e),
-            _ => return Ok(()),
+            _ => return Ok(true),
         }
     }
 }
@@ -173,7 +179,7 @@ pub enum Kept {
 ///   removal. A control plane that looks it up from then on takes it up again (`take_up`) before it starts a machine;
 /// - one let go of `RELEASED_MS` ago is removed if EC2 still knows of no start since, and is still not kept: that
 ///   last is EC2's to say, in the request that removes it. Else it is taken up again;
-/// - of two copies of a name the first made is kept, and one AWS failed to make goes.
+/// - of two copies of a name the first made is kept (the other goes once it is there), and one AWS failed to make goes.
 ///
 /// So a copy is removed only when no machine was started from it for `IDLE_MS`, none in the `RELEASED_MS` since it
 /// was let go of, and no control plane has looked it up since: whatever else happens meanwhile.
@@ -182,7 +188,7 @@ pub async fn upkeep(http: &dyn Http, region: &str, creds: &Credentials, now_ms: 
     let second = surplus(&all);
     let mut did = vec![];
     for c in &all {
-        if !c.live() || second.iter().any(|s| s.id == c.id) { remove(http, region, creds, &c.id, now_ms).await?; did.push((c.id.clone(), Kept::Surplus)); continue }
+        if !c.live() || second.iter().any(|s| s.id == c.id) { if remove(http, region, creds, c, now_ms).await? { did.push((c.id.clone(), Kept::Surplus)) } continue }
         if c.state != "available" { continue }
         match c.released_ms {
             Some(_) if c.protected => { ec2(http, region, creds, "DeleteTags", serde_json::json!({ "ResourceId": [c.id], "Tag": [{ "Key": RELEASED }] }), now_ms).await?; did.push((c.id.clone(), Kept::TakenUp)) }
@@ -308,10 +314,12 @@ mod tests {
                     Some(i) => { i.protected = get("Action").starts_with("Enable"); ok(format!("<return>{}</return>", if i.protected { "enabled-without-cooldown" } else { "disabled" })) }
                     None => refused("InvalidAMIID.NotFound"),
                 },
-                "DeregisterImage" => match self.image(&id).map(|i| i.protected) {
+                "DeregisterImage" => match self.image(&id).map(|i| (i.protected, i.state == "pending")) {
                     None => refused("InvalidAMIID.Unavailable"),
-                    Some(true) => refused("OperationNotPermitted"),
-                    Some(false) => { assert_eq!(get("DeleteAssociatedSnapshots"), "true"); self.images.retain(|i| i.id != id); ok(format!("<return>true</return><deleteSnapshotResultSet><item><snapshotId>snap-0{}</snapshotId><returnCode>success</returnCode></item></deleteSnapshotResultSet>", &id[5..])) }
+                    Some((true, _)) => refused("OperationNotPermitted"),
+                    // (EC2 removes it, and leaves the snapshot it was being copied into.)
+                    Some((false, true)) => panic!("an image still being made is removed: its snapshot is left behind"),
+                    Some((false, false)) => { assert_eq!(get("DeleteAssociatedSnapshots"), "true"); self.images.retain(|i| i.id != id); ok(format!("<return>true</return><deleteSnapshotResultSet><item><snapshotId>snap-0{}</snapshotId><returnCode>success</returnCode></item></deleteSnapshotResultSet>", &id[5..])) }
                 },
                 tags @ ("CreateTags" | "DeleteTags") => match self.image(&get("ResourceId.1")) {
                     Some(i) => { if tags == "CreateTags" { i.tags.insert(get("Tag.1.Key"), get("Tag.1.Value")); } else { i.tags.remove(&get("Tag.1.Key")); } ok("<return>true</return>".into()) }
@@ -332,6 +340,11 @@ mod tests {
 
     /// One who asks: each of its requests waits its turn.
     struct Asker<'a> { world: &'a World, me: Option<usize> }
+
+    impl Asker<'_> {
+        /// AWS is done with every copy it was making.
+        fn made(&self) { self.world.ec2.borrow_mut().images.iter_mut().filter(|i| i.state == "pending").for_each(|i| i.state = "available".into()) }
+    }
 
     #[async_trait::async_trait(?Send)]
     impl Http for Asker<'_> {
@@ -408,7 +421,8 @@ mod tests {
     }
 
     /// Two who ask on either side of the turn of ten minutes, and one who asks with no token beside one who asks with
-    /// one (a person, beside a control plane): two images may be made. Whoever looks again keeps the first made.
+    /// one (a person, beside a control plane): two images may be made. Whoever looks again keeps the first made, and
+    /// removes the other once AWS has made it, not before.
     #[test]
     fn copies_asked_for_with_two_tokens_or_with_none_end_as_the_first_made() {
         let begun = Ec2 { clock_ms: NOW, ..Default::default() };
@@ -417,14 +431,18 @@ mod tests {
         every_order(&begun, 2, &|i, ec2| Box::pin(async move {
             let at = turn - 1 + i as u64;
             want(ec2, REGION, &creds(), FROM, NAME, at).await.unwrap();
-            want(ec2, REGION, &creds(), FROM, NAME, at + 60_000).await
+            want(ec2, REGION, &creds(), FROM, NAME, at + 60_000).await.unwrap();
+            ec2.made();
+            want(ec2, REGION, &creds(), FROM, NAME, at + 600_000).await
         }), &|ec2, got| {
             let live = ec2.live();
             assert!(live.len() == 1 && ec2.made <= 2 && got.iter().all(|w| of(w) == live[0].id), "{got:?} {:?}", ec2.images);
         });
         every_order(&begun, 2, &|i, ec2| Box::pin(async move {
             if i == 0 { copy(ec2, REGION, &creds(), FROM, NAME, None, NOW).await.unwrap(); } else { want(ec2, REGION, &creds(), FROM, NAME, NOW).await.unwrap(); }
-            want(ec2, REGION, &creds(), FROM, NAME, NOW + 60_000).await
+            want(ec2, REGION, &creds(), FROM, NAME, NOW + 60_000).await.unwrap();
+            ec2.made();
+            want(ec2, REGION, &creds(), FROM, NAME, NOW + 600_000).await
         }), &|ec2, got| {
             let live = ec2.live();
             two.set(two.get() + (ec2.made == 2) as usize);
@@ -635,15 +653,27 @@ mod tests {
         }
         // And of two copies of a name, the second it will not remove: said to whoever wants the image.
         let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("DisableImageDeregistrationProtection", "RequestLimitExceeded")), ..Default::default() };
-        ec2.copy("ami-00000000000000001", "available", NOW - 2_000);
-        ec2.copy("ami-00000000000000002", "pending", NOW - 1_000);
+        ec2.copy("ami-00000000000000001", "pending", NOW - 2_000);
+        ec2.copy("ami-00000000000000002", "available", NOW - 1_000);
         let (ec2, got) = alone(&ec2, |http| Box::pin(async move { want(http, REGION, &creds(), FROM, NAME, NOW).await }));
         assert!(got.unwrap_err().starts_with("RequestLimitExceeded") && ec2.images.len() == 2);
         // One EC2 goes on keeping, however often it is let go of: its refusal, after three tries.
         let mut ec2 = Ec2 { clock_ms: NOW, refuse: Some(("DeregisterImage", "OperationNotPermitted")), ..Default::default() };
         ec2.copy("ami-00000000000000001", "available", NOW - 2_000);
-        let (ec2, got) = alone(&ec2, |http| Box::pin(async move { remove(http, REGION, &creds(), "ami-00000000000000001", NOW).await }));
+        let (ec2, (listed, got)) = alone(&ec2, |http| Box::pin(async move { let all = copies(http, REGION, &creds(), NOW).await.unwrap(); let got = remove(http, REGION, &creds(), &all[0], NOW).await; (all, got) }));
         assert!(got.unwrap_err().starts_with("OperationNotPermitted") && ec2.images.len() == 1);
+        // One still being made is left, by whoever looks: a second of its name, and one a person wants removed.
+        let mut ec2 = Ec2 { clock_ms: NOW, ..Default::default() };
+        ec2.copy("ami-00000000000000001", "available", NOW - 2_000);
+        ec2.copy("ami-00000000000000002", "pending", NOW - 1_000);
+        let (ec2, (wanted, kept, removed)) = alone(&ec2, |http| Box::pin(async move {
+            let wanted = want(http, REGION, &creds(), FROM, NAME, NOW).await.unwrap();
+            let kept = upkeep(http, REGION, &creds(), NOW).await.unwrap();
+            let all = copies(http, REGION, &creds(), NOW).await.unwrap();
+            (wanted, kept, (remove(http, REGION, &creds(), &all[1], NOW).await.unwrap(), remove(http, REGION, &creds(), &listed[0], NOW).await.unwrap()))
+        }));
+        assert!(matches!(wanted, Wanted::There(c) if c.id == "ami-00000000000000001") && kept.is_empty() && removed == (false, true), "{kept:?} {removed:?}");
+        assert_eq!(ec2.images.iter().map(|i| (i.id.as_str(), i.state.as_str())).collect::<Vec<_>>(), [("ami-00000000000000002", "pending")]);
     }
 
     /// Where a copy comes from: the nearest region its maker has the image in, asked in an order of the regions that

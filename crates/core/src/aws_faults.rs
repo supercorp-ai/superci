@@ -272,7 +272,7 @@ fn prices_images_and_quotas_read_hold_with_each_call_failing() {
     assert!(matches!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "n", 0))), Wanted::There(c) if c.id == "ami-0123456789abcdef0"));
     let all = swept(prices, |aws| futures::executor::block_on(copies(aws, "us-east-1", &creds(), 0)));
     assert_eq!((all.len(), all[0].snapshots.as_slice()), (1, &["snap-0123456789abcdef0".to_string()][..]));
-    swept(prices, |aws| futures::executor::block_on(remove(aws, "us-east-1", &creds(), &all[0].id, 0)));
+    swept(prices, |aws| futures::executor::block_on(remove(aws, "us-east-1", &creds(), &all[0], 0)));
     assert_eq!(swept(prices, |aws| futures::executor::block_on(upkeep(aws, "us-east-1", &creds(), crate::images::IDLE_MS))), [(all[0].id.clone(), crate::images::Kept::Released)]);
     swept(prices, |aws| futures::executor::block_on(terminate_instance(aws, "us-east-1", &creds(), "i-1", 0)));
     swept(prices, |aws| futures::executor::block_on(delete_template(aws, "us-east-1", &creds(), "t", 0)));
@@ -454,8 +454,9 @@ fn small_readings_of_aws_s_words_take_every_shape() {
     swept(prices, |aws| futures::executor::block_on(spot_cpu_quota(aws, "us-east-1", &creds(), 0)));
     swept(|| Box::new(|_, _| (400, "<Response><Errors><Error><Code>DryRunOperation</Code><Message>ok</Message></Error></Errors></Response>".into())), |aws| futures::executor::block_on(could_run(aws, "us-east-1", &creds(), "ami-1", "m7a.large", false, 0)));
     // A snapshot EC2 could not remove with its image is said, with its id.
+    let there = crate::images::Copy { id: "ami-1".into(), name: "n".into(), state: "available".into(), snapshots: vec!["snap-1".into()], created_ms: 0, protected: false, released_ms: None, launched_ms: None };
     let left: Answer = Box::new(|_, _| (200, "<deleteSnapshotResultSet><item><snapshotId>snap-1</snapshotId><returnCode>client-error</returnCode></item></deleteSnapshotResultSet>".into()));
-    assert_eq!(futures::executor::block_on(crate::images::remove(&answering(left), "us-east-1", &creds(), "ami-1", 0)).unwrap_err(), "the image ami-1 is removed, its snapshot snap-1 is not: client-error");
+    assert_eq!(futures::executor::block_on(crate::images::remove(&answering(left), "us-east-1", &creds(), &there, 0)).unwrap_err(), "the image ami-1 is removed, its snapshot snap-1 is not: client-error");
     // A bucket whose last removal finds it gone.
     let gone_at_last: Answer = Box::new(|w, _| if w.starts_with("GET") { (200, "<ListBucketResult></ListBucketResult>".into()) } else { (404, String::new()) });
     futures::executor::block_on(delete_bucket(&answering(gone_at_last), "us-east-1", &creds(), "p1", &|| 0)).unwrap();

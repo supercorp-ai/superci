@@ -1293,7 +1293,7 @@ fn what_little_there_is_is_said_as_it_stands() {
 fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is_removed_as_aws_answered() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
-    let image = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>{}</imageState><name>{name}</name><blockDeviceMapping><item><ebs><snapshotId>snap-{}</snapshotId></ebs></item></blockDeviceMapping></item>", if id.ends_with('f') { "failed" } else { "available" }, &id[4..]);
+    let image = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>{}</imageState><name>{name}</name><blockDeviceMapping><item><ebs><snapshotId>snap-{}</snapshotId></ebs></item></blockDeviceMapping></item>", if id.ends_with('f') { "failed" } else if id.ends_with('e') { "pending" } else { "available" }, &id[4..]);
     let copies = |items: &[String]| format!("<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><imagesSet>{}</imagesSet></DescribeImagesResponse>", items.concat());
     let (x64, arm64) = ("runs-on-v2.2-ubuntu26-full-x64-", "runs-on-v2.2-ubuntu26-full-arm64-");
     served.aws.fail("DescribeImages|tag%3Asuperci|ec2.eu-west-2.", 200, &copies(&[image("ami-0a00000000000001", &format!("{x64}20261002111320")), image("ami-0a00000000000002", &format!("{x64}20260916102456")),
@@ -1303,6 +1303,8 @@ fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is
     // (In Oregon one AWS failed to make: no copy to start jobs from. And two of a name, as two who asked at once left
     // them: the first made stays.)
     served.aws.fail("DescribeImages|tag%3Asuperci|ec2.us-west-2.", 200, &copies(&[image("ami-0c0000000000000f", &format!("{x64}20261006080844")), image("ami-0c0000000000000b", &format!("{arm64}20261006080844")), image("ami-0c0000000000000a", &format!("{arm64}20261006080844"))]), None);
+    // (In Canada one AWS is still making.)
+    served.aws.fail("DescribeImages|tag%3Asuperci|ec2.ca-central-1.", 200, &copies(&[image("ami-0d0000000000000e", &format!("{x64}20261006080844"))]), None);
     served.aws.fail("DisableImageDeregistrationProtection", 200, "<DisableImageDeregistrationProtectionResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><return>disabled</return></DisableImageDeregistrationProtectionResponse>", None);
     served.aws.fail("DeregisterImage", 200, "<DeregisterImageResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><return>true</return><deleteSnapshotResultSet><item><snapshotId>snap-0a00000000000002</snapshotId><returnCode>success</returnCode></item></deleteSnapshotResultSet></DeregisterImageResponse>", None);
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)) };
@@ -1339,6 +1341,9 @@ fn the_accounts_copies_of_the_image_are_said_by_their_builds_and_an_older_one_is
     let (code, delete) = said(&["images", "delete", "eu-west-1", "--kind=ubuntu26-full-arm64", "--confirm"]);
     let removed: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["asked"].as_str().filter(|s| s.contains("DeregisterImage")).map(str::to_string)).collect();
     assert!(code == Some(0) && delete.contains("Removed your copy of the image from eu-west-1, with its storage.") && removed.len() == 3 && removed[2].ends_with("&ImageId=ami-0b00000000000002"), "{delete} {removed:?}");
+    // One AWS is still making is not removed (its storage would stay behind): said, with when to ask again.
+    let (code, delete) = said(&["images", "delete", "ca-central-1", "--confirm"]);
+    assert!(code == Some(0) && delete.starts_with("A copy AWS is still making there stays until it is made: `superci images delete ca-central-1 --confirm` again in about ten minutes removes it.") && !served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("ami-0d0000000000000e") && !s.contains("DescribeImages"))), "{delete}");
     let (code, create) = said(&["images", "create", "eu-west-2", "--kind=ubuntu12"]);
     assert!(code == Some(2) && create.contains("--kind is one of ubuntu24-full-x64, ubuntu24-full-arm64, ubuntu26-full-x64, "), "{create}");
 

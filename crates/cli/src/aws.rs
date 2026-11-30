@@ -601,12 +601,14 @@ pub fn copy_image_into(creds: &Credentials, region: &str, kind: &str, (stamp, fr
     Ok(made.unwrap_or_default())
 }
 
-/// Removes the account's own copies in a region, of every kind or of one, with their snapshots. How many.
-pub fn delete_copied_images(creds: &Credentials, region: &str, kind: Option<&str>) -> Result<usize> {
+/// Removes the account's own copies in a region, of every kind or of one, with their snapshots. How many, and how
+/// many are left for being made still (see `images::remove`).
+pub fn delete_copied_images(creds: &Credentials, region: &str, kind: Option<&str>) -> Result<(usize, usize)> {
     let http = Blocking::new();
     let copies: Vec<images::Copy> = copied_images(creds, region)?.into_iter().filter(|c| kind.is_none_or(|k| c.kind() == k)).collect();
-    for copy in &copies { futures::executor::block_on(images::remove(&http, region, creds, &copy.id, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
-    Ok(copies.len())
+    let mut removed = 0;
+    for copy in &copies { removed += futures::executor::block_on(images::remove(&http, region, creds, copy, now_ms())).map_err(|e| format!("{region}: {e}"))? as usize; }
+    Ok((removed, copies.len() - removed))
 }
 
 pub use superci_core::aws::build_of;
@@ -649,7 +651,7 @@ pub fn tidy_copies(creds: &Credentials, region: &str) -> Result<Vec<String>> {
     let copies = copied_images(creds, region)?;
     let newest = |kind: &str| copies.iter().filter(|c| c.kind() == kind && c.state == "available").map(|c| build_of(&c.name)).filter(|b| !b.is_empty()).max();
     let older: Vec<&images::Copy> = copies.iter().filter(|c| { let b = build_of(&c.name); !b.is_empty() && newest(c.kind()).is_some_and(|n| b < n) }).collect();
-    for copy in older.iter().chain(&images::surplus(&copies)) { futures::executor::block_on(images::remove(&http, region, creds, &copy.id, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
+    for copy in older.iter().chain(&images::surplus(&copies)) { futures::executor::block_on(images::remove(&http, region, creds, copy, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
     Ok(older.iter().map(|c| c.kind().to_string()).collect())
 }
 

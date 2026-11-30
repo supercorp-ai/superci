@@ -1150,8 +1150,13 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     let mut d = signed_in();
                     let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
                     if let Some(done) = dry(args, &would, "images", &[]) { return Ok(done) }
-                    let removed = crate::aws::delete_copied_images(&creds, region, named)?;
-                    Ok(Done::said(if removed == 0 { format!("There was no copy of yours in {region}.") } else { format!("Removed your copy of the image from {region}, with its storage.") }))
+                    let (removed, left) = crate::aws::delete_copied_images(&creds, region, named)?;
+                    // (One AWS still makes stays: removed now, its storage would be left behind, and paid for.)
+                    let mut said = vec![];
+                    if removed > 0 { said.push(format!("Removed your copy of the image from {region}, with its storage.")) }
+                    if left > 0 { said.push(format!("A copy AWS is still making there stays until it is made: `superci images delete {region}{other} --confirm` again in about ten minutes removes it.")) }
+                    if said.is_empty() { said.push(format!("There was no copy of yours in {region}.")) }
+                    Ok(Done { data: json!({ "ok": true, "said": said.join(" "), "removed": removed, "being_made": left }), said })
                 }
             }
         }
