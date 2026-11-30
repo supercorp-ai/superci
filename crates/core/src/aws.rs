@@ -463,12 +463,16 @@ pub async fn run_instance(http: &dyn Http, creds: &Credentials, l: &Launch<'_>, 
             let worth = |kind: &str, zone: &str| prices.get(&(kind.to_string(), zone.to_string())).map(|p| p / speed(kind));
             let best = worth(pools[0].0, &zone_of(pools[0].1)).unwrap_or(f64::MAX);
             let (first, size) = (speed(pools[0].0), cpus(pools[0].0));
+            // (And after all of them, those to ask last, see `Launch::avoid`: AWS, asked for them beside the others,
+            // may choose the pool it took a machine back from a moment ago.)
+            let last = |kind: &str, zone: &str| l.avoid.iter().any(|(t, z)| t == kind && z == zone);
             let tier = |kind: &str, zone: &str| match worth(kind, zone) {
-                Some(w) if w <= best * BAND => 0u8,
+                _ if last(kind, zone) => 6u8,
+                Some(w) if w <= best * BAND => 0,
                 Some(_) => 1,
                 None => 2 + (cpus(kind) > size) as u8 * 2 + (speed(kind) < first - 0.001) as u8,
             };
-            let groups: Vec<Vec<(String, Option<String>, String)>> = (0..6u8).map(|t| rest.iter().filter(|(kind, _, zone)| tier(kind, zone) == t).cloned().collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect();
+            let groups: Vec<Vec<(String, Option<String>, String)>> = (0..7u8).map(|t| rest.iter().filter(|(kind, _, zone)| tier(kind, zone) == t).cloned().collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect();
             match fleet(http, creds, l, &groups, now_ms, told).await {
                 Ok(answer) => {
                     // (The pool AWS chose, with its price.)
