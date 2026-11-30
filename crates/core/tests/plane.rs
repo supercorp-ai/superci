@@ -3100,6 +3100,18 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(ids(&list("/jobs")), [2, 1977, 1]);
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
     assert_eq!(ids(&list("/run?id=1")), [1, 2, 1977], "as the run index has them");
+    // A run run again: placed by its first job ever, its attempts together, each a record a filter reads.
+    for (id, attempt, when) in [(900u64, 1u64, at - 10_000), (901, 2, at + 9_000)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 900, "attempt": attempt, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": when, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{when:013}:{id}"), format!("runjob:900:{attempt}:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    let both = list("/runs");
+    assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| **id >= 900).count()), (serde_json::json!([1, 900]), 2), "{both}");
+    assert_eq!(list("/runs?filter=attempt:2")["runs"], serde_json::json!([900]));
+    let first = list("/runs?limit=1");
+    assert_eq!((first["runs"].clone(), first["has_more"].as_bool(), first["next"].as_u64()), (serde_json::json!([1]), Some(true), Some(1)), "{first}");
+    let then = list("/runs?limit=1&after=1");
+    assert_eq!((then["runs"].clone(), then["has_more"].as_bool(), ids(&then)), (serde_json::json!([900]), Some(false), vec![900, 901]), "{then}");
     // A filter few jobs hold: a request reads so many at most, and says where to go on from.
     for id in 9_000..11_100u64 {
         store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "done", "at_ms": at + 1_000 + id - 9_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
@@ -3107,7 +3119,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
         store.0.borrow_mut().insert(format!("runjob:{id}:0:{id}"), String::new());
     }
     let capped = list("/jobs?filter=repo:acme/web");
-    assert!(ids(&capped).is_empty() && capped["has_more"] == true && capped["next"] == 9_101, "{capped}");
+    assert!(ids(&capped).is_empty() && capped["has_more"] == true && capped["next"] == 9_102, "{capped}");
     let on = list(&format!("/jobs?filter=repo:acme/web&after={}", capped["next"]));
     assert_eq!((ids(&on), on["has_more"].as_bool()), (vec![1977], Some(false)), "{on}");
     // Runs a page at a time, the newest first; where a filter holds none of those read, where to go on from.
