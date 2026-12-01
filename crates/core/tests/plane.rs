@@ -9098,6 +9098,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_deleted_runner_leaves_the_queues_it_was_in,
         settings_a_newer_superci_keeps_are_kept_through_this_ones_writes,
         queues_hold_through_an_upgrade_and_an_older_control_plane_put_back,
+        a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
@@ -9610,6 +9611,37 @@ fn queues_hold_through_an_upgrade_and_an_older_control_plane_put_back() {
     assert_eq!((s["queues_kept"].as_bool(), rows(&s, "standard")), (Some(false), serde_json::json!(["aws", "aws-on-demand"])));
     let j = queued(3, "superci/queue=gpu");
     assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().starts_with("queue=gpu is no queue of SuperCI (its queues: standard)"), "{j}");
+}
+
+/// A job's cost is counted by its queue as it ends, in a record of its own beside its day's (`qday:`), which an older
+/// control plane put back for a while rewrites nothing of; the queue's spend is read from it.
+#[test]
+fn a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days() {
+    use superci_core::plane::{Allow, Queue};
+    let p = Settled::new(|c| {
+        (c.aws_own, c.aws_own_creds) = own_aws();
+        c.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+            Queue { name: "release".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    });
+    p.mem.0.borrow_mut().insert("indexed".into(), "1".into());
+    let run = |r: Request| block_on(p.plane().handle(r));
+    run(labelled("queued", 7, "acme/app", None, "superci/queue=release"));
+    let runner = format!("superci-{PLANE_ID}-7");
+    run(labelled("in_progress", 7, "acme/app", Some(&runner), "superci/queue=release"));
+    p.later(3_600_000);
+    run(labelled("completed", 7, "acme/app", Some(&runner), "superci/queue=release"));
+    let j = job(&p.mem, 7);
+    let cost = j["counted_usd"].as_f64().unwrap_or_default();
+    assert!(j["state"] == "done" && cost > 0.0, "{j}");
+    let day = superci_core::plane::queue_day_key(j["at_ms"].as_u64().unwrap() / 86_400_000);
+    let kept: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&day]).unwrap();
+    assert!((kept["release"].as_f64().unwrap() - cost).abs() < 1e-9 && kept.get("standard").is_none(), "{kept}");
+    // The day's own record has no queues in it: an older control plane rewriting it loses nothing of them.
+    let days: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&superci_core::plane::day_key(j["at_ms"].as_u64().unwrap() / 86_400_000)]).unwrap();
+    assert!(days.get("queues").is_none(), "{days}");
+    p.later(11_000);
+    let s = p.status();
+    assert!((s["queue_spend"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6 && (s["queue_spend_today"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6, "{}", s["queue_spend"]);
 }
 
 /// A copy taken back a minute ago, to the millisecond, is taken again (59,999 ms on, not); a record from before the copy

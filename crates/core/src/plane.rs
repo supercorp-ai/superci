@@ -666,11 +666,7 @@ pub fn needs_care(j: &Job, now: u64) -> bool {
 
 /// A day's totals (UTC), from the jobs queued in it: what each place's machines cost (see `place_of`), and its hours.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
-pub struct Day {
-    #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour>,
-    /// What the day's jobs cost by their queue, beside `spend` (whose places an older control plane adds up).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub queues: std::collections::BTreeMap<String, f64>,
-}
+pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour> }
 
 /// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and the minutes the code
 /// host bills (each job rounded up); what they cost and what the code host's runners would have; each one's wait.
@@ -692,6 +688,10 @@ impl Hour {
 
 /// Where a day's totals are kept: by the day's number since the epoch, so they sort by time.
 pub fn day_key(day: u64) -> String { format!("day:{day:06}") }
+
+/// Where a day's spend by queue is kept: a record of its own beside the day's (`day_key`), which an older control plane
+/// put back for a while rewrites without it.
+pub fn queue_day_key(day: u64) -> String { format!("qday:{day:06}") }
 
 /// What machines cost this month and today, by place, from each day's spend by place (days before this month left out).
 fn month_and_day(now: u64, by_day: ByDay) -> (HashMap<String, f64>, HashMap<String, f64>) {
@@ -3998,14 +3998,19 @@ impl<'a> ControlPlane<'a> {
             for (_, v) in self.store.list("job:").await? { if let Ok(j) = serde_json::from_str::<Job>(&v) { if j.at_ms >= since { add(&j, &mut hours, &mut spend, &mut queues) } } }
             return Ok((hours, spend, queues))
         }
-        let keys: Vec<String> = (today - days..=today).map(day_key).collect();
-        let kept = (today - days..=today).zip(self.store.get_many(&keys).await?).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<Day>(&v).ok()).map(|d| (day, d)));
+        let keys: Vec<String> = (today - days..=today).map(day_key).chain((today - days..=today).map(queue_day_key)).collect();
+        let mut read = self.store.get_many(&keys).await?;
+        let by_queue = read.split_off(keys.len() / 2);
+        let kept = (today - days..=today).zip(read).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<Day>(&v).ok()).map(|d| (day, d)));
         for (day, d) in kept {
             for (i, h) in d.hours.iter().enumerate() { if h.jobs > 0 || h.usd != 0.0 { hours.entry(day * 24 + i as u64).or_insert_with(Hour::default).add(h) } }
             let s = spend.entry(day).or_default();
             for (place, usd) in d.spend { *s.entry(place).or_insert(0.0) += usd }
-            let q = queues.entry(day).or_default();
-            for (queue, usd) in d.queues { *q.entry(queue).or_insert(0.0) += usd }
+        }
+        for (day, v) in (today - days..=today).zip(by_queue) {
+            let Some(q) = v.and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, f64>>(&v).ok()) else { continue };
+            let into = queues.entry(day).or_default();
+            for (queue, usd) in q { *into.entry(queue).or_insert(0.0) += usd }
         }
         for (_, j) in live { if j.counted_usd.is_none() && j.at_ms >= (today - days) * 86_400_000 { add(j, &mut hours, &mut spend, &mut queues) } }
         Ok((hours, spend, queues))
@@ -4044,9 +4049,18 @@ impl<'a> ControlPlane<'a> {
             d.hours.resize(24, Hour::default());
             d.hours[hour].add(h);
             *d.spend.entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
-            if !j.queue.is_empty() { *d.queues.entry(j.queue.clone()).or_insert(0.0) += h.usd }
-            if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { return Ok(()) }
+            if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { break }
         }
+        // And by its queue.
+        if j.queue.is_empty() || h.usd == 0.0 { return Ok(()) }
+        let key = queue_day_key(day);
+        for _ in 0..8 {
+            let was = self.store.get(&key).await?;
+            let mut q: std::collections::BTreeMap<String, f64> = was.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+            *q.entry(j.queue.clone()).or_insert(0.0) += h.usd;
+            if self.store.swap_until(&key, was.as_deref(), crate::io::json(&q), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { return Ok(()) }
+        }
+        Err(format!("{key} kept changing while it was written"))
     }
 
     /// What a job's record is to carry before it is written: what of its cost its day's totals will hold, and what to
