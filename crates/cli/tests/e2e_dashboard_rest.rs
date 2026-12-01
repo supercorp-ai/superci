@@ -1315,5 +1315,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     assert_eq!((status, to.as_str()), (303, "/?p=runners#queues"));
     until("release gone", "runners", &|w| !w.contains("superci/queue=release"));
     assert!(page("queue&name=release").contains("No such queue"));
+    // (A name with what no queue's name has: none such, never a page of another.)
+    assert!(page("queue&name=NO_s1-%21").contains("No such queue s1- is no queue of this CI"), "{}", page("queue&name=NO_s1-%21"));
     let _ = std::fs::remove_dir_all(&home);
 }

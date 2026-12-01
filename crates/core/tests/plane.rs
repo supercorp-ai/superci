@@ -3270,7 +3270,7 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     assert!(j["state"] == "launched" && script.contains(&superci_core::aws::check_hook_windows(&link).unwrap()) && script.contains("$env:ACTIONS_RUNNER_HOOK_JOB_STARTED = 'C:\\superci-check.ps1'"), "{j}");
     let hook = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(superci_core::aws::check_hook_windows(&link).unwrap()).unwrap()).unwrap();
     assert!(hook.contains(&format!("-Uri '{link}'")) && hook.contains("if ($a -eq 'ok') { exit 0 }") && hook.contains("::error title=SuperCI did not run this job::$a"), "{hook}");
-    assert!(superci_core::aws::check_hook_windows("http://plane.example/x").is_err() && superci_core::aws::check_hook_windows("https://plane.example/x y").is_err());
+    for bad in ["http://plane.example/x", "https://plane.example/x y"] { assert!(superci_core::aws::check_hook_windows(bad).is_err() && superci_core::aws::check_hook(bad).is_err(), "{bad}") }
 }
 
 #[test]
