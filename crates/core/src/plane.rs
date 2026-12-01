@@ -153,7 +153,7 @@ impl Config {
 
     /// Why a job of `repo` may not run in `queue`: other queues pin the repository and this one does not (None: it may).
     pub fn pinned_elsewhere(&self, queue: &str, repo: &str) -> Option<String> {
-        let pinning: Vec<String> = self.queues().into_iter().filter(|q| q.pins.iter().any(|p| matches_repo(p, repo))).map(|q| q.name).collect();
+        let pinning: Vec<String> = self.queues().into_iter().filter(|q| q.pins.iter().any(|p| repo_like(p, repo))).map(|q| q.name).collect();
         (!pinning.is_empty() && !pinning.iter().any(|q| q == queue)).then(|| format!("{repo} runs only in {} (pinned there), and this job's queue is {queue}", pinning.join(" and ")))
     }
 
@@ -1277,7 +1277,7 @@ impl Allow {
     pub fn refuses(&self, queue: &str, repo: &str, f: &crate::github::RunFacts, tag: Option<bool>) -> Option<String> {
         if f.fork && !self.forks { return Some(format!("{queue} takes no pull request from a fork, and this is one")) }
         if self.has_rules() && NEVER_IN_RULED.contains(&f.event.as_str()) { return Some(format!("{queue} takes no {} run", f.event)) }
-        if !self.repos.is_empty() && !self.repos.iter().any(|p| matches_repo(p, repo)) { return Some(format!("{queue} takes jobs of {} only, and this is {repo}", self.repos.join(", "))) }
+        if !self.repos.is_empty() && !self.repos.iter().any(|p| repo_like(p, repo)) { return Some(format!("{queue} takes jobs of {} only, and this is {repo}", self.repos.join(", "))) }
         if !self.events.is_empty() && !self.events.contains(&f.event) { return Some(format!("{queue} takes {} runs only, and this is a {} run", self.events.join(", "), f.event)) }
         // (A merge queue's run is of its temporary branch, gh-readonly-queue/<base>/…: its base is what is matched.)
         let branch = f.branch.strip_prefix("gh-readonly-queue/").map_or(f.branch.as_str(), |rest| rest.split('/').next().unwrap_or_default());
@@ -1298,6 +1298,9 @@ impl Allow {
         None
     }
 }
+
+/// Whether a repository is one a queue's pattern names (`acme/app`, `acme/*`, `acme/eu-*`), whatever the case.
+fn repo_like(pattern: &str, repo: &str) -> bool { glob(&pattern.to_ascii_lowercase(), &repo.to_ascii_lowercase()) }
 
 /// Whether a name matches a pattern where `*` stands for anything (`v*`, `release/*`, `*`).
 fn glob(pattern: &str, name: &str) -> bool {

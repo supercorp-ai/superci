@@ -3161,6 +3161,49 @@ fn a_repository_pinned_to_a_queue_runs_in_no_other() {
     assert_eq!(String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-2&t={token}")).with_body("repo=acme/eu-app&run=3&ref_type=branch".to_string())).body).unwrap(), "ok");
 }
 
+/// A run from a computer says its own branch and event: a queue with rules never takes one, saying so; one without
+/// rules does.
+#[test]
+fn a_run_from_a_computer_never_goes_to_a_queue_with_rules() {
+    use superci_core::plane::{Allow, Queue};
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws".into()], allow: Allow { branches: vec!["main".into()], ..Default::default() }, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let start = |label: &str| {
+        let workflow = format!("jobs:\n  test:\n    runs-on: {label}\n    steps:\n      - run: make test\n");
+        let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
+            .with_body(serde_json::json!({ "workflow": workflow, "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
+        assert_eq!(made.status, 200, "{}", made.body_text());
+    };
+    let local = |queue: &str| store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["provider"] == "local" && j["label"].as_str().is_some_and(|l| l.contains(queue))).unwrap_or_default();
+    start("superci/queue=release");
+    let j = local("queue=release");
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("release takes runs from GitHub that its rules allow, and this is a run from a computer"), "{j}");
+    start("superci");
+    assert_eq!(local("superci").get("state").and_then(|s| s.as_str()).filter(|s| *s != "failed").is_some(), true, "{}", local("superci"));
+}
+
+/// An older SuperCI's copy of the settings in the cloud, taken over while the default queue is another than standard:
+/// the default stays the one set, and its runners are the order the copy has.
+#[test]
+fn an_older_superci_s_order_taken_over_moves_the_default_queue_set_here() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.routing.order = vec![Pool::of("aws"), Pool::of("aws-on-demand")]; });
+    assert_eq!(p.write(serde_json::json!([set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws-on-demand"], "allow": { "forks": true } }), None), set(&["routing", "default_queue"], "gpu".into(), None)])).status, 200);
+    p.later(61_000);
+    let mut config = p.config.clone();
+    config.routing.order = vec![Pool::of("aws-on-demand"), Pool::of("aws")];
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &p.mem, http: &p.clouds, clock: &p.clock, timer: &p.wakes, config: &config, cache: &cache, containers: None };
+    let s = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let gpu = s["queues"].as_array().unwrap().iter().find(|q| q["name"] == "gpu").cloned().unwrap();
+    assert_eq!((s["routing"]["default_queue"].as_str(), gpu["order"].clone()), (Some("gpu"), serde_json::json!(["aws-on-demand", "aws"])), "{s}");
+}
+
 /// GitLab's jobs are judged by a queue's rules from GitLab's own record: its pipeline's source as the event, the branch
 /// or tag, and a merge request's fork. A refused job is cancelled at GitLab (that job, exactly). A runner takes any job
 /// with its tags in the project: the job it begins is judged as it begins, and one the queue refuses is cancelled.
@@ -3216,6 +3259,24 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     // 2001 begins on its own: it runs.
     run(gitlab_event_on(2001, "running", secret, Some(55)));
     assert_eq!((job(2001)["state"].as_str(), cancelled(2001)), (Some("running"), 0));
+    // A job SuperCI never saw (no record) begins on 2004's runner (56): judged, cancelled, nothing written of it.
+    store.0.borrow_mut().remove("job:gl2003");
+    run(gitlab_event_on(2003, "running", secret, Some(56)));
+    assert!(cancelled(2003) >= 3 && !store.0.borrow().contains_key("job:gl2003"));
+    // A queue with tags alone: protected refs too. And acme/app pinned to another queue: its jobs cancelled here.
+    let mut tagged = config.clone();
+    tagged.records.queues[1].allow.branches = vec![];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &tagged, cache: &cache, containers: Some(&own) };
+    store.0.borrow_mut().remove("job:gl2004");
+    block_on(plane.handle(gitlab_event(2004, "pending", secret)));
+    let last = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).map(|c| c.2.clone()).last().unwrap_or_default();
+    assert!(job(2004)["state"] == "launched" && last.contains("access_level=ref_protected"), "{last}");
+    let mut pinned = config.clone();
+    pinned.records.queues[0].pins = vec!["acme/*".into()];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &pinned, cache: &cache, containers: Some(&own) };
+    store.0.borrow_mut().remove("job:gl2001");
+    block_on(plane.handle(gitlab_event(2001, "pending", secret)));
+    assert!(job(2001)["state"] == "failed" && job(2001)["error"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there)") && cancelled(2001) == 1, "{}", job(2001));
 }
 
 /// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks
@@ -3532,6 +3593,10 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     let at = 1_789_999_000_000u64;
     let list = |path: &str| json(&ask("GET", path, agent));
     let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>();
+    // (Job 2 went to standard.)
+    let mut two = serde_json::from_str::<serde_json::Value>(&store.0.borrow()["job:2"]).unwrap();
+    two["queue"] = "standard".into();
+    store.0.borrow_mut().insert("job:2".into(), two.to_string());
     let all = list("/jobs");
     assert_eq!((ids(&all), all["has_more"].as_bool(), all["next"].is_null()), (vec![1977, 2, 1], Some(false), true), "{all}");
     assert_eq!(ids(&list("/jobs?filter=status:failed")), [1]);
@@ -9166,12 +9231,14 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
         a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses,
         a_repository_pinned_to_a_queue_runs_in_no_other,
+        a_run_from_a_computer_never_goes_to_a_queue_with_rules,
         queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
         a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
         a_deleted_runner_leaves_the_queues_it_was_in,
         settings_a_newer_superci_keeps_are_kept_through_this_ones_writes,
         queues_hold_through_an_upgrade_and_an_older_control_plane_put_back,
         a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days,
+        an_older_superci_s_order_taken_over_moves_the_default_queue_set_here,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
