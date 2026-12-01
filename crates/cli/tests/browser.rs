@@ -210,7 +210,13 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
             }
         }
     }
-    let page = read(&link, "/?p=runs&filter=repo%3Aacme%2Fapp&fragment=1");
+    // (Once the dashboard has read the control plane's status again: until then it knows the version it said before.)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(std::env::var("SUPERCI_BROWSER_WAIT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(30));
+    let page = loop {
+        let page = read(&link, "/?p=runs&filter=repo%3Aacme%2Fapp&fragment=1");
+        if !page.contains("Its latest only") || std::time::Instant::now() > until { break page }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
     let more = page.split("&amp;after=").nth(1).or_else(|| page.split("&after=").nth(1)).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_string();
     assert!(page.contains("Show more") && more.contains("%3A"), "{}", &page[page.len().saturating_sub(600)..]);
     let page = read(&link, &format!("/?p=runs&filter=repo%3Aacme%2Fapp&after={more}&fragment=1"));
