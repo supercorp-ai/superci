@@ -3763,7 +3763,8 @@ impl<'a> ControlPlane<'a> {
         if last.is_none_or(|l| now.saturating_sub(l) >= 60_000) { self.store.put(SWEPT_AT, now.to_string()).await? }
         let pending = self.store.get(RUNS_GAP_FROM).await?.and_then(|c| recent_of(&format!("recent:{c}")));
         let from = match (last.filter(|l| now.saturating_sub(*l) > SWEEP_GAP_MS), pending) {
-            (Some(l), Some(p)) => if l.saturating_sub(SWEEP_GAP_MS) < p.0 { (l.saturating_sub(SWEEP_GAP_MS), String::new()) } else { p },
+            // (The older of the two; from a moment's start, before any job of it, where they share the moment.)
+            (Some(l), Some(p)) => if l.saturating_sub(SWEEP_GAP_MS) <= p.0 { (l.saturating_sub(SWEEP_GAP_MS), String::new()) } else { p },
             (Some(l), None) => (l.saturating_sub(SWEEP_GAP_MS), String::new()),
             (None, Some(p)) => p,
             (None, None) => return Ok(()),

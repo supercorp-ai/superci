@@ -2142,6 +2142,8 @@ fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_s
     let mut further = config.clone();
     further.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
     further.routing.order = vec![Pool::of("aws"), Pool::of("modal")];
+    // (With GitLab connected as well: a GitLab job would have only a spot machine again, Modal running no Docker.)
+    further.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &further, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
     let (runner, token) = (format!("superci-{PLANE_ID}-9"), job(&store, 9)["notice"].as_str().unwrap_or_default().to_string());
@@ -3249,6 +3251,8 @@ fn runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more() {
     let first = list("/runs?limit=1");
     assert_eq!((first["runs"].clone(), first["has_more"].as_bool(), first["next"].as_u64()), (serde_json::json!([50]), Some(true), Some(50)), "{first}");
     assert_eq!(list("/runs?limit=1&after=50")["runs"], serde_json::json!([40]));
+    // From where reading stopped, at a moment two jobs share: the other one of it is read on from.
+    assert_eq!(list(&format!("/runs?limit=1&after={}:2", t - 1_000))["runs"], serde_json::json!([50]));
     // Where a filter's runs fill the page with others between: more, as there is (10 and 5 hold too).
     let page = list("/runs?filter=repo:acme/app&limit=3&after=40");
     assert_eq!((page["runs"].clone(), page["has_more"].as_bool()), (serde_json::json!([30, 10, 5]), Some(false)), "{page}");
@@ -3335,6 +3339,10 @@ fn jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.alarm()).unwrap();
     assert_eq!((indexed().len(), store.0.borrow().get("swept-at").cloned()), (0, Some(t.to_string())));
+    // Ten minutes to the millisecond: as sweeps come, still.
+    store.0.borrow_mut().insert("swept-at".into(), (t - 600_000).to_string());
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(indexed().len(), 0);
     // Three hours since: what was queued from ten minutes before that sweep on, 305 jobs, put in over two sweeps;
     // the one queued before is left (and one of no run has none).
     store.0.borrow_mut().insert("swept-at".into(), (t - 3 * 3_600_000).to_string());
@@ -3344,12 +3352,14 @@ fn jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it() {
     // (And an entry of a job no longer kept, passed over, and one of a job queued later than now, left for later.)
     store.0.borrow_mut().insert(format!("recent:{:013}:4242", t - 1_800_000), String::new());
     kept(5, 40, t + 3_600_000);
+    // (And one queued this very moment, the first of the index's next part: a pass reads on into it.)
+    kept(7, 70, t);
     block_on(plane.alarm()).unwrap();
     assert!(store.0.borrow().contains_key("runs-index-gap") && indexed().len() == 300, "{}", indexed().len());
     block_on(plane.alarm()).unwrap();
     assert!(!store.0.borrow().contains_key("runs-index-gap"));
     let all = indexed();
-    assert!(all.len() == 306 && all.contains(&"runjob:10:0:1".to_string()) && !all.iter().any(|k| k.starts_with("runjob:20:") || k.starts_with("runjob:0:") || k.starts_with("runjob:40:")), "{}", all.len());
+    assert!(all.len() == 307 && all.contains(&"runjob:70:0:7".to_string()) && all.contains(&"runjob:10:0:1".to_string()) && !all.iter().any(|k| k.starts_with("runjob:20:") || k.starts_with("runjob:0:") || k.starts_with("runjob:40:")), "{}", all.len());
     assert_eq!(store.3.borrow().get("runjob:30:0:100"), Some(&(t - 2 * 3_600_000 + superci_core::plane::JOB_KEPT_MS)));
     // A gap while a pass is still under way: it goes on from the older of the two.
     let gap_and_pending = |pending_at: u64, queued_at: u64, run: u64| {
@@ -3361,6 +3371,13 @@ fn jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it() {
     };
     assert!(gap_and_pending(t - 5 * 3_600_000, t - 4 * 3_600_000, 50), "the pass under way, older than the gap");
     assert!(gap_and_pending(t - 3_600_000, t - 3 * 3_600_000 - 5 * 60_000, 60), "the gap, older than the pass under way");
+    // Both from the same moment: from its start, so a job of that moment the pass had not reached is put in too.
+    let moment = t - 3 * 3_600_000 - 600_000;
+    kept(8, 80, moment);
+    store.0.borrow_mut().insert("swept-at".into(), (t - 3 * 3_600_000).to_string());
+    store.0.borrow_mut().insert("runs-index-gap".into(), format!("{moment:013}:x"));
+    block_on(plane.alarm()).unwrap();
+    assert!(indexed().contains(&"runjob:80:0:8".to_string()));
     // A pass to go on from later than now (the clock set back meanwhile): nothing to read, and over.
     store.0.borrow_mut().insert("swept-at".into(), t.to_string());
     store.0.borrow_mut().insert("runs-index-gap".into(), format!("{:013}:x", t + 300_000_000));
