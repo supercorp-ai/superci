@@ -259,7 +259,7 @@ mod aws_live {
         let (http, region, c) = (Live::new(None), "us-east-1", creds(&Settings::from_env()));
         let idle = Idle::new(&format!("superci-leaktest-aws-{}", superci_core::crypto::random_id(6)));
         let image = block_on(aws::latest_image(&http, region, &c, "135269210855", "runs-on-v2.2-ubuntu24-full-x64-*", now_ms())).unwrap();
-        let user_data = aws::runner_user_data(&superci_core::io::Work::GitHub { jit: idle.jit.clone() }, 3).unwrap();
+        let user_data = aws::runner_user_data(&superci_core::io::Work::GitHub { jit: idle.jit.clone(), check: None }, 3).unwrap();
         let types = ["c7a.large".to_string(), "m7a.large".into(), "c7i.large".into()];
         let tags = [("superci".to_string(), "leaktest".to_string())];
         let start = Instant::now();

@@ -285,6 +285,13 @@ pub fn each_way_a_container_goes(w: &Worker) {
     w.containers.answer("destroy", json!({ "throw": "already gone" }));
     assert_eq!(w.runner("r1", "start", job(json!({}))).0, 200);
     assert_eq!(w.containers.ops("destroy").pop().unwrap()["reason"], "starting again");
+    // A queue's check (base64 of its hook): in its environment; one that is not base64 fails the job instead.
+    assert_eq!(w.runner("r2", "start", job(json!({ "check": "IyEvYmluL2Jhc2gK" }))).0, 200);
+    let env = w.containers.ops("start").pop().unwrap()["options"]["env"].clone();
+    assert!(env["SUPERCI_CHECK"] == "IyEvYmluL2Jhc2gK" && env.get("SUPERCI_FAIL").is_none(), "{env}");
+    assert_eq!(w.runner("r3", "start", job(json!({ "check": "not base64!" }))).0, 200);
+    let env = w.containers.ops("start").pop().unwrap()["options"]["env"].clone();
+    assert!(env.get("SUPERCI_CHECK").is_none() && env["SUPERCI_FAIL"].as_str().is_some_and(|f| !f.is_empty()), "{env}");
     // Its time bound: what runs ends; stopped: ended once, then nothing more to end.
     assert_eq!(w.alarm(Some("r1")).0, 200);
     assert_eq!(w.containers.ops("destroy").pop().unwrap()["reason"], "time bound");

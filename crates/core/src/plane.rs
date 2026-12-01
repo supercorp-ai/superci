@@ -438,6 +438,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub spot_refused: Option<String>,
     /// What its spot machine says its notice with (see `aws::runner_user_data_for`), and whether AWS took it back.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub notice: Option<String>,
+    /// What its runner asks with whether the job GitHub gave it may use its queue (a queue that does not take every
+    /// run, see `Plane::runner_check`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub check: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub interrupted: bool,
     /// The job its machine took, when that is not its own: GitHub gives a waiting job to any idle runner with its
     /// label, so jobs queued together run on each other's machines. A list of jobs names the machine's row by it
@@ -2074,6 +2077,7 @@ impl<'a> ControlPlane<'a> {
             ("GET", p) if p.starts_with("/runs/") && p.ends_with("/artifacts") && self.reader(&req) => self.run_artifacts(p, &url, &plane_url).await,
             ("GET", p) if p.starts_with("/runs/") && p.ends_with("/log") && self.reader(&req) => self.run_log(p, &url).await,
             ("GET", p) if p.starts_with("/runs/") && self.reader(&req) => self.run_status(p, &url).await,
+            ("POST", "/runner-check") => self.runner_check(&req, &url).await,
             (_, p) if p.starts_with("/runner/") => self.for_runner(&req, &plane_url, &url).await,
             // A machine's `superci-cache` (with the link only it has), for a job's cache.
             ("POST", p) if p.starts_with("/cache/") && (p.ends_with("/layers-links") || p.ends_with("/layers-propose") || p.ends_with("/layers-uploaded") || p.ends_with("/layers-kept")) => self.layers_route(&plane_url, p, Some(&req)).await,
@@ -2788,6 +2792,35 @@ impl<'a> ControlPlane<'a> {
     /// Why a job may not use its queue, if so: a fork's run in a queue that takes none, or a run its rules do not take
     /// (GitHub's record of the run read once per run; one that cannot be read refuses, in doubt). GitLab's jobs: its
     /// runners for a queue with rules take protected refs only (see `start_gitlab`).
+    /// A runner of a queue that does not take every run asks, before the job GitHub gave it runs, whether it may (its
+    /// job-started hook, see `aws::check_hook`): `ok`, or why not, which its job fails with. The job may be another
+    /// than the one it was started for; what is judged is GitHub's own record of the run it is of, never the label.
+    async fn runner_check(&self, req: &Request, url: &url::Url) -> Result<Response> {
+        let q: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let Some(j) = self.by_runner(q.get("runner").map(String::as_str)).await? else { return Ok(nothing_here()) };
+        if !j.check.as_deref().is_some_and(|c| c.len() >= 16 && q.get("t").is_some_and(|t| safe_eq(t.as_bytes(), c.as_bytes()))) { return Ok(nothing_here()) }
+        let said: HashMap<String, String> = url::form_urlencoded::parse(&req.body).into_owned().collect();
+        Ok(Response::text(200, &self.may_run(&j, &said).await.unwrap_or_else(|| "ok".into())))
+    }
+
+    /// Why the job a runner of `j`'s queue was given may not run there (None: it may). `said`: what the runner says
+    /// of it (its repository, run, and whether its ref is a tag), read again from GitHub but for that last.
+    async fn may_run(&self, j: &Job, said: &HashMap<String, String>) -> Option<String> {
+        let queue = match self.config.queue_for(Some(&j.queue)) { Ok(q) => q, Err(why) => return Some(why) };
+        let repo = said.get("repo").map(String::as_str).unwrap_or_default();
+        // (A runner is its repository's: GitHub gives it no other's job.)
+        if !repo.eq_ignore_ascii_case(&j.repo) { return Some(format!("this runner is {}'s, and the job is of {repo}", j.repo)) }
+        let Some(run) = said.get("run").and_then(|r| r.parse::<u64>().ok()) else { return Some("its runner did not say the job's run".into()) };
+        let facts = match self.github_for(j).await {
+            Some((app, token)) => github::run_facts(self.http, &app.api(), &token, &j.repo, run).await,
+            None => Err("GitHub is not connected".into()),
+        };
+        match facts {
+            Ok(f) => queue.allow.refuses(&queue.name, &j.repo, &f, said.get("ref_type").map(|t| t == "tag")),
+            Err(e) => Some(format!("could not read its run from GitHub ({e}), so {} cannot tell whether it may take it", queue.name)),
+        }
+    }
+
     async fn queue_refuses(&self, queue: &Queue, job: &Job) -> Option<String> {
         let rules = queue.allow.has_rules();
         if !rules && queue.allow.forks { return None }
@@ -4080,6 +4113,10 @@ impl<'a> ControlPlane<'a> {
             // Who may use the queue, from GitHub's own record of the job's run (never its label, which anyone who
             // can push a workflow writes). Not for a run from a computer, which says its own branch and event.
             if let Some(why) = self.queue_refuses(&queue, job).await { return Err(why) }
+            // GitHub hands a waiting job to any idle runner with its label, whoever's job it is: in a queue that does
+            // not take every run, a runner asks before the job it was given runs (a hook of bash, so not on Windows yet).
+            let checked = queue.allow.has_rules() || !queue.allow.forks;
+            if checked && !gitlab && job.provider != "local" && spec.os() == "windows" { return Err(format!("{} does not take every run, and a runner that checks its job runs on Linux only for now", queue.name)) }
             let largest = Routing { max_cpu: queue.max_cpu.or(self.config.routing.max_cpu), ..Default::default() };
             if let Some(why) = largest.too_large(&spec) { intrinsic = true; return Err(why) }
             let image = match self.config.routing.image_of(&spec) { Ok(i) => i, Err(why) => { intrinsic = true; return Err(why) } };
@@ -4119,7 +4156,7 @@ impl<'a> ControlPlane<'a> {
                 self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
                 handed.runner = name.clone();
                 put_json(self.store, &format!("rjob:{token}"), &handed).await?;
-                Work::GitHub { jit }
+                Work::GitHub { jit, check: None }
             } else if gitlab {
                 let gl = self.gitlab_of(job).ok_or("its GitLab is not connected any more")?;
                 let token = self.gitlab_runner(gl, job).await?;
@@ -4148,9 +4185,10 @@ impl<'a> ControlPlane<'a> {
                 };
                 job.runner = Some(name.clone());
                 job.runner_id = Some(runner_id);
+                job.check = checked.then(|| crate::crypto::random_token(18));
                 self.keep(&key, &*job).await?;
                 self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
-                Work::GitHub { jit }
+                Work::GitHub { jit, check: job.check.as_ref().map(|t| format!("{plane_url}/runner-check?runner={name}&t={t}")) }
             };
             // The places that can run it, in order. The job goes to the next when this one cannot start its machine now:
             // AWS has no spot machine for it, or starting it failed (a provider's hiccup, or its refusal).

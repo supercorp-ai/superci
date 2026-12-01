@@ -62,6 +62,12 @@ async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value
         set(&env, "SUPERCI_DOCKER", &superci_core::docker::WRAPPER.into());
         // A failing runner (a job nothing here can run): why, for its job-started hook.
         if let Some(why) = body["fail"].as_str() { set(&env, "SUPERCI_FAIL", &why.into()); }
+        // A queue with rules: the hook that asks whether the job it is given may use it (base64 of its script).
+        // (One that is not base64 fails the job: never run without its check.)
+        if let Some(check) = body["check"].as_str() {
+            if check.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { set(&env, "SUPERCI_CHECK", &check.into()) }
+            else { set(&env, "SUPERCI_FAIL", &"OjplcnJvciB0aXRsZT1TdXBlckNJIGRpZCBub3QgcnVuIHRoaXMgam9iOjppdHMgcXVldWUgY2hlY2sgd2FzIG5vdCByZWFkYWJsZQ==".into()) }
+        }
         // GitHub's full image, loaded as it is read (checked again here: it goes into the start script's environment).
         if let Some(i) = body["image_url"].as_str().and_then(superci_core::plane::image_address) { set(&env, "SUPERCI_IMAGE", &i.into()); }
         set(&options, "env", &env);

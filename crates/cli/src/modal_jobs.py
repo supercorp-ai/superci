@@ -40,13 +40,18 @@ def function_name(reference=None, secret=None):
     return "run_" + hashlib.sha256(f"{reference}\n{secret or ''}".encode()).hexdigest()[:12]
 
 
-def runner_command(jit, fail=None):
+def runner_command(jit, fail=None, check=None):
     """GitHub's runner for one job; a failing runner (`fail`: base64 of why) gets a job-started hook that says why and
-    fails the job before any step (both are base64, so safe on the command line)."""
-    if not fail:
+    fails the job before any step; a runner of a queue with rules (`check`: base64 of its hook script) one that asks
+    whether the job it was given may use the queue (all base64, so safe on the command line)."""
+    if fail:
+        name, hook = "fail", f"printf '#!/bin/bash\\necho {fail} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh"
+    elif check:
+        name, hook = "check", f"echo {check} | base64 -d > /tmp/superci-check.sh"
+    else:
         return ["/home/runner/run.sh", "--jitconfig", jit]
-    return ["bash", "-c", f"printf '#!/bin/bash\\necho {fail} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh"
-            f" && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh exec /home/runner/run.sh --jitconfig {jit}"]
+    return ["bash", "-c", f"{hook} && chmod 755 /tmp/superci-{name}.sh"
+            f" && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-{name}.sh exec /home/runner/run.sh --jitconfig {jit}"]
 
 
 # GitHub's runner image, as a sandbox has it, with Python (a Function's container runs Modal's Python in it).
@@ -102,7 +107,7 @@ def ended(runner):
             pass
 
 
-def run_job(jit, fail=None, notice=None):
+def run_job(jit, fail=None, notice=None, check=None):
     """GitHub's runner for one job, until it ends; or, started again on the same input (Modal preempted it), the
     control plane told so and no runner. Stopped by Modal while it runs (SIGINT or SIGTERM): the control plane told
     at once, then the runner interrupted: it stops its job, which fails in seconds; ended if it has not in `STOP_S`."""
@@ -113,7 +118,7 @@ def run_job(jit, fail=None, notice=None):
             tell(notice)
         return {"preempted": True}
     # (A session of its own: Modal's signal reaches the runner only as the interrupt below, after the notice.)
-    runner = subprocess.Popen(runner_command(jit, fail), cwd="/home/runner", start_new_session=True)
+    runner = subprocess.Popen(runner_command(jit, fail, check), cwd="/home/runner", start_new_session=True)
     stop = {}
 
     def stopping(signum=signal.SIGINT, _frame=None):

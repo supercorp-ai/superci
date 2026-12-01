@@ -33,13 +33,18 @@ warnings.showwarning = hear
 
 TRUST = json.loads(base64.b64decode("__TRUST__"))  # {"issuer", "subject", "keys": {"keys": [...]}}
 
-def runner_command(jit, fail=None):
+def runner_command(jit, fail=None, check=None):
     """GitHub's runner for one job; a failing runner (`fail`: base64 of why) gets a job-started hook that says why and
-    fails the job before any step (both are base64, so safe on the command line)."""
-    if not fail:
+    fails the job before any step; a runner of a queue with rules (`check`: base64 of its hook script) one that asks
+    whether the job it was given may use the queue (all base64, so safe on the command line)."""
+    if fail:
+        name, hook = "fail", f"printf '#!/bin/bash\\necho {fail} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh"
+    elif check:
+        name, hook = "check", f"echo {check} | base64 -d > /tmp/superci-check.sh"
+    else:
         return ["/home/runner/run.sh", "--jitconfig", jit]
-    return ["bash", "-c", f"printf '#!/bin/bash\\necho {fail} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh"
-            f" && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh exec /home/runner/run.sh --jitconfig {jit}"]
+    return ["bash", "-c", f"{hook} && chmod 755 /tmp/superci-{name}.sh"
+            f" && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-{name}.sh exec /home/runner/run.sh --jitconfig {jit}"]
 
 NAME = "__NAME__"
 
@@ -102,7 +107,7 @@ async def start_function(jobs, q, cpu, ram_gb, max_minutes, gpu):
     name = function_name(q.get("image"), q.get("image_secret"))
     try:
         f = modal.Function.from_name(jobs, name).with_options(cpu=(cpu / 2,) * 2, memory=(ram_gb * 1024,) * 2, timeout=max_minutes * 60, gpu=gpu)
-        call = await f.spawn.aio(q["jit"], q.get("fail"), q.get("notice"))
+        call = await f.spawn.aio(q["jit"], q.get("fail"), q.get("notice"), *([q["check"]] if q.get("check") else []))
     except modal.exception.NotFoundError as e:
         return None, (f"Modal refused: no Function {name} in the app {jobs} (Function mode deploys one per image: "
                       f"`superci runners create modal`, or `modal --account=WORKSPACE`, deploys them again). Modal: {e}")
@@ -184,7 +189,7 @@ def web():
             return {"id": id, "kind": "function", "image": body.get("image")}
         try:
             sandbox = await modal.Sandbox.create.aio(
-                *runner_command(body["jit"], body.get("fail")),
+                *runner_command(body["jit"], body.get("fail"), body.get("check")),
                 app=app, image=job_image(body.get("image"), body.get("image_secret")), workdir="/home/runner",
                 # CPUs as GitHub counts them (vCPUs); Modal's are physical cores of two each. Held to what it asks for, so
                 # it is billed exactly that (Modal bills the higher of reserved and used).

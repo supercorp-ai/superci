@@ -732,7 +732,7 @@ struct OwnContainers(RefCell<Vec<String>>);
 impl Containers for OwnContainers {
     async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size) -> io::Result<String> {
         faults::container(name)?;
-        let what = match work { superci_core::io::Work::GitHub { jit } => jit.clone(), superci_core::io::Work::GitLab { url, token } => format!("gitlab {url} {token}"),
+        let what = match work { superci_core::io::Work::GitHub { jit, .. } => jit.clone(), superci_core::io::Work::GitLab { url, token } => format!("gitlab {url} {token}"),
             superci_core::io::Work::Fail { jit, why } => format!("fail {jit} {why}") };
         self.0.borrow_mut().push(format!("start {name} {what} {}cpu {}gb {}disk", size.cpu, size.ram_gb, size.disk_gb));
         Ok(name.to_string())
@@ -744,7 +744,7 @@ impl Containers for OwnContainers {
     }
     async fn start_function(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size, image: Option<(&str, Option<&str>)>, notice: &str) -> io::Result<String> {
         faults::container(name)?;
-        let superci_core::io::Work::GitHub { jit } = work else { return Err("not a GitHub job".into()) };
+        let superci_core::io::Work::GitHub { jit, check: None } = work else { return Err("not a GitHub job".into()) };
         self.0.borrow_mut().push(format!("function {name} {jit} {}cpu {}gb {} {notice}", size.cpu, size.ram_gb, image.map_or("github".into(), |(r, s)| format!("{r}|{}", s.unwrap_or("public")))));
         Ok(format!("fc-{name}"))
     }
@@ -1715,7 +1715,7 @@ fn a_failing_runner_that_would_not_start_is_started_by_the_next_sweep() {
     assert_eq!((j["failed_fast"].as_bool(), j.get("fail_pending")), (Some(true), None));
     assert_eq!(flaky.starts.get(), 2);
     // Containers other than Modal's start no image of one's own and no Function (placement sends them none).
-    let (work, size) = (superci_core::io::Work::GitHub { jit: "j".into() }, superci_core::spec::Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None });
+    let (work, size) = (superci_core::io::Work::GitHub { jit: "j".into(), check: None }, superci_core::spec::Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None });
     assert!(block_on(flaky.start_from("n", &work, 10, size.clone(), "ghcr.io/acme/ci:1", None)).is_err_and(|e| e.contains("no image of your own")));
     assert!(block_on(flaky.start_function("n", &work, 10, size, None, "https://plane.example/interrupted")).is_err_and(|e| e.contains("no Modal Functions")));
 }
@@ -2938,6 +2938,61 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     // The default queue here takes forks, as it did.
     block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
     assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
+}
+
+/// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks
+/// the control plane, before any step of the job it was given, whether that job may run there (its job-started hook),
+/// with a token of its own; what is judged is GitHub's record of the run it names. A queue's own runs' machines get
+/// the hook; one that takes every run gets none, and a Windows job in such a queue is refused before any machine.
+#[test]
+fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let record = |event: &str, branch: &str, head: u64| Some(Response::new(200, "application/json", serde_json::json!({ "event": event, "head_branch": branch, "head_sha": "abc", "path": ".github/workflows/release.yml", "repository": { "id": 1 }, "head_repository": { "id": head } }).to_string()));
+        match r.url.as_str() {
+            "https://api.github.com/repos/acme/app/actions/runs/3" => record("push", "main", 1),
+            "https://api.github.com/repos/acme/app/actions/runs/4" => record("pull_request", "main", 99),
+            "https://api.github.com/repos/acme/app/actions/runs/5" => record("push", "v1.2", 1),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let allow = Allow { branches: vec!["main".into()], tags: vec!["v*".into()], events: vec!["push".into()], ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws".into()], allow, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    run(labelled("queued", 1, "acme/app", None, "superci/queue=release"));
+    let (j, runner) = (job(&store, 1), format!("superci-{PLANE_ID}-1"));
+    let token = j["check"].as_str().unwrap_or_default().to_string();
+    assert!(j["state"] == "launched" && token.len() >= 16, "{j}");
+    let link = format!("{PLANE_URL}/runner-check?runner={runner}&t={token}");
+    assert!(user_data_of(&launches(&clouds.0)[0]).contains(&superci_core::aws::check_hook(&link).unwrap()));
+    let ask = |t: &str, body: &str| { let r = run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={t}")).with_body(body.to_string())); (r.status, String::from_utf8(r.body).unwrap()) };
+    assert_eq!(ask(&token, "repo=acme%2Fapp&run=3&ref_type=branch&job=build"), (200, "ok".into()));
+    // A fork's pull request (GitHub gave this runner another job with the same label): refused, saying why.
+    assert_eq!(ask(&token, "repo=acme/app&run=4&ref_type=branch"), (200, "release takes no pull request from a fork, and this is one".into()));
+    // A tag the rules take, and the same name as a branch they do not.
+    assert_eq!(ask(&token, "repo=acme/app&run=5&ref_type=tag").1, "ok");
+    assert!(ask(&token, "repo=acme/app&run=5&ref_type=branch").1.starts_with("release takes branches main and tags v* only"));
+    // Another repository's job, a run it does not say, a run GitHub does not know.
+    assert_eq!(ask(&token, "repo=acme/web&run=3").1, "this runner is acme/app's, and the job is of acme/web");
+    assert_eq!(ask(&token, "repo=acme/app").1, "its runner did not say the job's run");
+    assert!(ask(&token, "repo=acme/app&run=6").1.starts_with("could not read its run from GitHub"));
+    // Without its token, or with another's: nothing here.
+    assert_eq!(ask("x".repeat(24).as_str(), "repo=acme/app&run=3").0, 404);
+    assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=nobody&t={token}"))).status, 404);
+    // A queue that takes every run: no hook, no token.
+    run(labelled("queued", 2, "acme/app", None, "superci"));
+    assert!(job(&store, 2).get("check").is_none() && !user_data_of(&launches(&clouds.0)[1]).contains("superci-check.sh"));
+    // A Windows job in a queue with rules: refused before any machine.
+    let before = launches(&clouds.0).len();
+    run(labelled("queued", 7, "acme/app", None, "superci/queue=release/os=windows"));
+    let e = job(&store, 7)["error"].as_str().unwrap_or_default().to_string();
+    assert!(job(&store, 7)["state"] == "failed" && e.contains("runs on Linux only for now") && launches(&clouds.0).len() == before, "{e}");
 }
 
 #[test]
@@ -8857,6 +8912,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         settings_changed_at_the_same_moment_on_two_computers_are_both_kept,
         a_job_runs_in_its_queue_on_its_rows_with_its_machine,
         a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
+        a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,

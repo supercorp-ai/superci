@@ -471,9 +471,9 @@ fn small_readings_of_aws_s_words_take_every_shape() {
 
 #[test]
 fn a_machines_start_up_script_refuses_what_it_cannot_put_together() {
-    for bad in ["http://a.example/x", "https://a.example/x y"] { assert!(runner_user_data_for(&crate::io::Work::GitHub { jit: "abc".into() }, 60, "linux", Some(bad)).is_err(), "{bad}") }
+    for bad in ["http://a.example/x", "https://a.example/x y"] { assert!(runner_user_data_for(&crate::io::Work::GitHub { jit: "abc".into(), check: None }, 60, "linux", Some(bad)).is_err(), "{bad}") }
     assert!(runner_user_data_for(&crate::io::Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 60, "windows", None).unwrap_err().contains("GitHub jobs only"));
-    assert!(runner_user_data_for(&crate::io::Work::GitHub { jit: "not base64!".into() }, 60, "windows", None).is_err());
+    assert!(runner_user_data_for(&crate::io::Work::GitHub { jit: "not base64!".into(), check: None }, 60, "windows", None).is_err());
     let gitlab = runner_user_data_for(&crate::io::Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 60, "linux", Some("https://a.example/n?x=1")).unwrap();
     assert!(gitlab.contains("pkill -TERM -f /tmp/gitlab-runner"));
     assert!(runner_user_data_for(&crate::io::Work::Fail { jit: "abc".into(), why: "eA==".into() }, 60, "linux", Some("https://a.example/n")).is_ok());
