@@ -394,10 +394,13 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
         aws.faults.answered(status, said.as_bytes());
         return write(stream, status, &[], said.as_bytes());
     }
-    // (One from before 0.21.0 has no lists by a filter, nor a job or run by its id: it answers them as no route.)
+    // (One from before 0.21.0 has no lists by a filter, nor a job or run by its id: it answers them as any route it
+    // does not have, as 0.20.5 does: to a key, as one asking for what it may not; with none, nothing here.)
     let before = |than: &str| old.as_deref().is_some_and(|v| { let n = |s: &str| s.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); n(v) < n(than) });
     if method == "GET" && before("0.21.0") && ["/jobs", "/runs", "/job", "/run"].contains(&target.split('?').next().unwrap_or_default()) {
-        return write(stream, 404, &[("content-type".into(), "text/plain".into())], b"Not found");
+        let keyed = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+        let (status, said): (u16, &[u8]) = if keyed { (403, b"This key reads (a run key also starts runs from a computer): what was asked needs a device's key, from the SuperCI dashboard's computer") } else { (404, b"Not found") };
+        return write(stream, status, &[("content-type".into(), "text/plain".into())], said);
     }
     let mut req = Request::new(&method, &format!("{base}{target}")).with_body(body);
     for (k, v) in headers { req = req.with_header(&k, &v) }

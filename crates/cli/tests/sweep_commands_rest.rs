@@ -375,7 +375,7 @@ fn what_a_control_plane_keeps_of_jobs_usage_and_its_cache_is_said_as_it_stands()
     // A page of jobs or runs: a control plane that fails to give it is said as it answered; one from before it could
     // gives its latest, said as that; a run not among them is none it keeps.
     let failing = scripted(|_, target, _| match target {
-        "/health" => Act::Say(200, json!({ "version": "0.20.5", "plane": "testplane0001" }).to_string()),
+        "/health" => Act::Say(200, json!({ "version": "0.21.0", "plane": "testplane0001" }).to_string()),
         t if t.starts_with("/status") => Act::Say(200, json!({ "jobs": [] }).to_string()),
         _ => Act::Say(500, "its store did not answer".into()),
     }).0;

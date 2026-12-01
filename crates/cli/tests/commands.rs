@@ -927,7 +927,7 @@ fn a_region_an_older_control_plane_would_drop_is_refused_saying_to_update_it() {
     };
     let label = |version: &str| serde_json::from_str::<serde_json::Value>(&ask(version, "/status").1).unwrap()["region_label"].clone();
     assert_eq!((label("0.20.4"), label("0.20.5")), (serde_json::Value::Null, serde_json::json!(true)));
-    assert_eq!((ask("0.20.5", "/jobs").0, ask("0.21.0", "/jobs").0), (404, 200));
+    assert_eq!((ask("0.20.5", "/jobs").0, ask("0.21.0", "/jobs").0), (403, 200));
     *served.aws.old_version.lock().unwrap() = None;
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2092,11 +2092,9 @@ fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filte
         assert!(code == 2 && v["error"].as_str().unwrap().starts_with(e), "{args:?}: {v}");
     }
     // A control plane from before either: its latest, the filter held here, said as that; by id, only the latest.
-    let older = superci_testkit::without_routes(&served.url, &["/jobs?", "/runs?", "/job?", "/run?"]);
-    let file = home.join("workspaces/default/sign-ins.json");
-    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    kept["plane"]["Aws"]["url"] = older.into();
-    std::fs::write(&file, kept.to_string()).unwrap();
+    // (As 0.20.5 answers: its version in its status, and a route it does not have refused as a key asking for what it
+    // may not.)
+    *served.aws.old_version.lock().unwrap() = Some("0.20.5".into());
     let (code, v) = json(&home, &["jobs", "list", "--filter=status:passed", "--limit=3"]);
     assert!(code == 0 && ids(&v, "jobs").len() == 3 && v["has_more"] == false, "{v}");
     assert!(said(&["jobs", "list"]).contains("(Its latest jobs only: an older control plane. `superci planes update` lists them all, page by page.)"));

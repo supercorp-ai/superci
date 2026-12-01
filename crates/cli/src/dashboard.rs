@@ -7456,21 +7456,23 @@ fn jobs_card(v: Option<&PlaneView>, limit: usize, form: &str) -> String {
 /// before lists were paged (its latest jobs then, the filter held here: for jobs, a run's are kept whole).
 pub fn list_page(v: &PlaneView, key: &str, path: &str, (filter, limit, after): &(String, usize, Option<String>)) -> Result<(Vec<serde_json::Value>, bool, serde_json::Value, bool)> {
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    let asked = format!("{path}?filter={}&limit={limit}{}", enc(filter), after.as_ref().map(|a| format!("&after={a}")).unwrap_or_default());
-    match cloudflare::plane_get(v.plane.url(), key, &asked) {
-        Ok(got) => Ok((got["jobs"].as_array().cloned().unwrap_or_default(), got["has_more"] == true, got["next"].clone(), false)),
-        // (Before 0.21.0: its latest jobs, as its status gives them.)
-        Err(e) if e.contains("answered 404") => {
-            let jobs = v.jobs();
-            let held = if path == "/jobs" {
-                let f = superci_core::filter::parse(filter, superci_core::records::JOB_FIELDS, now_ms()).unwrap_or_default();
-                jobs.into_iter().filter(|j| f.matches(&superci_core::records::job(j, now_ms()))).take(*limit).collect()
-            } else { jobs };
-            Ok((held, false, serde_json::Value::Null, true))
-        }
-        Err(e) => Err(e.into()),
+    // (Before 0.21.0, as the control plane's status says its version: its latest jobs, as its status gives them. Not
+    // asked: one from before answers a route it does not have as a key it takes asking for what it may not, 403.)
+    if view::older(v.version.as_deref(), LISTS_SINCE) {
+        let jobs = v.jobs();
+        let held = if path == "/jobs" {
+            let f = superci_core::filter::parse(filter, superci_core::records::JOB_FIELDS, now_ms()).unwrap_or_default();
+            jobs.into_iter().filter(|j| f.matches(&superci_core::records::job(j, now_ms()))).take(*limit).collect()
+        } else { jobs };
+        return Ok((held, false, serde_json::Value::Null, true))
     }
+    let asked = format!("{path}?filter={}&limit={limit}{}", enc(filter), after.as_ref().map(|a| format!("&after={a}")).unwrap_or_default());
+    let got = cloudflare::plane_get(v.plane.url(), key, &asked)?;
+    Ok((got["jobs"].as_array().cloned().unwrap_or_default(), got["has_more"] == true, got["next"].clone(), false))
 }
+
+/// The version lists by a filter, a page at a time, came in (`list_page`).
+const LISTS_SINCE: &str = "0.21.0";
 
 impl Dashboard {
     /// The Runs or Jobs page's card: with no filter and no page asked, the latest (as the control plane's status gives
