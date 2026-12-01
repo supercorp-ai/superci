@@ -3240,6 +3240,9 @@ fn runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more() {
         store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
         for key in [format!("recent:{at:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
     }
+    // (An entry of a record that is no job: passed over.)
+    store.0.borrow_mut().insert("job:unreadable".into(), "not a job".into());
+    store.0.borrow_mut().insert(format!("recent:{:013}:unreadable", t - 2_000), String::new());
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let list = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
     // Begun the same millisecond: the higher id first, the other on the next page.
@@ -3358,6 +3361,11 @@ fn jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it() {
     };
     assert!(gap_and_pending(t - 5 * 3_600_000, t - 4 * 3_600_000, 50), "the pass under way, older than the gap");
     assert!(gap_and_pending(t - 3_600_000, t - 3 * 3_600_000 - 5 * 60_000, 60), "the gap, older than the pass under way");
+    // A pass to go on from later than now (the clock set back meanwhile): nothing to read, and over.
+    store.0.borrow_mut().insert("swept-at".into(), t.to_string());
+    store.0.borrow_mut().insert("runs-index-gap".into(), format!("{:013}:x", t + 300_000_000));
+    block_on(plane.alarm()).unwrap();
+    assert!(!store.0.borrow().contains_key("runs-index-gap"));
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
