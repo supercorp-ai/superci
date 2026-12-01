@@ -928,6 +928,11 @@ fn a_region_an_older_control_plane_would_drop_is_refused_saying_to_update_it() {
     let label = |version: &str| serde_json::from_str::<serde_json::Value>(&ask(version, "/status").1).unwrap()["region_label"].clone();
     assert_eq!((label("0.20.4"), label("0.20.5")), (serde_json::Value::Null, serde_json::json!(true)));
     assert_eq!((ask("0.20.5", "/jobs").0, ask("0.21.0", "/jobs").0), (403, 200));
+    // (With no key: nothing here, as any route; one asking to change something, not a list, as it is.)
+    *served.aws.old_version.lock().unwrap() = Some("0.20.5".into());
+    let bare = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+    assert_eq!(bare.get(&format!("{}/runs", served.url)).call().unwrap().status().as_u16(), 404);
+    assert_ne!(bare.post(&format!("{}/runs", served.url)).send("{}").unwrap().status().as_u16(), 403);
     *served.aws.old_version.lock().unwrap() = None;
     let _ = std::fs::remove_dir_all(&home);
 }
