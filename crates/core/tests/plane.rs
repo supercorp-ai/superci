@@ -8726,6 +8726,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_status_says_the_newest_ten,
         the_newest_jobs_are_read_from_one_record_made_once_from_the_index,
         settings_changed_at_the_same_moment_on_two_computers_are_both_kept,
+        settings_a_newer_superci_keeps_are_kept_through_this_ones_writes,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
@@ -9162,6 +9163,33 @@ fn settings_an_older_superci_wrote_into_the_cloud_are_taken_and_a_copy_read_befo
     for n in 0..6 { p.later(61_000); read_by(&p, &instance(&p, 20 + n)); }
     let kept: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()["settings"]).unwrap();
     assert_eq!(kept["taken"].as_array().map(|t| t.len()), Some(5));
+}
+
+/// What a newer SuperCI keeps in the settings that this one does not know (a record of a kind it has not, a setting it
+/// has not) is kept as it was through this one's writes: a settings change, and an older SuperCI's cloud copy taken over
+/// them. An update or a rollback drops nothing.
+#[test]
+fn settings_a_newer_superci_keeps_are_kept_through_this_ones_writes() {
+    let p = Settled::new(|c| c.routing.max_cpu = Some(16));
+    assert_eq!(p.write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
+    let kept = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap();
+    let mut newer = kept();
+    (newer["queues"], newer["routing"]["default_queue"]) = (serde_json::json!([{ "name": "release", "order": [{ "cloud": "aws-on-demand" }] }]), "standard".into());
+    p.mem.0.borrow_mut().insert("settings".into(), newer.to_string());
+    let theirs = |v: &serde_json::Value| (v["queues"][0]["name"].clone(), v["routing"]["default_queue"].clone());
+    let expected = (serde_json::json!("release"), serde_json::json!("standard"));
+    // A change written through it: what it does not know kept.
+    p.later(11_000);
+    assert_eq!(p.write(serde_json::json!([set(&["routing", "max_cpu"], 8.into(), None)])).status, 200);
+    assert_eq!((theirs(&kept()), kept()["routing"]["max_cpu"].as_u64()), (expected.clone(), Some(8)));
+    // An older SuperCI's copy in the cloud, taken over them: still kept.
+    p.later(11_000);
+    let mut config = p.config.clone();
+    config.routing.max_cpu = Some(4);
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &p.mem, http: &p.clouds, clock: &p.clock, timer: &p.wakes, config: &config, cache: &cache, containers: None };
+    let s = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!((theirs(&kept()), s["routing"]["max_cpu"].as_u64()), (expected, Some(4)), "{s}");
 }
 
 /// A copy taken back a minute ago, to the millisecond, is taken again (59,999 ms on, not); a record from before the copy

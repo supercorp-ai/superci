@@ -3,6 +3,7 @@
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
 ## 0.21.1
+- A control plane keeps the settings a newer SuperCI wrote that it does not know, as they are, whenever it writes the settings: during an update, or after one is rolled back, nothing a newer version keeps is lost. It dropped them.
 - A Modal job with a GPU is priced at Modal's prices as they are now: T4 $0.54 an hour (was $0.59), L4 $0.74, A10 $0.99, L40S $1.99, A100 $2.19, H100 $4.29, H200 $4.99, B200 $7.49. What a job cost and the dashboard's spend said the old ones.
 
 ## 0.21.0 — 2026-12-01
