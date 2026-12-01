@@ -866,11 +866,16 @@ pub fn run_names(r: &serde_json::Value) -> (String, String) {
     match r["workflow"].as_str().filter(|w| !w.is_empty()) { Some(w) => (w.to_string(), format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
 }
 
+/// How a run stands, as its row and its page say it: the dot's kind and the word.
+fn run_state(r: &serde_json::Value) -> (&'static str, &'static str) {
+    match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") }
+}
+
 /// Runs as a table, like the jobs': what the run is, how many jobs of it ran here, how long it took, what it cost,
 /// how it stands, and when. Each row opens the run's page here.
 fn run_table(runs: &[serde_json::Value]) -> String {
     let rows = runs.iter().map(|r| {
-        let (kind, word) = match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
+        let (kind, word) = run_state(r);
         let (title, sub) = run_names(r);
         let host = if r["host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
         let last = Some(run_last(r)).filter(|l| !l.is_empty()).map(|l| format!(r#"<small class="jt-why held">{}</small>"#, esc(&l))).unwrap_or_default();
@@ -5355,7 +5360,7 @@ mark();load()})();</script>"#;
             return format!(r#"<div class="bar"><h1 class="page-title">Run</h1>{back}</div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
         };
         let (title, sub) = run_names(&r);
-        let (kind, word) = match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
+        let (kind, word) = run_state(&r);
         let ids: Vec<u64> = r["job_ids"].as_array().into_iter().flatten().filter_map(|i| i.as_u64()).collect();
         let mut its: Vec<serde_json::Value> = jobs.into_iter().filter(|j| j["repo"] == r["repo"] && j["run_id"] == r["id"] && j["job_id"].as_u64().is_some_and(|i| ids.contains(&i))
             && j["attempt"].as_u64().filter(|a| *a > 0) == r["attempt"].as_u64()).collect();
@@ -10768,6 +10773,26 @@ mod rest_tests {
         let figures = |usd: f64, host: f64| plain(&usage_figures(&serde_json::json!({ "jobs": 1, "usd": usd, "host_usd": host, "wait_median_ms": 60_000, "steps": [] }), "day", &[]));
         assert!(figures(2.0, 2.0).contains("1 min") && !figures(2.0, 2.0).contains("saved") && figures(1.0, 2.0).contains("saved"), "{}", figures(2.0, 2.0));
         assert!(!figures(0.0, 0.0).contains("GitHub: "), "{}", figures(0.0, 0.0));
+        // Spent where the code host's would have cost nothing: compared all the same; nothing on either side: what it
+        // will say.
+        assert!(figures(1.0, 0.0).contains("Against GitHub's own runners") && !figures(1.0, 0.0).contains("Beside what"), "{}", figures(1.0, 0.0));
+        assert!(figures(0.0, 0.0).contains("Beside what GitHub would charge") && figures(0.0, 1.0).contains("saved"), "{}", figures(0.0, 0.0));
+        // Machine minutes: none, a fraction under a hundred, whole ones, and hours from 6,000 on.
+        let minutes = |m: f64, said: &str, caption: &str| usage_figures(&serde_json::json!({ "jobs": 1, "machine_minutes": m, "steps": [] }), "day", &[])
+            .contains(&format!(r#"<div class="kpi-num">{said}</div><div class="kpi-cap">{caption}</div>"#));
+        assert!(minutes(0.0, "0 min", "machine minutes") && minutes(50.0, "50.0 min", "machine minutes") && minutes(150.0, "150 min", "machine minutes")
+            && minutes(7_000.0, "117 h", "machine hours") && minutes(5_999.0, "5999 min", "machine minutes"));
+        // With jobs, the figures are no empty ones.
+        let raw = |jobs: u64| usage_figures(&serde_json::json!({ "jobs": jobs, "steps": [] }), "day", &[]);
+        assert!(raw(0).contains("kpi is-empty") && !raw(1).contains("is-empty"));
+        // A run's state in words, on its row and its page alike; GitLab's run with GitLab's mark.
+        for (status, said) in [("passed", ("good", "Passed")), ("failed", ("bad", "Failed")), ("cancelled", ("", "Cancelled")), ("running", ("accent", "Running")), ("done", ("good", "Done"))] {
+            assert_eq!(run_state(&serde_json::json!({ "status": status })), said);
+        }
+        let row = |host: &str| run_table(&[serde_json::json!({ "id": 1, "repo": "acme/app", "host": host, "status": "passed", "jobs": 1, "job_ids": [1] })]);
+        assert!(row("gitlab").contains(&logo("gitlab", 14)) && !row("gitlab").contains(&logo("github", 14)) && row("github").contains(&logo("github", 14)));
+        // A record's time.
+        assert_eq!((time_ms(&serde_json::json!("2026-11-29T14:00:00Z")), time_ms(&serde_json::json!(null))), (1_795_960_800_000, 0));
         // Overview: a job that failed is counted in its hour.
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] }));
         let at = now_ms() - 3_600_000;

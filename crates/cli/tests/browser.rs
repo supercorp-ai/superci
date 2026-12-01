@@ -4797,6 +4797,18 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
         assert!(std::time::Instant::now() < end, "{}", b.text("main"));
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    // A region AWS will not let it read: said, before anything is made there.
+    account.fail("DescribeVpcs", 403, &superci_testkit::ec2_error("UnauthorizedOperation", "You are not authorized to perform this operation."), None);
+    let (got, text) = post(&mut b, "/plane/aws", &[("region", "us-east-1"), ("account", "111111111111")]);
+    assert!(got < 400, "{got} {text}");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Try again") { assert!(std::time::Instant::now() < end, "{}", common::words(&common::part(&link, "/?p=plane&fragment=1").1)); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    let page = common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    assert!(page.contains("us-east-1: ") && page.contains("not authorized"), "{page}");
+    assert!(!account.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().unwrap_or_default().contains("CreateRole")), "nothing made");
+    account.fail_none();
+    let (got, text) = post(&mut b, "/plane/start-over", &[]);
+    assert!(got < 400, "{got} {text}");
     // With nothing answered by AWS it stops, and says so; started over, what it made is removed.
     let (got, text) = post(&mut b, "/plane/aws", &[("region", "us-east-1"), ("account", "111111111111")]);
     assert!(got < 400, "{got} {text}");

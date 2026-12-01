@@ -126,7 +126,7 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         // (A job that never got a machine has no end of its own: the run is over when its last machine was.)
         let end = if going { None } else { rows.iter().filter_map(|j| n(j, "ended_ms")).max() };
         let took = match end { Some(end) => Some(end.saturating_sub(first_at)), None if going => Some(now_ms.saturating_sub(first_at)), None => None };
-        let usd: f64 = rows.iter().filter_map(|j| job_cost(j, now_ms)).sum::<f64>() + 0.0;
+        let usd: f64 = rows.iter().filter_map(|j| job_cost(j, now_ms)).sum();
         // The one over last, with how long it waited for a machine and how long it ran.
         let last = rows.iter().filter(|j| n(j, "ended_ms").is_some() && n(j, "started_ms").is_some()).max_by_key(|j| n(j, "ended_ms")).map(|j| {
             let (queued, started, ended) = (n(j, "at_ms").unwrap_or_default(), n(j, "started_ms").unwrap_or_default(), n(j, "ended_ms").unwrap_or_default());
@@ -236,5 +236,23 @@ mod tests {
         assert!(runs.windows(2).all(|w| w[0]["created_at"].as_str() >= w[1]["created_at"].as_str()));
         // A run whose jobs never got a machine: over with no end of its own.
         assert!(super::runs(&[job(1, 5, "failed", None)], T)[0]["duration_ms"].is_null());
+        // The job over last is one that ran: one that ended without a machine starting is passed over.
+        let (mut ran, mut never) = (job(1, 6, "done", Some("success")), job(2, 6, "failed", None));
+        (ran["started_ms"], ran["ended_ms"], never["ended_ms"]) = ((T + 100).into(), (T + 200).into(), (T + 900).into());
+        assert_eq!(super::runs(&[ran, never], T)[0]["last"]["id"], 1);
+    }
+
+    #[test]
+    fn a_containers_wait_is_priced_as_kept_else_as_its_memory_and_disk() {
+        // An hour waiting for its runner, an hour running, at $1 an hour.
+        let priced = |cloud: &str, waiting: Option<f64>| {
+            let mut j = job(1, 1, "done", Some("success"));
+            (j["cloud"], j["machine_id"], j["usd_per_hour"], j["launched_ms"], j["started_ms"], j["ended_ms"]) = (cloud.into(), "c-1".into(), 1.0.into(), T.into(), (T + 3_600_000).into(), (T + 7_200_000).into());
+            if let Some(w) = waiting { j["waiting_usd_per_hour"] = w.into() }
+            (job_cost(&j, T).unwrap() * 1e6).round() / 1e6
+        };
+        // Kept: as kept. Not kept, a container's: its memory and disk alone (four CPUs' price taken off). Another
+        // cloud's machine: the whole price while it waits.
+        assert_eq!((priced("cloudflare", Some(0.25)), priced("cloudflare", None), priced("aws", None)), (1.25, 1.712, 2.0));
     }
 }

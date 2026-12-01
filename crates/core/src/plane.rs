@@ -1126,6 +1126,11 @@ pub const PAGE: (usize, usize) = (20, 100);
 /// How many jobs one request for a list reads at most: a page a filter few jobs match ends there, saying where to go
 /// on from (`next`), so no request reads ninety days at once.
 pub const LIST_READS: usize = 2_000;
+/// How many runs one request for runs reads at most (each one's jobs are a listing of the run index): a page a
+/// filter few runs hold ends there too, saying where to go on from.
+pub const LIST_RUNS: usize = 200;
+/// The span of one part of the `recent:` index (see `ControlPlane::recent_parts`): the first five of its thirteen digits.
+const RECENT_PART: u64 = 100_000_000;
 /// Where it is said that every job kept is in the `runjob:` index (`index_runs`).
 const RUNS_INDEXED: &str = "runs-indexed";
 
@@ -2191,18 +2196,19 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// The parts of the `recent:` index a span covers, the newest first (`None`: before the indexes are built, every
-    /// job at once). A part is ten million milliseconds: `recent:<when>:<id>`, when in thirteen digits, under three
-    /// hours of them beginning with the same six, so a span is a few short listings on any store.
+    /// job at once). A part is `RECENT_PART` milliseconds: `recent:<when>:<id>`, when in thirteen digits, about a day
+    /// of them beginning with the same five, so the ninety days kept are some eighty listings at most (each one a
+    /// query on DynamoDB), and the newest part, read first, holds a day of jobs.
     async fn recent_parts(&self, from: u64, to: u64) -> Vec<Option<u64>> {
         if !self.indexed().await { return vec![None] }
-        (from / 10_000_000..=(to.max(1) - 1) / 10_000_000).rev().map(Some).collect()
+        (from / RECENT_PART..=to.saturating_sub(1) / RECENT_PART).rev().map(Some).collect()
     }
 
     /// One part's jobs (see `recent_parts`) between two times (`from` inclusive, `to` exclusive) and below a job's
     /// (its time and id), the newest first: each one's time and id.
     async fn recent_part(&self, part: Option<u64>, from: u64, to: u64, below: &Option<(u64, String)>) -> Result<Vec<(u64, String)>> {
         let mut keys: Vec<(u64, String)> = match part {
-            Some(part) => self.store.list(&format!("recent:{part:06}")).await?.iter().filter_map(|(k, _)| recent_of(k)).collect(),
+            Some(part) => self.store.list(&format!("recent:{part:05}")).await?.iter().filter_map(|(k, _)| recent_of(k)).collect(),
             None => self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((serde_json::from_str::<Job>(&v).ok()?.at_ms, k.trim_start_matches("job:").to_string()))).collect(),
         };
         keys.retain(|(at, id)| (from..to).contains(at) && below.as_ref().is_none_or(|(b_at, b_id)| (*at, id.as_str()) < (*b_at, b_id.as_str())));
@@ -2323,7 +2329,7 @@ impl<'a> ControlPlane<'a> {
                         met.push((first_ever(&jobs).unwrap_or(position), run, holding, jobs));
                     }
                     if met.iter().filter(|m| placed(m, position)).count() > limit { break 'parts }
-                    if read >= LIST_READS { capped = true; break 'parts }
+                    if read >= LIST_READS || met.len() >= LIST_RUNS { capped = true; break 'parts }
                 }
             }
         }

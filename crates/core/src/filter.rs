@@ -267,6 +267,14 @@ mod tests {
         assert!(holds("cpu:>=64") && !holds("cpu:>64") && holds("cpu:<=64") && !holds("cpu:<64") && holds("cpu:64") && holds("cpu:32..64") && !holds("cpu:32..63") && holds("cpu:64..*") && holds("cpu:*..128"));
         assert!(holds("cost:>0.05") && holds("cost:$0.01..$0.07") && !holds("cost:<0.06"));
         assert!(holds("duration:>4m") && holds("duration:4m5s") && !holds("duration:>=5m") && holds("duration:1m..1h"));
+        // (Each unit its own length: a week is seven days.)
+        assert_eq!((duration("1w"), duration("2w1d"), duration("1h30m15s")), (Some(604_800_000), Some(1_296_000_000), Some(5_415_000)));
+        // A moment to the second, and an offset with its minutes.
+        let day = 1_795_910_400_000.0; // 2026-11-29
+        assert_eq!(time("2026-11-29T14:05:07Z", 0), Ok((day + 50_707_000.0, None)));
+        assert_eq!(time("2026-11-29T19:35:07+05:30", 0), Ok((day + 50_707_000.0, None)));
+        assert_eq!(time("2026-11-29T08:35:07-05:30", 0), Ok((day + 50_707_000.0, None)));
+        assert!(!parse("repo:a", FIELDS, NOW).unwrap().is_empty());
         assert!(holds("spot:true") && !holds("spot:false") && holds("-spot:false"));
         // A day is its whole day; after it, from the next; a moment is itself; how long ago, from now.
         assert!(holds("created:2026-11-29") && !holds("created:2026-11-28") && holds("created:>=2026-11-29") && !holds("created:>2026-11-29") && holds("created:<=2026-11-29") && !holds("created:<2026-11-29"));
@@ -297,7 +305,9 @@ mod tests {
         assert!(duration("99999999999999999999d").is_none() && duration("9999999999999w").is_none());
         assert!(help(FIELDS).contains("  status       how it stands (passed|failed|running)") && help(FIELDS).contains("  created      when it was queued (2026-11-29, -7d, >=, a..b)")
             && ["(words)", "(an id)", "(a number, >, <, a..b)", "(dollars, >, <, a..b)", "(10m, >, <, a..b)", "(true|false)"].iter().all(|t| help(FIELDS).contains(t)));
-        assert!(next_up(5.5) > 5.5 && next_up(1e16) > 1e16);
+        // (Just past a whole number is a billionth past it, a second past for a time; past a fraction or a number past
+        // what a whole one keeps, a trillionth of it.)
+        assert_eq!((next_up(5.0), next_up(2e9), next_up(1e15), next_up(5.5)), (5.0 + 1e-9, 2e9 + 1.0, 1e15 + 1e15 * 1e-12, 5.5 + 5.5 * 1e-12));
         // (In a compared value, `*` that is no range's open end is no number.)
         assert!(refused("cpu:5*").contains("no number"));
     }

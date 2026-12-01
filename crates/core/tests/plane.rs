@@ -17,7 +17,7 @@ use superci_core::io::{self, Clock, Containers, Http, Request, Response, Store, 
 /// The store: kept in memory. `1`: what another request does meanwhile, run before each operation (its name and
 /// key), as a test sets it (see `meddling`); `2`: an operation it does not answer, once (see `refusing`).
 #[derive(Default)]
-struct Mem(RefCell<BTreeMap<String, String>>, Meddle, RefCell<Option<(String, String, usize)>>);
+struct Mem(RefCell<BTreeMap<String, String>>, Meddle, RefCell<Option<(String, String, usize)>>, RefCell<BTreeMap<String, u64>>);
 type Meddler = Box<dyn FnMut(&str, &str, &mut BTreeMap<String, String>)>;
 #[derive(Default)]
 struct Meddle(RefCell<Option<Meddler>>);
@@ -42,7 +42,9 @@ impl Mem {
 #[async_trait(?Send)]
 impl Store for Mem {
     async fn get(&self, k: &str) -> io::Result<Option<String>> { self.before("get", k)?; Ok(self.0.borrow().get(k).cloned()) }
-    async fn put(&self, k: &str, v: String) -> io::Result<()> { self.before("put", k)?; self.0.borrow_mut().insert(k.into(), v); Ok(()) }
+    async fn put(&self, k: &str, v: String) -> io::Result<()> { self.before("put", k)?; self.0.borrow_mut().insert(k.into(), v); self.3.borrow_mut().remove(k); Ok(()) }
+    /// (When each record written to go goes is kept in `3`, for a test to read: the store itself keeps it all.)
+    async fn put_until(&self, k: &str, v: String, until_ms: u64) -> io::Result<()> { self.put(k, v).await?; self.3.borrow_mut().insert(k.into(), until_ms); Ok(()) }
     async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.before("put_if_absent", k)?; let mut m = self.0.borrow_mut(); if m.contains_key(k) { return Ok(false) } m.insert(k.into(), v); Ok(true) }
     async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> {
         self.before("swap", k)?;
@@ -591,12 +593,14 @@ fn a_kind_of_image_a_region_lacks_is_noted_for_a_person_and_the_job_runs_elsewhe
     assert_eq!((j["region"].as_str(), j["state"].as_str()), (Some("us-east-2"), Some("launched")), "{j}");
     let asked = &status["images_asked"][0];
     assert_eq!((asked["account"].as_str(), asked["region"].as_str(), asked["kind"].as_str(), asked["first_ms"].as_u64(), asked["last_ms"].as_u64()), (Some("aws"), Some("eu-north-1"), Some("ubuntu24-full-arm64"), Some(1_790_000_000_000), Some(1_790_000_000_000)), "{status}");
-    // Asked again within the minute: nothing written. A minute on: when last, and since when as before.
+    // Kept two weeks from when last asked. Asked again within the minute: nothing written. A minute on: when last,
+    // and since when as before.
+    assert_eq!(store.3.borrow().get(key), Some(&(1_790_000_000_000 + 14 * 86_400_000)));
     let written = store.0.borrow()[key].clone();
     let mut note: serde_json::Value = serde_json::from_str(&written).unwrap();
     queued(2, "superci/arch=arm64");
     assert_eq!(store.0.borrow()[key], written);
-    (note["first_ms"], note["last_ms"]) = (5.into(), 6.into());
+    (note["first_ms"], note["last_ms"]) = (5.into(), (1_790_000_000_000u64 - 61_000).into());
     store.0.borrow_mut().insert(key.into(), note.to_string());
     let (_, status) = queued(3, "superci/arch=arm64");
     assert_eq!((status["images_asked"][0]["first_ms"].as_u64(), status["images_asked"][0]["last_ms"].as_u64()), (Some(5), Some(1_790_000_000_000)), "{status}");
@@ -1271,6 +1275,24 @@ fn gpus_and_windows_get_their_own_images_types_and_prices() {
     assert!(images(4, "superci/image=ubuntu26/arch=arm64").contains("ubuntu26-full-arm64"));
     assert!(images(5, "superci/image=ubuntu26/gpu=any").contains("ubuntu26-gpu-x64"));
     assert!(images(6, "superci").contains("ubuntu24-full-x64"), "unset: 24.04 until 2026-11-19");
+}
+
+/// The image a region has for a kind of machine is asked for at most every six hours: a job meanwhile starts from the
+/// one found, and one after asks again (a newer build may be there).
+#[test]
+fn the_image_a_region_has_is_asked_for_again_after_six_hours() {
+    let (store, clouds, wakes, cache, clock) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let asked = || clouds.calls.borrow().iter().filter(|c| c.2.contains("Action=DescribeImages")).count();
+    let queued = |id: u64, after_ms: u64| { clock.0.set(1_790_000_000_000 + after_ms); block_on(plane.handle(job_event("queued", id, "acme/app", None))); assert_eq!(job(&store, id)["state"], "launched"); asked() };
+    let first = queued(1, 0);
+    assert!(first > 0);
+    assert_eq!((queued(2, 2 * 3_600_000), queued(3, 6 * 3_600_000 - 1)), (first, first), "kept six hours");
+    assert!(queued(4, 6 * 3_600_000) > first, "asked again");
 }
 
 #[test]
@@ -3162,14 +3184,63 @@ fn a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time() {
     let page = list("/runs?limit=2");
     assert_eq!((page["runs"].clone(), page["has_more"].as_bool(), page["next"].as_u64()), (serde_json::json!([11_099, 11_098]), Some(true), Some(11_098)), "{page}");
     assert_eq!(list(&format!("/runs?limit=2&after={}", page["next"]))["runs"], serde_json::json!([11_097, 11_096]));
+    // (A request meets `LIST_RUNS` runs at most, each one's jobs a listing: 2,100 of them are some eleven pages.)
+    // (Where to go on from: the oldest run met in its place, 10,902; 10,901 was met last, its place not yet known.)
     let few = list("/runs?filter=repo:acme/web");
-    assert!(few["runs"] == serde_json::json!([]) && few["has_more"] == true && few["next"].is_u64(), "{few}");
-    let rest = list(&format!("/runs?filter=repo:acme/web&after={}", few["next"]));
-    assert_eq!((rest["runs"].clone(), rest["has_more"].as_bool()), (serde_json::json!([1]), Some(false)), "{rest}");
+    assert!(few["runs"] == serde_json::json!([]) && few["has_more"] == true && few["next"] == 10_902, "{few}");
+    let (mut found, mut pages, mut next) = (vec![], 1, few["next"].clone());
+    while !next.is_null() {
+        let rest = list(&format!("/runs?filter=repo:acme/web&after={next}"));
+        found.extend(rest["runs"].as_array().unwrap().iter().cloned());
+        (pages, next) = (pages + 1, rest["next"].clone());
+        assert!(pages < 20 && (rest["has_more"] == true) == next.is_u64(), "{rest}");
+    }
+    assert_eq!((found, (10..=12).contains(&pages)), (vec![serde_json::json!(1)], true), "{pages} pages");
     assert_eq!(list("/runs?filter=created:2026-09-20")["runs"], serde_json::json!([]));
     // Going on after a run, a filter few hold: where to go on from is older than that run.
     let after = list("/runs?filter=repo:acme/web&after=11099");
     assert!(after["runs"] == serde_json::json!([]) && after["has_more"] == true && after["next"].as_u64().is_some_and(|n| n < 11_099), "{after}");
+}
+
+/// Runs a page at a time, at the edges: runs begun at the same moment (each on its page, the higher id first), a
+/// filter's last run on a page ending at the limit (more said only where there is more), what is listed of the index
+/// for a span (its parts, the newest first, none past it), and a job queued close to ninety days ago (still kept).
+#[test]
+fn runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    for key in ["indexed", "runs-indexed"] { store.0.borrow_mut().insert(key.into(), String::new()); }
+    // (Job, run, repository, when.)
+    for (id, run, repo, at) in [(1u64, 50u64, "acme/app", t - 1_000), (2, 40, "acme/app", t - 1_000), (3, 30, "acme/app", t - 3_000), (4, 20, "acme/web", t - 4_000), (5, 10, "acme/app", t - 5_000),
+        (6, 5, "acme/app", t - superci_core::plane::JOB_KEPT_MS + 3_600_000)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{at:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let list = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
+    // Begun the same millisecond: the higher id first, the other on the next page.
+    let first = list("/runs?limit=1");
+    assert_eq!((first["runs"].clone(), first["has_more"].as_bool(), first["next"].as_u64()), (serde_json::json!([50]), Some(true), Some(50)), "{first}");
+    assert_eq!(list("/runs?limit=1&after=50")["runs"], serde_json::json!([40]));
+    // Where a filter's runs fill the page with others between: more, as there is (10 and 5 hold too).
+    let page = list("/runs?filter=repo:acme/app&limit=3&after=40");
+    assert_eq!((page["runs"].clone(), page["has_more"].as_bool()), (serde_json::json!([30, 10, 5]), Some(false)), "{page}");
+    let page = list("/runs?filter=repo:acme/app&limit=1&after=40");
+    assert_eq!((page["runs"].clone(), page["has_more"].as_bool(), page["next"].as_u64()), (serde_json::json!([30]), Some(true), Some(30)), "{page}");
+    // Exactly a page: no more said.
+    let all = list("/jobs?limit=6");
+    assert_eq!((all["jobs"].as_array().map(Vec::len), all["has_more"].as_bool()), (Some(6), Some(false)), "{all}");
+    // What a span reads of the index: its parts, the newest first, from ninety days and a day back to the one its
+    // end is in (here the end is a part's first moment: the part before it), and no job by itself.
+    let listed = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+    let noted = listed.clone();
+    store.meddling(move |op, k, _| if op == "list" && (k.starts_with("recent:") || k.starts_with("job:")) { noted.borrow_mut().push(k.to_string()) });
+    assert_eq!(list("/jobs?filter=created:<2026-09-21T14:13:20Z")["jobs"].as_array().map(Vec::len), Some(6));
+    let oldest = (t - superci_core::plane::JOB_KEPT_MS - 86_400_000) / 100_000_000;
+    assert_eq!(*listed.borrow(), (oldest..t / 100_000_000).rev().map(|p| format!("recent:{p:05}")).collect::<Vec<_>>());
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
@@ -6528,6 +6599,8 @@ fn jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps() {
     assert!(store.0.borrow().contains_key("runs-indexed") && !store.0.borrow().contains_key("runs-index-at"));
     assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("runjob:")).count(), 303);
     assert!(store.0.borrow().contains_key("runjob:1001:1:0001"));
+    // (Each kept as long as its job is: ninety days from when it was queued.)
+    assert_eq!(store.3.borrow().get("runjob:1001:1:0001"), Some(&(t - 3_600_000 - 1 + superci_core::plane::JOB_KEPT_MS)));
     assert_eq!(ran(1_001), Some(101), "from the index");
     // Once: nothing more to do.
     block_on(plane.alarm()).unwrap();
@@ -6535,6 +6608,8 @@ fn jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps() {
     // A job from now on is put in it as it is kept.
     block_on(plane.handle(job_event("queued", 9_999, "acme/app", None)));
     assert!(store.0.borrow().contains_key("runjob:3:0:9999"), "{:?}", store.0.borrow().keys().filter(|k| k.contains("9999")).collect::<Vec<_>>());
+    let queued = job(&store, 9_999)["at_ms"].as_u64().unwrap();
+    assert_eq!((store.3.borrow().get("runjob:3:0:9999"), store.3.borrow().get(&format!("recent:{queued:013}:9999"))), (Some(&(queued + superci_core::plane::JOB_KEPT_MS)), Some(&(queued + superci_core::plane::JOB_KEPT_MS))));
 }
 
 #[test]
@@ -8524,10 +8599,12 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_modal_launcher_in_function_mode_starts_a_function_or_says_to_update_it,
         a_label_naming_a_region_starts_its_machine_there_alone,
         a_kind_of_image_a_region_lacks_is_noted_for_a_person_and_the_job_runs_elsewhere_meanwhile,
+        the_image_a_region_has_is_asked_for_again_after_six_hours,
         spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_spot_only_with_no_region_left,
         a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_spot_and_is_in_another_pool,
         jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
         jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps,
+        runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
