@@ -596,10 +596,12 @@ fn a_kind_of_image_a_region_lacks_is_noted_for_a_person_and_the_job_runs_elsewhe
     // Kept two weeks from when last asked. Asked again within the minute: nothing written. A minute on: when last,
     // and since when as before.
     assert_eq!(store.3.borrow().get(key), Some(&(1_790_000_000_000 + 14 * 86_400_000)));
+    let mut note: serde_json::Value = serde_json::from_str(&store.0.borrow()[key]).unwrap();
+    note["last_ms"] = (1_790_000_000_000u64 - 30_000).into();
+    store.0.borrow_mut().insert(key.into(), note.to_string());
     let written = store.0.borrow()[key].clone();
-    let mut note: serde_json::Value = serde_json::from_str(&written).unwrap();
     queued(2, "superci/arch=arm64");
-    assert_eq!(store.0.borrow()[key], written);
+    assert_eq!(store.0.borrow()[key], written, "half a minute since: as it was");
     (note["first_ms"], note["last_ms"]) = (5.into(), (1_790_000_000_000u64 - 61_000).into());
     store.0.borrow_mut().insert(key.into(), note.to_string());
     let (_, status) = queued(3, "superci/arch=arm64");
@@ -2136,6 +2138,16 @@ fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_s
     assert_eq!(asked(1), "spot c8a.xlarge us-east-1b");
     let j = job(&store, 8);
     assert_eq!((j["no_spot"].as_bool(), j["after_reclaim"].as_bool(), j.get("on_demand"), j["notice"].is_string()), (Some(true), Some(true), None, true), "{j}");
+    // With Modal after AWS in the order, which runs GitHub's jobs: run again there, not said as a spot machine again.
+    let mut further = config.clone();
+    further.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
+    further.routing.order = vec![Pool::of("aws"), Pool::of("modal")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &further, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+    let (runner, token) = (format!("superci-{PLANE_ID}-9"), job(&store, 9)["notice"].as_str().unwrap_or_default().to_string());
+    block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&runner))));
+    let said = String::from_utf8(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/interrupted?runner={runner}&t={token}")))).body).unwrap();
+    assert!(said.contains("SuperCI runs the job again by itself") && !said.contains(AGAIN), "{said}");
 }
 
 /// Modal's Functions (the `modal-functions` row): a job's runner is a preemptible Modal Function, at Function prices, with
@@ -3270,18 +3282,24 @@ fn runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped() {
             for key in [format!("recent:{at:013}:{id}"), format!("runjob:{r}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
         }
     }
+    // (And run 999, of one job newer than all of theirs: in its place as soon as the next job is read.)
+    store.0.borrow_mut().insert("job:99999".into(), serde_json::json!({ "job_id": 99_999, "run_id": 999, "repo": "acme/app", "state": "done", "at_ms": t + 2_000_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+    for key in [format!("recent:{:013}:99999", t + 2_000_000), "runjob:999:0:99999".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let list = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
     let first = list("/runs");
-    assert!(first["runs"] == serde_json::json!([]) && first["has_more"] == true && first["next"] == format!("{}:10031", t + 1_000_031), "{first}");
-    let (mut found, mut next) = (vec![], first["next"].clone());
+    assert!(first["runs"] == serde_json::json!([999]) && first["has_more"] == true && first["next"] == 999, "{first}");
+    // After it: the runs met still going, none in its place: where reading stopped (never run 999 again).
+    let second = list("/runs?after=999");
+    assert!(second["runs"] == serde_json::json!([]) && second["has_more"] == true && second["next"] == format!("{}:10032", t + 1_000_032), "{second}");
+    let (mut found, mut next) = (vec![999], second["next"].clone());
     while !next.is_null() {
         let page = list(&format!("/runs?after={}", next.as_str().map_or_else(|| next.to_string(), str::to_string)));
         found.extend(page["runs"].as_array().unwrap().iter().filter_map(|r| r.as_u64()));
         next = page["next"].clone();
-        assert!(found.len() <= 230, "{page}");
+        assert!(found.len() <= 231, "{page}");
     }
-    assert_eq!(found, (1..=230u64).rev().collect::<Vec<_>>());
+    assert_eq!(found, std::iter::once(999).chain((1..=230u64).rev()).collect::<Vec<_>>());
     // Where reading stopped is a place in the index: what is not one is refused, for jobs too.
     for path in ["/runs?after=1:", "/runs?after=:5", "/runs?after=x:5", "/runs?after=1:Gl", "/jobs?after=1:5"] { assert_eq!(block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))).status, 400, "{path}") }
 }

@@ -918,6 +918,17 @@ fn a_region_an_older_control_plane_would_drop_is_refused_saying_to_update_it() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let kept: serde_json::Value = serde_json::from_str(&machine().unwrap()).unwrap();
     assert_eq!(kept["region"].as_str(), Some("us-east-1"), "{kept}");
+    // (The test kit's control plane answers as each version did, to the version: `region_label` from 0.20.5 on, the
+    // lists from 0.21.0 on.)
+    let ask = |version: &str, path: &str| {
+        *served.aws.old_version.lock().unwrap() = Some(version.into());
+        let mut r = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent().get(&format!("{}{path}", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap();
+        (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default())
+    };
+    let label = |version: &str| serde_json::from_str::<serde_json::Value>(&ask(version, "/status").1).unwrap()["region_label"].clone();
+    assert_eq!((label("0.20.4"), label("0.20.5")), (serde_json::Value::Null, serde_json::json!(true)));
+    assert_eq!((ask("0.20.5", "/jobs").0, ask("0.21.0", "/jobs").0), (404, 200));
+    *served.aws.old_version.lock().unwrap() = None;
     let _ = std::fs::remove_dir_all(&home);
 }
 
