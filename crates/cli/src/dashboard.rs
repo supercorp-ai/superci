@@ -4165,7 +4165,7 @@ impl Dashboard {
                         match got { Ok(l) => (q.max_cpu, q.max_minutes, q.max_jobs, q.monthly_usd, q.daily_usd) = l, Err(e) => return Ok(message(400, "That limit is not understood", &esc(&e))) }
                     }
                     "allow" => {
-                        (q.allow.repos, q.allow.branches, q.allow.tags, q.allow.events, q.allow.workflows) = (list("repos"), list("branches"), list("tags"), list("events"), list("workflows"));
+                        (q.allow.repos, q.allow.branches, q.allow.tags, q.allow.events, q.allow.workflows, q.pins) = (list("repos"), list("branches"), list("tags"), list("events"), list("workflows"), list("pins"));
                         q.allow.forks = field("forks") == "allow";
                     }
                     _ => return Ok(message(400, "Say what to change", "Its runners, machine, limits, or who may use it.")),
@@ -5246,11 +5246,14 @@ mark();load()})();</script>"#;
         let a = &q.allow;
         let mut who = vec![];
         for (what, list) in [("repositories", &a.repos), ("branches", &a.branches), ("tags", &a.tags), ("events", &a.events), ("workflows", &a.workflows)] { if !list.is_empty() { who.push(format!("{what} {}", list.join(", "))) } }
-        let who_said = format!("{}; forks' pull requests {}.", if who.is_empty() { "Any run this CI takes".to_string() } else { who.join("; ") }, if a.forks { "allowed" } else { "refused" });
+        let who_said = format!("{}; forks' pull requests {}.{}{}", if who.is_empty() { "Any run this CI takes".to_string() } else { who.join("; ") }, if a.forks { "allowed" } else { "refused" },
+            if q.pins.is_empty() { String::new() } else { format!(" Pinned here, run nowhere else: {}.", q.pins.join(", ")) },
+            if a.events.iter().any(|e| e == "merge_group") { " merge_group runs test code not merged yet." } else { "" });
         let forks = format!(r#"<label class="field"><span>Forks' pull requests</span><select name="forks"><option value="refuse"{}>Refused</option><option value="allow"{}>Allowed</option></select></label>"#, if a.forks { "" } else { " selected" }, if a.forks { " selected" } else { "" });
         part("allow", "Who may use it", esc(&who_said), format!("{}{}{}{}{}{forks}<p class=\"note\">Read from GitHub's own record of each job's run, never its label; all must hold, <code>*</code> stands for anything. With any, pull_request_target, workflow_run and issue_comment runs are refused.</p>",
             field("repos", "Repositories", &a.repos.join(", "), "OWNER/REPO, or OWNER/*."), field("branches", "Branches", &a.branches.join(", "), "main, release/*"), field("tags", "Tags", &a.tags.join(", "), "v*"),
-            field("events", "Events", &a.events.join(", "), "push, workflow_dispatch, merge_group, …"), field("workflows", "Workflows", &a.workflows.join(", "), ".github/workflows/release.yml")), "Checked for each job before its first step");
+            field("events", "Events", &a.events.join(", "), "push, workflow_dispatch, merge_group, …"), format!("{}{}", field("workflows", "Workflows", &a.workflows.join(", "), ".github/workflows/release.yml: with branches or tags (a pull request can change a workflow's file)."),
+                field("pins", "Pinned here", &q.pins.join(", "), "Repositories that run in this queue and no other, whatever their labels say."))), "Checked for each job before its first step");
         let named = if is_default { format!("<code>runs-on: {}</code>, or <code>{}/queue={}</code>", esc(&label), esc(&label), esc(&q.name)) } else { format!("<code>runs-on: {}/queue={}</code>", esc(&label), esc(&q.name)) };
         let mut end = String::new();
         if !is_default {

@@ -109,12 +109,15 @@ pub async fn job_facts(http: &dyn Http, gl: &GitLab, project_id: u64, job_id: u6
 
 /// A project runner for one job's tags (locked to the project, no untagged jobs); its id and token. GitLab has no
 /// runner for exactly one job, so each job gets its own, paused once it takes a job and removed after.
-pub async fn create_runner(http: &dyn Http, gl: &GitLab, project_id: u64, tags: &[String], called: &str, plane_id: &str, job_id: u64) -> Result<(u64, String)> {
+/// `protected`: it takes jobs of protected branches and tags only (a queue whose rules name branches or tags: GitLab
+/// itself then keeps any other job off it).
+pub async fn create_runner(http: &dyn Http, gl: &GitLab, project_id: u64, tags: &[String], called: &str, plane_id: &str, job_id: u64, protected: bool) -> Result<(u64, String)> {
     let tags = tags.join(",");
     let description = format!("{called} {plane_id}: job {job_id} ({tags})");
     let project = project_id.to_string();
-    let v = api(http, gl, "POST", "/user/runners", Some(&[("runner_type", "project_type"), ("project_id", &project), ("tag_list", &tags), ("run_untagged", "false"),
-        ("locked", "true"), ("description", &description)])).await?;
+    let mut form = vec![("runner_type", "project_type"), ("project_id", project.as_str()), ("tag_list", tags.as_str()), ("run_untagged", "false"), ("locked", "true"), ("description", description.as_str())];
+    if protected { form.push(("access_level", "ref_protected")) }
+    let v = api(http, gl, "POST", "/user/runners", Some(&form)).await?;
     Ok((v["id"].as_u64().ok_or("GitLab made no runner")?, v["token"].as_str().ok_or("GitLab gave no runner token")?.to_string()))
 }
 
@@ -234,8 +237,8 @@ mod tests {
         let gl = GitLab { url: "https://gitlab.example".into(), token: "glpat-x".into(), hook_secret: "s".repeat(20), id: String::new() };
         // An answer that is no JSON; a runner made without its id or token.
         assert!(run(job_json(&Answers(|_| answer(200, "not json")), &gl, 1, 2)).unwrap_err().starts_with("GitLab /projects/1/jobs/2: "));
-        assert_eq!(run(create_runner(&Answers(|_| answer(201, "{}")), &gl, 1, &[], "SuperCI", "p", 2)).unwrap_err(), "GitLab made no runner");
-        assert_eq!(run(create_runner(&Answers(|_| answer(201, r#"{"id":5}"#)), &gl, 1, &[], "SuperCI", "p", 2)).unwrap_err(), "GitLab gave no runner token");
+        assert_eq!(run(create_runner(&Answers(|_| answer(201, "{}")), &gl, 1, &[], "SuperCI", "p", 2, false)).unwrap_err(), "GitLab made no runner");
+        assert_eq!(run(create_runner(&Answers(|_| answer(201, r#"{"id":5}"#)), &gl, 1, &[], "SuperCI", "p", 2, false)).unwrap_err(), "GitLab gave no runner token");
         // A project listed without its id is passed over.
         assert_eq!(run(projects(&Answers(|r| answer(200, if r.url.contains("/hooks") { "[]" } else { r#"[{"path_with_namespace":"a/b"},{"id":3,"path_with_namespace":"a/c"}]"# })), &gl, "https://p/gitlab/webhook")).unwrap().len(), 1);
         // A project's webhook switched on where there is one already (given the secret again), and off where there is none.

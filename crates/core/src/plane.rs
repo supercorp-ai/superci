@@ -126,7 +126,8 @@ impl Config {
         // (Kept: the default queue's runners are the order's, as placement reads them, see `keep_default`.)
         if !self.records.queues.is_empty() {
             let default = self.default_queue();
-            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect() } q }).collect()
+            // (And its machine the control plane's, which an older SuperCI sets as it always has.)
+            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(); q.machine = self.machine.clone() } q }).collect()
         }
         vec![Queue { name: STANDARD.into(), order: self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: self.machine.clone(),
             max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }]
@@ -148,6 +149,12 @@ impl Config {
         };
         if !q.other.is_empty() || !q.allow.other.is_empty() { return Err(format!("the queue {want} has settings a newer SuperCI made: update the control plane (`superci planes update`) for its jobs to run")) }
         Ok(q.clone())
+    }
+
+    /// Why a job of `repo` may not run in `queue`: other queues pin the repository and this one does not (None: it may).
+    pub fn pinned_elsewhere(&self, queue: &str, repo: &str) -> Option<String> {
+        let pinning: Vec<String> = self.queues().into_iter().filter(|q| q.pins.iter().any(|p| matches_repo(p, repo))).map(|q| q.name).collect();
+        (!pinning.is_empty() && !pinning.iter().any(|q| q == queue)).then(|| format!("{repo} runs only in {} (pinned there), and this job's queue is {queue}", pinning.join(" and ")))
     }
 
     /// A label's machine with what its queue's machine says where the label says nothing (a queue there is none of:
@@ -910,6 +917,10 @@ pub const STANDARD: &str = "standard";
 /// GitHub, or runs a job the queue takes).
 pub const REFUSED_RUNNERS_PER_HOUR: u32 = 10;
 
+/// GitHub's events a queue with rules never takes: they run with the base repository's secrets on code anyone can
+/// open a pull request with.
+pub const NEVER_IN_RULED: [&str; 3] = ["pull_request_target", "workflow_run", "issue_comment"];
+
 /// A queue: where its jobs may run (runner words, in order: exactly these), the machine a label leaves unsaid, the
 /// largest machine and longest job it allows, its limits, and who may use it. Every queue has the same parts; the CI
 /// names one as its default (`Routing::default_queue`), where a label without `queue=` goes.
@@ -924,6 +935,9 @@ pub struct Queue {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub monthly_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub daily_usd: Option<f64>,
     #[serde(default)] pub allow: Allow,
+    /// Repositories that run in no other queue (`acme/eu-app`, `acme/*`): pinned here (and to any other queue that pins
+    /// them too), so their jobs never land elsewhere, whatever their label says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub pins: Vec<String>,
     /// What a newer SuperCI keeps on a queue that this one does not know (a rule, a limit): this one refuses the
     /// queue's jobs rather than run them without it (see `Config::queue_for`).
     #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
@@ -1036,7 +1050,11 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
             if !rows.insert(w.as_str()) { return Some(format!("{}: {w} is in it twice", q.name)) }
         }
         let a = &q.allow;
-        if [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|v| v.iter().any(|p| p.trim().is_empty() || p.len() > 200)) { return Some(format!("{}: a rule is empty or longer than 200 characters", q.name)) }
+        if [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows, &q.pins].iter().any(|v| v.iter().any(|p| p.trim().is_empty() || p.len() > 200)) { return Some(format!("{}: a rule is empty or longer than 200 characters", q.name)) }
+        // (Runs a queue with rules never takes, whatever it lists: on code anyone can open a pull request with.)
+        if let Some(e) = a.events.iter().find(|e| NEVER_IN_RULED.contains(&e.as_str())) { return Some(format!("{}: {e} runs are never taken by a queue with rules (they run with this repository's secrets on code anyone can open a pull request with)", q.name)) }
+        // (A pull request can change a workflow's file: which file runs says nothing without where it runs from.)
+        if !a.workflows.is_empty() && a.branches.is_empty() && a.tags.is_empty() { return Some(format!("{}: workflows hold only with branches or tags (a pull request can change a workflow's file)", q.name)) }
         // Its machine: within its largest, and one at least of its runners can run it (else every job of it would fail).
         if let (Some(max), Some(cpu)) = (q.max_cpu, q.machine.cpu) { if cpu > max { return Some(format!("{}: its machine has {cpu} CPUs, more than its largest machine ({max})", q.name)) } }
         let cannot: Vec<String> = q.order.iter().filter(|w| known(w)).filter_map(|w| {
@@ -1258,7 +1276,7 @@ impl Allow {
     /// outside it).
     pub fn refuses(&self, queue: &str, repo: &str, f: &crate::github::RunFacts, tag: Option<bool>) -> Option<String> {
         if f.fork && !self.forks { return Some(format!("{queue} takes no pull request from a fork, and this is one")) }
-        if self.has_rules() && ["pull_request_target", "workflow_run", "issue_comment"].contains(&f.event.as_str()) { return Some(format!("{queue} takes no {} run", f.event)) }
+        if self.has_rules() && NEVER_IN_RULED.contains(&f.event.as_str()) { return Some(format!("{queue} takes no {} run", f.event)) }
         if !self.repos.is_empty() && !self.repos.iter().any(|p| matches_repo(p, repo)) { return Some(format!("{queue} takes jobs of {} only, and this is {repo}", self.repos.join(", "))) }
         if !self.events.is_empty() && !self.events.contains(&f.event) { return Some(format!("{queue} takes {} runs only, and this is a {} run", self.events.join(", "), f.event)) }
         // (A merge queue's run is of its temporary branch, gh-readonly-queue/<base>/…: its base is what is matched.)
@@ -2950,16 +2968,18 @@ impl<'a> ControlPlane<'a> {
     /// of it (its repository, run, and whether its ref is a tag), read again from GitHub but for that last.
     async fn may_run(&self, j: &Job, said: &HashMap<String, String>) -> Option<String> {
         let queue = match self.config.queue_for(Some(&j.queue)) { Ok(q) => q, Err(why) => return Some(why) };
+        // The job's own repository: an organization's runner takes any of its repositories' jobs with its label. As
+        // GitHub sets it for the job, and read again below (GitHub's record of a run in it, with the App's token).
         let repo = said.get("repo").map(String::as_str).unwrap_or_default();
-        // (A runner is its repository's: GitHub gives it no other's job.)
-        if !repo.eq_ignore_ascii_case(&j.repo) { return Some(format!("this runner is {}'s, and the job is of {repo}", j.repo)) }
+        if repo.split('/').count() != 2 || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b)) { return Some("its runner did not say the job's repository".into()) }
+        if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return Some(why) }
         let Some(run) = said.get("run").and_then(|r| r.parse::<u64>().ok()) else { return Some("its runner did not say the job's run".into()) };
         let facts = match self.github_for(j).await {
-            Some((app, token)) => github::run_facts(self.http, &app.api(), &token, &j.repo, run).await,
+            Some((app, token)) => github::run_facts(self.http, &app.api(), &token, repo, run).await,
             None => Err("GitHub is not connected".into()),
         };
         match facts {
-            Ok(f) => queue.allow.refuses(&queue.name, &j.repo, &f, said.get("ref_type").map(|t| t == "tag")),
+            Ok(f) => queue.allow.refuses(&queue.name, repo, &f, said.get("ref_type").map(|t| t == "tag")),
             Err(e) => Some(format!("could not read its run from GitHub ({e}), so {} cannot tell whether it may take it", queue.name)),
         }
     }
@@ -2970,6 +2990,7 @@ impl<'a> ControlPlane<'a> {
         let Some(own) = get_json::<Job>(self.store, made_for).await? else { return Ok(None) };
         if own.queue.is_empty() { return Ok(None) }
         let queue = match self.config.queue_for(Some(&own.queue)) { Ok(q) => q, Err(why) => return Ok(Some(why)) };
+        if let Some(why) = self.config.pinned_elsewhere(&queue.name, &ev.project) { return Ok(Some(why)) }
         if !queue.allow.has_rules() && queue.allow.forks { return Ok(None) }
         Ok(match gitlab::job_facts(self.http, gl, ev.project_id, ev.job_id).await {
             Ok((f, tag)) => queue.allow.refuses(&queue.name, &ev.project, &f, Some(tag)),
@@ -3251,7 +3272,9 @@ impl<'a> ControlPlane<'a> {
     async fn gitlab_runner(&self, gl: &GitLab, job: &mut Job) -> Result<String> {
         let mut tags = job.tags.clone();
         tags.sort();
-        let (id, token) = gitlab::create_runner(self.http, gl, job.project_id.ok_or("a GitLab job without its project")?, &tags, self.config.name(), &self.config.plane_id, job.job_id).await?;
+        // (Its queue's rules name branches or tags: a runner GitLab gives protected refs' jobs only.)
+        let protected = self.config.queue_for(Some(&job.queue)).is_ok_and(|q| !q.allow.branches.is_empty() || !q.allow.tags.is_empty());
+        let (id, token) = gitlab::create_runner(self.http, gl, job.project_id.ok_or("a GitLab job without its project")?, &tags, self.config.name(), &self.config.plane_id, job.job_id, protected).await?;
         put_json(self.store, &format!("glrunner:{}", gitlab::local(&gl.id, id)), &serde_json::json!({ "id": id, "job": job.job_id, "gitlab": gl.id, "at_ms": self.clock.now_ms() })).await?;
         job.runner_id = Some(id);
         Ok(token)
@@ -4351,6 +4374,8 @@ impl<'a> ControlPlane<'a> {
             // Who may use the queue, from GitHub's own record of the job's run (never its label, which anyone who
             // can push a workflow writes). Not for a run from a computer, which says its own branch and event.
             job.refused = None;
+            // Pinned to other queues: never here (no runner either: one of this queue's could take another of its jobs).
+            if let Some(why) = self.config.pinned_elsewhere(&queue.name, &job.repo) { if gitlab { refused_gitlab = true } return Err(why) }
             if let Some(why) = self.queue_refuses(&queue, job).await {
                 if gitlab { refused_gitlab = true; return Err(why) }
                 // (A run from a computer says its own branch and event: never in a queue with rules.)
@@ -4359,12 +4384,17 @@ impl<'a> ControlPlane<'a> {
                 // started, whose runner checks the job it is given (see `runner_check`). It fails this one at once, and
                 // runs a job the queue takes. At most so many an hour for a repository's refused jobs (a fork's pull
                 // requests cannot start machines without end); past it GitHub drops the job after a day.
-                if !self.refused_room(&job.repo).await? { return Err(format!("{why}; no runner was started to fail it at GitHub ({} had {REFUSED_RUNNERS_PER_HOUR} refused jobs this hour, the most): GitHub drops it after a day", job.repo)) }
+                if !self.refused_room(&job.repo).await? {
+                    // (Past it, its run is cancelled at GitHub rather than left waiting a day.)
+                    let cancelled = match self.github_for(job).await { Some((app, token)) => github::cancel_run(self.http, &app.api(), &token, &job.repo, job.run_id).await.is_ok(), None => false };
+                    return Err(format!("{why}; {} had {REFUSED_RUNNERS_PER_HOUR} refused jobs this hour, the most a runner is started for: {}", job.repo, if cancelled { "its run was cancelled at GitHub" } else { "GitHub drops it after a day" }))
+                }
                 job.refused = Some(why);
             }
             // GitHub hands a waiting job to any idle runner with its label, whoever's job it is: in a queue that does
             // not take every run, a runner asks before the job it was given runs (its job-started hook).
-            let checked = queue.allow.has_rules() || !queue.allow.forks;
+            // (And every queue's, while any pins repositories: a runner of another queue must not take a pinned one's job.)
+            let checked = queue.allow.has_rules() || !queue.allow.forks || self.config.queues().iter().any(|q| !q.pins.is_empty());
             let largest = Routing { max_cpu: queue.max_cpu.or(self.config.routing.max_cpu), ..Default::default() };
             if let Some(why) = largest.too_large(&spec) { intrinsic = true; return Err(why) }
             let image = match self.config.routing.image_of(&spec) { Ok(i) => i, Err(why) => { intrinsic = true; return Err(why) } };

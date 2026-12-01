@@ -2927,6 +2927,7 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
         match r.url.as_str() {
             "https://api.github.com/repos/acme/app/actions/runs/3" => record("push", "main", ".github/workflows/release.yml", 1),
             "https://api.github.com/repos/acme/web/actions/runs/3" => record("pull_request", "main", ".github/workflows/release.yml", 99),
+            "https://api.github.com/repos/acme/web/actions/runs/3/cancel" => Some(Response::new(202, "application/json", "{}")),
             _ => None,
         }
     });
@@ -2953,7 +2954,8 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     assert_eq!(launches(&clouds.0).len(), before + 10);
     block_on(plane.handle(labelled("queued", 29, "acme/web", None, "superci/queue=release")));
     let j = job(&store, 29);
-    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().ends_with("no runner was started to fail it at GitHub (acme/web had 10 refused jobs this hour, the most): GitHub drops it after a day"), "{j}");
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().ends_with("; acme/web had 10 refused jobs this hour, the most a runner is started for: its run was cancelled at GitHub"), "{j}");
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1 == "https://api.github.com/repos/acme/web/actions/runs/3/cancel").count(), 1);
     assert_eq!(launches(&clouds.0).len(), before + 10);
     // The default queue here takes forks, as it did.
     block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
@@ -3102,6 +3104,9 @@ fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
         (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "branches": [" "] } }), None), "gpu: a rule is empty"),
         (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws"], "machine": { "cpu": 500 } }), None), "gpu: none of its runners runs its machine (AWS runs at most 192 CPU)"),
         (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws"], "machine": { "cpu": 16 }, "max_cpu": 8 }), None), "gpu: its machine has 16 CPUs, more than its largest machine (8)"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "events": ["push", "pull_request_target"] } }), None), "gpu: pull_request_target runs are never taken by a queue with rules"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "workflows": [".github/workflows/release.yml"] } }), None), "gpu: workflows hold only with branches or tags"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "pins": [""] }), None), "gpu: a rule is empty"),
         (set(&["routing", "default_queue"], "gpu".into(), None), "no queue is called gpu"),
         (set(&["queues", "release"], serde_json::Value::Null, None), "no queue is called release"),
     ] {
@@ -3109,6 +3114,42 @@ fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
         assert!(code == 400 && body.starts_with(said), "{said}: {code} {body}");
     }
     assert_eq!(status()["queues"], before);
+}
+
+/// A repository pinned to a queue runs in no other, whatever its label says: a job of it naming another queue (or none)
+/// fails with no machine, and a runner of another queue that is given one of its jobs fails it before its first step
+/// (while any queue pins, every queue's runners check their job). Other repositories go where they always did.
+#[test]
+fn a_repository_pinned_to_a_queue_runs_in_no_other() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match r.url.as_str() {
+        "https://api.github.com/repos/acme/eu-app/actions/runs/3" => Some(Response::new(200, "application/json", serde_json::json!({ "event": "push", "head_branch": "main", "head_sha": "abc", "path": ".github/workflows/ci.yml", "repository": { "id": 1 }, "head_repository": { "id": 1 } }).to_string())),
+        _ => None,
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let every = || Allow { forks: true, ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() },
+        Queue { name: "eu".into(), order: vec!["aws".into()], allow: every(), pins: vec!["acme/eu-*".into()], ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let before = launches(&clouds.0).len();
+    run(labelled("queued", 1, "acme/eu-app", None, "superci"));
+    let j = job(&store, 1);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("acme/eu-app runs only in eu (pinned there), and this job's queue is standard") && launches(&clouds.0).len() == before, "{j}");
+    // In its queue: a machine. Another repository, in standard: a machine whose runner checks its job (pins exist).
+    run(labelled("queued", 2, "acme/eu-app", None, "superci/queue=eu"));
+    run(labelled("queued", 3, "acme/app", None, "superci"));
+    assert_eq!((job(&store, 2)["state"].as_str(), job(&store, 3)["state"].as_str(), job(&store, 3)["check"].is_string()), (Some("launched"), Some("launched"), true));
+    // Job 3's runner given eu-app's job: refused before its first step.
+    let ask = |t: &str, body: &str| String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-3&t={t}")).with_body(body.to_string())).body).unwrap();
+    let token = job(&store, 3)["check"].as_str().unwrap().to_string();
+    assert_eq!(ask(&token, "repo=acme/eu-app&run=3&ref_type=branch"), "acme/eu-app runs only in eu (pinned there), and this job's queue is standard");
+    // Job 2's runner given another of eu-app's: taken.
+    let token = job(&store, 2)["check"].as_str().unwrap().to_string();
+    assert_eq!(String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-2&t={token}")).with_body("repo=acme/eu-app&run=3&ref_type=branch".to_string())).body).unwrap(), "ok");
 }
 
 /// GitLab's jobs are judged by a queue's rules from GitLab's own record: its pipeline's source as the event, the branch
@@ -3147,6 +3188,9 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     run(gitlab_event(2001, "pending", secret));
     run(gitlab_event(2004, "pending", secret));
     assert_eq!((job(2001)["state"].as_str(), job(2001)["queue"].as_str(), job(2004)["state"].as_str()), (Some("launched"), Some("release"), Some("launched")), "{} {}", job(2001), job(2004));
+    // (Its rules name branches and tags: GitLab gives its runners protected refs' jobs only.)
+    let made: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).map(|c| c.2.clone()).collect();
+    assert!(made.len() == 2 && made.iter().all(|f| f.contains("access_level=ref_protected")), "{made:?}");
     // A fork's merge request (to main), a push to another branch, a job GitLab says nothing of: refused, cancelled at
     // GitLab, no machine.
     let started = own.0.borrow().len();
@@ -3178,6 +3222,8 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
             "https://api.github.com/repos/acme/app/actions/runs/3" => record("push", "main", 1),
             "https://api.github.com/repos/acme/app/actions/runs/4" => record("pull_request", "main", 99),
             "https://api.github.com/repos/acme/app/actions/runs/5" => record("push", "v1.2", 1),
+            "https://api.github.com/repos/acme/web/actions/runs/8" => record("push", "main", 1),
+            "https://api.github.com/repos/acme/web/actions/runs/9" => record("push", "feature", 1),
             _ => None,
         }
     });
@@ -3203,8 +3249,11 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     // A tag the rules take, and the same name as a branch they do not.
     assert_eq!(ask(&token, "repo=acme/app&run=5&ref_type=tag").1, "ok");
     assert!(ask(&token, "repo=acme/app&run=5&ref_type=branch").1.starts_with("release takes branches main and tags v* only"));
-    // Another repository's job, a run it does not say, a run GitHub does not know.
-    assert_eq!(ask(&token, "repo=acme/web&run=3").1, "this runner is acme/app's, and the job is of acme/web");
+    // Another repository's job (an organization's runner takes any of its repositories' jobs with its label): judged
+    // by GitHub's record of its own run. A repository or a run it does not say, a run GitHub does not know.
+    assert_eq!(ask(&token, "repo=acme/web&run=8&ref_type=branch").1, "ok");
+    assert!(ask(&token, "repo=acme/web&run=9&ref_type=branch").1.starts_with("release takes branches main and tags v* only, and this is of feature"));
+    for bad in ["run=3", "repo=acme&run=3", "repo=acme/app/x&run=3", "repo=acme/a%20b&run=3"] { assert_eq!(ask(&token, bad).1, "its runner did not say the job's repository", "{bad}") }
     assert_eq!(ask(&token, "repo=acme/app").1, "its runner did not say the job's run");
     assert!(ask(&token, "repo=acme/app&run=6").1.starts_with("could not read its run from GitHub"));
     // Without its token, or with another's: nothing here.
@@ -9099,6 +9148,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
         a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
         a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses,
+        a_repository_pinned_to_a_queue_runs_in_no_other,
         queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
         a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
         a_deleted_runner_leaves_the_queues_it_was_in,
