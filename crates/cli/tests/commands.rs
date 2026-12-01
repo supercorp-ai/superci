@@ -208,11 +208,18 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     assert_eq!(ok(&["queues", "update", "release", "--pins=acme/eu-app,acme/eu-*"])["queue"]["pins"], serde_json::json!(["acme/eu-app", "acme/eu-*"]));
     assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "release"]).stdout).contains("Pinned here, and run nowhere else: acme/eu-app, acme/eu-*."));
     assert!(ok(&["queues", "update", "release", "--pins=none"])["queue"]["pins"].is_null());
+    // The default by that word; rules and runners cleared with none; a key given back to the provider with default.
+    assert_eq!(ok(&["queues", "retrieve", "default"])["queue"]["name"], "standard");
+    let cleared = ok(&["queues", "update", "release", "--branches=none", "--rows=none", "--cpu=4", "--max-jobs=none"]);
+    assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["order"].is_null() && cleared["queue"]["max_jobs"].is_null() && cleared["queue"]["machine"]["cpu"] == 4, "{cleared}");
+    assert!(ok(&["queues", "update", "release", "--cpu=default", "--rows=cloudflare"])["queue"]["machine"]["cpu"].is_null());
     // Made the default: listed first; the default cannot be deleted; standard again, then release goes.
     assert_eq!(ok(&["queues", "update", "release", "--default"])["default"], true);
     assert_eq!(ok(&["queues", "list"])["default"], "release");
     assert!(refused(&["queues", "delete", "release", "--confirm"]).contains("release is the default queue"));
     ok(&["queues", "update", "standard", "--default"]);
+    // Already the default, with a change: the change alone.
+    assert_eq!(ok(&["queues", "update", "standard", "--default", "--max-jobs=9"])["queue"]["max_jobs"], 9);
     assert_eq!(ok(&["queues", "delete", "release", "--confirm"])["deleted"], "release");
     assert_eq!(names(&ok(&["queues", "list"])), vec!["standard".to_string()]);
     // Refused before anything is written.
@@ -225,6 +232,10 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
         (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
         (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),
         (&["queues", "delete", "standard"][..], "Add --confirm"),
+        (&["queues", "retrieve"][..], "Say which: `superci queues retrieve standard`"),
+        (&["queues", "update"][..], "Say which: `superci queues update release`"),
+        (&["queues", "update", "standard", "--cpu=lots"][..], "CPUs"),
+        (&["queues", "update", "standard", "--family=m8g", "--arch=x64"][..], "m8g machines are arm64"),
     ] {
         let e = refused(args);
         assert!(e.contains(said), "{args:?}: {e}");
