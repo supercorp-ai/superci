@@ -120,6 +120,33 @@ pub struct Config {
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl Config {
+    /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
+    /// order and not taken out, in order).
+    pub fn queues(&self) -> Vec<Queue> {
+        if !self.records.queues.is_empty() { return self.records.queues.clone() }
+        vec![Queue { name: STANDARD.into(), order: self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: self.machine.clone(),
+            max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, ..Default::default() }]
+    }
+
+    /// The queue a label without `queue=` goes to.
+    pub fn default_queue(&self) -> String { self.routing.default_queue.clone().unwrap_or_else(|| STANDARD.into()) }
+
+    /// The queue a label names (none: the default one), or why there is none to go to: no such queue, or one kept by
+    /// a newer SuperCI with what this one does not know.
+    pub fn queue_for(&self, named: Option<&str>) -> std::result::Result<Queue, String> {
+        let queues = self.queues();
+        let want = named.map(str::to_string).unwrap_or_else(|| self.default_queue());
+        let Some(q) = queues.iter().find(|q| q.name == want) else {
+            return Err(format!("queue={want} is no queue of {} (its queues: {})", self.name(), queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")))
+        };
+        if !q.other.is_empty() || !q.allow.other.is_empty() { return Err(format!("the queue {want} has settings a newer SuperCI made: update the control plane (`superci planes update`) for its jobs to run")) }
+        Ok(q.clone())
+    }
+
+    /// A label's machine with what its queue's machine says where the label says nothing (a queue there is none of:
+    /// the CI's machine, and the job fails at its placement, saying so).
+    pub fn machine_for(&self, label: &Spec) -> Spec { label.or(&self.queue_for(label.queue.as_deref()).map(|q| q.machine).unwrap_or_else(|_| self.machine.clone())) }
+
     /// Every label it answers to, its own first.
     pub fn labels(&self) -> Vec<String> { std::iter::once(self.label.clone()).chain(self.more_labels.iter().filter(|l| **l != self.label).cloned()).collect() }
 
@@ -403,6 +430,8 @@ pub struct Job {
     /// Kept off spot machines, and the account's on-demand limit did not let its machine start: asked on a spot
     /// machine again, whatever kept it off them (and kept there: it waits for one rather than for that limit).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub spot_again: bool,
+    /// The queue it went to (see `Queue`); empty for a job from before queues, which went to `standard`.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub queue: String,
     /// The places where starting its machine failed: its next try starts with the others (cleared once one starts).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub failed_at: Vec<String>,
     /// What each region said when it had no spot machine for it, and the job went down the order (or waits).
@@ -837,6 +866,43 @@ struct Document { #[serde(default)] routing: Routing, #[serde(default)] launcher
 pub struct Records {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub accounts: Vec<Account>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub runners: Vec<RunnerRecord>,
+    /// The CI's queues (see `Queue`). None kept yet: `standard`, as the order and the machine are (see `Config::queues`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub queues: Vec<Queue>,
+}
+
+/// The queue that stands for a CI's settings before it keeps any queue, and that they become.
+pub const STANDARD: &str = "standard";
+
+/// A queue: where its jobs may run (runner words, in order: exactly these), the machine a label leaves unsaid, the
+/// largest machine and longest job it allows, its limits, and who may use it. Every queue has the same parts; the CI
+/// names one as its default (`Routing::default_queue`), where a label without `queue=` goes.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Queue {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub order: Vec<String>,
+    #[serde(default)] pub machine: Spec,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_cpu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub max_jobs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub monthly_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub daily_usd: Option<f64>,
+    #[serde(default)] pub allow: Allow,
+    /// What a newer SuperCI keeps on a queue that this one does not know (a rule, a limit): this one refuses the
+    /// queue's jobs rather than run them without it (see `Config::queue_for`).
+    #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Who may use a queue: all must hold; an empty one is anyone this CI takes jobs from. Never a fork's run unless
+/// `forks`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Allow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub workflows: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub forks: bool,
+    #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A cloud account beyond a provider's first (which is the provider's word). `cloud_id`: what its cloud calls it (Modal:
@@ -968,6 +1034,9 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
+    /// The queue a job whose label names none goes to (none set: `standard`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_queue: Option<String>,
 }
 
 /// An image of a control plane's own, in a container registry (`ghcr.io/acme/ci:2026-10`, or by its digest), that a
@@ -2570,7 +2639,7 @@ impl<'a> ControlPlane<'a> {
     /// What the code host's own runner of a job's size charges a minute: GitLab.com's for a GitLab job, else GitHub's
     /// (Linux x64 or arm64, Windows; with a GPU, GitHub's 4-core GPU runner).
     fn host_price(&self, j: &Job) -> f64 {
-        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| s.or(&self.config.machine)).unwrap_or_else(|| self.config.machine.clone());
+        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
         let cpu = j.cpu.or(spec.cpu).unwrap_or(2);
         if j.provider == "gitlab" { return gitlab_usd_per_minute(cpu) }
         if spec.gpu.is_some() { return 0.052 }
@@ -3151,7 +3220,7 @@ impl<'a> ControlPlane<'a> {
     async fn again_said(&self, j: &Job) -> &'static str {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) == "modal" { return again }
-        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| s.or(&self.config.machine)).unwrap_or_default();
+        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
         match self.place(&spec, j.provider == "gitlab", true, &SpotOut::default(), false, &[]).await {
             Ok(Placement::Run(places)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
@@ -3269,15 +3338,28 @@ impl<'a> ControlPlane<'a> {
         for r in self.config.records.runners.iter().filter(|r| !r.gone && further.iter().any(|a| a.name == r.account)) { connected.push(r.name.clone()) }
         if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
         for a in &self.config.launchers { if !connected.contains(&a.cloud) { connected.push(a.cloud.clone()) } }
-        // The order as set; places connected since then come after it (AWS's on-demand machines: right after its spot ones).
-        let mut order: Vec<String> = routing.order.iter().map(|p| p.cloud.clone()).collect();
-        for c in &connected {
-            if order.contains(c) { continue }
-            match order.iter().position(|o| o == "aws") { Some(at) if c == AWS_ON_DEMAND => order.insert(at + 1, c.clone()), _ => order.push(c.clone()) }
+        // The job's queue (none named: the default one). One there is none of, or that a newer SuperCI keeps with what
+        // this one does not know: the job fails, saying so.
+        let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(why) => return Ok(Placement::Fail(why)) };
+        // Queues kept: the queue's rows, exactly, in its order (a row taken out of another order is none of this one's
+        // business). None kept yet: `standard`, as the order has always been: as set, and places connected since then
+        // after it (AWS's on-demand machines: right after its spot ones).
+        let kept = !self.config.records.queues.is_empty();
+        let mut order: Vec<String> = if kept { queue.order.clone() } else { routing.order.iter().map(|p| p.cloud.clone()).collect() };
+        if !kept {
+            for c in &connected {
+                if order.contains(c) { continue }
+                match order.iter().position(|o| o == "aws") { Some(at) if c == AWS_ON_DEMAND => order.insert(at + 1, c.clone()), _ => order.push(c.clone()) }
+            }
         }
+        if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it (`superci queues update {} --rows=…`, or its page in the dashboard)", queue.name, queue.name))) }
         // A label naming a provider means all of its runners, as the order has them.
         let candidates: Vec<String> = match &spec.cloud {
-            Some(c) => { let v: Vec<String> = order.iter().filter(|o| self.config.records.provider_of(o) == c).cloned().collect(); if v.is_empty() { vec![c.clone()] } else { v } }
+            Some(c) => {
+                let v: Vec<String> = order.iter().filter(|o| self.config.records.provider_of(o) == c).cloned().collect();
+                if v.is_empty() && kept { return Ok(Placement::Fail(format!("provider={c}: the queue {} has no {} runner (it has {})", queue.name, cloud_name(c), order.join(", ")))) }
+                if v.is_empty() { vec![c.clone()] } else { v }
+            }
             None => order,
         };
         if candidates.is_empty() { return Ok(Placement::Fail(format!("no cloud connected for jobs: connect one in the {} dashboard", self.config.name()))) }
@@ -3306,7 +3388,7 @@ impl<'a> ControlPlane<'a> {
             };
             // Limits from the order: turned off, jobs at once, spend this month.
             let pool = routing.pool(cloud);
-            if pool.is_some_and(|p| p.off) { never.push(format!("{name} is turned off")); continue }
+            if !kept && pool.is_some_and(|p| p.off) { never.push(format!("{name} is turned off")); continue }
             // Its cloud account's limit for the month, its providers together.
             let account = self.config.records.account_of(cloud);
             if let Some(cap) = routing.account_usd.get(account) {
@@ -3405,7 +3487,7 @@ impl<'a> ControlPlane<'a> {
         let Ok(creds) = self.aws_creds(plane_url, &a).await else { return };
         let (from, now) = (j.launched_ms.unwrap_or(j.at_ms), self.clock.now_ms());
         let hours = end.saturating_sub(from).max(60_000) as f64 / 3_600_000.0;
-        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| s.or(&self.config.machine)).unwrap_or_default();
+        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
         let machine = match j.zone.as_deref() {
             Some(zone) if !(spec.on_demand() || j.on_demand) => aws::spot_cost(self.http, &region, zone, &creds, &kind, spec.os(), from, end, now).await,
             _ => { let p = aws::on_demand_price(self.http, &creds, &region, &kind, spec.os(), now).await; self.note_permission(a.account(), "Prices", &p).await; p.map(|p| p * hours) }
@@ -3919,7 +4001,7 @@ impl<'a> ControlPlane<'a> {
         let gitlab = job.provider == "gitlab";
         let label = if job.label.is_empty() { self.config.label.clone() } else { job.label.clone() };
         let spec = match self.config.parse(&label) {
-            Some(Ok(s)) => Ok(s.or(&self.config.machine)),
+            Some(Ok(s)) => Ok(self.config.machine_for(&s)),
             Some(Err(e)) => Err(e),
             None => Err(format!("{label} is not this control plane's label")),
         };
@@ -3930,7 +4012,12 @@ impl<'a> ControlPlane<'a> {
         let mut intrinsic = false;
         let result: Result<()> = async {
             let spec = match spec { Ok(s) => s, Err(e) => { intrinsic = true; return Err(e) } };
-            if let Some(why) = self.config.routing.too_large(&spec) { intrinsic = true; return Err(why) }
+            // Its queue (one there is none of fails every job with this label alike); its largest machine is the
+            // queue's (`standard`'s: the CI's, as it was).
+            let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(why) => { intrinsic = true; return Err(why) } };
+            job.queue = queue.name.clone();
+            let largest = Routing { max_cpu: queue.max_cpu.or(self.config.routing.max_cpu), ..Default::default() };
+            if let Some(why) = largest.too_large(&spec) { intrinsic = true; return Err(why) }
             let image = match self.config.routing.image_of(&spec) { Ok(i) => i, Err(why) => { intrinsic = true; return Err(why) } };
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)

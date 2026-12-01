@@ -44,10 +44,19 @@ pub struct Spec {
     /// Only this AWS region (`region=us-east-1`): for a job that must start where its network is (a NAT gateway, a
     /// peered VPC in one region). AWS's runners that start machines there; others pass it on down the order.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub region: Option<String>,
+    /// The queue a job goes to (`queue=release`): its rows, its machine, who may use it. Unset: the CI's default
+    /// queue. A label's only: never a machine's, nor a default's.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub queue: Option<String>,
 }
 
 /// What a label can say: its keys, in the order they are written when a label is made from a machine.
-pub const KEYS: [&str; 15] = ["cpu", "ram", "disk", "disk-speed", "disk-iops", "arch", "os", "image", "gpu", "family", "scratch", "provider", "region", "spot", "docker-cache"];
+pub const KEYS: [&str; 16] = ["cpu", "ram", "disk", "disk-speed", "disk-iops", "arch", "os", "image", "gpu", "family", "scratch", "provider", "region", "spot", "docker-cache", "queue"];
+
+/// Whether a word can name a queue: 2 to 32 lowercase letters, digits and dashes, no dash first or last, and not
+/// `default` (what a label without `queue=` goes to is the CI's default queue, whatever it is called).
+pub fn queue_name(word: &str) -> bool {
+    (2..=32).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !word.starts_with('-') && !word.ends_with('-') && word != "default"
+}
 
 /// Whether a word is an AWS region's name: `us-east-1`, `ap-southeast-2`, `us-gov-west-1`.
 pub fn aws_region(name: &str) -> bool {
@@ -76,7 +85,7 @@ pub fn valid_image_name(name: &str) -> Result<(), String> {
 pub const UBUNTU_26_FROM_MS: u64 = 1_795_046_400_000;
 
 /// How a label is written, for a job whose label is not understood.
-const HOW: &str = "A label says a machine as key=value pairs after its name, like superci/cpu=8/ram=32. The keys: cpu, ram, disk, disk-speed, disk-iops, arch, os, image, gpu, family, scratch, provider, spot, docker-cache";
+const HOW: &str = "A label says a machine as key=value pairs after its name, like superci/cpu=8/ram=32. The keys: cpu, ram, disk, disk-speed, disk-iops, arch, os, image, gpu, family, scratch, provider, region, spot, docker-cache, queue";
 
 /// The AWS machine families a label may name: what a job's CPUs come from (compute, general, memory), AMD and arm64,
 /// and those with a local NVMe disk. Each with its memory for each CPU (GB).
@@ -182,6 +191,7 @@ impl Spec {
             "region" => self.region = Some(if aws_region(value) { value.to_string() } else { return Err(format!("region is an AWS region (us-east-1), not “{value}”")) }),
             "spot" => self.spot = Some(one_of(&["true", "false"])? == "true"),
             "docker-cache" => self.docker_cache = Some(one_of(&["true", "false"])? == "true"),
+            "queue" => self.queue = Some(if queue_name(value) { value.to_string() } else { return Err(format!("queue is the name of one of your queues (2 to 32 lowercase letters, digits and dashes), not “{value}”")) }),
             _ => return Err(format!("“{key}” is not a key a label has. {HOW}")),
         }
         Ok(())
@@ -234,6 +244,8 @@ impl Spec {
             families: if self.families.is_empty() { default.families.clone() } else { self.families.clone() },
             // (Not the default's region for a label that names another provider.)
             region: self.region.clone().or_else(|| default.region.clone().filter(|_| self.cloud.as_deref().is_none_or(|c| c == "aws"))),
+            // (A label's alone: a queue's or the CI's machine never says one.)
+            queue: self.queue.clone(),
         }
     }
 
