@@ -2032,11 +2032,13 @@ fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filte
     {
         let mut m = served.store.0.lock().unwrap();
         let mut keep = |id: u64, run: u64, at: u64, conclusion: &str| {
-            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "name": "tests", "workflow": "CI", "state": "done", "conclusion": conclusion, "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": if id == 779 { "acme/web" } else { "acme/app" }, "name": "tests", "workflow": "CI", "state": "done", "conclusion": conclusion, "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
             m.insert(format!("recent:{at:013}:{id}"), String::new());
             m.insert(format!("runjob:{run}:1:{id}"), String::new());
         };
         keep(777, 5, (today - 3) * 86_400_000 + 3_600_000, "success");
+        // (Another repository's run of the same id: GitHub's run ids are its own, GitLab's pipelines their instance's.)
+        keep(779, 5, (today - 3) * 86_400_000 + 3_600_001, "success");
         (0..60).for_each(|n| keep(1_000 + n, 100 + n, (today - 1) * 86_400_000 + 3_600_000 + n, "success"));
         (0..30).for_each(|n| keep(2_000 + n, 200 + n, (today - 2) * 86_400_000 + 3_600_000 + n, if n == 7 { "failure" } else { "success" }));
         m.insert("runs-indexed".into(), String::new());
@@ -2050,11 +2052,13 @@ fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filte
     let (code, v) = json(&home, &["jobs", "retrieve", "778"]);
     assert!(code == 1 && v["error"].as_str().unwrap().starts_with("That job is not among those this control plane keeps (ids are in `superci jobs list`"), "{v}");
     let (code, v) = json(&home, &["runs", "retrieve", "5"]);
-    assert!(code == 0 && v["runs"][0]["id"] == 5 && v["runs"][0]["job_list"][0]["id"] == 777, "{v}");
+    let of = |repo: &str| v["runs"].as_array().unwrap().iter().find(|r| r["repo"] == repo).map(|r| ids(r, "job_list")).unwrap_or_default();
+    assert!(code == 0 && v["runs"].as_array().is_some_and(|r| r.len() == 2) && of("acme/app") == ["777"] && of("acme/web") == ["779"], "each its own repository's: {v}");
     // A day's, by a filter; of a run's alone; none the day before; a failed one.
     let listed = json(&home, &["jobs", "list", &format!("--filter=created:{}", day(3))]).1;
-    assert_eq!((ids(&listed, "jobs"), listed["has_more"].as_bool(), listed["next"].is_null()), (vec!["777".to_string()], Some(false), true), "{listed}");
-    assert_eq!(ids(&json(&home, &["jobs", "list", &format!("--filter=created:{} run:5", day(3))]).1, "jobs"), ["777"]);
+    assert_eq!((ids(&listed, "jobs"), listed["has_more"].as_bool(), listed["next"].is_null()), (vec!["779".to_string(), "777".to_string()], Some(false), true), "{listed}");
+    assert_eq!(ids(&json(&home, &["jobs", "list", &format!("--filter=created:{} run:5 repo:acme/app", day(3))]).1, "jobs"), ["777"]);
+    assert!(said(&["runs", "list", "--filter=status:cancelled"]).contains("No runs hold to that filter."));
     assert!(said(&["jobs", "list", &format!("--filter=created:{}", day(4))]).contains("No jobs hold to that filter."));
     assert_eq!(ids(&json(&home, &["jobs", "list", "--filter=status:failed"]).1, "jobs"), ["2007"]);
     assert_eq!(ids(&json(&home, &["runs", "list", "--filter=status:failed"]).1, "runs"), ["207"]);
@@ -2069,7 +2073,7 @@ fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filte
     assert_eq!(ids(&json(&home, &["runs", "list", "--limit=2", "--after=158"]).1, "runs"), ["157", "156"]);
     // What is not taken is said before anything is asked.
     for (args, e) in [(&["jobs", "list", "--filter=day:2026-09-21"][..], "--filter: no key `day` here"), (&["runs", "list", "--filter=job:tests"], "--filter: no key `job` here"),
-        (&["jobs", "list", "--limit=0"], "--limit is 1 to 100."), (&["runs", "list", "--limit=101"], "--limit is 1 to 100."), (&["jobs", "list", "--after=x"], "--after takes an id, as the list gives them.")] {
+        (&["jobs", "list", "--limit=0"], "--limit is 1 to 100."), (&["runs", "list", "--limit=101"], "--limit is 1 to 100."), (&["jobs", "list", "--after=x"], "--after takes an id, as the list gives them."), (&["runs", "list", "--after="], "--after takes an id, as the list gives them.")] {
         let (code, v) = json(&home, args);
         assert!(code == 2 && v["error"].as_str().unwrap().starts_with(e), "{args:?}: {v}");
     }

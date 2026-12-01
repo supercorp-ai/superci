@@ -9083,7 +9083,7 @@ mod tests {
         again["spot_again"] = false.into();
         assert_eq!(job_words(&again)["why"], "On a spot machine again: run again after AWS took back its spot machine, with nothing else in the order to run it");
         again["cloud"] = "cloudflare".into();
-        assert_eq!(job_words(&again)["why"], "");
+        assert!(job_words(&again)["why"].is_null());
         (again["cloud"], again["spot_again"]) = ("aws".into(), true.into());
         // A disk that is not the standard one is in the job's row, beside its machine.
         (again["disk_gb"], again["machine_type"], again["cpu"]) = (120.into(), "r8a.8xlarge".into(), 32.into());
@@ -9298,10 +9298,9 @@ mod tests {
         assert_eq!((listed[0]["name"].as_str(), listed[0]["job_id"].as_u64(), listed[0]["state"].as_str(), listed[0]["started_for"].as_u64()), (Some("E2E (1/2)"), Some(11), Some("failed"), Some(12)));
         assert_eq!((listed[1]["name"].as_str(), listed[1]["job_id"].as_u64(), listed[1]["conclusion"].as_str()), (Some("E2E (2/2)"), Some(12), None));
         assert!(job_link(&listed[0]).ends_with("/acme/app/actions/runs/5/job/11"));
-        // Commands say the same in a job's line, and keep `state` as it was beside it.
-        let words = job_words(&job("done", Some("failure")));
-        assert_eq!((words["state"].as_str(), words["ended"].as_str()), (Some("done"), Some("failed")));
-        assert!(job_words(&job("done", None))["ended"].is_null() && job_words(&job("failed", None))["ended"].is_null());
+        // Commands say the same in a job's line: how it ended, else how far SuperCI got with it.
+        assert_eq!(job_words(&job("done", Some("failure")))["status"], "failed");
+        assert_eq!((job_words(&job("done", None))["status"].as_str(), job_words(&job("failed", None))["status"].as_str()), (Some("done"), Some("failed")));
     }
 
     #[test]
@@ -10039,17 +10038,17 @@ mod tests {
             // One still going, and a job alone in its run (from before attempts were kept).
             job(5, 71, Some(1), "Unit", 1000, 8, 0, "running", None), job(6, 72, None, "Deploy", 2000, 5, 40, "done", Some("success")) ];
         let runs = runs_of(&jobs);
-        let said: Vec<(u64, Option<u64>, &str, u64, Option<u64>)> = runs.iter().map(|r| (r["id"].as_u64().unwrap(), r["attempt"].as_u64(), r["state"].as_str().unwrap(), r["jobs"].as_u64().unwrap(), r["took_ms"].as_u64().filter(|_| r["state"] != "running"))).collect();
+        let said: Vec<(u64, Option<u64>, &str, u64, Option<u64>)> = runs.iter().map(|r| (r["id"].as_u64().unwrap(), r["attempt"].as_u64(), r["status"].as_str().unwrap(), r["jobs"].as_u64().unwrap(), r["duration_ms"].as_u64().filter(|_| r["status"] != "running"))).collect();
         assert_eq!(said, vec![(72, None, "passed", 1, Some(45_000)), (71, Some(1), "running", 1, None), (70, Some(2), "passed", 1, Some(305_000)), (70, Some(1), "failed", 3, Some(557_000))]);
         // The run's cost is its machines' together; the job it waited for is the one over last.
         let first = &runs[3];
-        assert!((first["usd"].as_f64().unwrap() - 0.53).abs() < 0.001, "{first}");
+        assert!((first["cost_usd"].as_f64().unwrap() - 0.53).abs() < 0.001, "{first}");
         assert_eq!(run_last(first), "Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine");
         assert_eq!((run_last(&runs[0]).as_str(), run_last(&runs[1]).as_str()), ("", ""), "one job: nothing to compare");
         assert_eq!((first["link"].as_str(), runs[2]["link"].as_str()), (Some("https://github.com/acme/app/actions/runs/70"), Some("https://github.com/acme/app/actions/runs/70/attempts/2")));
         assert_eq!(run_names(&runs[2]), ("Tests".to_string(), "app · attempt 2".to_string()));
         let words = run_words(first);
-        assert_eq!((words["state"].as_str(), words["took"].as_str(), words["jobs"].as_u64(), words["last"]["job"].as_str(), words["job_ids"].to_string()), (Some("failed"), Some("9m 17s"), Some(3), Some("E2E (1/2)"), "[1,2,3]".to_string()));
+        assert_eq!((words["status"].as_str(), words["duration_ms"].as_u64(), words["jobs"].as_u64(), words["last"]["job"].as_str(), words["job_ids"].to_string(), words["last_said"].as_str()), (Some("failed"), Some(557_000), Some(3), Some("E2E (1/2)"), "[1,2,3]".to_string(), Some("Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine")));
         // The Jobs page has them under Runs, beside the jobs one by one.
         let status = serde_json::json!({ "containers": true, "launchers": [], "aws": { "account_id": "1", "region": "us-east-1" }, "jobs": jobs });
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
@@ -10877,7 +10876,7 @@ mod rest_tests {
         // A key listed without its name or its end is none.
         assert_eq!(read_keys(&serde_json::json!({ "read_keys": [{ "until_ms": 1 }, { "name": "AGENT" }, { "name": "CI", "until_ms": 2 }] })), [("CI".to_string(), 2)]);
         // A job cancelled while its machine came up is cancelled.
-        for state in ["cancelled", "orphan"] { assert_eq!(job_words(&serde_json::json!({ "state": state }))["state"], "cancelled") }
+        for state in ["cancelled", "orphan"] { assert_eq!(job_words(&serde_json::json!({ "state": state }))["status"], "cancelled") }
         assert_eq!(plain_reason(&serde_json::json!({ "state": "waiting" })), "Waiting for a free runner");
         // GitLab's own, alone, is what runners are best near.
         let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, moved_to: None, standby: false, version: None,
@@ -11868,9 +11867,9 @@ mod rest_tests {
         assert!(job_disk(&serde_json::json!({ "cloud": "modal-two", "disk_gb": 60 })).is_null());
         // A run with its first attempt taken back and nothing after it yet is going; with its next, as that one is.
         let taken = serde_json::json!({ "job_id": 1, "run_id": 7, "repo": "acme/a", "provider": "local", "state": "failed", "interrupted": true, "at_ms": now_ms(), "ended_ms": now_ms() });
-        assert_eq!(runs_of(std::slice::from_ref(&taken))[0]["state"], "running");
+        assert_eq!(runs_of(std::slice::from_ref(&taken))[0]["status"], "running");
         let next = serde_json::json!({ "job_id": 2, "run_id": 7, "repo": "acme/a", "provider": "local", "state": "done", "conclusion": "success", "no_spot": true, "at_ms": now_ms(), "ended_ms": now_ms() });
-        assert_eq!(runs_of(&[taken.clone(), next])[0]["state"], "passed");
+        assert_eq!(runs_of(&[taken.clone(), next])[0]["status"], "passed");
         // Words: a name with capitals and digits made safe; taken by a runner with no account, or a kept one.
         let none = Records::default();
         assert_eq!(modal_word(&[Launcher { cloud: "modal".into(), url: "https://acme--x.modal.run".into() }], &none, false, "Two2", ""), Ok("modal-two2".to_string()));

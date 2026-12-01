@@ -157,8 +157,14 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
         }
         m.insert("runs-indexed".into(), String::new());
     }
+    // (A page once the dashboard has read its control plane.)
+    let read = |link: &str, path: &str| {
+        let mut page = String::new();
+        for _ in 0..40 { let (status, got) = common::part(link, path); assert_eq!(status, 200, "{path}"); page = got; if !page.contains("Reading your control plane") { break } std::thread::sleep(std::time::Duration::from_millis(250)) }
+        page
+    };
     let (mut child, link) = dashboard(&home);
-    let shown = |path: &str| { let (status, page) = common::part(&link, path); assert_eq!(status, 200, "{path}"); page };
+    let shown = |path: &str| read(&link, path);
     // None: the latest, the box empty.
     let page = shown("/?p=runs&fragment=1");
     assert!(page.contains("<h2>Recent runs</h2>") && page.contains(r#"name="filter" value="""#) && !page.contains(">Clear<"), "{page}");
@@ -174,6 +180,10 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(page.contains("tests 9") && page.contains("tests 0") && !page.contains("tests 10<") && !page.contains("Show more"), "{}", common::words(&page));
     let page = shown("/?p=runs&filter=status%3Apassed&fragment=1");
     assert!(page.contains("Show more ›"), "{}", common::words(&page));
+    // A page further on with no filter: from where the last ended; none held by a filter among runs either.
+    let page = shown("/?p=jobs&after=5010&fragment=1");
+    assert!(page.contains("tests 9") && !page.contains("tests 10<"), "{}", common::words(&page));
+    assert!(common::words(&shown("/?p=runs&filter=status%3Acancelled&fragment=1")).contains("No runs hold to that filter"));
     // Nothing held, and what is not taken: said, with the box to change it.
     assert!(common::words(&shown("/?p=jobs&filter=status%3Acancelled&fragment=1")).contains("No jobs hold to that filter"));
     let page = common::words(&shown("/?p=runs&filter=nope%3A1&fragment=1"));
@@ -186,9 +196,9 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     kept["plane"]["Aws"]["url"] = older.into();
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    let (_, page) = common::part(&link, "/?p=jobs&filter=status%3Apassed&fragment=1");
+    let page = read(&link, "/?p=jobs&filter=status%3Apassed&fragment=1");
     assert!(common::words(&page).contains("Its latest only: an older control plane") && page.contains("tests 59") && !page.contains("Show more"), "{}", common::words(&page));
-    let (_, page) = common::part(&link, "/?p=runs&filter=status%3Afailed&fragment=1");
+    let page = read(&link, "/?p=runs&filter=status%3Afailed&fragment=1");
     assert!(common::words(&page).contains("Its latest only: an older control plane"), "{}", common::words(&page));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -11383,7 +11393,7 @@ mod github_in_browser {
         // Listed, with its repository and its page at GitHub.
         let jobs = json(&home, &["jobs", "list"]).1;
         let listed = &jobs["jobs"][0];
-        assert_eq!((listed["job"].as_str(), listed["ended"].as_str()), (Some("test"), Some("passed")), "{jobs}");
+        assert_eq!((listed["job"].as_str(), listed["status"].as_str()), (Some("test"), Some("passed")), "{jobs}");
         assert!(listed["link"].as_str().unwrap().starts_with("https://github.com/acme/app/actions/runs/"), "{jobs}");
         // Its log, from GitHub.
         let o = superci(&home, &["jobs", "retrieve", &id.to_string()]);
@@ -12284,7 +12294,7 @@ mod gitlab_in_browser {
 
         let jobs = json(&home, &["jobs", "list"]).1;
         let listed = &jobs["jobs"][0];
-        assert_eq!((listed["job"].as_str(), listed["ended"].as_str()), (Some("test"), Some("passed")), "{jobs}");
+        assert_eq!((listed["job"].as_str(), listed["status"].as_str()), (Some("test"), Some("passed")), "{jobs}");
         assert_eq!(listed["link"].as_str(), Some(format!("https://gitlab.com/acme/app/-/jobs/{id}").as_str()), "{jobs}");
         let o = superci(&home, &["jobs", "retrieve", &id.to_string()]);
         let said = String::from_utf8_lossy(&o.stdout);

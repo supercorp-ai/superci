@@ -3085,6 +3085,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     }
     assert!(String::from_utf8_lossy(&ask("GET", "/jobs?filter=nope:1", agent).body).contains("no key `nope` here"));
     assert_eq!((ask("GET", "/jobs?after=99", agent).status, ask("GET", "/runs?after=99", agent).status, ask("GET", "/jobs", "superci_read_one-that-ended").status, block_on(plane.handle(get("/jobs"))).status), (404, 404, 401, 404));
+    assert_eq!((block_on(plane.handle(get("/runs"))).status, block_on(plane.handle(get("/run?id=1"))).status), (404, 404), "no key, nothing");
     // Runs: each one's jobs, every one kept (before the run index is built, from every job); one not kept, none.
     let runs = list("/runs");
     assert_eq!((runs["runs"].clone(), ids(&runs).len(), runs["has_more"].as_bool()), (serde_json::json!([1]), 3, Some(false)), "{runs}");
@@ -3101,6 +3102,9 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
     assert_eq!(ids(&list("/run?id=1")), [1, 2, 1977], "as the run index has them");
     // A run run again: placed by its first job ever, its attempts together, each a record a filter reads.
+    // (And a job of no run, which is no run's: passed over.)
+    store.0.borrow_mut().insert("job:5".into(), serde_json::json!({ "job_id": 5, "run_id": 0, "repo": "acme/app", "state": "failed", "at_ms": at - 50_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": false }).to_string());
+    store.0.borrow_mut().insert(format!("recent:{:013}:5", at - 50_000), String::new());
     for (id, attempt, when) in [(900u64, 1u64, at - 10_000), (901, 2, at + 9_000)] {
         store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 900, "attempt": attempt, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": when, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
         for key in [format!("recent:{when:013}:{id}"), format!("runjob:900:{attempt}:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
@@ -3131,6 +3135,9 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     let rest = list(&format!("/runs?filter=repo:acme/web&after={}", few["next"]));
     assert_eq!((rest["runs"].clone(), rest["has_more"].as_bool()), (serde_json::json!([1]), Some(false)), "{rest}");
     assert_eq!(list("/runs?filter=created:2026-09-20")["runs"], serde_json::json!([]));
+    // Going on after a run, a filter few hold: where to go on from is older than that run.
+    let after = list("/runs?filter=repo:acme/web&after=11099");
+    assert!(after["runs"] == serde_json::json!([]) && after["has_more"] == true && after["next"].as_u64().is_some_and(|n| n < 11_099), "{after}");
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
@@ -8488,6 +8495,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_spot_only_with_no_region_left,
         a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_spot_and_is_in_another_pool,
         jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
+        jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)

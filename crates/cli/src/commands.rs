@@ -690,7 +690,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let (mut said, mut data) = (vec![], vec![]);
             // (Each run found has its jobs: a run is made of them.)
             of.iter().rev().for_each(|r| {
-                let raw: Vec<&Value> = jobs.iter().filter(|j| j["run_id"] == r["id"] && j["attempt"].as_u64().filter(|a| *a != 0) == r["attempt"].as_u64()).collect();
+                let raw: Vec<&Value> = jobs.iter().filter(|j| j["run_id"] == r["id"] && j["repo"] == r["repo"] && j["attempt"].as_u64().filter(|a| *a != 0) == r["attempt"].as_u64()).collect();
                 let mut its: Vec<Value> = raw.iter().map(|j| job_words(j)).collect();
                 said.push(run_line(r));
                 said.push(r["link"].as_str().unwrap_or_default().to_string());

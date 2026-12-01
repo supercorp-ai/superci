@@ -289,7 +289,8 @@ mod tests {
             ("(repo:a)", "parentheses"), ("repo:", "say what repo is"), (r#"workflow:"build"#, "not closed"), ("spot:yes", "true or false"), ("cpu:many", "no number"),
             ("cost:free", "no amount"), ("duration:10x", "no duration"), ("duration:m", "no duration"), ("duration:10", "no duration"), ("created:yesterday", "no time"), ("created:2026-02-30", "no time"),
             ("created:2026-11-29T25:00Z", "no time"), ("created:2026-11-29T14:00", "no time"), ("created:2026-11-29T14:00+1:00", "no time"), ("created:2026-11-29T14:00:00+01", "no time"),
-            ("created:2026-11-29T14", "no time"), ("created:-soon", "no time"), ("cpu:*..*", "open at both ends"), ("cpu:>x", "no number"), ("cpu:1..x", "no number"), ("cpu:x..2", "no number"), ("id:latest", "id is an id"), ("id:1,", "id is an id")] {
+            ("created:2026-11-29T14", "no time"), ("created:-soon", "no time"), ("cpu:*..*", "open at both ends"), ("cpu:>x", "no number"), ("cpu:1..x", "no number"), ("cpu:x..2", "no number"), ("id:latest", "id is an id"), ("id:1,", "id is an id"), ("repo:a)", "parentheses"), ("duration:10m5", "no duration"),
+            ("created:1969-12-31", "no time"), ("created:2026-11-29T14:00:00+25:00", "no time"), ("created:2026-11-29T4:00Z", "no time")] {
             assert!(refused(q).contains(said), "{q}: {}", refused(q));
         }
         assert!(duration("99999999999999999999d").is_none() && duration("9999999999999w").is_none());

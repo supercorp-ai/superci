@@ -153,7 +153,7 @@ mod tests {
     const T: u64 = 1_790_000_000_000;
 
     fn job(id: u64, run: u64, state: &str, conclusion: Option<&str>) -> Value {
-        json!({ "job_id": id, "run_id": run, "repo": "acme/app", "name": format!("job {id}"), "workflow": "CI", "state": state, "conclusion": conclusion, "at_ms": T + id, "installation_id": 42, "cloud": "aws" })
+        json!({ "job_id": id, "run_id": run, "repo": "acme/app", "name": format!("job {id}"), "workflow": "CI", "state": state, "conclusion": conclusion, "at_ms": T + id, "installation_id": 42, "cloud": "aws", "seen_in_progress": true })
     }
 
     #[test]
@@ -184,14 +184,14 @@ mod tests {
         j["on_demand"] = true.into();
         assert_eq!(super::job(&j, T)["spot"], false);
         // Not AWS's machine, no run, no attempt, nothing ended: none said.
-        let bare = super::job(&json!({ "job_id": 8, "run_id": 0, "attempt": 0, "state": "waiting", "provider": "gitlab", "machine_id": "sandbox-1", "repo": "" }), T);
+        let bare = super::job(&json!({ "job_id": 8, "run_id": 0, "attempt": 0, "state": "waiting", "provider": "gitlab", "machine_id": "sandbox-1", "repo": "", "installation_id": 0, "cloud": "", "seen_in_progress": false }), T);
         for k in ["run", "attempt", "repo", "spot", "duration_ms", "cost_usd", "runner", "created_at"] { assert!(bare[k].is_null(), "{k}: {bare}") }
         assert_eq!((bare["host"].as_str(), bare["status"].as_str()), (Some("gitlab"), Some("waiting")));
     }
 
     #[test]
     fn a_jobs_cost_from_before_prices_were_kept_is_the_price_then() {
-        let old = |cloud: &str| json!({ "job_id": 1, "state": "done", "cloud": cloud, "machine_id": "m", "at_ms": T, "ended_ms": T + 3_600_000, "cpu": 2 });
+        let old = |cloud: &str| json!({ "job_id": 1, "run_id": 1, "repo": "acme/app", "installation_id": 42, "seen_in_progress": true, "state": "done", "cloud": cloud, "machine_id": "m", "at_ms": T, "ended_ms": T + 3_600_000, "cpu": 2 });
         let (cf, modal) = (job_cost(&old("cloudflare"), T).unwrap(), job_cost(&old("modal"), T).unwrap());
         assert!(cf > 0.0 && modal > 0.0 && cf != modal, "{cf} {modal}");
         assert_eq!(job_cost(&old("aws"), T), None, "no price kept, none known");
@@ -222,7 +222,7 @@ mod tests {
         jobs.extend([again, gitlab, taken, taken_again, no_spot]);
         let runs = runs(&jobs, T + 120_000);
         let of = |id: u64, attempt: Option<u64>| runs.iter().find(|r| r["id"] == id && r["attempt"].as_u64() == attempt).cloned().unwrap_or_else(|| panic!("{id}: {runs:?}"));
-        assert_eq!(runs.len(), 10, "{runs:?}");
+        assert_eq!(runs.len(), 9, "{runs:?}");
         let status = |id: u64| of(id, None)["status"].as_str().unwrap().to_string();
         assert_eq!([status(10), status(20), status(30), status(40), status(50), status(60), status(70), status(80)], ["passed", "running", "failed", "cancelled", "done", "passed", "running", "failed"]);
         assert_eq!(of(10, Some(2))["link"], "https://github.com/acme/app/actions/runs/10/attempts/2");
