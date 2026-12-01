@@ -2051,7 +2051,7 @@ fn queue_lines(q: &superci_core::plane::Queue, default: &str, v: &PlaneView) -> 
     said
 }
 
-fn machine_words(m: &Value) -> String {
+pub fn machine_words(m: &Value) -> String {
     let machine: superci_core::spec::Spec = serde_json::from_value(m.clone()).unwrap_or_default();
     // (As a label would say it, for what a command can copy; and in words.)
     let said = machine.describe();

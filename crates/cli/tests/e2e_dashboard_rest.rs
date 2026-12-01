@@ -1257,3 +1257,62 @@ fn a_move_whose_cloudflare_sign_in_cannot_be_renewed_stops_before_anything_moves
     let touched = |id: &str| m.served.aws.settings(id).iter().any(|(k, _)| k == "MOVE_TOKEN");
     assert!(!touched(superci_testkit::PLANE) && !touched("testplane0002"), "nothing moved");
 }
+
+/// Queues on the dashboard: the Runners page lists them, `standard` the default; a new one is named in a dialog and
+/// opens on its page, where each part (its runners, machine, limits, who may use it) is changed in its own dialog; it
+/// is made the default and back, then deleted. What cannot be is said, and nothing changes.
+#[test]
+fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    let page = |p: &str| common::words(&common::part(&link, &format!("/?p={p}&fragment=1")).1);
+    let until = |what: &str, p: &str, f: &dyn Fn(&str) -> bool| { for _ in 0..80 { if f(&page(p)) { return } std::thread::sleep(std::time::Duration::from_millis(250)) } panic!("{what}: {}", page(p)) };
+    let send = |fields: &[(&str, &str)]| { let (status, to, said) = common::post(&link, "/queue", fields); (status, to, common::words(&said)) };
+    until("standard, the default", "runners", &|w| w.contains("Queues") && w.contains("standard") && w.contains("Default") && w.contains("superci/queue=standard"));
+    // Named in its dialog: on to its page.
+    let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
+    assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
+    until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("None yet: its jobs fail until one is added"));
+    // Each part in its dialog.
+    for (fields, shown) in [
+        (vec![("part", "rows"), ("rows", "cloudflare")], "Cloudflare"),
+        (vec![("part", "machine"), ("machine", "cpu=2/ram=8")], "2 CPU"),
+        (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "longest job 30 minutes, 2 at once"),
+        (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("forks", "refuse")], "branches main, release/*; tags v*; events push; forks' pull requests refused"),
+    ] {
+        let mut all = vec![("action", "update"), ("name", "release")];
+        all.extend(fields.iter().copied());
+        let (status, to, said) = send(&all);
+        assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"), "{fields:?}: {said}");
+        until(shown, "queue&name=release", &|w| w.contains(shown));
+    }
+    // What cannot be: said, nothing changed.
+    for (fields, said) in [
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "cpu")], "is not key=value"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "queue=other")], "A queue's machine names no queue"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_jobs", "none")], "max_jobs is a whole number above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "-1")], "A limit is dollars above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "nowhere")], "release: no runner called nowhere"),
+        (vec![("action", "update"), ("name", "release"), ("part", "colour")], "Say what to change"),
+        (vec![("action", "update"), ("name", "nowhere"), ("part", "rows")], "nowhere is no queue of this CI"),
+        (vec![("action", "create"), ("name", "default")], "That cannot name a queue"),
+        (vec![("action", "create"), ("name", "release")], "release is a queue of this CI"),
+        (vec![("action", "delete"), ("name", "standard")], "That is the default queue"),
+    ] {
+        let (status, _, words) = send(&fields);
+        assert!(status >= 400 && words.contains(said), "{fields:?}: {status} {words}");
+    }
+    assert!(page("queue&name=release").contains("Cloudflare"));
+    // The default, and back; then deleted.
+    assert_eq!(send(&[("action", "default"), ("name", "release")]).0, 303);
+    until("release the default", "runners", &|w| w.contains("release") && w.find("release").zip(w.find("Default")).is_some_and(|(r, d)| r < d) && w.find("standard").zip(w.find("Default")).is_some_and(|(s, d)| s > d));
+    assert!(!page("queue&name=release").contains("Make default"));
+    assert_eq!(send(&[("action", "default"), ("name", "standard")]).0, 303);
+    until("standard the default again", "queue&name=release", &|w| w.contains("Make default"));
+    let (status, to, _) = send(&[("action", "delete"), ("name", "release")]);
+    assert_eq!((status, to.as_str()), (303, "/?p=runners#queues"));
+    until("release gone", "runners", &|w| !w.contains("superci/queue=release"));
+    assert!(page("queue&name=release").contains("No such queue"));
+    let _ = std::fs::remove_dir_all(&home);
+}

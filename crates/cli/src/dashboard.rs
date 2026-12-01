@@ -111,6 +111,8 @@ pub struct Dashboard {
     gitlab_shown: String,
     /// The job its page shows (`?p=job&id=…`, and `gl=…` for a GitLab job of a further connection).
     job_shown: (String, String),
+    /// The queue whose page is shown (`?p=queue&name=…`).
+    queue_shown: String,
     /// The run its page shows (`?p=run&repo=…&id=…&attempt=…`).
     run_shown: (String, String, String),
     /// The Runs and Jobs pages' filter and the id to go on after, as their address says them.
@@ -1199,7 +1201,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -2436,6 +2438,72 @@ impl Dashboard {
         let word = word.to_string();
         wait_for(plane.url(), &self.status_key, move |s| s["launchers"].as_array().is_some_and(|a| a.iter().any(|a| a["cloud"] == word.as_str())));
         Ok(())
+    }
+
+    /// A queue made, changed (`want`: the whole queue as it is to be), deleted, or made the default: checked as the
+    /// control plane will check it, written in one change of the settings, and waited for until the control plane
+    /// shows it. Before any queue is kept, `standard`'s machine alone is the control plane's machine, as it always was.
+    fn write_queue(&mut self, action: &str, name: &str, want: Option<superci_core::plane::Queue>, make_default: bool) -> Result<Response> {
+                use superci_core::plane::{Queue, STANDARD};
+                let (action, name) = (action.to_string(), name.to_string());
+                let plane = self.plane()?;
+                let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(message(503, "The control plane did not answer yet", "Try again in a few seconds.")) };
+                let knows = status.get("queues").is_some_and(|q| q.is_array());
+                let kept = status["queues_kept"] == true;
+                let now: Vec<Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_default();
+                let default = status["routing"]["default_queue"].as_str().unwrap_or(STANDARD).to_string();
+                let old = now.iter().find(|q| q.name == name).cloned();
+                // Before any queue is kept, `standard`'s machine alone is the control plane's machine, as it always was
+                // (any control plane takes it); anything else keeps the queues, which a newer control plane does.
+                // (A control plane that does not know queues says none: there, only a machine for `standard`.)
+                let machine_only = !kept && name == STANDARD && action == "update" && want.as_ref().is_some_and(|w| match &old {
+                    Some(o) => Queue { machine: o.machine.clone(), ..w.clone() } == *o,
+                    None => Queue { name: STANDARD.into(), machine: w.machine.clone(), ..Default::default() } == *w,
+                });
+                if machine_only {
+                    let spec = json_value(&want.as_ref().map(|w| w.machine.clone()).unwrap_or_default());
+                    self.put_secret(&plane, "MACHINE", &spec.to_string())?;
+                    self.shown(&plane, |s| s["machine"] == spec)?;
+                    return Ok(Response::redirect(&format!("/?p=queue&name={name}")))
+                }
+                if !knows || status["settings"] != true { return Ok(message(409, "Update the control plane first", "It does not know queues yet: update it on the Control plane page (or `superci planes update`), then add the queue.")) }
+                let stored: Vec<Queue> = if kept { now.clone() } else { vec![] };
+                let mut after = if kept { now.clone() } else { now.iter().filter(|q| q.name == STANDARD).cloned().collect() };
+                let mut new_default = default.clone();
+                match action.as_str() {
+                    "create" => {
+                        if old.is_some() { return Ok(message(409, "That queue is there already", &format!("{} is a queue of this CI. Nothing was changed.", esc(&name)))) }
+                        after.push(want.clone().unwrap_or_default());
+                        if make_default { new_default = name.clone() }
+                    }
+                    "update" => {
+                        let Some(at) = after.iter().position(|q| q.name == name) else { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) };
+                        after[at] = want.clone().unwrap_or_default();
+                        if make_default { new_default = name.clone() }
+                    }
+                    "delete" => {
+                        if name == default { return Ok(message(409, "That is the default queue", &format!("Jobs that name no queue go to {}: make another queue the default first.", esc(&name)))) }
+                        if old.is_none() { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) }
+                        after.retain(|q| q.name != name);
+                    }
+                    "default" => {
+                        if old.is_none() { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) }
+                        new_default = name.clone();
+                    }
+                    _ => return Ok(message(400, "Say what to do", "create, update or delete.")),
+                }
+                let (mut before_doc, mut after_doc) = (serde_json::json!({ "queues": json_value(&stored) }), serde_json::json!({ "queues": json_value(&after) }));
+                if new_default != default {
+                    before_doc["routing"] = serde_json::json!({ "default_queue": status["routing"]["default_queue"] });
+                    after_doc["routing"] = serde_json::json!({ "default_queue": new_default });
+                }
+                self.put_as_said(&plane, &status, before_doc, after_doc)?;
+                // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
+                let machine = after.iter().find(|q| q.name == new_default).map(|q| json_value(&q.machine));
+                if let Some(m) = machine.filter(|m| *m != status["machine"]) { self.put_secret(&plane, "MACHINE", &m.to_string())? }
+                let (gone, shown_default, back) = (action == "delete", new_default.clone(), if action == "delete" { "/?p=runners#queues".to_string() } else { format!("/?p=queue&name={name}") });
+                self.shown(&plane, move |s| s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == name.as_str()) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(STANDARD) == shown_default)?;
+                Ok(Response::redirect(&back))
     }
 
     /// `put_settings` of changes meant as said, not made from what a page showed: one whose way is gone (an item another
@@ -4056,67 +4124,50 @@ impl Dashboard {
                 self.set_about(about);
                 Ok(Response::redirect("/?p=settings"))
             }
-            // A queue made, changed, deleted, or made the default (`queue`: the whole queue as it is to be).
+            // A queue made, changed, deleted, or made the default (`queue`: the whole queue as it is to be; a command's).
             ("POST", "/queues") => {
-                use superci_core::plane::{Queue, STANDARD};
-                let plane = self.plane()?;
-                let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(message(503, "The control plane did not answer yet", "Try again in a few seconds.")) };
-                let (action, name) = (field("action"), field("name"));
-                let knows = status.get("queues").is_some_and(|q| q.is_array());
-                let kept = status["queues_kept"] == true;
-                let now: Vec<Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_default();
-                let default = status["routing"]["default_queue"].as_str().unwrap_or(STANDARD).to_string();
-                let old = now.iter().find(|q| q.name == name).cloned();
-                let want: Option<Queue> = if ["create", "update"].contains(&action.as_str()) {
-                    match serde_json::from_str::<Queue>(&field("queue")) { Ok(q) if q.name == name => Some(q), _ => return Ok(message(400, "That queue is not understood", "Nothing was changed.")) }
+                let want = if ["create", "update"].contains(&field("action").as_str()) {
+                    match serde_json::from_str::<superci_core::plane::Queue>(&field("queue")) { Ok(q) if q.name == field("name") => Some(q), _ => return Ok(message(400, "That queue is not understood", "Nothing was changed.")) }
                 } else { None };
-                // Before any queue is kept, `standard`'s machine alone is the control plane's machine, as it always was
-                // (any control plane takes it); anything else keeps the queues, which a newer control plane does.
-                // (A control plane that does not know queues says none: there, only a machine for `standard`.)
-                let machine_only = !kept && name == STANDARD && action == "update" && want.as_ref().is_some_and(|w| match &old {
-                    Some(o) => Queue { machine: o.machine.clone(), ..w.clone() } == *o,
-                    None => Queue { name: STANDARD.into(), machine: w.machine.clone(), ..Default::default() } == *w,
-                });
-                if machine_only {
-                    let spec = json_value(&want.as_ref().map(|w| w.machine.clone()).unwrap_or_default());
-                    self.put_secret(&plane, "MACHINE", &spec.to_string())?;
-                    self.shown(&plane, |s| s["machine"] == spec)?;
-                    return Ok(Response::redirect(&format!("/?p=queue&name={name}")))
-                }
-                if !knows || status["settings"] != true { return Ok(message(409, "Update the control plane first", "It does not know queues yet: update it on the Control plane page (or `superci planes update`), then add the queue.")) }
-                let stored: Vec<Queue> = if kept { now.clone() } else { vec![] };
-                let mut after = if kept { now.clone() } else { now.iter().filter(|q| q.name == STANDARD).cloned().collect() };
-                let mut new_default = default.clone();
-                match action.as_str() {
-                    "create" => {
-                        if old.is_some() { return Ok(message(409, "That queue is there already", &format!("{} is a queue of this CI. Nothing was changed.", esc(&name)))) }
-                        after.push(want.clone().unwrap_or_default());
-                        if field("default") == "on" { new_default = name.clone() }
+                self.write_queue(&field("action"), &field("name"), want, field("default") == "on")
+            }
+            // The same from a queue's page: one part of it at a time (`part`), from its dialog's fields.
+            ("POST", "/queue") => {
+                use superci_core::plane::{Queue, STANDARD};
+                let (action, name) = (field("action"), field("name"));
+                if action == "create" && !superci_core::spec::queue_name(&name) { return Ok(message(400, "That cannot name a queue", "2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default (what a label without queue= goes to).")) }
+                if action != "update" { return self.write_queue(&action, &name, (action == "create").then(|| Queue { name: name.clone(), ..Default::default() }), action == "default") }
+                let plane = self.plane()?;
+                let status = status_soon(plane.url(), &self.status_key).unwrap_or_default();
+                let queues: Vec<Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_else(|_| vec![Queue { name: STANDARD.into(), ..Default::default() }]);
+                let Some(mut q) = queues.into_iter().find(|q| q.name == name) else { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) };
+                let list = |f: &str| field(f).split(|c: char| c == ',' || c == '\n').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+                let number = |f: &str| -> std::result::Result<Option<u32>, String> { let v = field(f); if v.trim().is_empty() { Ok(None) } else { v.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some).ok_or(format!("{f} is a whole number above 0, or empty for none")) } };
+                let money = |f: &str| -> std::result::Result<Option<f64>, String> { let v = field(f); if v.trim().is_empty() { Ok(None) } else { v.trim().parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite()).map(Some).ok_or("A limit is dollars above 0, or empty for none".to_string()) } };
+                match field("part").as_str() {
+                    "rows" => q.order = list("rows"),
+                    "machine" => {
+                        // As a label says it, after its name: cpu=8/ram=32 (empty: each provider's standard).
+                        let mut spec = Spec::default();
+                        for pair in field("machine").split('/').map(str::trim).filter(|p| !p.is_empty()) {
+                            let Some((k, v)) = pair.split_once('=') else { return Ok(message(400, "That machine is not understood", &format!("{} is not key=value: write it as a label does, cpu=8/ram=32.", esc(pair)))) };
+                            if k == "queue" { return Ok(message(400, "That machine is not understood", "A queue's machine names no queue.")) }
+                            if let Err(e) = spec.set(k, v) { return Ok(message(400, "That machine is not understood", &esc(&e))) }
+                        }
+                        if let Err(e) = spec.check() { return Ok(message(400, "That machine does not go together", &esc(&e))) }
+                        q.machine = spec;
                     }
-                    "update" => {
-                        let Some(at) = after.iter().position(|q| q.name == name) else { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) };
-                        after[at] = want.clone().unwrap_or_default();
-                        if field("default") == "on" { new_default = name.clone() }
+                    "limits" => {
+                        let got = (|| Ok::<_, String>((number("max_cpu")?, number("max_minutes")?, number("max_jobs")?, money("monthly_usd")?, money("daily_usd")?)))();
+                        match got { Ok(l) => (q.max_cpu, q.max_minutes, q.max_jobs, q.monthly_usd, q.daily_usd) = l, Err(e) => return Ok(message(400, "That limit is not understood", &esc(&e))) }
                     }
-                    "delete" => {
-                        if name == default { return Ok(message(409, "That is the default queue", &format!("Jobs that name no queue go to {}: make another queue the default first.", esc(&name)))) }
-                        if old.is_none() { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) }
-                        after.retain(|q| q.name != name);
+                    "allow" => {
+                        (q.allow.repos, q.allow.branches, q.allow.tags, q.allow.events, q.allow.workflows) = (list("repos"), list("branches"), list("tags"), list("events"), list("workflows"));
+                        q.allow.forks = field("forks") == "allow";
                     }
-                    _ => return Ok(message(400, "Say what to do", "create, update or delete.")),
+                    _ => return Ok(message(400, "Say what to change", "Its runners, machine, limits, or who may use it.")),
                 }
-                let (mut before_doc, mut after_doc) = (serde_json::json!({ "queues": json_value(&stored) }), serde_json::json!({ "queues": json_value(&after) }));
-                if new_default != default {
-                    before_doc["routing"] = serde_json::json!({ "default_queue": status["routing"]["default_queue"] });
-                    after_doc["routing"] = serde_json::json!({ "default_queue": new_default });
-                }
-                self.put_as_said(&plane, &status, before_doc, after_doc)?;
-                // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
-                let machine = after.iter().find(|q| q.name == new_default).map(|q| json_value(&q.machine));
-                if let Some(m) = machine.filter(|m| *m != status["machine"]) { self.put_secret(&plane, "MACHINE", &m.to_string())? }
-                let (gone, shown_default) = (action == "delete", new_default.clone());
-                self.shown(&plane, move |s| s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == name.as_str()) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(STANDARD) == shown_default)?;
-                Ok(Response::redirect("/?p=runners#queues"))
+                self.write_queue("update", &name, Some(q), false)
             }
             // The default machine: what `runs-on: superci` alone gets.
             ("POST", "/machine") => {
@@ -4859,6 +4910,7 @@ mark();load()})();</script>"#;
             "plane" if !views.is_empty() && !*lock(&self.deployed) => (self.planes_page(views), self.deploy_running()),
             "plane" => (self.plane_page(), false),
             "runners" => (self.runners_page(current), false),
+            "queue" => (self.queue_page(current), false),
             // (With what the AWS account in hand allows, when that is not everything.)
             "add-runners" => (format!("{}{}", self.add_runners_page(current), self.aws_account_section()), self.modal_pending.is_some()),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
@@ -4893,7 +4945,7 @@ mark();load()})();</script>"#;
     }
 
     fn sidebar(section: &str) -> String {
-        let current = match section { "plane" => "planes", "add-runners" => "runners", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" => "planes", "add-runners" | "queue" => "runners", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
         let link = |id: &str, label: &str, icon: &str| format!(r#"<a href="/?p={id}" aria-current="{}">{icon}<span>{label}</span></a>"#, current == id);
         let nav = format!(r#"<nav class="nav">{}{}{}{}{}</nav>"#, link("overview", "Overview", ICON_OVERVIEW), link("repos", "Repositories", ICON_REPOS), link("runners", "Runners", ICON_RUNNERS),
             link("workflows", "Workflows", ICON_WORKFLOWS), link("runs", "Runs", ICON_JOBS));
@@ -5148,10 +5200,64 @@ mark();load()})();</script>"#;
             let signed_in: Vec<&str> = [("aws", self.aws.iter().chain(&self.aws_others).any(|a| Some(&a.account_id) == account.as_ref())), ("cloudflare", self.cf.is_some())]
                 .into_iter().filter(|(_, yes)| *yes).map(|(c, _)| c).chain(launchers.iter().filter(|a| self.modal_of_launcher(&a.url).is_some() || reached(&a.cloud)).map(|a| a.cloud.as_str()))
                 .chain(records.accounts.iter().filter(|a| a.provider == "aws" && self.aws.iter().chain(&self.aws_others).any(|s| Some(&s.account_id) == a.cloud_id.as_ref())).map(|a| a.name.as_str())).collect();
-            format!("{}{}{}", pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look()), clouds_card(v, &signed_in), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
+            format!("{}{}{}{}", pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look()), queues_card(v), clouds_card(v, &signed_in), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         format!(r#"<div class="bar"><h1 class="page-title">Runners</h1>{add}</div>{note}<div class="cards">{body}</div>"#)
+    }
+
+    /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
+    /// who may use it) a line with one button to its dialog; making it the default, and deleting it.
+    fn queue_page(&self, v: Option<&PlaneView>) -> String {
+        let back = r#"<a class="chip" href="/?p=runners#queues">‹ Runners</a>"#;
+        let name = self.queue_shown.clone();
+        let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Queue</h1>{back}</div>"#) };
+        let (queues, default) = view_queues(v);
+        let Some(q) = queues.iter().find(|q| q.name == name) else {
+            return format!(r#"<div class="bar"><h1 class="page-title">Queue</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such queue", &format!("{} is no queue of this CI.", esc(&name)), ""))
+        };
+        let is_default = q.name == default;
+        let label = v.label();
+        let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
+        let foot = r#"<div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div>"#;
+        let (mut lines, mut dialogs) = (String::new(), String::new());
+        let mut part = |id: &str, title: &str, said: String, fields: String, what: &str| {
+            lines.push_str(&format!(r#"<li class="pool still"><span class="pool-main"><strong>{title}</strong><small>{said}</small></span><button type="button" class="button secondary sm" onclick="document.getElementById('q-{id}').showModal()">Change</button></li>"#));
+            dialogs.push_str(&format!(r#"<dialog class="dlg" id="q-{id}" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="update"><input type="hidden" name="name" value="{}"><input type="hidden" name="part" value="{id}"><div class="dlg-head"><span><strong>{title}</strong><small>{what}</small></span>{close}</div>{fields}{foot}</form></dialog>"#, esc(&q.name)));
+        };
+        let field = |name: &str, label: &str, value: &str, hint: &str| format!(r#"<label class="field"><span>{label}</span><input type="text" name="{name}" value="{}" autocomplete="off" spellcheck="false"><small>{hint}</small></label>"#, esc(value));
+        // Its runners, in order: the words the Runners card shows.
+        let words: Vec<String> = v.order().iter().map(|p| p.cloud.clone()).collect();
+        let rows = if q.order.is_empty() { "None yet: its jobs fail until one is added.".to_string() } else { q.order.iter().map(|w| esc(cloud_name(w))).collect::<Vec<_>>().join(" → ") };
+        let rows_said = if is_default { format!("{rows}. The default queue's runners are the order above.") } else { rows };
+        part("rows", "Runners", rows_said, field("rows", "Its runners, in order", &q.order.join(", "), &format!("The first that can run a job takes it. Runners: {}.", esc(&words.join(", ")))), "Where its jobs run, first to last");
+        let machine = q.machine.label("").trim_start_matches('/').to_string();
+        part("machine", "Machine", esc(&crate::commands::machine_words(&json_value(&q.machine))), field("machine", "As a label says it", &machine, "cpu=8/ram=32/gpu=t4: what a label of this queue leaves unsaid. Empty: each provider's standard."), "What its jobs get unless their label says otherwise");
+        let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        let usd_field = |n: Option<f64>| n.map(|n| if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") }).unwrap_or_default();
+        let spent = |key: &str| v.status.as_ref().and_then(|s| s[key][&q.name].as_f64()).unwrap_or(0.0);
+        let limit = |n: Option<f64>, spent: f64, when: &str| match n { Some(n) => format!("{} of {}{when}", usd(spent), usd(n)), None => format!("{}{when}, no limit", usd(spent)) };
+        let limits_said = format!("{}; {}. Largest machine {}, longest job {}, {} at once.", limit(q.monthly_usd, spent("queue_spend"), " this month"), limit(q.daily_usd, spent("queue_spend_today"), " today"),
+            q.max_cpu.map(|n| format!("{n} CPUs")).unwrap_or_else(|| "as the CI's".into()), q.max_minutes.map(|n| format!("{n} minutes")).unwrap_or_else(|| "as the CI's".into()), q.max_jobs.map(|n| n.to_string()).unwrap_or_else(|| "any number".into()));
+        part("limits", "Limits", esc(&limits_said), format!("{}{}{}{}{}", field("max_cpu", "Largest machine (CPUs)", &num(q.max_cpu), "Empty: the CI's."), field("max_minutes", "Longest job (minutes)", &num(q.max_minutes), "Empty: the CI's."),
+            field("max_jobs", "Jobs at once", &num(q.max_jobs), "The next waits. Empty: no limit."), field("monthly_usd", "Monthly limit ($)", &usd_field(q.monthly_usd), "At it none of its jobs starts. Empty: no limit."),
+            field("daily_usd", "Daily limit ($)", &usd_field(q.daily_usd), "Nor one whose machine could cost more over its longest job than is left of the day.")), "What its jobs may use and spend");
+        let a = &q.allow;
+        let mut who = vec![];
+        for (what, list) in [("repositories", &a.repos), ("branches", &a.branches), ("tags", &a.tags), ("events", &a.events), ("workflows", &a.workflows)] { if !list.is_empty() { who.push(format!("{what} {}", list.join(", "))) } }
+        let who_said = format!("{}; forks' pull requests {}.", if who.is_empty() { "Any run this CI takes".to_string() } else { who.join("; ") }, if a.forks { "allowed" } else { "refused" });
+        let forks = format!(r#"<label class="field"><span>Forks' pull requests</span><select name="forks"><option value="refuse"{}>Refused</option><option value="allow"{}>Allowed</option></select></label>"#, if a.forks { "" } else { " selected" }, if a.forks { " selected" } else { "" });
+        part("allow", "Who may use it", esc(&who_said), format!("{}{}{}{}{}{forks}<p class=\"note\">Read from GitHub's own record of each job's run, never its label; all must hold, <code>*</code> stands for anything. With any, pull_request_target, workflow_run and issue_comment runs are refused.</p>",
+            field("repos", "Repositories", &a.repos.join(", "), "OWNER/REPO, or OWNER/*."), field("branches", "Branches", &a.branches.join(", "), "main, release/*"), field("tags", "Tags", &a.tags.join(", "), "v*"),
+            field("events", "Events", &a.events.join(", "), "push, workflow_dispatch, merge_group, …"), field("workflows", "Workflows", &a.workflows.join(", "), ".github/workflows/release.yml")), "Checked for each job before its first step");
+        let named = if is_default { format!("<code>runs-on: {}</code>, or <code>{}/queue={}</code>", esc(&label), esc(&label), esc(&q.name)) } else { format!("<code>runs-on: {}/queue={}</code>", esc(&label), esc(&q.name)) };
+        let mut end = String::new();
+        if !is_default {
+            end.push_str(&format!(r#"<form method="post" action="/queue"><input type="hidden" name="action" value="default"><input type="hidden" name="name" value="{0}"><button class="button secondary sm">Make default</button></form><form method="post" action="/queue" onsubmit="return confirm('Delete {0}? Its waiting jobs fail, and so does every job whose label names it from then on.')"><input type="hidden" name="action" value="delete"><input type="hidden" name="name" value="{0}"><button class="button danger sm">Delete</button></form>"#, esc(&q.name)));
+        }
+        let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
+        format!(r#"<div class="bar"><h1 class="page-title">{}{}</h1>{back}</div>{note}<div class="cards"><section class="card" id="queue"><div class="card-head"><h2>Jobs name it with {named}</h2><span class="pick-end">{end}</span></div><ul class="pools">{lines}</ul></section></div>{dialogs}"#,
+            esc(&q.name), if is_default { format!(" {}", pill("good", "default")) } else { String::new() })
     }
 
     /// The providers runners can come from: the connect screen's list, a row each with its state or its one step.
@@ -6496,7 +6602,8 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 14] = [
+const SECTION_TITLES: [(&str, &str); 15] = [
+    ("queue", "Queue"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("add-runners", "Add a provider"), ("runners", "Runners"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Jobs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
@@ -6944,6 +7051,34 @@ fn brand_logo(size: u32) -> String {
 /// What the CI may spend on machines in a month: all its providers together, and a cloud account with several
 /// providers (AWS: its spot and on-demand machines together). A provider's own budget is in its settings. Each is a
 /// row with what was spent this month and its limit, changed in its own dialog.
+/// The CI's queues and the default's name (a control plane that does not know queues: `standard` alone).
+fn view_queues(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) {
+    let s = v.status.clone().unwrap_or_default();
+    let default = s["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD).to_string();
+    let queues = serde_json::from_value(s["queues"].clone()).unwrap_or_else(|_| vec![superci_core::plane::Queue { name: superci_core::plane::STANDARD.into(), machine: v.machine(), ..Default::default() }]);
+    (queues, default)
+}
+
+/// The Runners page's Queues: a line per queue (its runners in order, who may use it), the default marked, each opening
+/// its page; and a new one, named in a dialog. A control plane that does not know queues says so.
+fn queues_card(v: &PlaneView) -> String {
+    let head = r#"<section class="card" id="queues"><div class="card-head"><h2>Queues</h2><button type="button" class="chip" onclick="document.getElementById('new-queue').showModal()">+ New queue</button></div>"#;
+    let s = v.status.clone().unwrap_or_default();
+    if !s["queues"].is_array() { return r#"<section class="card" id="queues"><div class="card-head"><h2>Queues</h2></div><p class="note">Queues need a newer control plane: <a href="/?p=planes">update it on the Control plane page</a>.</p></section>"#.to_string() }
+    let (queues, default) = view_queues(v);
+    let label = v.label();
+    let lines: String = queues.iter().map(|q| {
+        let rows = if q.order.is_empty() { "No runners yet".to_string() } else { q.order.iter().map(|w| cloud_name(w).to_string()).collect::<Vec<_>>().join(" → ") };
+        let a = &q.allow;
+        let rules = [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|l| !l.is_empty());
+        let who = match (rules, a.forks) { (false, true) => "any run", (false, false) => "any run but forks'", (true, _) => "runs its rules allow" };
+        format!(r#"<li class="pool still"><span class="pool-main"><strong>{}</strong><small>{} · {who} · <code>{}/queue={}</code></small></span><span class="pool-now">{}</span><a class="button secondary sm" href="/?p=queue&name={}">Open</a></li>"#,
+            esc(&q.name), esc(&rows), esc(&label), esc(&q.name), if q.name == default { pill("good", "default") } else { String::new() }, esc(&q.name))
+    }).collect();
+    let dialog = r#"<dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="create"><div class="dlg-head"><span><strong>New queue</strong><small>Its runners, machine, limits and rules are set on its page</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Name</span><input type="text" name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}[a-z0-9]" title="2 to 32 lowercase letters, digits and dashes" autocomplete="off" spellcheck="false" autofocus placeholder="release"><small>What a label names it with: queue=release. Not default.</small></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Make it</button></div></form></dialog>"#;
+    format!(r#"{head}<p class="note">A job goes to the queue its label names, or to the default one. Each queue has its runners in order, its machine, its limits, and who may use it.</p><ul class="pools">{lines}</ul></section>{dialog}"#)
+}
+
 fn spending_card(v: &PlaneView, lifted_ms: u64) -> String {
     let head = r#"<section class="card" id="limits"><div class="card-head"><h2>Limits</h2></div>"#;
     // A control plane from before these limits would drop them unsaid: said, in their place.
@@ -8022,6 +8157,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
             if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
             if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
+            if q("p") == "queue" { lock(&shared).queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
             if q("p") == "job" { lock(&shared).job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref()))
         }
