@@ -3338,13 +3338,26 @@ fn jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it() {
     kept(2, 20, t - 3 * 3_600_000 - 11 * 60_000);
     kept(3, 0, t - 3_600_000);
     for n in 0..305u64 { kept(100 + n, 30 + n % 7, t - 2 * 3_600_000 + n) }
+    // (And an entry of a job no longer kept, passed over, and one of a job queued later than now, left for later.)
+    store.0.borrow_mut().insert(format!("recent:{:013}:4242", t - 1_800_000), String::new());
+    kept(5, 40, t + 3_600_000);
     block_on(plane.alarm()).unwrap();
     assert!(store.0.borrow().contains_key("runs-index-gap") && indexed().len() == 300, "{}", indexed().len());
     block_on(plane.alarm()).unwrap();
     assert!(!store.0.borrow().contains_key("runs-index-gap"));
     let all = indexed();
-    assert!(all.len() == 306 && all.contains(&"runjob:10:0:1".to_string()) && !all.iter().any(|k| k.starts_with("runjob:20:") || k.starts_with("runjob:0:")), "{}", all.len());
+    assert!(all.len() == 306 && all.contains(&"runjob:10:0:1".to_string()) && !all.iter().any(|k| k.starts_with("runjob:20:") || k.starts_with("runjob:0:") || k.starts_with("runjob:40:")), "{}", all.len());
     assert_eq!(store.3.borrow().get("runjob:30:0:100"), Some(&(t - 2 * 3_600_000 + superci_core::plane::JOB_KEPT_MS)));
+    // A gap while a pass is still under way: it goes on from the older of the two.
+    let gap_and_pending = |pending_at: u64, queued_at: u64, run: u64| {
+        kept(run * 100, run, queued_at);
+        store.0.borrow_mut().insert("swept-at".into(), (t - 3 * 3_600_000).to_string());
+        store.0.borrow_mut().insert("runs-index-gap".into(), format!("{pending_at:013}:x"));
+        block_on(plane.alarm()).unwrap();
+        indexed().contains(&format!("runjob:{run}:0:{}", run * 100))
+    };
+    assert!(gap_and_pending(t - 5 * 3_600_000, t - 4 * 3_600_000, 50), "the pass under way, older than the gap");
+    assert!(gap_and_pending(t - 3_600_000, t - 3 * 3_600_000 - 5 * 60_000, 60), "the gap, older than the pass under way");
 }
 
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
