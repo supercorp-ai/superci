@@ -1292,6 +1292,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     for (fields, said) in [
         (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "cpu")], "is not key=value"),
         (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "queue=other")], "A queue's machine names no queue"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "cpu=lots")], "cpu is a number of CPUs from 1 to 192"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "family=m8g/arch=x64")], "That machine does not go together"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_jobs", "none")], "max_jobs is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "-1")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),

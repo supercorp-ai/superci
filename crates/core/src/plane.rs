@@ -1065,7 +1065,7 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         if !cannot.is_empty() && cannot.len() == q.order.iter().filter(|w| known(w)).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
     }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
-    for (queue, w) in gone { if let Some(q) = records.queues.iter_mut().find(|q| q.name == queue) { q.order.retain(|o| *o != w) } }
+    for q in records.queues.iter_mut() { let name = q.name.clone(); q.order.retain(|w| !gone.iter().any(|(n, g)| *n == name && g == w)) }
     keep_default(before, routing, records, &default);
     None
 }
@@ -1307,7 +1307,8 @@ fn glob(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     if parts.len() == 1 { return pattern == name }
     let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !name.starts_with(first) || !name[first.len()..].ends_with(last) || name.len() < first.len() + last.len() { return false }
+    // (The end looked for after the start: an end that overlaps the start is not there.)
+    if !name.starts_with(first) || !name[first.len()..].ends_with(last) { return false }
     let mut rest = &name[first.len()..name.len() - last.len()];
     for part in &parts[1..parts.len() - 1] {
         match rest.find(part) { Some(at) => rest = &rest[at + part.len()..], None => return false }
@@ -7292,10 +7293,26 @@ mod price_tests {
         let refused = |queues: Vec<Queue>, runners: Vec<RunnerRecord>| { let (mut r, mut rec) = (routing.clone(), Records { queues, runners, ..Default::default() }); queues_refused((&routing, &Records::default()), &mut r, &mut rec, q("standard", &["aws"])) };
         assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &[]), q("gpu", &[])], vec![]).as_deref(), Some("gpu is named twice"));
         // A further runner there is, one deleted (its record kept), one of every CI's not in the order.
-        let gone = RunnerRecord { name: "modal-gpu".into(), account: "modal".into(), gone: true, on_demand: false, function: false };
+        let there_record = || RunnerRecord { name: "modal-x".into(), account: "modal".into(), gone: false, on_demand: false, function: false };
+        let gone = RunnerRecord { name: "modal-gpu".into(), gone: true, ..there_record() };
         let there = RunnerRecord { name: "modal-two".into(), gone: false, ..gone.clone() };
         assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-gpu"])], vec![gone.clone()]).as_deref(), Some("gpu: no runner called modal-gpu"));
         assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-two", "modal", "aws-on-demand"])], vec![there]), None);
+        // (A further runner of another name looked at first: only its own word is it.)
+        let other = RunnerRecord { name: "modal-other".into(), ..there_record() };
+        assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-two"])], vec![other.clone(), RunnerRecord { name: "modal-two".into(), ..there_record() }]), None);
+        assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-two"])], vec![other]).as_deref(), Some("gpu: no runner called modal-two"));
+        // Workflows: with branches, or with tags, held; alone, refused.
+        let wf = |b: &[&str], t: &[&str]| Queue { allow: Allow { workflows: vec!["w.yml".into()], branches: b.iter().map(|x| x.to_string()).collect(), tags: t.iter().map(|x| x.to_string()).collect(), ..Default::default() }, ..q("gpu", &["aws"]) };
+        assert_eq!((refused(vec![q("standard", &["aws"]), wf(&["main"], &[])], vec![]), refused(vec![q("standard", &["aws"]), wf(&[], &["v*"])], vec![])), (None, None));
+        assert!(refused(vec![q("standard", &["aws"]), wf(&[], &[])], vec![]).is_some_and(|w| w.starts_with("gpu: workflows hold only with branches or tags")));
+        // Its machine: past its largest, refused; one some of its runners run, taken; one none runs, refused.
+        let sized = |order: &[&str], cpu: u32, max: Option<u32>| Queue { machine: crate::spec::Spec { cpu: Some(cpu), ..Default::default() }, max_cpu: max, ..q("gpu", order) };
+        let routing2 = Routing { order: vec![Pool::of("aws"), Pool::of("cloudflare")], ..Default::default() };
+        let check = |queue: Queue| { let (mut r, mut rec) = (routing2.clone(), Records { queues: vec![q("standard", &["aws"]), queue], ..Default::default() }); queues_refused((&routing2, &Records::default()), &mut r, &mut rec, q("standard", &["aws"])) };
+        assert_eq!(check(sized(&["aws"], 16, Some(8))).as_deref(), Some("gpu: its machine has 16 CPUs, more than its largest machine (8)"));
+        assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 8, None))), (None, None));
+        assert_eq!(check(sized(&["cloudflare"], 8, None)).as_deref(), Some("gpu: none of its runners runs its machine (Cloudflare runs at most 4 CPU)"));
         let long = Queue { allow: Allow { branches: vec!["x".repeat(201)], ..Default::default() }, ..q("gpu", &["aws"]) };
         assert!(refused(vec![q("standard", &["aws"]), long], vec![]).is_some_and(|w| w.starts_with("gpu: a rule is empty or longer than 200 characters")));
         // A queue kept by a newer SuperCI with what this one does not know: its jobs refused, said so.

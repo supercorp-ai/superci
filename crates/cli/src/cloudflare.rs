@@ -539,6 +539,15 @@ pub fn plane_post(plane_url: &str, key: &str, path: &str, body: &Value) -> Resul
 
 /// A write of the control plane's settings (`POST /settings`, see `superci_core::settings`): taken, or the fields it
 /// found changed since they were shown (409), each with what it holds now.
+/// Why a control plane refused a request, from its answer: its JSON's `error`, or its words as they are (a refusal of
+/// what a queue may be, say), at most 300 characters; none when it said neither.
+pub fn refusal_reason(text: &str) -> Option<String> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(v) => v["error"].as_str().map(str::to_string),
+        Err(_) => Some(text.trim().chars().take(300).collect::<String>()).filter(|t| !t.is_empty()),
+    }
+}
+
 pub fn plane_settings(plane_url: &str, key: &str, changes: &[superci_core::settings::Change]) -> Result<std::result::Result<(), Vec<superci_core::settings::Conflict>>> {
     let key = &plane_key(key, plane_url);
     let mut r = quick().post(&crate::aws::stand_in(&format!("{plane_url}/settings"))).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json")
@@ -546,8 +555,7 @@ pub fn plane_settings(plane_url: &str, key: &str, changes: &[superci_core::setti
     let status = r.status();
     let text = r.body_mut().read_to_string().unwrap_or_default();
     let body = serde_json::from_str::<Value>(&text).unwrap_or_default();
-    // (Why it refused: its JSON's error, or its words as they are, a refusal of what a queue may be among them.)
-    let why = body["error"].as_str().map(str::to_string).or_else(|| Some(text.trim().chars().take(300).collect::<String>()).filter(|t| !t.is_empty() && body.is_null()));
+    let why = refusal_reason(&text);
     match status.as_u16() {
         200 => Ok(Ok(())),
         409 => Ok(Err(serde_json::from_value(body["conflicts"].clone()).unwrap_or_default())),
@@ -602,6 +610,14 @@ mod tests {
 
     /// A Cloudflare launcher (deployed for this check only, trusting a key made here) starts a runner with a
     /// 3-minute bound; nobody stops it, and its container ends by itself (SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_LIVE_CF_ACCOUNT).
+    #[test]
+    fn a_control_planes_refusal_says_why_as_it_said_it() {
+        assert_eq!(refusal_reason(r#"{"error":"a setting longer than 60 kB"}"#).as_deref(), Some("a setting longer than 60 kB"));
+        assert_eq!(refusal_reason("release: no runner called nowhere\n").as_deref(), Some("release: no runner called nowhere"));
+        assert_eq!((refusal_reason(r#"{"conflicts":[]}"#), refusal_reason("  ")), (None, None));
+        assert_eq!(refusal_reason(&"x".repeat(400)).map(|w| w.len()), Some(300));
+    }
+
     #[test]
     #[ignore]
     fn live_cloudflare_runner_ends_at_its_time_bound() {

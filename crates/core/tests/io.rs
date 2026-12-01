@@ -147,6 +147,12 @@ fn a_store_with_ends_says_each_failed_step_of_each_write_and_of_its_expiry() {
 #[test]
 fn a_machine_is_told_its_work_as_json() {
     assert_eq!(Work::GitHub { jit: "j".into(), check: None }.json(), serde_json::json!({ "jit": "j" }));
+    // A queue's check: its hook's script; an address that cannot be one fails the job instead of running it unchecked.
+    let link = "https://plane.example/runner-check?runner=r&t=t";
+    assert_eq!(Work::GitHub { jit: "j".into(), check: Some(link.into()) }.json(), serde_json::json!({ "jit": "j", "check": superci_core::aws::check_hook(link).unwrap() }));
+    let failed = Work::GitHub { jit: "j".into(), check: Some("http://plane.example/x".into()) }.json();
+    use base64::Engine;
+    assert!(failed.get("check").is_none() && String::from_utf8(base64::engine::general_purpose::STANDARD.decode(failed["fail"].as_str().unwrap()).unwrap()).unwrap().starts_with("::error title=SuperCI did not run this job::invalid check address"), "{failed}");
     assert_eq!(Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }.json(), serde_json::json!({ "gitlab": { "url": "https://gitlab.com", "token": "t" } }));
     assert_eq!(Work::Fail { jit: "j".into(), why: "w".into() }.json(), serde_json::json!({ "jit": "j", "fail": "w" }));
 }

@@ -3221,6 +3221,7 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
             "https://gitlab.example/api/v4/projects/380/jobs/2003" => job(2003, "feature", false, "push"),
             "https://gitlab.example/api/v4/projects/380/jobs/2004" => job(2004, "v1.2", true, "push"),
             "https://gitlab.example/api/v4/projects/380/jobs/2005" => Some(Response::new(200, "application/json", serde_json::json!({ "id": 2005, "status": "pending", "tag_list": ["superci/queue=release"] }).to_string())),
+            "https://gitlab.example/api/v4/projects/380/jobs/2010" => Some(Response::new(200, "application/json", serde_json::json!({ "id": 2010, "status": "pending", "tag_list": ["superci"], "ref": "feature", "tag": false, "pipeline": { "id": 2366, "source": "push" } }).to_string())),
             "https://gitlab.example/api/v4/projects/380/merge_requests/7" => Some(Response::new(200, "application/json", serde_json::json!({ "iid": 7, "source_project_id": 999, "target_project_id": 380, "source_branch": "main" }).to_string())),
             u if u.ends_with("/cancel") => Some(Response::new(201, "application/json", "{}")),
             _ => None,
@@ -3265,6 +3266,12 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     store.0.borrow_mut().remove("job:gl2003");
     run(gitlab_event_on(2003, "running", secret, Some(56)));
     assert!(cancelled(2003) >= 3 && !store.0.borrow().contains_key("job:gl2003"));
+    // A job of a queue that takes every run (standard) begins on its runner: nothing is asked of GitLab, it runs.
+    run(gitlab_event(2010, "pending", secret));
+    let r = job(2010)["runner_id"].as_u64().unwrap();
+    let asked = clouds.0.calls.borrow().len();
+    run(gitlab_event_on(2010, "running", secret, Some(r)));
+    assert!(job(2010)["state"] == "running" && cancelled(2010) == 0 && !clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/jobs/2010")), "{}", job(2010));
     // A queue with tags alone: protected refs too. And acme/app pinned to another queue: its jobs cancelled here.
     let mut tagged = config.clone();
     tagged.records.queues[1].allow.branches = vec![];
@@ -3279,6 +3286,10 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     store.0.borrow_mut().remove("job:gl2001");
     block_on(plane.handle(gitlab_event(2001, "pending", secret)));
     assert!(job(2001)["state"] == "failed" && job(2001)["error"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there)") && cancelled(2001) == 1, "{}", job(2001));
+    // And one beginning on a release runner, pinned to standard: cancelled as it begins.
+    let r = job(2004)["runner_id"].as_u64().unwrap();
+    block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(r))));
+    assert!(cancelled(2004) == 1 && job(2004)["refused"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there), and this job's queue is release"), "{}", job(2004));
 }
 
 /// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks

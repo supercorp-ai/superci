@@ -4102,7 +4102,7 @@ impl Dashboard {
                 let status = status_soon(plane.url(), &self.status_key).unwrap_or_default();
                 let queues: Vec<Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_else(|_| vec![Queue { name: STANDARD.into(), ..Default::default() }]);
                 let Some(mut q) = queues.into_iter().find(|q| q.name == name) else { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) };
-                let list = |f: &str| field(f).split(|c: char| c == ',' || c == '\n').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+                let list = |f: &str| words_list(&field(f));
                 let number = |f: &str| -> std::result::Result<Option<u32>, String> { let v = field(f); if v.trim().is_empty() { Ok(None) } else { v.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some).ok_or(format!("{f} is a whole number above 0, or empty for none")) } };
                 let money = |f: &str| -> std::result::Result<Option<f64>, String> { let v = field(f); if v.trim().is_empty() { Ok(None) } else { v.trim().parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite()).map(Some).ok_or("A limit is dollars above 0, or empty for none".to_string()) } };
                 match field("part").as_str() {
@@ -7021,6 +7021,9 @@ fn brand_logo(size: u32) -> String {
 /// What the CI may spend on machines in a month: all its providers together, and a cloud account with several
 /// providers (AWS: its spot and on-demand machines together). A provider's own budget is in its settings. Each is a
 /// row with what was spent this month and its limit, changed in its own dialog.
+/// A list as a dialog's field gives it: by commas or lines, each trimmed, none empty.
+fn words_list(s: &str) -> Vec<String> { s.split([',', '\n']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect() }
+
 /// Whether a control plane's status shows a queue's change: queues kept, the queue there (or gone), the default as said.
 fn queue_shown(s: &serde_json::Value, name: &str, gone: bool, default: &str) -> bool {
     s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == name) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD) == default
@@ -11803,12 +11806,19 @@ mod rest_tests {
         let release = page("release");
         assert!(release.contains("Make default") && release.contains("Delete") && release.contains("$12.25 of $200.00 this month; $0.00 of $20.50 today. Largest machine 16 CPUs")
             && release.contains("forks' pull requests allowed. Pinned here, run nowhere else: acme/eu-*. merge_group runs test code not merged yet.") && release.contains("deploy") && queue_page_of(Some(&v), "release", None).contains(r#"value="20.50""#), "{release}");
-        assert!(page("nope").contains("No such queue nope is no queue of this CI"));
+        assert!(page("nope").contains("nope is no queue of this CI"), "{}", page("nope"));
         assert!(plain(&queue_page_of(None, "release", None)).contains("Queue"));
         // (What a change waits for in the status.)
         let s = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "release" }], "routing": { "default_queue": "release" } });
         assert!(queue_shown(&s, "release", false, "release") && !queue_shown(&s, "release", true, "release") && !queue_shown(&s, "release", false, "standard") && !queue_shown(&serde_json::json!({ "queues_kept": false }), "release", false, "standard"));
         assert!(queue_shown(&serde_json::json!({ "queues_kept": true, "queues": [] }), "gone", true, "standard"));
+        assert!(!queue_shown(&serde_json::json!({ "queues_kept": true }), "release", false, "standard"));
+    }
+
+    #[test]
+    fn a_dialogs_list_is_split_by_commas_and_lines() {
+        assert_eq!(words_list(" main, release/*\nv*\n\n ,"), ["main", "release/*", "v*"]);
+        assert!(words_list("").is_empty());
     }
 
     /// A queue's change, against each kind of control plane: what it writes, or why not.
@@ -11833,6 +11843,9 @@ mod rest_tests {
         assert_eq!((before, after["queues"][0]["max_jobs"].as_u64(), machine, default.as_str(), gone), (serde_json::json!({ "queues": [] }), Some(3), None, "standard", false));
         let Ok(QueueWrite::Settings { after, .. }) = queue_write(&unkept, "create", "gpu", Some(q("gpu", None)), false) else { panic!() };
         assert_eq!(after["queues"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap()).collect::<Vec<_>>(), ["standard", "gpu"]);
+        // Kept, standard's machine alone: a change of the settings (and the control plane's machine with it).
+        let Ok(QueueWrite::Settings { machine, .. }) = queue_write(&kept, "update", "standard", Some(q("standard", Some(8))), false) else { panic!() };
+        assert_eq!(machine, Some(serde_json::json!({ "cpu": 8 })));
         // Each refusal.
         for (action, name, said) in [("create", "gpu", "409 That queue is there already"), ("update", "nope", "404 No such queue"), ("delete", "standard", "409 That is the default queue"), ("delete", "nope", "404 No such queue"), ("default", "nope", "404 No such queue"), ("rename", "gpu", "400 Say what to do")] {
             assert!(why(queue_write(&kept, action, name, Some(q(name, None)), false)).starts_with(said), "{action} {name}");
