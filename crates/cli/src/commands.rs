@@ -522,7 +522,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
             Ok(Done { said: status_lines(&v), data: v })
         }
-        ("jobs", "list") => jobs(&page_asked(args, superci_core::records::JOB_FIELDS)?),
+        ("jobs", "list") => jobs(&page_asked(args, superci_core::records::JOB_FIELDS, false)?),
         ("jobs", "retrieve") => {
             let id = w(2);
             // Or by its run and its name (`--run=ID --job=NAME`; the name may be left out when the run has one job), for
@@ -659,7 +659,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if operation == "list" { Ok(crate::local_run::artifacts(v.plane.url(), &key, run)?) } else { Ok(crate::local_run::artifact(v.plane.url(), &key, run, &w(2), args.get("out"))?) }
         }
         ("runs", "list") => {
-            let page = page_asked(args, superci_core::records::RUN_FIELDS)?;
+            let page = page_asked(args, superci_core::records::RUN_FIELDS, true)?;
             let mut d = signed_in();
             let (v, key) = look(&mut d)?;
             let (got, more, next, older) = crate::dashboard::list_page(&v, &key, "/runs", &page)?;
@@ -1882,7 +1882,7 @@ fn workspaces(args: &Args) -> Result<Done> {
 
 /// What a list's page asks: its filter (checked against `fields` here, as the control plane checks it), how many,
 /// and the id to go on after.
-fn page_asked(args: &Args, fields: &[superci_core::filter::Field]) -> Result<(String, usize, Option<String>)> {
+fn page_asked(args: &Args, fields: &[superci_core::filter::Field], runs: bool) -> Result<(String, usize, Option<String>)> {
     let filter = args.get("filter").unwrap_or_default().to_string();
     if let Err(e) = superci_core::filter::parse(&filter, fields, now_ms()) { return usage(format!("--filter: {e}.")) }
     let limit = match args.get("limit") {
@@ -1890,7 +1890,7 @@ fn page_asked(args: &Args, fields: &[superci_core::filter::Field]) -> Result<(St
         Some(n) => match n.parse::<usize>().ok().filter(|n| (1..=superci_core::plane::PAGE.1).contains(n)) { Some(n) => n, None => return usage(format!("--limit is 1 to {}.", superci_core::plane::PAGE.1)) },
     };
     let after = args.get("after").map(str::to_string);
-    if after.as_deref().is_some_and(|a| !superci_core::plane::after_valid(a, std::ptr::eq(fields, superci_core::records::RUN_FIELDS))) { return usage("--after takes an id, as the list gives them.") }
+    if after.as_deref().is_some_and(|a| !superci_core::plane::after_valid(a, runs)) { return usage("--after takes an id, as the list gives them.") }
     Ok((filter, limit, after))
 }
 

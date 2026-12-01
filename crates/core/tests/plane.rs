@@ -3262,6 +3262,13 @@ fn runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more() {
     assert_eq!(list("/jobs?filter=created:<2026-09-21T14:13:20Z")["jobs"].as_array().map(Vec::len), Some(6));
     let oldest = (t - superci_core::plane::JOB_KEPT_MS - 86_400_000) / 100_000_000;
     assert_eq!(*listed.borrow(), (oldest..t / 100_000_000).rev().map(|p| format!("recent:{p:05}")).collect::<Vec<_>>());
+    // What `after` may be: an id (twenty digits at most); for runs also where a page's reading stopped, a time and a
+    // job's place in the index (lowercase, digits, `-` and `_`, eighty at most).
+    use superci_core::plane::after_valid;
+    for (after, runs, valid) in [("123", false, true), ("", false, false), ("12a", false, false), (&"9".repeat(21) as &str, false, false), ("1:5", false, false), ("1:5", true, true),
+        ("1:gl5", true, true), ("1:-", true, true), ("1:_", true, true), ("1:", true, false), ("x:5", true, false), ("1:A", true, false), ("1:a.b", true, false), (&format!("1:{}", "a".repeat(81)), true, false)] {
+        assert_eq!(after_valid(after, runs), valid, "{after} {runs}");
+    }
 }
 
 /// Runs all begun before what a page reads (each still going, its newest job the newest of all): none is in its place

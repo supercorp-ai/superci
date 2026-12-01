@@ -1145,7 +1145,7 @@ fn run_index(j: &Job, id: &str) -> String { format!("runjob:{}:{}:{id}", j.run_i
 
 /// What a list asks: its filter, read against `fields` (as of `now`), how many, and the id to go on after. A filter
 /// or a limit not taken is said.
-fn list_asked(url: &url::Url, fields: &[crate::filter::Field], now: u64) -> std::result::Result<(crate::filter::Filter, usize, Option<String>), Response> {
+fn list_asked(url: &url::Url, fields: &[crate::filter::Field], runs: bool, now: u64) -> std::result::Result<(crate::filter::Filter, usize, Option<String>), Response> {
     let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
     let filter = crate::filter::parse(&q("filter").unwrap_or_default(), fields, now).map_err(|e| Response::text(400, &e))?;
     let limit = match q("limit") {
@@ -1153,7 +1153,6 @@ fn list_asked(url: &url::Url, fields: &[crate::filter::Field], now: u64) -> std:
         Some(n) => n.parse::<usize>().ok().filter(|n| (1..=PAGE.1).contains(n)).ok_or_else(|| Response::text(400, &format!("limit is 1 to {}", PAGE.1)))?,
     };
     let after = q("after").filter(|a| !a.is_empty());
-    let runs = std::ptr::eq(fields, crate::records::RUN_FIELDS);
     if after.as_deref().is_some_and(|a| !after_valid(a, runs)) { return Err(Response::text(400, "after is an id (as a list gives them)")) }
     Ok((filter, limit, after))
 }
@@ -2264,7 +2263,7 @@ impl<'a> ControlPlane<'a> {
     /// when there are more, or when `LIST_READS` jobs were read first.
     async fn jobs_listed(&self, url: &url::Url) -> Result<Response> {
         let now = self.clock.now_ms();
-        let (filter, limit, after) = match list_asked(url, crate::records::JOB_FIELDS, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
+        let (filter, limit, after) = match list_asked(url, crate::records::JOB_FIELDS, false, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
         let below = match after {
             None => None,
             Some(id) => match self.job_by_id(&id).await? { Some(j) => Some((j.at_ms, job_key(&j).trim_start_matches("job:").to_string())), None => return Ok(Response::text(404, "no such job kept")) },
@@ -2323,7 +2322,7 @@ impl<'a> ControlPlane<'a> {
     /// the jobs read are older than its first: no run not met yet can come before it.
     async fn runs_listed(&self, url: &url::Url) -> Result<Response> {
         let now = self.clock.now_ms();
-        let (filter, limit, after) = match list_asked(url, crate::records::RUN_FIELDS, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
+        let (filter, limit, after) = match list_asked(url, crate::records::RUN_FIELDS, true, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
         // (A run: its first job's time ever, its id, the records of its attempts that the filter holds, its jobs.)
         type Met = (u64, u64, usize, Vec<serde_json::Value>);
         let first_ever = |jobs: &[serde_json::Value]| jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min();
