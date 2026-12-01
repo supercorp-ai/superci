@@ -4056,6 +4056,68 @@ impl Dashboard {
                 self.set_about(about);
                 Ok(Response::redirect("/?p=settings"))
             }
+            // A queue made, changed, deleted, or made the default (`queue`: the whole queue as it is to be).
+            ("POST", "/queues") => {
+                use superci_core::plane::{Queue, STANDARD};
+                let plane = self.plane()?;
+                let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(message(503, "The control plane did not answer yet", "Try again in a few seconds.")) };
+                let (action, name) = (field("action"), field("name"));
+                let knows = status.get("queues").is_some_and(|q| q.is_array());
+                let kept = status["queues_kept"] == true;
+                let now: Vec<Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_default();
+                let default = status["routing"]["default_queue"].as_str().unwrap_or(STANDARD).to_string();
+                let old = now.iter().find(|q| q.name == name).cloned();
+                let want: Option<Queue> = if ["create", "update"].contains(&action.as_str()) {
+                    match serde_json::from_str::<Queue>(&field("queue")) { Ok(q) if q.name == name => Some(q), _ => return Ok(message(400, "That queue is not understood", "Nothing was changed.")) }
+                } else { None };
+                // Before any queue is kept, `standard`'s machine alone is the control plane's machine, as it always was
+                // (any control plane takes it); anything else keeps the queues, which a newer control plane does.
+                // (A control plane that does not know queues says none: there, only a machine for `standard`.)
+                let machine_only = !kept && name == STANDARD && action == "update" && want.as_ref().is_some_and(|w| match &old {
+                    Some(o) => Queue { machine: o.machine.clone(), ..w.clone() } == *o,
+                    None => Queue { name: STANDARD.into(), machine: w.machine.clone(), ..Default::default() } == *w,
+                });
+                if machine_only {
+                    let spec = json_value(&want.as_ref().map(|w| w.machine.clone()).unwrap_or_default());
+                    self.put_secret(&plane, "MACHINE", &spec.to_string())?;
+                    self.shown(&plane, |s| s["machine"] == spec)?;
+                    return Ok(Response::redirect(&format!("/?p=queue&name={name}")))
+                }
+                if !knows || status["settings"] != true { return Ok(message(409, "Update the control plane first", "It does not know queues yet: update it on the Control plane page (or `superci planes update`), then add the queue.")) }
+                let stored: Vec<Queue> = if kept { now.clone() } else { vec![] };
+                let mut after = if kept { now.clone() } else { now.iter().filter(|q| q.name == STANDARD).cloned().collect() };
+                let mut new_default = default.clone();
+                match action.as_str() {
+                    "create" => {
+                        if old.is_some() { return Ok(message(409, "That queue is there already", &format!("{} is a queue of this CI. Nothing was changed.", esc(&name)))) }
+                        after.push(want.clone().unwrap_or_default());
+                        if field("default") == "on" { new_default = name.clone() }
+                    }
+                    "update" => {
+                        let Some(at) = after.iter().position(|q| q.name == name) else { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) };
+                        after[at] = want.clone().unwrap_or_default();
+                        if field("default") == "on" { new_default = name.clone() }
+                    }
+                    "delete" => {
+                        if name == default { return Ok(message(409, "That is the default queue", &format!("Jobs that name no queue go to {}: make another queue the default first.", esc(&name)))) }
+                        if old.is_none() { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) }
+                        after.retain(|q| q.name != name);
+                    }
+                    _ => return Ok(message(400, "Say what to do", "create, update or delete.")),
+                }
+                let (mut before_doc, mut after_doc) = (serde_json::json!({ "queues": json_value(&stored) }), serde_json::json!({ "queues": json_value(&after) }));
+                if new_default != default {
+                    before_doc["routing"] = serde_json::json!({ "default_queue": status["routing"]["default_queue"] });
+                    after_doc["routing"] = serde_json::json!({ "default_queue": new_default });
+                }
+                self.put_as_said(&plane, &status, before_doc, after_doc)?;
+                // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
+                let machine = after.iter().find(|q| q.name == new_default).map(|q| json_value(&q.machine));
+                if let Some(m) = machine.filter(|m| *m != status["machine"]) { self.put_secret(&plane, "MACHINE", &m.to_string())? }
+                let (gone, shown_default) = (action == "delete", new_default.clone());
+                self.shown(&plane, move |s| s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == name.as_str()) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(STANDARD) == shown_default)?;
+                Ok(Response::redirect("/?p=runners#queues"))
+            }
             // The default machine: what `runs-on: superci` alone gets.
             ("POST", "/machine") => {
                 let plane = self.plane()?;
@@ -4078,6 +4140,16 @@ impl Dashboard {
                     return Ok(message(409, "Update the control plane first", "Holding jobs to one AWS region needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set the region."))
                 }
                 let want = json_value(&spec);
+                // (Queues kept: the machine is the default queue's, and kept as the control plane's too, which an
+                // older one put back for a while gives every job.)
+                if let Some(status) = status_soon(plane.url(), &self.status_key).filter(|s| s["queues_kept"] == true) {
+                    let default = status["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD).to_string();
+                    let queues: Vec<superci_core::plane::Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_default();
+                    let Some(mut q) = queues.into_iter().find(|q| q.name == default) else { return Ok(message(409, "No default queue", "The control plane names a default queue it does not have. Nothing was changed.")) };
+                    let before = json_value(&q);
+                    q.machine = spec.clone();
+                    self.put_as_said(&plane, &status, serde_json::json!({ "queues": [before] }), serde_json::json!({ "queues": [json_value(&q)] }))?;
+                }
                 self.put_secret(&plane, "MACHINE", &want.to_string())?;
                 self.shown(&plane, |s| s["machine"] == want)?;
                 // (Back where it is set: Workflows.)

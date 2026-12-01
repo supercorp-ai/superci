@@ -180,6 +180,58 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Queues from the CLI: `standard` is today's settings (its machine alone changed as the control plane's machine was,
+/// nothing kept); the first queue made is kept beside it; one made the default takes jobs that name none, and the
+/// default cannot be deleted; what a queue cannot be is refused before anything is written.
+#[test]
+fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let ok = |args: &[&str]| { let (code, v) = json(&home, args); assert_eq!(code, 0, "{args:?}: {v}"); v };
+    let refused = |args: &[&str]| { let (code, v) = json(&home, args); assert_ne!(code, 0, "{args:?}: {v}"); v["error"].as_str().unwrap_or_default().to_string() };
+    let names = |v: &serde_json::Value| v["queues"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // None kept: standard, the order's and the machine's.
+    let list = ok(&["queues", "list"]);
+    assert_eq!((names(&list), list["default"].as_str(), list["kept"].as_bool()), (vec!["standard".to_string()], Some("standard"), Some(false)), "{list}");
+    // Its machine alone: the control plane's machine, as it always was; still nothing kept.
+    let changed = ok(&["queues", "update", "standard", "--cpu=8"]);
+    assert_eq!(changed["queue"]["machine"]["cpu"], 8, "{changed}");
+    assert_eq!((ok(&["machine", "retrieve"])["machine"]["cpu"].as_u64(), ok(&["queues", "list"])["kept"].as_bool()), (Some(8), Some(false)));
+    // A first queue: kept beside standard, with what was given.
+    let made = ok(&["queues", "create", "release", "--rows=cloudflare", "--branches=main,release/*", "--max-jobs=2", "--daily-usd=20", "--forks=refuse"]);
+    assert_eq!((&made["queue"]["order"], &made["queue"]["allow"]["branches"], made["queue"]["max_jobs"].as_u64(), made["queue"]["daily_usd"].as_f64()), (&serde_json::json!(["cloudflare"]), &serde_json::json!(["main", "release/*"]), Some(2), Some(20.0)), "{made}");
+    let list = ok(&["queues", "list"]);
+    assert_eq!((names(&list), list["kept"].as_bool(), list["queues"][0]["machine"]["cpu"].as_u64()), (vec!["standard".to_string(), "release".into()], Some(true), Some(8)), "{list}");
+    let one = ok(&["queues", "retrieve", "release"]);
+    assert!(one["default"] == false && one["queue"]["allow"]["forks"].is_null(), "{one}");
+    // Made the default: listed first; the default cannot be deleted; standard again, then release goes.
+    assert_eq!(ok(&["queues", "update", "release", "--default"])["default"], true);
+    assert_eq!(ok(&["queues", "list"])["default"], "release");
+    assert!(refused(&["queues", "delete", "release", "--confirm"]).contains("release is the default queue"));
+    ok(&["queues", "update", "standard", "--default"]);
+    assert_eq!(ok(&["queues", "delete", "release", "--confirm"])["deleted"], "release");
+    assert_eq!(names(&ok(&["queues", "list"])), vec!["standard".to_string()]);
+    // Refused before anything is written.
+    let before = served.aws.asked.lock().unwrap().len();
+    for (args, said) in [
+        (&["queues", "create", "default"][..], "default cannot name a queue"),
+        (&["queues", "create", "standard"][..], "standard is a queue of this CI already"),
+        (&["queues", "update", "nowhere", "--cpu=2"][..], "nowhere is no queue of this CI"),
+        (&["queues", "update", "standard"][..], "Say what to change"),
+        (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
+        (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),
+        (&["queues", "delete", "standard"][..], "Add --confirm"),
+    ] {
+        let e = refused(args);
+        assert!(e.contains(said), "{args:?}: {e}");
+    }
+    let (code, would) = json(&home, &["queues", "create", "gpu", "--rows=cloudflare", "--dry-run"]);
+    assert_eq!((code, would["form"]["to"].as_str(), would["form"]["fields"]["action"].as_str()), (0, Some("/queues"), Some("create")), "{would}");
+    // (Reading is all the refusals and the dry run did: nothing was written.)
+    assert!(served.aws.asked.lock().unwrap()[before..].iter().all(|a| !a.to_string().contains("PutParameter")), "{:?}", &served.aws.asked.lock().unwrap()[before..]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let served = serve(|_| {});
