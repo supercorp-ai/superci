@@ -2873,7 +2873,7 @@ fn each_place_of_awss_starts_its_machines_in_its_own_regions() {
 /// one a newer SuperCI kept with what this one does not know: the job fails at once, saying so.
 #[test]
 fn a_job_runs_in_its_queue_on_its_rows_with_its_machine() {
-    use superci_core::plane::Queue;
+    use superci_core::plane::{Allow, Queue};
     let clouds = FakeClouds::default();
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
@@ -2881,12 +2881,14 @@ fn a_job_runs_in_its_queue_on_its_rows_with_its_machine() {
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
     let spot_false = superci_core::spec::Spec { spot: Some(false), ..Default::default() };
-    let mut newer = Queue { name: "newer".into(), order: vec!["aws".into()], ..Default::default() };
+    // (Each takes every run, forks too: who may use one is `a_queue_takes_the_runs_its_rules_allow…`'s.)
+    let every = || Allow { forks: true, ..Default::default() };
+    let mut newer = Queue { name: "newer".into(), order: vec!["aws".into()], allow: every(), ..Default::default() };
     newer.other.insert("budget_usd".into(), 5.into());
     config.records.queues = vec![
-        Queue { name: "standard".into(), order: vec!["aws".into()], ..Default::default() },
-        Queue { name: "release".into(), order: vec!["aws-on-demand".into()], machine: spot_false, max_cpu: Some(8), ..Default::default() },
-        Queue { name: "empty".into(), ..Default::default() },
+        Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws-on-demand".into()], machine: spot_false, max_cpu: Some(8), allow: every(), ..Default::default() },
+        Queue { name: "empty".into(), allow: every(), ..Default::default() },
         newer,
     ];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
