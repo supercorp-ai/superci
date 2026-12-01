@@ -1037,6 +1037,14 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         }
         let a = &q.allow;
         if [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|v| v.iter().any(|p| p.trim().is_empty() || p.len() > 200)) { return Some(format!("{}: a rule is empty or longer than 200 characters", q.name)) }
+        // Its machine: within its largest, and one at least of its runners can run it (else every job of it would fail).
+        if let (Some(max), Some(cpu)) = (q.max_cpu, q.machine.cpu) { if cpu > max { return Some(format!("{}: its machine has {cpu} CPUs, more than its largest machine ({max})", q.name)) } }
+        let cannot: Vec<String> = q.order.iter().filter(|w| known(w)).filter_map(|w| {
+            let provider = records.provider_of(w);
+            let capacity = if provider == "aws" { Capacity::aws() } else { capacity_of(provider) };
+            capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
+        }).collect();
+        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(|w| known(w)).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
     }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
     for (queue, w) in gone { if let Some(q) = records.queues.iter_mut().find(|q| q.name == queue) { q.order.retain(|o| *o != w) } }
@@ -2725,6 +2733,13 @@ impl<'a> ControlPlane<'a> {
         let live_kept = self.live_jobs().await?;
         let (hours, by_day, by_queue_day) = self.hours_with(31, &live_kept).await?;
         let live: Vec<Job> = live_kept.into_iter().map(|(_, j)| j).collect();
+        // Each queue's jobs running and waiting now.
+        let mut queue_jobs = serde_json::Map::new();
+        for j in live.iter().filter(|j| !j.queue.is_empty()) {
+            let at = queue_jobs.entry(j.queue.clone()).or_insert_with(|| serde_json::json!({ "running": 0, "waiting": 0 }));
+            let k = if active(j) { "running" } else if j.state == "waiting" { "waiting" } else { continue };
+            at[k] = (at[k].as_u64().unwrap_or(0) + 1).into();
+        }
         let now = self.clock.now_ms();
         let (month_spend, day_spend) = month_and_day(now, by_day);
         let (queue_month, queue_today) = month_and_day(now, by_queue_day);
@@ -2749,6 +2764,7 @@ impl<'a> ControlPlane<'a> {
             // default one first.
             "queues": self.config.queues_default_first(),
             "queues_kept": !self.config.records.queues.is_empty(),
+            "queue_jobs": queue_jobs,
             "containers": self.own_containers(),
             "own_cloud": self.config.own_cloud,
             "gitlab": self.config.gitlab.as_ref().map(|g| serde_json::json!({ "url": g.url })),

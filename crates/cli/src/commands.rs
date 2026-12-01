@@ -2044,13 +2044,22 @@ fn queue_given(args: &Args, mut q: superci_core::plane::Queue) -> Result<superci
 /// A queue in one line: its name (the default marked), its rows, its machine.
 fn queue_line(q: &superci_core::plane::Queue, default: &str, v: &PlaneView) -> String {
     let rows = if q.name == default && q.order.is_empty() { "the order".to_string() } else if q.order.is_empty() { "no runners yet".to_string() } else { q.order.join(" → ") };
-    format!("{:<16} {}{}  ({})", q.name, rows, if q.name == default { "  · default" } else { "" }, machine_words(&json!(if q.name == default && v.status.as_ref().is_some_and(|s| s["queues_kept"] != true) { json!(v.machine()) } else { json!(q.machine) })))
+    let now = queue_now(q, v);
+    format!("{:<16} {}{}{}  ({})", q.name, rows, if q.name == default { "  · default" } else { "" }, if now.is_empty() { String::new() } else { format!("  · {now}") }, machine_words(&json!(if q.name == default && v.status.as_ref().is_some_and(|s| s["queues_kept"] != true) { json!(v.machine()) } else { json!(q.machine) })))
+}
+
+/// A queue's jobs running and waiting now, as words (empty: none).
+pub fn queue_now(q: &superci_core::plane::Queue, v: &PlaneView) -> String {
+    let n = |k: &str| v.status.as_ref().and_then(|s| s["queue_jobs"][&q.name][k].as_u64()).unwrap_or(0);
+    [(n("running"), "running"), (n("waiting"), "waiting")].iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(", ")
 }
 
 /// A queue as `superci queues retrieve` says it.
 fn queue_lines(q: &superci_core::plane::Queue, default: &str, v: &PlaneView) -> Vec<String> {
     let label = v.label();
     let mut said = vec![format!("{}{}: `runs-on: {label}/queue={}`{}.", q.name, if q.name == default { " (the default)" } else { "" }, q.name, if q.name == default { format!(" or `runs-on: {label}`") } else { String::new() })];
+    let now = queue_now(q, v);
+    if !now.is_empty() { said.push(format!("Now: {now}.")) }
     said.push(format!("Runners, in order: {}.", if q.order.is_empty() { "none yet (its jobs fail until one is added: --rows=…)".to_string() } else { q.order.join(", ") }));
     said.push(format!("Machine: {}.", machine_words(&json!(q.machine))));
     let n = |v: Option<u32>, unit: &str| v.map(|n| format!("{n} {unit}")).unwrap_or_else(|| "the CI's".into());

@@ -3021,6 +3021,10 @@ fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
     assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("waiting"), Some("waiting: the queue big runs 1 at once")), "{j}");
     // (The other queue is not held by it.)
     assert_eq!(queued(&config, 3, "superci")["state"], "launched");
+    // Each queue's jobs running and waiting now, in the status.
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let counts = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["queue_jobs"].clone();
+    assert_eq!(counts, serde_json::json!({ "big": { "running": 1, "waiting": 1 }, "standard": { "running": 1, "waiting": 0 } }));
     // Spent: $9 earlier this month and $1.90 today, both by big.
     for (id, at, usd) in [(90u64, 1_789_900_000_000u64, 9.0), (91, 1_789_996_400_000, 1.9)] {
         store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": at, "launched_ms": at, "ended_ms": at + 3_600_000,
@@ -3096,6 +3100,8 @@ fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
         (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws", "aws"] }), None), "gpu: aws is in it twice"),
         (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "machine": { "queue": "release" } }), None), "gpu: a queue's machine names no queue"),
         (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "branches": [" "] } }), None), "gpu: a rule is empty"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws"], "machine": { "cpu": 500 } }), None), "gpu: none of its runners runs its machine (AWS runs at most 192 CPU)"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws"], "machine": { "cpu": 16 }, "max_cpu": 8 }), None), "gpu: its machine has 16 CPUs, more than its largest machine (8)"),
         (set(&["routing", "default_queue"], "gpu".into(), None), "no queue is called gpu"),
         (set(&["queues", "release"], serde_json::Value::Null, None), "no queue is called release"),
     ] {
