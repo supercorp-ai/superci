@@ -190,11 +190,8 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(page.contains("no key `nope` here (the keys: id, attempt, repo"), "{page}");
     let _ = child.kill();
     // An older control plane: its latest, said as that.
-    let older = superci_testkit::without_routes(&served.url, &["/jobs?", "/runs?"]);
-    let file = home.join("workspaces/default/sign-ins.json");
-    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    kept["plane"]["Aws"]["url"] = older.into();
-    std::fs::write(&file, kept.to_string()).unwrap();
+    // (Answering as 0.20.5 did, at its own address: this computer's key for it is made with that address.)
+    *served.aws.old_version.lock().unwrap() = Some("0.20.5".into());
     let (mut child, link) = dashboard(&home);
     let page = read(&link, "/?p=jobs&filter=status%3Apassed&fragment=1");
     assert!(common::words(&page).contains("Its latest only: an older control plane") && page.contains("tests 59") && !page.contains("Show more"), "{}", common::words(&page));

@@ -9099,7 +9099,7 @@ mod tests {
         assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 120 GB disk at 1000 MiB/s · RAM disk");
         let words = job_words(&again);
         assert_eq!((words["disk"]["gb"].as_u64(), words["disk"]["mibs"].as_u64(), words["disk"]["iops"].as_u64(), words["disk"]["ramdisk"].as_bool()), (Some(120), Some(1000), Some(4000), Some(true)));
-        assert_eq!(job_words(&ran(None))["why"], "", "a job whose label asked for on-demand");
+        assert!(job_words(&ran(None))["why"].is_null(), "a job whose label asked for on-demand");
         assert!(job_table(&[limited.clone()]).contains(r#"<small class="jt-why open">On-demand: your AWS spot limit in N. Virginia was reached</small>"#));
         let notice = spot_limit_notice(&[limited.clone(), limited, ran(None)]);
         assert!(notice.contains("2 jobs in the last day ran on on-demand machines") && notice.contains("us-east-1.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-34B43A08"), "{notice}");
