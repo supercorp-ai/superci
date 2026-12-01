@@ -753,9 +753,9 @@ pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.
 /// a GiB-second (a third of a sandbox's).
 pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.0000131 + ram_gb as f64 * 0.00000222) * 3600.0 }
 
-/// Modal's per-second list price of each GPU (A100: the 40 GB one).
-pub const MODAL_GPU_USD_PER_SECOND: [(&str, f64); 8] = [("t4", 0.000164), ("l4", 0.000222), ("a10g", 0.000306), ("l40s", 0.000542), ("a100", 0.000583),
-    ("h100", 0.001097), ("h200", 0.001261), ("b200", 0.001736)];
+/// Modal's per-second list price of each GPU (A100: the 40 GB one), as modal.com/pricing said it on 2026-12-01.
+pub const MODAL_GPU_USD_PER_SECOND: [(&str, f64); 8] = [("t4", 0.000150), ("l4", 0.000206), ("a10g", 0.000275), ("l40s", 0.000553), ("a100", 0.000608),
+    ("h100", 0.001192), ("h200", 0.001386), ("b200", 0.002081)];
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
 pub fn modal_gpu_usd_per_hour(gpu: Option<&str>) -> f64 {
@@ -883,6 +883,9 @@ pub struct Stored {
     /// over what the record has, so a field changed there by hand leaves the changes made here since be. Not known
     /// (a record from before it was kept): the copy is taken whole.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub copy: Option<serde_json::Value>,
+    /// What a newer SuperCI keeps here that this one does not know (a record of a kind it has not), kept as it was
+    /// through every write of this one: an update or a rollback never drops it.
+    #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// The settings as the changes see them (see `settings`).
@@ -1121,6 +1124,18 @@ pub struct Routing {
     /// The queue a job whose label names none goes to (none set: `standard`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_queue: Option<String>,
+    /// Settings a newer SuperCI keeps here that this one does not know, kept as they were through its writes (but
+    /// those an older one kept and this one gave up, see `RETIRED`).
+    #[serde(flatten, deserialize_with = "newer_only")]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Routing settings older SuperCIs kept that this one gave up (0.19.21's repository rules and default place): dropped
+/// as read, never kept as a newer one's.
+const RETIRED: [&str; 2] = ["rules", "default"];
+
+fn newer_only<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<std::collections::BTreeMap<String, serde_json::Value>, D::Error> {
+    <std::collections::BTreeMap<String, serde_json::Value> as serde::Deserialize>::deserialize(d).map(|mut all| { all.retain(|k, _| !RETIRED.contains(&k.as_str())); all })
 }
 
 /// An image of a control plane's own, in a container registry (`ghcr.io/acme/ci:2026-10`, or by its digest), that a
@@ -1834,7 +1849,7 @@ impl<'a> ControlPlane<'a> {
     /// and the record as read. (One that is not settings was refused just before this: see `settled`.)
     async fn settings_now(&self) -> Result<(Stored, Option<String>)> {
         let raw = self.store.get(SETTINGS).await?;
-        let stored = raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or_else(|| Stored { version: 0, routing: self.config.routing.clone(), launchers: self.config.launchers.clone(), records: Records::default(), taken: vec![(self.cloud_copy(), self.clock.now_ms())], copy: Some(self.cloud_doc()) });
+        let stored = raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or_else(|| Stored { version: 0, routing: self.config.routing.clone(), launchers: self.config.launchers.clone(), records: Records::default(), taken: vec![(self.cloud_copy(), self.clock.now_ms())], copy: Some(self.cloud_doc()), other: Default::default() });
         Ok((stored, raw))
     }
 
@@ -1859,7 +1874,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(why) = records_refused(&next.records, &now.records) { return Ok(Response::text(400, &why)) }
             let standard = self.standard_of(&now);
             if let Some(why) = queues_refused((&now.routing, &now.records), &mut next.routing, &mut next.records, standard) { return Ok(Response::text(400, &why)) }
-            let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy };
+            let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy, other: now.other };
             let written = crate::io::json(&next);
             if written.len() >= SETTINGS_MAX_BYTES { return Ok(Response::json(&serde_json::json!({ "error": "a setting longer than 60 kB" })).with_status(413)) }
             if self.store.swap(SETTINGS, raw.as_deref(), written.clone()).await? {
@@ -7189,7 +7204,7 @@ mod price_tests {
     fn every_gpu_a_job_may_ask_for_has_its_modal_price_and_anything_else_costs_nothing() {
         assert_eq!(MODAL_GPU_USD_PER_SECOND.map(|(g, _)| g), crate::spec::GPUS);
         for (gpu, per_second) in MODAL_GPU_USD_PER_SECOND { assert_eq!(modal_gpu_usd_per_hour(Some(gpu)), per_second * 3600.0, "{gpu}") }
-        assert_eq!((modal_gpu_usd_per_hour(Some("a10g")), modal_gpu_usd_per_hour(None), modal_gpu_usd_per_hour(Some("v100"))), (0.000306 * 3600.0, 0.0, 0.0));
+        assert_eq!((modal_gpu_usd_per_hour(Some("a10g")), modal_gpu_usd_per_hour(None), modal_gpu_usd_per_hour(Some("v100"))), (0.000275 * 3600.0, 0.0, 0.0));
     }
 }
 
