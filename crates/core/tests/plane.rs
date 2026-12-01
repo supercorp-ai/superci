@@ -1390,7 +1390,7 @@ fn an_image_of_ones_own_goes_to_a_further_modal_workspaces_launcher_too() {
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal-acme-two".into(), url: "https://acme-two--superci-runners.modal.run".into() }];
     config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal-acme-two".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
-    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }] };
+    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }], ..Default::default() };
     config.routing.images = [("rust-ci".to_string(), RunnerImage { reference: "ghcr.io/acme/ci:2".into(), modal_secret: Some("ghcr-read".into()) })].into_iter().collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/image=rust-ci")));
@@ -2269,7 +2269,7 @@ fn a_modal_launcher_in_function_mode_starts_a_function_or_says_to_update_it() {
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal-acme-two".into(), url: "https://runners.acme.workers.dev".into() }];
     config.routing.order = vec![Pool::of("modal-acme-two-functions"), Pool { off: true, ..Pool::of("modal-acme-two") }];
-    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "modal-acme-two-functions".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: true }] };
+    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "modal-acme-two-functions".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: true }], ..Default::default() };
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let calls = |url: &str| clouds.0.calls.borrow().iter().filter(|c| c.1 == url).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap_or_default()).collect::<Vec<_>>();
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/cpu=4")));
@@ -2865,6 +2865,45 @@ fn each_place_of_awss_starts_its_machines_in_its_own_regions() {
     assert!(regions.iter().all(|(r, kind)| (kind == "spot" && r == "us-east-2") || (kind == "on-demand" && r == "us-east-1")), "{regions:?}");
     // (A region of its own the control plane is not set up in, Stockholm here, is passed over.)
     assert!(regions.iter().any(|(_, kind)| kind == "on-demand") && !regions.iter().any(|(r, _)| r == "eu-north-1"));
+}
+
+/// A job goes to its queue (none named: the default one): its rows exactly, in its order (a row taken out of the
+/// default order is in a queue all the same), its machine where the label says nothing, its largest machine; the job
+/// keeps which queue it went to. A queue there is none of, one with no rows, one without the provider a label names, or
+/// one a newer SuperCI kept with what this one does not know: the job fails at once, saying so.
+#[test]
+fn a_job_runs_in_its_queue_on_its_rows_with_its_machine() {
+    use superci_core::plane::Queue;
+    let clouds = FakeClouds::default();
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let spot_false = superci_core::spec::Spec { spot: Some(false), ..Default::default() };
+    let mut newer = Queue { name: "newer".into(), order: vec!["aws".into()], ..Default::default() };
+    newer.other.insert("budget_usd".into(), 5.into());
+    config.records.queues = vec![
+        Queue { name: "standard".into(), order: vec!["aws".into()], ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws-on-demand".into()], machine: spot_false, max_cpu: Some(8), ..Default::default() },
+        Queue { name: "empty".into(), ..Default::default() },
+        newer,
+    ];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let queued = |id: u64, label: &str| { block_on(plane.handle(labelled("queued", id, "acme/app", None, label))); job(&store, id) };
+    // None named: the default queue, on its spot machines.
+    let j = queued(1, "superci");
+    assert_eq!((j["state"].as_str(), j["queue"].as_str(), j.get("on_demand")), (Some("launched"), Some("standard"), None), "{j}");
+    // release: its on-demand machines (taken out of the default order, in release all the same), its machine's spot=false.
+    let j = queued(2, "superci/queue=release");
+    assert_eq!((j["state"].as_str(), j["queue"].as_str(), j["on_demand"].as_bool()), (Some("launched"), Some("release"), Some(true)), "{j}");
+    // What fails at once, and why.
+    for (id, label, said) in [(3, "superci/queue=release/cpu=16", "the most allowed is 8"), (4, "superci/queue=nope", "queue=nope is no queue of"),
+        (5, "superci/queue=empty", "the queue empty has no runners yet"), (6, "superci/queue=release/provider=modal", "the queue release has no Modal runner"),
+        (8, "superci/queue=newer", "settings a newer SuperCI made")] {
+        let j = queued(id, label);
+        assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains(said), "{label}: {j}");
+    }
 }
 
 #[test]
@@ -8328,7 +8367,7 @@ fn a_further_aws_accounts_machine_uses_the_one_cache_and_its_refusals_are_its_ow
     config.app = Some(app());
     config.records = superci_core::plane::Records {
         accounts: vec![superci_core::plane::Account { name: "aws-acme".into(), provider: "aws".into(), cloud_id: Some("222222222222".into()) }],
-        runners: vec![superci_core::plane::RunnerRecord { name: "aws-acme".into(), account: "aws-acme".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "aws-acme-on-demand".into(), account: "aws-acme".into(), gone: false, on_demand: true, function: false }] };
+        runners: vec![superci_core::plane::RunnerRecord { name: "aws-acme".into(), account: "aws-acme".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "aws-acme-on-demand".into(), account: "aws-acme".into(), gone: false, on_demand: true, function: false }], ..Default::default() };
     config.routing.order = vec![Pool::of("aws-acme"), Pool::of("aws-acme-on-demand"), Pool { off: true, ..Pool::of("aws") }, Pool { off: true, ..Pool::of("aws-on-demand") }];
     let connection = |name: &str, id: &str| { let mut c = serde_json::json!({ "account_id": id, "region": "us-east-1", "role_arn": role_arn(id, PLANE_ID), "connected": true, "error": null }); if !name.is_empty() { (c["name"], c["regions"]) = (name.into(), serde_json::json!(["us-east-1"])) } c.to_string() };
     store.0.borrow_mut().insert("aws:connection:aws-acme".into(), connection("aws-acme", "222222222222"));
@@ -8368,7 +8407,7 @@ fn several_aws_accounts_each_case_a_job_at_a_time() {
     let word = |w: &str, a: &str, on_demand: bool| superci_core::plane::RunnerRecord { name: w.into(), account: a.into(), gone: false, on_demand, function: false };
     config.records = superci_core::plane::Records {
         accounts: vec![superci_core::plane::Account { name: "aws-acme".into(), provider: "aws".into(), cloud_id: Some("222222222222".into()) }],
-        runners: vec![word("aws-acme", "aws-acme", false), word("aws-acme-on-demand", "aws-acme", true)] };
+        runners: vec![word("aws-acme", "aws-acme", false), word("aws-acme-on-demand", "aws-acme", true)], ..Default::default() };
     let connection = |name: &str, id: &str, connected: bool| { let mut c = serde_json::json!({ "account_id": id, "region": "us-east-1", "role_arn": role_arn(id, PLANE_ID), "connected": connected, "error": null }); if !name.is_empty() { (c["name"], c["regions"]) = (name.into(), serde_json::json!(["us-east-1"])) } c.to_string() };
     store.0.borrow_mut().insert("aws".into(), connection("", "123456789012", true));
     store.0.borrow_mut().insert("aws:connection:aws-acme".into(), connection("aws-acme", "222222222222", true));
@@ -8782,6 +8821,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_status_says_the_newest_ten,
         the_newest_jobs_are_read_from_one_record_made_once_from_the_index,
         settings_changed_at_the_same_moment_on_two_computers_are_both_kept,
+        a_job_runs_in_its_queue_on_its_rows_with_its_machine,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,

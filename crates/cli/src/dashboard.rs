@@ -11829,7 +11829,7 @@ mod rest_tests {
         assert_eq!(modal_word(&first, &none, false, "a-very-long-workspace-name-that-goes-on", "").map(|w| w.len() <= 32), Ok(true));
         assert!(modal_word(&first, &none, false, "two", "No Way").is_err_and(|e| e.contains("a word is")));
         // Another's: said when asked for; a few characters more when it was only the default. Its own, deleted: back.
-        let records = Records { accounts: vec![Account { name: "modal-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![RunnerRecord { name: "modal-two".into(), account: "modal-two".into(), gone: true, on_demand: false, function: false }] };
+        let records = Records { accounts: vec![Account { name: "modal-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![RunnerRecord { name: "modal-two".into(), account: "modal-two".into(), gone: true, on_demand: false, function: false }], ..Default::default() };
         assert!(modal_word(&first, &records, false, "other", "modal-two").is_err_and(|e| e.contains("another runner's word")));
         assert!(modal_word(&first, &records, false, "other", "cloudflare").is_err_and(|e| e.contains("another runner's word")));
         assert!(modal_word(&first, &records, false, "two", "").is_ok_and(|w| w.starts_with("modal-two-") && w.len() == 14));
@@ -11917,9 +11917,9 @@ mod rest_tests {
         // Words: a name with capitals and digits made safe; taken by a runner with no account, or a kept one.
         let none = Records::default();
         assert_eq!(modal_word(&[Launcher { cloud: "modal".into(), url: "https://acme--x.modal.run".into() }], &none, false, "Two2", ""), Ok("modal-two2".to_string()));
-        let runner_only = Records { accounts: vec![], runners: vec![RunnerRecord { name: "modal-two".into(), account: "modal".into(), gone: false, on_demand: false, function: false }] };
+        let runner_only = Records { accounts: vec![], runners: vec![RunnerRecord { name: "modal-two".into(), account: "modal".into(), gone: false, on_demand: false, function: false }], ..Default::default() };
         assert!(modal_word(&[Launcher { cloud: "modal".into(), url: "https://acme--x.modal.run".into() }], &runner_only, false, "two", "").is_ok_and(|w| w.starts_with("modal-two-")));
-        let other_provider = Records { accounts: vec![Account { name: "cf-two".into(), provider: "cloudflare".into(), cloud_id: Some("two".into()) }], runners: vec![] };
+        let other_provider = Records { accounts: vec![Account { name: "cf-two".into(), provider: "cloudflare".into(), cloud_id: Some("two".into()) }], runners: vec![], ..Default::default() };
         assert_eq!(modal_word(&[], &other_provider, false, "two", ""), Ok("modal".to_string()), "an id of another provider's is not this one's");
         // A pool's name: a further runner's; a deleted one's no more.
         let records = view::records_in(&with_further_all(serde_json::json!({})));

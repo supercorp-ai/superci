@@ -533,7 +533,13 @@ mod tests {
         // What is not understood says so, with how a label is written: a key that is none, a value out of range or
         // not one of its words, a pair with no "=", a key said twice.
         let err = |label: &str| Spec::parse(label, "superci").unwrap().unwrap_err();
-        assert!(err("superci/cores=8").starts_with("“cores” is not a key a label has. A label says a machine as key=value pairs after its name, like superci/cpu=8/ram=32. The keys: cpu, ram, disk, disk-speed, disk-iops, arch, os, image, gpu, family, scratch, provider, spot, docker-cache"), "{}", err("superci/cores=8"));
+        assert!(err("superci/cores=8").starts_with("“cores” is not a key a label has. A label says a machine as key=value pairs after its name, like superci/cpu=8/ram=32. The keys: cpu, ram, disk, disk-speed, disk-iops, arch, os, image, gpu, family, scratch, provider, region, spot, docker-cache, queue"), "{}", err("superci/cores=8"));
+        // A queue, by its name: a label's alone (a default never gives one), and never `default` (what no queue= is).
+        let q = Spec::parse("superci/queue=release/cpu=8", "superci").unwrap().unwrap();
+        assert_eq!((q.queue.as_deref(), q.cpu, q.or(&Spec { queue: Some("other".into()), cpu: Some(2), ..Default::default() }).queue.as_deref()), (Some("release"), Some(8), Some("release")));
+        assert_eq!(Spec::default().or(&Spec { queue: Some("other".into()), ..Default::default() }).queue, None);
+        for bad in ["superci/queue=default", "superci/queue=x", "superci/queue=-x", "superci/queue=x-", "superci/queue=Re_lease"] { assert!(err(bad).contains("queue is the name of one of your queues"), "{bad}: {}", err(bad)) }
+        assert!(queue_name("gpu-a100") && !queue_name(&"q".repeat(33)));
         assert_eq!(err("superci/cpu=500"), "cpu is a number of CPUs from 1 to 192, not “500” (runs-on: superci/cpu=500)");
         assert_eq!(err("superci/arch=arm"), "arch is x64 or arm64, not “arm” (runs-on: superci/arch=arm)");
         assert!(err("superci/cpu=8/ondemand").starts_with("“ondemand” in runs-on: superci/cpu=8/ondemand is not a key=value."));
