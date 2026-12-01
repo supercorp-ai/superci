@@ -3252,6 +3252,76 @@ fn runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more() {
     assert_eq!(*listed.borrow(), (oldest..t / 100_000_000).rev().map(|p| format!("recent:{p:05}")).collect::<Vec<_>>());
 }
 
+/// Runs all begun before what a page reads (each still going, its newest job the newest of all): none is in its place
+/// when the page ends at the runs it meets, so it says where its reading stopped, and the pages from there give every
+/// run once, the newest begun first. (Kept out of the sweeps, as the other lists over many jobs.)
+#[test]
+fn runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped() {
+    let t = 1_789_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    for key in ["indexed", "runs-indexed"] { store.0.borrow_mut().insert(key.into(), String::new()); }
+    // (Run r: its first job (r) at t + r, its newest (10,000 + r) at t + 1,000,000 + r.)
+    for r in 1..=230u64 {
+        for (id, at) in [(r, t + r), (10_000 + r, t + 1_000_000 + r)] {
+            store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": r, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+            for key in [format!("recent:{at:013}:{id}"), format!("runjob:{r}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+        }
+    }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let list = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let first = list("/runs");
+    assert!(first["runs"] == serde_json::json!([]) && first["has_more"] == true && first["next"] == format!("{}:10031", t + 1_000_031), "{first}");
+    let (mut found, mut next) = (vec![], first["next"].clone());
+    while !next.is_null() {
+        let page = list(&format!("/runs?after={}", next.as_str().map_or_else(|| next.to_string(), str::to_string)));
+        found.extend(page["runs"].as_array().unwrap().iter().filter_map(|r| r.as_u64()));
+        next = page["next"].clone();
+        assert!(found.len() <= 230, "{page}");
+    }
+    assert_eq!(found, (1..=230u64).rev().collect::<Vec<_>>());
+    // Where reading stopped is a place in the index: what is not one is refused, for jobs too.
+    for path in ["/runs?after=1:", "/runs?after=:5", "/runs?after=x:5", "/runs?after=1:Gl", "/jobs?after=1:5"] { assert_eq!(block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))).status, 400, "{path}") }
+}
+
+/// A gap in this version's sweeps (another version ran meanwhile: one from before the run index, after a rollback, then
+/// this one again): the jobs queued since a while before its last sweep are put in the run index, a batch at a time,
+/// and those from before are left as they are. Sweeps as they come leave nothing to do.
+#[test]
+fn jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    for key in ["indexed", "runs-indexed", "runs-counted"] { store.0.borrow_mut().insert(key.into(), String::new()); }
+    let kept = |id: u64, run: u64, at: u64| {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        store.0.borrow_mut().insert(format!("recent:{at:013}:{id}"), String::new());
+    };
+    let indexed = || store.0.borrow().keys().filter(|k| k.starts_with("runjob:")).cloned().collect::<Vec<_>>();
+    // Swept just now: nothing to do (a job left out of the index stays out, as no gap could have left it out).
+    store.0.borrow_mut().insert("swept-at".into(), (t - 120_000).to_string());
+    kept(1, 10, t - 60_000);
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((indexed().len(), store.0.borrow().get("swept-at").cloned()), (0, Some(t.to_string())));
+    // Three hours since: what was queued from ten minutes before that sweep on, 305 jobs, put in over two sweeps;
+    // the one queued before is left (and one of no run has none).
+    store.0.borrow_mut().insert("swept-at".into(), (t - 3 * 3_600_000).to_string());
+    kept(2, 20, t - 3 * 3_600_000 - 11 * 60_000);
+    kept(3, 0, t - 3_600_000);
+    for n in 0..305u64 { kept(100 + n, 30 + n % 7, t - 2 * 3_600_000 + n) }
+    block_on(plane.alarm()).unwrap();
+    assert!(store.0.borrow().contains_key("runs-index-gap") && indexed().len() == 300, "{}", indexed().len());
+    block_on(plane.alarm()).unwrap();
+    assert!(!store.0.borrow().contains_key("runs-index-gap"));
+    let all = indexed();
+    assert!(all.len() == 306 && all.contains(&"runjob:10:0:1".to_string()) && !all.iter().any(|k| k.starts_with("runjob:20:") || k.starts_with("runjob:0:")), "{}", all.len());
+    assert_eq!(store.3.borrow().get("runjob:30:0:100"), Some(&(t - 2 * 3_600_000 + superci_core::plane::JOB_KEPT_MS)));
+}
+
 /// The fake clouds, with what GitHub lists as waiting in acme/app: a run that waits (its jobs: one for here that
 /// GitHub never told of, one for GitHub's own runners, one for here made ten seconds ago, one known here), and a run
 /// under way with another job for here that waits.
@@ -8614,13 +8684,14 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
         jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps,
         runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more,
+        jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
         "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
-        "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time"];
+        "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
     let missing: Vec<&&str> = all.iter().filter(|t| !stepping.contains(t) && !tests.iter().any(|(n, _)| n == *t)).collect();
     assert!(missing.is_empty(), "tests not in the sweep: {missing:?}");

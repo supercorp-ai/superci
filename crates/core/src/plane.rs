@@ -1133,6 +1133,11 @@ pub const LIST_RUNS: usize = 200;
 const RECENT_PART: u64 = 100_000_000;
 /// Where it is said that every job kept is in the `runjob:` index (`index_runs`).
 const RUNS_INDEXED: &str = "runs-indexed";
+/// When this version last swept (see `index_runs_gap`), and where a pass over the jobs a gap left out goes on from.
+const SWEPT_AT: &str = "swept-at";
+const RUNS_GAP_FROM: &str = "runs-index-gap";
+/// A gap in the sweeps this long or longer (they come every five minutes at most) is taken as another version's.
+const SWEEP_GAP_MS: u64 = 10 * 60_000;
 
 /// A job's place in the `runjob:` index: its run, the run's attempt, and the job (`runjob:<run>:<attempt>:<id>`), so that a
 /// run's jobs are read by its id alone. A pointer to the job's record (empty), kept as long as the job.
@@ -1148,8 +1153,19 @@ fn list_asked(url: &url::Url, fields: &[crate::filter::Field], now: u64) -> std:
         Some(n) => n.parse::<usize>().ok().filter(|n| (1..=PAGE.1).contains(n)).ok_or_else(|| Response::text(400, &format!("limit is 1 to {}", PAGE.1)))?,
     };
     let after = q("after").filter(|a| !a.is_empty());
-    if after.as_deref().is_some_and(|a| !a.bytes().all(|b| b.is_ascii_digit())) { return Err(Response::text(400, "after is an id (as a list gives them)")) }
+    let runs = std::ptr::eq(fields, crate::records::RUN_FIELDS);
+    if after.as_deref().is_some_and(|a| !after_valid(a, runs)) { return Err(Response::text(400, "after is an id (as a list gives them)")) }
     Ok((filter, limit, after))
+}
+
+/// Whether `after` is what a list goes on from: an id; for runs also where reading stopped (`<when>:<job>`, as a
+/// page gives it when no run was in its place yet).
+pub fn after_valid(after: &str, runs: bool) -> bool {
+    let id = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    match after.split_once(':') {
+        None => id(after),
+        Some((at, job)) => runs && id(at) && !job.is_empty() && job.len() <= 80 && job.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+    }
 }
 
 /// The record a request names by `id` (a GitLab job is kept under its connection's name and its id: `gl`, the name,
@@ -2216,6 +2232,13 @@ impl<'a> ControlPlane<'a> {
         Ok(keys)
     }
 
+    /// The same, each with its place in the index (its time there and its id), for those still kept.
+    async fn recent_jobs_keyed(&self, keys: &[(u64, String)]) -> Result<Vec<((u64, String), serde_json::Value)>> {
+        let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
+        let (kept, jobs): (Vec<(u64, String)>, Vec<Job>) = keys.iter().cloned().zip(self.store.get_many(&names).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).unzip();
+        Ok(kept.into_iter().zip(self.shown(&jobs).await).collect())
+    }
+
     /// Jobs by their ids in the `recent:` index, as the status shows them.
     async fn recent_jobs(&self, keys: &[(u64, String)]) -> Result<Vec<serde_json::Value>> {
         let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
@@ -2293,7 +2316,8 @@ impl<'a> ControlPlane<'a> {
 
     /// `GET /runs?filter=&limit=&after=`: the runs a filter holds (see `records::RUN_FIELDS`: each attempt a run of
     /// its own), the newest first by when each run's first job was ever queued (its attempts together), a page of
-    /// them: their jobs, every one kept, as the status shows jobs. `next` is the run to go on after.
+    /// them: their jobs, every one kept, as the status shows jobs. `next` is the run to go on after, or, when a page
+    /// ended with no run in its place yet, where its reading stopped (`<when>:<job>`), which `after` takes as well.
     ///
     /// Read from the newest jobs back. Each run met is made whole from the `runjob:` index, and is in its place once
     /// the jobs read are older than its first: no run not met yet can come before it.
@@ -2304,24 +2328,31 @@ impl<'a> ControlPlane<'a> {
         type Met = (u64, u64, usize, Vec<serde_json::Value>);
         let first_ever = |jobs: &[serde_json::Value]| jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min();
         let unindexed = self.runs_unindexed().await?;
-        let below: Option<(u64, u64)> = match after.as_deref().and_then(|a| a.parse::<u64>().ok()) {
-            None => None,
-            Some(run) => match first_ever(&self.run_jobs(run, &unindexed).await?) { Some(at) => Some((at, run)), None => return Ok(Response::text(404, "no such run kept")) },
-        };
+        // Where to go on from: after a run (its first job's time and its id), or below where a page's reading stopped.
+        let (mut below, mut stopped): (Option<(u64, u64)>, Option<(u64, String)>) = (None, None);
+        match after.as_deref().map(|a| a.split_once(':')) {
+            None => {}
+            Some(Some((at, job))) => stopped = Some((at.parse().unwrap_or_default(), job.to_string())),
+            Some(None) => {
+                let run = after.as_deref().unwrap_or_default().parse::<u64>().unwrap_or_default();
+                match first_ever(&self.run_jobs(run, &unindexed).await?) { Some(at) => below = Some((at, run)), None => return Ok(Response::text(404, "no such run kept")) }
+            }
+        }
         // (A run that began before `to` may have jobs after it, but its first is before it: reading jobs up to `to`
         // meets every run there is to list.)
         let (from, to) = filter.between("created_at");
-        let upper = match (to, below.map(|(at, _)| at + 1)) { (Some(t), Some(b)) => Some(t.min(b)), (t, b) => t.or(b) };
+        let upper = match (to, below.map(|(at, _)| at + 1).or(stopped.as_ref().map(|(at, _)| at + 1))) { (Some(t), Some(b)) => Some(t.min(b)), (t, b) => t.or(b) };
         let (from, to) = self.list_span(from, upper);
         let (mut met, mut seen, mut read, mut position) = (Vec::<Met>::new(), std::collections::HashSet::new(), 0usize, u64::MAX);
         // (In its place: older jobs read than its first; holding to the filter and coming after `below`.)
         let placed = |m: &Met, position: u64| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b) && m.2 > 0;
         let mut capped = false;
+        let mut last = String::new();
         'parts: for part in self.recent_parts(from, to).await {
-            for keys in self.recent_part(part, from, to, &None).await?.chunks(100) {
-                for j in self.recent_jobs(keys).await? {
+            for keys in self.recent_part(part, from, to, &stopped).await?.chunks(100) {
+                for (key, j) in self.recent_jobs_keyed(keys).await? {
                     read += 1;
-                    position = j["at_ms"].as_u64().unwrap_or_default();
+                    (position, last) = key;
                     let run = j["run_id"].as_u64().unwrap_or_default();
                     if run > 0 && seen.insert(run) {
                         let jobs = self.run_jobs(run, &unindexed).await?;
@@ -2341,8 +2372,10 @@ impl<'a> ControlPlane<'a> {
         placed_runs.truncate(limit);
         // (Where to go on from: the last run given, or with none to give the oldest run met in its place, so that
         // the next page reads on from there.)
-        let next = if !more { None } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1) }
-            else { met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)).map(|m| m.1) };
+        // With none in its place yet (every run met began before the jobs read), where reading stopped: every run not
+        // given yet began there or before, and the next page reads on below it.
+        let next = if !more { serde_json::Value::Null } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1).into() }
+            else { match met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)) { Some(m) => m.1.into(), None => format!("{position}:{last}").into() } };
         let jobs: Vec<&serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter()).collect();
         Ok(Response::json(&serde_json::json!({ "jobs": jobs, "runs": placed_runs.iter().map(|m| m.1).collect::<Vec<_>>(), "has_more": more, "next": next })))
     }
@@ -3720,6 +3753,40 @@ impl<'a> ControlPlane<'a> {
         self.store.put(RUNS_INDEXED, self.clock.now_ms().to_string()).await?;
         self.store.delete("runs-index-at").await?;
         Ok(true)
+    }
+
+    /// Puts in the run index the jobs a gap in this version's sweeps may have left out of it: when its last sweep is
+    /// more than `SWEEP_GAP_MS` ago, another version may have run meanwhile (one from before the run index, after a
+    /// rollback), whose jobs it never indexed. Those queued since a while before that sweep are put in, `budget` at a
+    /// time from where the last sweep left off (`RUNS_GAP_FROM`); none are when the sweeps came as they do.
+    async fn index_runs_gap(&self, now: u64, budget: usize) -> Result<()> {
+        let last = self.store.get(SWEPT_AT).await?.and_then(|v| v.parse::<u64>().ok());
+        if last.is_none_or(|l| now.saturating_sub(l) >= 60_000) { self.store.put(SWEPT_AT, now.to_string()).await? }
+        let pending = self.store.get(RUNS_GAP_FROM).await?.and_then(|c| recent_of(&format!("recent:{c}")));
+        let from = match (last.filter(|l| now.saturating_sub(*l) > SWEEP_GAP_MS), pending) {
+            (Some(l), Some(p)) => if l.saturating_sub(SWEEP_GAP_MS) < p.0 { (l.saturating_sub(SWEEP_GAP_MS), String::new()) } else { p },
+            (Some(l), None) => (l.saturating_sub(SWEEP_GAP_MS), String::new()),
+            (None, Some(p)) => p,
+            (None, None) => return Ok(()),
+        };
+        // (The oldest first, after where it left off: a day of the index at a time.)
+        let mut keys: Vec<(u64, String)> = vec![];
+        for part in from.0 / RECENT_PART..=now / RECENT_PART {
+            keys.extend(self.store.list(&format!("recent:{part:05}")).await?.iter().filter_map(|(k, _)| recent_of(k)).filter(|k| (k.0, k.1.as_str()) > (from.0, from.1.as_str()) && k.0 <= now));
+            if keys.len() >= budget { break }
+        }
+        keys.sort();
+        keys.truncate(budget);
+        let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
+        for ((_, id), v) in keys.iter().zip(self.store.get_many(&names).await?) {
+            let Some(j) = v.and_then(|v| serde_json::from_str::<Job>(&v).ok()) else { continue };
+            if j.run_id > 0 { self.store.put_until(&run_index(&j, id), String::new(), j.at_ms + JOB_KEPT_MS).await? }
+        }
+        match keys.last() {
+            Some((at, id)) if keys.len() == budget => self.store.put(RUNS_GAP_FROM, format!("{at:013}:{id}")).await?,
+            _ => self.store.delete(RUNS_GAP_FROM).await?,
+        }
+        Ok(())
     }
 
     /// Counts the runs of jobs counted before runs were (0.19.6), `budget` jobs at a time (the first one not done yet is kept, to go on from),
@@ -5769,7 +5836,10 @@ impl<'a> ControlPlane<'a> {
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
         // (And the runs of jobs counted before runs were, once the indexes are there.)
-        if self.indexed().await { let _ = self.recount_runs(150).await; let _ = self.index_runs(300).await; }
+        if self.indexed().await {
+            let _ = self.recount_runs(150).await;
+            if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
+        }
         let kept = self.live_jobs().await?;
         *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs

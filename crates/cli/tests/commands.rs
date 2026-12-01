@@ -2071,9 +2071,12 @@ fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filte
     assert_eq!((ids(&runs, "runs"), runs["has_more"].as_bool(), runs["next"].as_u64()), (vec!["159".to_string(), "158".to_string()], Some(true), Some(158)), "{runs}");
     assert!(said(&["runs", "list", "--limit=2"]).trim_end().ends_with("More: superci runs list --limit=2 --after=158"));
     assert_eq!(ids(&json(&home, &["runs", "list", "--limit=2", "--after=158"]).1, "runs"), ["157", "156"]);
+    // Runs go on from where a page's reading stopped too (as a page gives it when no run was in its place yet).
+    assert_eq!(ids(&json(&home, &["runs", "list", "--limit=2", "--after=99999999999999:zz"]).1, "runs"), ["159", "158"]);
     // What is not taken is said before anything is asked.
     for (args, e) in [(&["jobs", "list", "--filter=day:2026-09-21"][..], "--filter: no key `day` here"), (&["runs", "list", "--filter=job:tests"], "--filter: no key `job` here"),
-        (&["jobs", "list", "--limit=0"], "--limit is 1 to 100."), (&["runs", "list", "--limit=101"], "--limit is 1 to 100."), (&["jobs", "list", "--after=x"], "--after takes an id, as the list gives them."), (&["runs", "list", "--after="], "--after takes an id, as the list gives them.")] {
+        (&["jobs", "list", "--limit=0"], "--limit is 1 to 100."), (&["runs", "list", "--limit=101"], "--limit is 1 to 100."), (&["jobs", "list", "--after=x"], "--after takes an id, as the list gives them."), (&["runs", "list", "--after="], "--after takes an id, as the list gives them."),
+        (&["jobs", "list", "--after=1790000000000:5"], "--after takes an id, as the list gives them."), (&["runs", "list", "--after=1790000000000:"], "--after takes an id, as the list gives them.")] {
         let (code, v) = json(&home, args);
         assert!(code == 2 && v["error"].as_str().unwrap().starts_with(e), "{args:?}: {v}");
     }

@@ -7492,7 +7492,7 @@ impl Dashboard {
         let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { run_table(&runs) } }
             else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
         let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
-        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), next.as_u64().map(|n| n.to_string()).unwrap_or_default()) } else { String::new() };
+        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(next.as_str().map_or_else(|| next.to_string(), str::to_string).as_bytes()).collect::<String>()) } else { String::new() };
         let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
         head(format!("{body}{more}{older}"))
     }
@@ -7938,7 +7938,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
-            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), q("after").chars().filter(|c| c.is_ascii_digit()).take(20).collect()) }
+            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
             if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
             if q("p") == "job" { lock(&shared).job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref()))

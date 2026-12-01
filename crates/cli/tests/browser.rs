@@ -197,6 +197,24 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(common::words(&page).contains("Its latest only: an older control plane") && page.contains("tests 59") && !page.contains("Show more"), "{}", common::words(&page));
     let page = read(&link, "/?p=runs&filter=status%3Afailed&fragment=1");
     assert!(common::words(&page).contains("Its latest only: an older control plane"), "{}", common::words(&page));
+    // Runs all still going when a page ends (each begun hours ago, its newest job minutes ago): Show more goes on from
+    // where its reading stopped, and that page is read from there.
+    *served.aws.old_version.lock().unwrap() = None;
+    {
+        let mut m = served.store.0.lock().unwrap();
+        for r in 1..=210u64 {
+            for (id, at) in [(70_000 + r, now - 3 * 3_600_000 + r), (80_000 + r, now - 600_000 + r)] {
+                m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 900 + r, "repo": "acme/app", "name": format!("open {r}"), "workflow": "CI", "state": "running", "at_ms": at, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+                m.insert(format!("recent:{at:013}:{id}"), String::new());
+                m.insert(format!("runjob:{}:0:{id}", 900 + r), String::new());
+            }
+        }
+    }
+    let page = read(&link, "/?p=runs&filter=repo%3Aacme%2Fapp&fragment=1");
+    let more = page.split("&amp;after=").nth(1).or_else(|| page.split("&after=").nth(1)).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_string();
+    assert!(page.contains("Show more") && more.contains("%3A"), "{}", &page[page.len().saturating_sub(600)..]);
+    let page = read(&link, &format!("/?p=runs&filter=repo%3Aacme%2Fapp&after={more}&fragment=1"));
+    assert!(page.contains(r#"class="jt-row"#) && !page.contains("did not answer") && !page.contains("after is an id"), "{}", common::words(&page));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

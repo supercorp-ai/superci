@@ -1890,7 +1890,7 @@ fn page_asked(args: &Args, fields: &[superci_core::filter::Field]) -> Result<(St
         Some(n) => match n.parse::<usize>().ok().filter(|n| (1..=superci_core::plane::PAGE.1).contains(n)) { Some(n) => n, None => return usage(format!("--limit is 1 to {}.", superci_core::plane::PAGE.1)) },
     };
     let after = args.get("after").map(str::to_string);
-    if after.as_deref().is_some_and(|a| a.is_empty() || !a.bytes().all(|b| b.is_ascii_digit())) { return usage("--after takes an id, as the list gives them.") }
+    if after.as_deref().is_some_and(|a| !superci_core::plane::after_valid(a, std::ptr::eq(fields, superci_core::records::RUN_FIELDS))) { return usage("--after takes an id, as the list gives them.") }
     Ok((filter, limit, after))
 }
 
@@ -1900,7 +1900,8 @@ fn page_end(list: &str, (filter, limit, _): &(String, usize, Option<String>), mo
     if !more { return vec![] }
     let filter = if filter.is_empty() { String::new() } else { format!(" --filter='{filter}'") };
     let limit = if *limit == superci_core::plane::PAGE.0 { String::new() } else { format!(" --limit={limit}") };
-    vec![format!("More: superci {list} list{filter}{limit} --after={next}")]
+    // (A run's id, or for runs where a page's reading stopped: as it is given, either way.)
+    vec![format!("More: superci {list} list{filter}{limit} --after={}", next.as_str().map_or_else(|| next.to_string(), str::to_string))]
 }
 
 /// A page of jobs, the newest first, as `--filter`, `--limit` and `--after` ask.
@@ -2096,6 +2097,10 @@ mod tests {
         }
         assert!(all.starts_with("SuperCI —") && all.contains("superci <resource> <operation> [id] [--param=value]") && all.contains("superci help RESOURCE") && all.contains("SUPERCI_HOME") && all.contains("--workspace=ID") && help("workspaces").contains("SUPERCI_WORKSPACE=ID"));
         assert!(help("runners").contains("aws-on-demand") && help("connections").contains("SUPERCI_GITLAB_TOKEN") && help("connections").contains("GitHub offers that nowhere else"));
+        // A page's end: the command for the next, from a run's id or from where a page of runs stopped reading.
+        let asked = (String::new(), superci_core::plane::PAGE.0, None);
+        assert_eq!((page_end("runs", &asked, true, &serde_json::json!(158), false), page_end("runs", &asked, true, &serde_json::json!("1790000000000:42"), false)),
+            (vec!["More: superci runs list --after=158".to_string()], vec!["More: superci runs list --after=1790000000000:42".to_string()]));
         // The lists a filter takes say its keys, each its own; others say none.
         assert!(help("jobs").contains("What --filter takes (jobs list):") && help("jobs").contains("its machine's type") && help("runs").contains("What --filter takes (runs list):")
             && !help("runs").contains("its machine's type") && !help("machines").contains("--filter takes"));
