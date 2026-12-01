@@ -1052,7 +1052,10 @@ fn keep_default(before: (&Routing, &Records), routing: &mut Routing, records: &m
     let on = |r: &Routing| r.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect::<Vec<_>>();
     let was_default = before.0.default_queue.clone().unwrap_or_else(|| STANDARD.into());
     let Some(at) = records.queues.iter().position(|q| q.name == default) else { return };
-    if was_default == default && !before.1.queues.is_empty() && on(routing) != on(before.0) {
+    // (The queue as kept before this change, which an older control plane put back for a while does not keep up to
+    // date: it changes the order alone. Not changed by this change, it is the order's, whatever it says.)
+    let kept = before.1.queues.iter().find(|q| q.name == default).map(|q| &q.order);
+    if was_default == default && !before.1.queues.is_empty() && (on(routing) != on(before.0) || kept == Some(&records.queues[at].order)) {
         records.queues[at].order = on(routing);
         return
     }

@@ -9097,6 +9097,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
         a_deleted_runner_leaves_the_queues_it_was_in,
         settings_a_newer_superci_keeps_are_kept_through_this_ones_writes,
+        queues_hold_through_an_upgrade_and_an_older_control_plane_put_back,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
@@ -9544,10 +9545,10 @@ fn settings_a_newer_superci_keeps_are_kept_through_this_ones_writes() {
     assert_eq!(p.write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
     let kept = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap();
     let mut newer = kept();
-    (newer["queues"], newer["routing"]["default_queue"]) = (serde_json::json!([{ "name": "release", "order": [{ "cloud": "aws-on-demand" }] }]), "standard".into());
+    (newer["reservations"], newer["routing"]["burst_usd"]) = (serde_json::json!([{ "name": "nightly", "cpus": 64 }]), 25.into());
     p.mem.0.borrow_mut().insert("settings".into(), newer.to_string());
-    let theirs = |v: &serde_json::Value| (v["queues"][0]["name"].clone(), v["routing"]["default_queue"].clone());
-    let expected = (serde_json::json!("release"), serde_json::json!("standard"));
+    let theirs = |v: &serde_json::Value| (v["reservations"][0]["name"].clone(), v["routing"]["burst_usd"].clone());
+    let expected = (serde_json::json!("nightly"), serde_json::json!(25));
     // A change written through it: what it does not know kept.
     p.later(11_000);
     assert_eq!(p.write(serde_json::json!([set(&["routing", "max_cpu"], 8.into(), None)])).status, 200);
@@ -9560,6 +9561,55 @@ fn settings_a_newer_superci_keeps_are_kept_through_this_ones_writes() {
     let plane = ControlPlane { store: &p.mem, http: &p.clouds, clock: &p.clock, timer: &p.wakes, config: &config, cache: &cache, containers: None };
     let s = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!((theirs(&kept()), s["routing"]["max_cpu"].as_u64()), (expected, Some(4)), "{s}");
+}
+
+/// Queues through an upgrade and a control plane put back to an older version for a while. Settings as 0.21.1 left
+/// them (no queue): `standard` is them, nothing rewritten. A queue kept: `standard` beside it, as they were. An older
+/// control plane that keeps what it does not know (0.21.1) changes the order alone: the default queue is that order
+/// from then on, and a later change here does not undo it. One older than that (0.21.0) drops the queues on its first
+/// write: what is left is `standard` again, the order as it left it, and a job naming another queue fails saying so.
+#[test]
+fn queues_hold_through_an_upgrade_and_an_older_control_plane_put_back() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.machine = superci_core::spec::Spec { cpu: Some(8), ..Default::default() }; });
+    let kept = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap();
+    let put = |v: serde_json::Value| { p.mem.0.borrow_mut().insert("settings".into(), v.to_string()); p.later(11_000) };
+    let rows = |s: &serde_json::Value, name: &str| s["queues"].as_array().unwrap().iter().find(|q| q["name"] == name).map(|q| q["order"].clone()).unwrap_or_default();
+    // As 0.21.1 wrote them: an order with a limit, on-demand taken out, a monthly limit.
+    assert_eq!(p.write(serde_json::json!([set(&["routing", "order", "aws"], serde_json::json!({ "cloud": "aws", "max_jobs": 7 }), None),
+        set(&["routing", "order", "aws-on-demand"], serde_json::json!({ "cloud": "aws-on-demand", "off": true }), None), set(&["routing", "monthly_usd"], 100.into(), None)])).status, 200);
+    let before = kept();
+    let s = p.status();
+    assert_eq!((s["queues_kept"].as_bool(), rows(&s, "standard"), s["queues"][0]["machine"]["cpu"].as_u64()), (Some(false), serde_json::json!(["aws"]), Some(8)), "{}", s["queues"]);
+    assert_eq!(kept(), before, "read, nothing rewritten");
+    // A queue kept: standard beside it as they were; the order, its limit and the CI's limit as they were.
+    p.later(11_000);
+    assert_eq!(p.write(serde_json::json!([set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws-on-demand"], "allow": { "forks": true } }), None)])).status, 200);
+    let after = kept();
+    assert_eq!((after["routing"]["order"].clone(), after["routing"]["monthly_usd"].clone()), (before["routing"]["order"].clone(), before["routing"]["monthly_usd"].clone()));
+    assert_eq!((after["queues"][0]["name"].as_str(), after["queues"][0]["order"].clone(), after["queues"][0]["machine"]["cpu"].as_u64()), (Some("standard"), serde_json::json!(["aws"]), Some(8)), "{after}");
+    // Put back to 0.21.1, which keeps what it does not know: it puts on-demand back in the order, nothing else.
+    let mut older = kept();
+    older["routing"]["order"][1]["off"] = false.into();
+    older["version"] = (older["version"].as_u64().unwrap() + 1).into();
+    put(older);
+    assert_eq!(rows(&p.status(), "standard"), serde_json::json!(["aws", "aws-on-demand"]));
+    // Updated again: a change of anything else leaves the order as it left it, and standard is that order.
+    assert_eq!(p.write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
+    let again = kept();
+    assert_eq!((again["routing"]["order"][1]["off"].as_bool(), again["queues"][0]["order"].clone(), again["routing"]["order"][0]["max_jobs"].as_u64()), (None, serde_json::json!(["aws", "aws-on-demand"]), Some(7)), "{again}");
+    // A job naming none goes to standard; gpu's to its own row.
+    let queued = |id: u64, label: &str| { block_on(p.plane().handle(labelled("queued", id, "acme/app", None, label))); job(&p.mem, id) };
+    assert_eq!((queued(1, "superci")["queue"].as_str(), queued(2, "superci/queue=gpu")["on_demand"].as_bool()), (Some("standard"), Some(true)));
+    // Put back to 0.21.0, which drops what it does not know as it writes: standard again, from the order it left.
+    let mut oldest = kept();
+    oldest.as_object_mut().unwrap().remove("queues");
+    oldest["routing"].as_object_mut().unwrap().remove("default_queue");
+    oldest["version"] = (oldest["version"].as_u64().unwrap() + 1).into();
+    put(oldest);
+    let s = p.status();
+    assert_eq!((s["queues_kept"].as_bool(), rows(&s, "standard")), (Some(false), serde_json::json!(["aws", "aws-on-demand"])));
+    let j = queued(3, "superci/queue=gpu");
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().starts_with("queue=gpu is no queue of SuperCI (its queues: standard)"), "{j}");
 }
 
 /// A copy taken back a minute ago, to the millisecond, is taken again (59,999 ms on, not); a record from before the copy
