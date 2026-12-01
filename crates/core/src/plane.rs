@@ -128,6 +128,9 @@ impl Config {
             max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }]
     }
 
+    /// The queues, the default one first.
+    pub fn queues_default_first(&self) -> Vec<Queue> { let d = self.default_queue(); let mut q = self.queues(); q.sort_by_key(|q| q.name != d); q }
+
     /// The queue a label without `queue=` goes to.
     pub fn default_queue(&self) -> String { self.routing.default_queue.clone().unwrap_or_else(|| STANDARD.into()) }
 
@@ -977,6 +980,52 @@ fn records_refused(records: &Records, before: &Records) -> Option<String> {
     None
 }
 
+/// Why these queues cannot be, if so; and, as they are written, the default queue and the order kept the same (see
+/// `keep_default`). `before`: the settings as they were; `standard`: the queue today's settings are (the first queue
+/// kept is beside it, so nothing changes for the jobs that name none).
+fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: &mut Records, standard: Queue) -> Option<String> {
+    let default = routing.default_queue.clone().unwrap_or_else(|| STANDARD.into());
+    if records.queues.is_empty() {
+        return (default != STANDARD).then(|| format!("no queue is called {default}: the default is one of the queues"))
+    }
+    if before.1.queues.is_empty() && !records.queues.iter().any(|q| q.name == STANDARD) && routing.default_queue.is_none() { records.queues.insert(0, standard) }
+    let mut names = std::collections::HashSet::new();
+    for q in &records.queues {
+        if !crate::spec::queue_name(&q.name) { return Some(format!("{}: a queue's name is 2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default", q.name)) }
+        if !names.insert(q.name.as_str()) { return Some(format!("{} is named twice", q.name)) }
+        if q.machine.queue.is_some() { return Some(format!("{}: a queue's machine names no queue", q.name)) }
+        let mut rows = std::collections::HashSet::new();
+        for w in &q.order {
+            let known = routing.order.iter().any(|p| p.cloud == *w) || CLOUD_NAMES.iter().any(|(c, _)| c == w) || records.runners.iter().any(|r| r.name == *w && !r.gone);
+            if !known { return Some(format!("{}: no runner called {w}", q.name)) }
+            if !rows.insert(w.as_str()) { return Some(format!("{}: {w} is in it twice", q.name)) }
+        }
+        let a = &q.allow;
+        if [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|v| v.iter().any(|p| p.trim().is_empty() || p.len() > 200)) { return Some(format!("{}: a rule is empty or longer than 200 characters", q.name)) }
+    }
+    if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
+    keep_default(before, routing, records, &default);
+    None
+}
+
+/// The default queue's rows are the order (what an older control plane, put back for a while, runs every job by):
+/// the default moved to another queue, the order becomes that queue's; the order changed (its rows taken out, put
+/// back, moved), the default queue follows it; else the order follows the default queue. Each row's limits stay with
+/// it; a row in the order and not in the default queue is taken out of it, never dropped.
+fn keep_default(before: (&Routing, &Records), routing: &mut Routing, records: &mut Records, default: &str) {
+    let on = |r: &Routing| r.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect::<Vec<_>>();
+    let was_default = before.0.default_queue.clone().unwrap_or_else(|| STANDARD.into());
+    let Some(at) = records.queues.iter().position(|q| q.name == default) else { return };
+    if was_default == default && !before.1.queues.is_empty() && on(routing) != on(before.0) {
+        records.queues[at].order = on(routing);
+        return
+    }
+    let rows = records.queues[at].order.clone();
+    let mut order: Vec<Pool> = rows.iter().map(|w| Pool { off: false, ..routing.pool(w).cloned().unwrap_or_else(|| Pool::of(w)) }).collect();
+    order.extend(routing.order.iter().filter(|p| !rows.contains(&p.cloud)).map(|p| Pool { off: true, ..p.clone() }));
+    routing.order = order;
+}
+
 pub const WORD_RULE: &str = "a word is 2 to 32 lowercase letters, digits and dashes, a dash at neither end";
 
 /// How long a read of the settings record stands for a request that need not see a write just made.
@@ -1707,6 +1756,12 @@ impl<'a> ControlPlane<'a> {
         Ok(Some(Config { routing: stored.routing, launchers: stored.launchers, records: stored.records, ..self.config.clone() }))
     }
 
+    /// The queue today's settings are, before any queue is kept (see `Config::queues`).
+    fn standard_of(&self, stored: &Stored) -> Queue {
+        let config = Config { routing: stored.routing.clone(), records: Records::default(), ..self.config.clone() };
+        config.queues().remove(0)
+    }
+
     /// Its cloud's own copy of the settings (as this instance read it): a fingerprint.
     fn cloud_copy(&self) -> String { crate::crypto::sha256_hex(crate::io::json(&(&self.config.routing, &self.config.launchers)).as_bytes()) }
 
@@ -1732,7 +1787,12 @@ impl<'a> ControlPlane<'a> {
         let doc = self.cloud_doc();
         let mine = serde_json::json!({ "routing": stored.routing, "launchers": stored.launchers });
         let changed = stored.copy.as_ref().and_then(|before| crate::settings::apply(&mine, &crate::settings::diff(before, &doc, false)).ok()).and_then(|d| serde_json::from_value::<Document>(d).ok());
+        let before = (stored.routing.clone(), stored.records.clone());
         (stored.routing, stored.launchers) = match changed { Some(d) => (d.routing, d.launchers), None => (self.config.routing.clone(), self.config.launchers.clone()) };
+        // (An older SuperCI changes the order alone: the default queue follows it. Its copy knows no default queue.)
+        if stored.routing.default_queue.is_none() { stored.routing.default_queue = before.0.default_queue.clone() }
+        let default = stored.routing.default_queue.clone().unwrap_or_else(|| STANDARD.into());
+        keep_default((&before.0, &before.1), &mut stored.routing, &mut stored.records, &default);
         stored.copy = Some(doc);
         stored.taken.push((copy, now));
         let n = stored.taken.len();
@@ -1760,13 +1820,15 @@ impl<'a> ControlPlane<'a> {
             tries += 1;
             if tries > SETTINGS_TRIES { return Ok(Response::text(503, "the settings were being changed by others all along: try again")) }
             let (now, raw) = self.settings_now().await?;
-            let doc = serde_json::json!({ "routing": now.routing, "launchers": now.launchers, "accounts": now.records.accounts, "runners": now.records.runners });
+            let doc = serde_json::json!({ "routing": now.routing, "launchers": now.launchers, "accounts": now.records.accounts, "runners": now.records.runners, "queues": now.records.queues });
             let changed = match crate::settings::apply(&doc, &asked.changes) {
                 Ok(changed) => changed,
                 Err(conflicts) => return Ok(Response::json(&serde_json::json!({ "error": "changed meanwhile", "conflicts": conflicts, "version": now.version })).with_status(409)),
             };
-            let Ok(next) = serde_json::from_value::<Document>(changed) else { return Ok(Response::text(400, "those changes do not make settings SuperCI takes")) };
+            let Ok(mut next) = serde_json::from_value::<Document>(changed) else { return Ok(Response::text(400, "those changes do not make settings SuperCI takes")) };
             if let Some(why) = records_refused(&next.records, &now.records) { return Ok(Response::text(400, &why)) }
+            let standard = self.standard_of(&now);
+            if let Some(why) = queues_refused((&now.routing, &now.records), &mut next.routing, &mut next.records, standard) { return Ok(Response::text(400, &why)) }
             let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy };
             let written = crate::io::json(&next);
             if written.len() >= SETTINGS_MAX_BYTES { return Ok(Response::json(&serde_json::json!({ "error": "a setting longer than 60 kB" })).with_status(413)) }
@@ -2625,6 +2687,10 @@ impl<'a> ControlPlane<'a> {
             "launchers": self.config.launchers,
             "accounts": self.config.records.accounts,
             "runners": self.config.records.runners,
+            // The CI's queues (`standard` from the order and the machine before any is kept: `queues_kept` false), the
+            // default one first.
+            "queues": self.config.queues_default_first(),
+            "queues_kept": !self.config.records.queues.is_empty(),
             "containers": self.own_containers(),
             "own_cloud": self.config.own_cloud,
             "gitlab": self.config.gitlab.as_ref().map(|g| serde_json::json!({ "url": g.url })),
@@ -3435,12 +3501,13 @@ impl<'a> ControlPlane<'a> {
         // The job's queue (none named: the default one). One there is none of, or that a newer SuperCI keeps with what
         // this one does not know: the job fails, saying so.
         let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(why) => return Ok(Placement::Fail(why)) };
-        // Queues kept: the queue's rows, exactly, in its order (a row taken out of another order is none of this one's
-        // business). None kept yet: `standard`, as the order has always been: as set, and places connected since then
-        // after it (AWS's on-demand machines: right after its spot ones).
-        let kept = !self.config.records.queues.is_empty();
-        let mut order: Vec<String> = if kept { queue.order.clone() } else { routing.order.iter().map(|p| p.cloud.clone()).collect() };
-        if !kept {
+        // The default queue: the order, as it has always been (the settings keep the two the same, see `keep_default`):
+        // as set, the rows taken out passed over, and places connected since then after it (AWS's on-demand machines:
+        // right after its spot ones). Any other: its rows, exactly, in its order (a row taken out of the default order
+        // is none of its business).
+        let (kept, default) = (!self.config.records.queues.is_empty(), queue.name == self.config.default_queue());
+        let mut order: Vec<String> = if default { routing.order.iter().map(|p| p.cloud.clone()).collect() } else { queue.order.clone() };
+        if default {
             for c in &connected {
                 if order.contains(c) { continue }
                 match order.iter().position(|o| o == "aws") { Some(at) if c == AWS_ON_DEMAND => order.insert(at + 1, c.clone()), _ => order.push(c.clone()) }
@@ -3482,7 +3549,7 @@ impl<'a> ControlPlane<'a> {
             };
             // Limits from the order: turned off, jobs at once, spend this month.
             let pool = routing.pool(cloud);
-            if !kept && pool.is_some_and(|p| p.off) { never.push(format!("{name} is turned off")); continue }
+            if default && pool.is_some_and(|p| p.off) { never.push(format!("{name} is turned off")); continue }
             // Its cloud account's limit for the month, its providers together.
             let account = self.config.records.account_of(cloud);
             if let Some(cap) = routing.account_usd.get(account) {
@@ -6937,6 +7004,26 @@ mod price_tests {
     fn every_cloud_has_its_name_and_any_other_is_said_as_it_is() {
         for (id, name) in CLOUD_NAMES { assert_eq!(cloud_name(id), name) }
         assert_eq!((cloud_name("aws"), cloud_name(AWS_ON_DEMAND), cloud_name("machine")), ("AWS", "AWS on-demand", "machine"));
+    }
+
+    #[test]
+    fn an_older_superci_changing_the_order_alone_moves_the_default_queue_with_it() {
+        let q = |name: &str, order: &[&str]| Queue { name: name.into(), order: order.iter().map(|w| w.to_string()).collect(), ..Default::default() };
+        let before_routing = Routing { order: vec![Pool::of("aws"), Pool::of("modal")], ..Default::default() };
+        let before_records = Records { queues: vec![q("standard", &["aws", "modal"]), q("gpu", &["modal"])], ..Default::default() };
+        // modal taken out by an older SuperCI: standard follows; gpu, another queue, keeps it.
+        let (mut routing, mut records) = (Routing { order: vec![Pool::of("aws"), Pool { off: true, ..Pool::of("modal") }], ..Default::default() }, before_records.clone());
+        keep_default((&before_routing, &before_records), &mut routing, &mut records, "standard");
+        assert_eq!((records.queues[0].order.clone(), records.queues[1].order.clone()), (vec!["aws".to_string()], vec!["modal".to_string()]));
+        // No queue kept: a default other than standard is refused; standard, or none, taken as it is.
+        let (mut routing, mut records) = (Routing { default_queue: Some("gpu".into()), ..Default::default() }, Records::default());
+        assert_eq!(queues_refused((&Routing::default(), &Records::default()), &mut routing, &mut records, q("standard", &[])).as_deref(), Some("no queue is called gpu: the default is one of the queues"));
+        routing.default_queue = None;
+        assert_eq!(queues_refused((&Routing::default(), &Records::default()), &mut routing, &mut records, q("standard", &[])), None);
+        // A first queue made the default at once: standard is not kept beside it (nothing goes to it).
+        let (mut routing, mut records) = (Routing { order: vec![Pool::of("aws")], default_queue: Some("gpu".into()), ..Default::default() }, Records { queues: vec![q("gpu", &["aws"])], ..Default::default() });
+        assert_eq!(queues_refused((&Routing::default(), &Records::default()), &mut routing, &mut records, q("standard", &["aws"])), None);
+        assert_eq!(records.queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["gpu"]);
     }
 
     #[test]

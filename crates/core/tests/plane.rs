@@ -2940,6 +2940,66 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
 }
 
+/// The first queue kept is kept beside `standard`, today's settings as they were (its jobs go where they went). The
+/// default queue's rows are the order: the order changed (a row taken out, put back), it follows; it changed, the order
+/// follows (each row's limits stay); the default moved, the order is the new default's. What a queue cannot be is
+/// refused, saying why, and nothing is written.
+#[test]
+fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool { max_jobs: Some(7), ..Pool::of("aws") }, Pool { off: true, ..Pool::of("aws-on-demand") }];
+    config.machine = superci_core::spec::Spec { cpu: Some(4), ..Default::default() };
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let write = |changes: serde_json::Value| { let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/settings")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "changes": changes }).to_string()))); (r.status, String::from_utf8_lossy(&r.body).to_string()) };
+    let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let rows = |q: &serde_json::Value| q["order"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let order = || status()["routing"]["order"].as_array().unwrap().iter().map(|p| format!("{}{}", p["cloud"].as_str().unwrap(), if p["off"] == true { " off" } else { "" })).collect::<Vec<_>>();
+    let queued = |id: u64, label: &str| { block_on(plane.handle(labelled("queued", id, "acme/app", None, label))); job(&store, id) };
+    // None kept: standard, from the order and the machine.
+    let s = status();
+    assert_eq!((s["queues_kept"].as_bool(), s["queues"][0]["name"].as_str(), rows(&s["queues"][0]), s["queues"][0]["machine"]["cpu"].as_u64()), (Some(false), Some("standard"), vec!["aws".to_string()], Some(4)), "{}", s["queues"]);
+    // The first queue: standard kept beside it, as it was; the order as it was.
+    let release = serde_json::json!({ "name": "release", "order": ["aws-on-demand"], "allow": { "forks": true } });
+    assert_eq!(write(serde_json::json!([set(&["queues", "release"], release, None)])).0, 200);
+    let s = status();
+    assert_eq!((s["queues_kept"].as_bool(), s["queues"][0]["name"].as_str(), rows(&s["queues"][0]), s["queues"][1]["name"].as_str()), (Some(true), Some("standard"), vec!["aws".to_string()], Some("release")), "{}", s["queues"]);
+    assert_eq!((order(), &s["routing"]["order"][0]["max_jobs"]), (vec!["aws".to_string(), "aws-on-demand off".into()], &serde_json::json!(7)));
+    assert_eq!(s["queues"][0]["machine"]["cpu"], 4);
+    // Jobs: standard's on spot as before; release's on on-demand machines, taken out of the default order or not.
+    assert_eq!((queued(1, "superci")["on_demand"].as_bool(), queued(2, "superci/queue=release")["on_demand"].as_bool()), (None, Some(true)));
+    // The order changed (on-demand put back): standard follows, its limits where they were.
+    assert_eq!(write(serde_json::json!([set(&["routing", "order", "aws-on-demand", "off"], false.into(), Some(true.into()))])).0, 200);
+    assert_eq!((rows(&status()["queues"][0]), order()), (vec!["aws".to_string(), "aws-on-demand".into()], vec!["aws".to_string(), "aws-on-demand".into()]));
+    // Standard changed: the order follows (aws taken out, kept with its limit).
+    assert_eq!(write(serde_json::json!([set(&["queues", "standard", "order"], serde_json::json!(["aws-on-demand"]), None)])).0, 200);
+    let s = status();
+    assert_eq!((order(), &s["routing"]["order"][1]["max_jobs"]), (vec!["aws-on-demand".to_string(), "aws off".into()], &serde_json::json!(7)));
+    // The default moved to release: the order is release's; a job naming none goes there, queue=default too.
+    assert_eq!(write(serde_json::json!([set(&["queues", "release", "order"], serde_json::json!(["aws"]), None), set(&["routing", "default_queue"], "release".into(), None)])).0, 200);
+    let s = status();
+    assert_eq!((s["queues"][0]["name"].as_str(), order()), (Some("release"), vec!["aws".to_string(), "aws-on-demand off".into()]));
+    assert_eq!((queued(3, "superci")["queue"].as_str(), queued(4, "superci/queue=default")["queue"].as_str(), queued(5, "superci/queue=standard")["queue"].as_str()), (Some("release"), Some("release"), Some("standard")));
+    // Refused, each saying why, nothing written.
+    let before = status()["queues"].clone();
+    for (change, said) in [
+        (set(&["queues", "default"], serde_json::json!({ "name": "default" }), None), "default: a queue's name is 2 to 32 lowercase letters"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["nowhere"] }), None), "gpu: no runner called nowhere"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws", "aws"] }), None), "gpu: aws is in it twice"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "machine": { "queue": "release" } }), None), "gpu: a queue's machine names no queue"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "branches": [" "] } }), None), "gpu: a rule is empty"),
+        (set(&["routing", "default_queue"], "gpu".into(), None), "no queue is called gpu"),
+        (set(&["queues", "release"], serde_json::Value::Null, None), "no queue is called release"),
+    ] {
+        let (code, body) = write(serde_json::json!([change]));
+        assert!(code == 400 && body.starts_with(said), "{said}: {code} {body}");
+    }
+    assert_eq!(status()["queues"], before);
+}
+
 /// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks
 /// the control plane, before any step of the job it was given, whether that job may run there (its job-started hook),
 /// with a token of its own; what is judged is GitHub's record of the run it names. A queue's own runs' machines get
@@ -8913,6 +8973,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_runs_in_its_queue_on_its_rows_with_its_machine,
         a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
         a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
+        queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
