@@ -88,6 +88,25 @@ pub async fn job(http: &dyn Http, gl: &GitLab, project_id: u64, job_id: u64) -> 
     Ok((v["tag_list"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(), v["status"].as_str().unwrap_or_default().to_string()))
 }
 
+/// A job's facts, from GitLab's own record of it (for who may use a queue, see `plane::Allow`): its pipeline's source
+/// as its event (push, merge_request_event, schedule, web, …), the branch or tag it runs for, its commit, and whether
+/// it is a merge request's from a fork (its pipeline runs in this project: a fork's own pipelines never reach its
+/// runners). A merge request's pipeline is of its source branch. No workflow file (GitLab's jobs come from the
+/// project's CI configuration). And whether its ref is a tag.
+pub async fn job_facts(http: &dyn Http, gl: &GitLab, project_id: u64, job_id: u64) -> Result<(crate::github::RunFacts, bool)> {
+    let v = api(http, gl, "GET", &format!("/projects/{project_id}/jobs/{job_id}"), None).await?;
+    let (Some(source), Some(git_ref)) = (v["pipeline"]["source"].as_str(), v["ref"].as_str()) else { return Err("GitLab did not say what the job's pipeline runs for".into()) };
+    let mut facts = crate::github::RunFacts { event: source.to_string(), branch: git_ref.to_string(), sha: v["pipeline"]["sha"].as_str().unwrap_or_default().to_string(), path: String::new(), fork: false };
+    // (A merge request's pipeline runs for refs/merge-requests/IID/head: its merge request says where it came from.)
+    if let Some(iid) = git_ref.strip_prefix("refs/merge-requests/").and_then(|r| r.split('/').next()).and_then(|i| i.parse::<u64>().ok()) {
+        let mr = api(http, gl, "GET", &format!("/projects/{project_id}/merge_requests/{iid}"), None).await?;
+        let (Some(from), Some(to)) = (mr["source_project_id"].as_u64(), mr["target_project_id"].as_u64()) else { return Err("GitLab did not say where the merge request came from".into()) };
+        facts.fork = from != to;
+        facts.branch = mr["source_branch"].as_str().unwrap_or_default().to_string();
+    }
+    Ok((facts, v["tag"].as_bool() == Some(true)))
+}
+
 /// A project runner for one job's tags (locked to the project, no untagged jobs); its id and token. GitLab has no
 /// runner for exactly one job, so each job gets its own, paused once it takes a job and removed after.
 pub async fn create_runner(http: &dyn Http, gl: &GitLab, project_id: u64, tags: &[String], called: &str, plane_id: &str, job_id: u64) -> Result<(u64, String)> {

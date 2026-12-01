@@ -1242,7 +1242,7 @@ fn gpus_and_windows_get_their_own_images_types_and_prices() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     // A GPU: the image with NVIDIA's drivers, T4 machines first.
@@ -1303,7 +1303,7 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/gpu=any")));
     let launch = clouds.calls.borrow().iter().find(|c| c.1 == "https://runners.acme.workers.dev/launch").cloned().expect("agent launch");
@@ -1389,7 +1389,7 @@ fn an_image_of_ones_own_goes_to_a_further_modal_workspaces_launcher_too() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal-acme-two".into(), url: "https://acme-two--superci-runners.modal.run".into() }];
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal-acme-two".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal-acme-two".into(), max_jobs: None, monthly_usd: None }];
     config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }], ..Default::default() };
     config.routing.images = [("rust-ci".to_string(), RunnerImage { reference: "ghcr.io/acme/ci:2".into(), modal_secret: Some("ghcr-read".into()) })].into_iter().collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
@@ -1411,7 +1411,7 @@ fn an_aws_account_with_no_gpu_quota_fails_gpu_jobs_at_once_saying_what_to_raise(
     config.app = Some(app());
     config.containers = true;
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, asked_only: false }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/gpu=l4")));
     let j = job(&store, 1);
@@ -1429,7 +1429,7 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     config.app = Some(app());
     config.containers = true;
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, asked_only: false }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     let run = |r: Request| block_on(plane.handle(r));
 
@@ -1468,7 +1468,7 @@ fn jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken() {
         let mut config = Config::new(PLANE_ID.into());
         config.app = Some(app());
         config.containers = true;
-        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs, monthly_usd: None, asked_only: false }];
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs, monthly_usd: None }];
         let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
         for id in 1..=21 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
         assert!((1..=20).all(|id| job(&store, id)["state"] == "launched"), "{max_jobs:?}");
@@ -1487,7 +1487,7 @@ fn a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_r
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.containers = true;
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(5), monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(5), monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     for id in 1..=45 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
     let state = |id: u64| job(&store, id)["state"].as_str().unwrap_or_default().to_string();
@@ -1511,7 +1511,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.containers = true;
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(1), monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(1), monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     let run = |r: Request| block_on(plane.handle(r));
 
@@ -1535,7 +1535,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: Some(1.0), asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: Some(1.0) }];
     let store = Mem::default();
     store.0.borrow_mut().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
         "installation_id": 42, "cloud": "aws", "usd_per_hour": 2.0, "seen_in_progress": true }).to_string());
@@ -1545,7 +1545,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     assert_eq!((job(&store, 51)["state"].as_str(), job(&store, 51)["on_demand"].as_bool()), (Some("launched"), Some(true)), "{}", job(&store, 51));
     assert_eq!(field(launches(&clouds).last().unwrap(), "InstanceMarketOptions.MarketType"), "");
     // With on-demand turned off there is nothing below: it fails with why.
-    config.routing.order.push(Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, asked_only: false });
+    config.routing.order.push(Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None });
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 52, "acme/app", None)));
     let e = job(&store, 52)["error"].as_str().unwrap().to_string();
@@ -2828,7 +2828,7 @@ fn with_no_spot_machine_the_job_goes_to_the_next_place_in_the_order() {
     config.containers = true;
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.aws_regions = vec!["us-east-1".into(), "us-east-2".into()];
-    config.routing.order = ["aws", "cloudflare", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, asked_only: false }).collect();
+    config.routing.order = ["aws", "cloudflare", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None }).collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     let run = |r: Request| block_on(plane.handle(r));
     // The standard machine fits Cloudflare: the job runs there, and no on-demand machine is asked for.
@@ -2941,11 +2941,20 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/queue=release")));
     assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 1)["on_demand"].as_bool()), (Some("launched"), Some(true)), "{}", job(&store, 1));
+    // A fork's: refused. GitHub keeps it queued for any runner with its label, so a machine of the queue's is started
+    // whose runner checks the job it is given: it fails this one at GitHub at once (or runs one the queue takes).
     let before = launches(&clouds.0).len();
     block_on(plane.handle(labelled("queued", 2, "acme/web", None, "superci/queue=release")));
     let j = job(&store, 2);
-    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("release takes no pull request from a fork"), "{j}");
-    assert_eq!(launches(&clouds.0).len(), before, "no machine for it");
+    assert!(j["state"] == "launched" && j["refused"].as_str().unwrap_or_default().contains("release takes no pull request from a fork") && j["check"].is_string(), "{j}");
+    assert_eq!(launches(&clouds.0).len(), before + 1);
+    // At most ten such an hour for a repository: past them, no machine, said so.
+    for id in 20..29 { block_on(plane.handle(labelled("queued", id, "acme/web", None, "superci/queue=release"))); }
+    assert_eq!(launches(&clouds.0).len(), before + 10);
+    block_on(plane.handle(labelled("queued", 29, "acme/web", None, "superci/queue=release")));
+    let j = job(&store, 29);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().ends_with("no runner was started to fail it at GitHub (acme/web had 10 refused jobs this hour, the most): GitHub drops it after a day"), "{j}");
+    assert_eq!(launches(&clouds.0).len(), before + 10);
     // The default queue here takes forks, as it did.
     block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
     assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
@@ -3064,6 +3073,60 @@ fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
     assert_eq!(status()["queues"], before);
 }
 
+/// GitLab's jobs are judged by a queue's rules from GitLab's own record: its pipeline's source as the event, the branch
+/// or tag, and a merge request's fork. A refused job is cancelled at GitLab (that job, exactly). A runner takes any job
+/// with its tags in the project: the job it begins is judged as it begins, and one the queue refuses is cancelled.
+#[test]
+fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let job = |id: u64, git_ref: &str, tag: bool, source: &str| Some(Response::new(200, "application/json", serde_json::json!({ "id": id, "status": "pending", "tag_list": ["superci/queue=release"], "ref": git_ref, "tag": tag,
+            "pipeline": { "id": 2366, "project_id": 380, "sha": "abc", "ref": git_ref, "source": source } }).to_string()));
+        match r.url.as_str() {
+            "https://gitlab.example/api/v4/projects/380/jobs/2001" => job(2001, "main", false, "push"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2002" => job(2002, "refs/merge-requests/7/head", false, "merge_request_event"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2003" => job(2003, "feature", false, "push"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2004" => job(2004, "v1.2", true, "push"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2005" => Some(Response::new(200, "application/json", serde_json::json!({ "id": 2005, "status": "pending", "tag_list": ["superci/queue=release"] }).to_string())),
+            "https://gitlab.example/api/v4/projects/380/merge_requests/7" => Some(Response::new(200, "application/json", serde_json::json!({ "iid": 7, "source_project_id": 999, "target_project_id": 380, "source_branch": "main" }).to_string())),
+            u if u.ends_with("/cancel") => Some(Response::new(201, "application/json", "{}")),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.containers = true;
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    let every = Allow { forks: true, ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec![config.own_cloud.clone()], allow: every, ..Default::default() },
+        Queue { name: "release".into(), order: vec![config.own_cloud.clone()], allow: Allow { branches: vec!["main".into()], tags: vec!["v*".into()], events: vec!["push".into()], ..Default::default() }, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let run = |r: Request| block_on(plane.handle(r));
+    let job = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:gl{id}")]).unwrap();
+    let cancelled = |id: u64| clouds.0.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1 == format!("https://gitlab.example/api/v4/projects/380/jobs/{id}/cancel")).count();
+    let secret = "hook-secret-0123456789";
+    // A push to main, and a tag the rules take: machines.
+    run(gitlab_event(2001, "pending", secret));
+    run(gitlab_event(2004, "pending", secret));
+    assert_eq!((job(2001)["state"].as_str(), job(2001)["queue"].as_str(), job(2004)["state"].as_str()), (Some("launched"), Some("release"), Some("launched")), "{} {}", job(2001), job(2004));
+    // A fork's merge request (to main), a push to another branch, a job GitLab says nothing of: refused, cancelled at
+    // GitLab, no machine.
+    let started = own.0.borrow().len();
+    for (id, said) in [(2002, "release takes no pull request from a fork, and this is one"), (2003, "release takes branches main and tags v* only, and this is of feature"), (2005, "could not read its job from GitLab (GitLab did not say what the job's pipeline runs for), so release cannot tell whether it may take it")] {
+        run(gitlab_event(id, "pending", secret));
+        assert!(job(id)["state"] == "failed" && job(id)["error"].as_str().unwrap_or_default().contains(said), "{id}: {}", job(id));
+        assert_eq!(cancelled(id), 1, "{id}");
+    }
+    assert_eq!(own.0.borrow().len(), started);
+    // 2003 begins on 2001's runner (55) before its cancel lands: judged as it begins, and cancelled.
+    run(gitlab_event_on(2003, "running", secret, Some(55)));
+    assert_eq!(cancelled(2003), 2);
+    assert_eq!(job(2003)["refused"].as_str(), Some("release takes branches main and tags v* only, and this is of feature"));
+    // 2001 begins on its own: it runs.
+    run(gitlab_event_on(2001, "running", secret, Some(55)));
+    assert_eq!((job(2001)["state"].as_str(), cancelled(2001)), (Some("running"), 0));
+}
+
 /// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks
 /// the control plane, before any step of the job it was given, whether that job may run there (its job-started hook),
 /// with a token of its own; what is judged is GitHub's record of the run it names. A queue's own runs' machines get
@@ -3112,11 +3175,15 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     // A queue that takes every run: no hook, no token.
     run(labelled("queued", 2, "acme/app", None, "superci"));
     assert!(job(&store, 2).get("check").is_none() && !user_data_of(&launches(&clouds.0)[1]).contains("superci-check.sh"));
-    // A Windows job in a queue with rules: refused before any machine.
-    let before = launches(&clouds.0).len();
+    // A Windows job: its runner's hook is PowerShell, with a link of its own.
     run(labelled("queued", 7, "acme/app", None, "superci/queue=release/os=windows"));
-    let e = job(&store, 7)["error"].as_str().unwrap_or_default().to_string();
-    assert!(job(&store, 7)["state"] == "failed" && e.contains("runs on Linux only for now") && launches(&clouds.0).len() == before, "{e}");
+    let (j, launch) = (job(&store, 7), launches(&clouds.0).last().cloned().unwrap());
+    let link = format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-7&t={}", j["check"].as_str().unwrap_or_default());
+    let script = user_data_of(&launch);
+    assert!(j["state"] == "launched" && script.contains(&superci_core::aws::check_hook_windows(&link).unwrap()) && script.contains("$env:ACTIONS_RUNNER_HOOK_JOB_STARTED = 'C:\\superci-check.ps1'"), "{j}");
+    let hook = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(superci_core::aws::check_hook_windows(&link).unwrap()).unwrap()).unwrap();
+    assert!(hook.contains(&format!("-Uri '{link}'")) && hook.contains("if ($a -eq 'ok') { exit 0 }") && hook.contains("::error title=SuperCI did not run this job::$a"), "{hook}");
+    assert!(superci_core::aws::check_hook_windows("http://plane.example/x").is_err() && superci_core::aws::check_hook_windows("https://plane.example/x y").is_err());
 }
 
 #[test]
@@ -3127,7 +3194,7 @@ fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_s
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, asked_only: false }, Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     // No spot machine, and on-demand is off: the job waits (it does not fail), however many times it is tried.
     block_on(plane.handle(webhook("queued", None)));
@@ -3151,61 +3218,6 @@ fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_s
     assert!(job(&store, 9)["state"] == "failed" && e.contains("AWS on-demand is turned off"), "{e}");
 }
 
-/// AWS's on-demand machines kept for the jobs that ask for one (`Pool::asked_only`): a job that does not waits for a
-/// spot machine where AWS has none, starts on one while spot is paused, and is said to be run again on one when AWS
-/// takes its machine back. A job whose label says spot=false gets its on-demand machine. (The small machine that
-/// says in a job's log why it failed is no job's: it starts on an on-demand machine where there is no spot one.)
-#[test]
-fn on_demand_kept_for_the_jobs_that_ask_for_it_is_no_next_place_to_the_others() {
-    let no_spot = std::cell::Cell::new(true);
-    let clouds = With(FakeClouds::default(), |_: &Request, body: &str| (no_spot.get() && body.contains("Action=RunInstances") && body.contains("MarketType=spot")).then(|| aws_refuses("InsufficientInstanceCapacity")));
-    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let mut config = Config::new(PLANE_ID.into());
-    config.app = Some(app());
-    (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool::of("aws"), Pool { asked_only: true, ..Pool::of("aws-on-demand") }];
-    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    let on_demand = || launches(&clouds.0).iter().filter(|l| field(l, "InstanceMarketOptions.MarketType") != "spot").count();
-    // No spot machine: the job waits for one, however many times it is tried, and none of another kind is asked for.
-    block_on(plane.handle(webhook("queued", None)));
-    for _ in 0..3 { block_on(plane.alarm()).unwrap(); }
-    let j = job(&store, 7);
-    assert_eq!((j["state"].as_str(), j.get("on_demand"), on_demand()), (Some("waiting"), None, 0), "{j}");
-    assert!(j["error"].as_str().unwrap().starts_with("waiting: AWS has no spot machine for it now, and nothing else in the order can run it (us-east-1: InsufficientInstanceCapacity"), "{}", j["error"]);
-    // A spot machine is there again: the next look starts the job on it.
-    no_spot.set(false);
-    block_on(plane.alarm()).unwrap();
-    assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 7).get("on_demand")), (Some("launched"), None), "{}", job(&store, 7));
-    // AWS takes it back: its log says where it is run again, on a spot machine.
-    let (runner, token) = (format!("superci-{PLANE_ID}-7"), job(&store, 7)["notice"].as_str().unwrap().to_string());
-    block_on(plane.handle(webhook("in_progress", Some(&runner))));
-    let said = String::from_utf8(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/interrupted?runner={runner}&t={token}")))).body).unwrap();
-    assert!(said.contains("SuperCI runs the job again by itself, on a spot machine again as nothing else in the order can run it"), "{said}");
-    // Spot paused for the machines taken back: still a spot machine for a job that asks for no other.
-    for t in [1_789_999_990_000u64, 1_789_999_995_000] { store.0.borrow_mut().insert(format!("spot:interrupted:{t}:1"), t.to_string()); }
-    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
-    assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 8).get("on_demand"), on_demand()), (Some("launched"), None, 0), "{}", job(&store, 8));
-    // A label that asks for an on-demand machine gets one.
-    block_on(plane.handle(labelled("queued", 9, "acme/app", None, "superci/spot=false")));
-    assert_eq!((job(&store, 9)["state"].as_str(), job(&store, 9)["on_demand"].as_bool(), on_demand()), (Some("launched"), Some(true), 1), "{}", job(&store, 9));
-    // A job nothing here runs, with no spot machine to be had: the machine that says so in its log is an on-demand one.
-    no_spot.set(true);
-    block_on(plane.handle(labelled("queued", 6, "acme/app", None, "superci/os=macos")));
-    assert_eq!((job(&store, 6)["state"].as_str(), on_demand()), (Some("failed"), 2), "{}", job(&store, 6));
-    // With nothing but on-demand machines in the order, kept so: a job that does not ask is refused, saying why.
-    config.routing.order = vec![Pool { off: true, ..Pool::of("aws") }, Pool { asked_only: true, ..Pool::of("aws-on-demand") }];
-    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(job_event("queued", 10, "acme/app", None)));
-    let e = job(&store, 10)["error"].as_str().unwrap().to_string();
-    assert!(job(&store, 10)["state"] == "failed" && e.contains("AWS on-demand takes only jobs that ask for it (spot=false)"), "{e}");
-    // (Set on another place, by hand in its settings, it says nothing: spot machines take every job they did.)
-    config.routing.order = vec![Pool { asked_only: true, ..Pool::of("aws") }, Pool { off: true, ..Pool::of("aws-on-demand") }];
-    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    no_spot.set(false);
-    block_on(plane.handle(job_event("queued", 11, "acme/app", None)));
-    assert_eq!((job(&store, 11)["state"].as_str(), job(&store, 11).get("on_demand")), (Some("launched"), None), "{}", job(&store, 11));
-}
-
 #[test]
 fn a_provider_that_cannot_start_the_machine_sends_the_job_to_the_next_in_the_order() {
     // Cloudflare's launcher fails every launch (a hiccup of its own). The order: Cloudflare, then AWS.
@@ -3216,7 +3228,7 @@ fn a_provider_that_cannot_start_the_machine_sends_the_job_to_the_next_in_the_ord
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = ["cloudflare", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, asked_only: false }).collect();
+    config.routing.order = ["cloudflare", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None }).collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     // The job starts on AWS (a spot machine) at once: it does not wait on Cloudflare.
@@ -3254,7 +3266,7 @@ fn a_provider_that_refuses_what_a_job_asks_is_passed_by_and_only_all_refusing_fa
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = ["modal", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, asked_only: false }).collect();
+    config.routing.order = ["modal", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None }).collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 7, "acme/app", None, "superci/gpu=any")));
     let j = job(&store, 7);
@@ -8075,7 +8087,7 @@ fn a_gpu_job_refused_spot_for_the_accounts_limit_with_on_demand_turned_off_says_
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, asked_only: false }, Pool { regions: vec![], off: true, cloud: superci_core::plane::AWS_ON_DEMAND.into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: true, cloud: superci_core::plane::AWS_ON_DEMAND.into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/gpu=l4")));
     let e = job(&store, 1)["error"].as_str().unwrap_or_default().to_string();
@@ -8931,7 +8943,6 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         with_no_spot_machine_the_job_goes_to_the_next_place_in_the_order,
         each_place_of_awss_starts_its_machines_in_its_own_regions,
         with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_spot_machine,
-        on_demand_kept_for_the_jobs_that_ask_for_it_is_no_next_place_to_the_others,
         a_provider_that_cannot_start_the_machine_sends_the_job_to_the_next_in_the_order,
         a_provider_that_refuses_what_a_job_asks_is_passed_by_and_only_all_refusing_fails_it_at_once,
         no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason,
@@ -9037,6 +9048,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_runs_in_its_queue_on_its_rows_with_its_machine,
         a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
         a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
+        a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses,
         queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
         a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
@@ -9145,7 +9157,7 @@ fn what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_stat
     config.app = Some(app());
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None, asked_only: false }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["cloud_says"].clone();
     assert_eq!(status(), serde_json::json!([]), "nothing said yet");

@@ -458,6 +458,8 @@ pub struct Job {
     /// What its runner asks with whether the job GitHub gave it may use its queue (a queue that does not take every
     /// run, see `Plane::runner_check`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub check: Option<String>,
+    /// Why its queue does not take it (its runner fails it at GitHub before any step, see `ControlPlane::start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub interrupted: bool,
     /// The job its machine took, when that is not its own: GitHub gives a waiting job to any idle runner with its
     /// label, so jobs queued together run on each other's machines. A list of jobs names the machine's row by it
@@ -897,6 +899,10 @@ pub struct Records {
 /// The queue that stands for a CI's settings before it keeps any queue, and that they become.
 pub const STANDARD: &str = "standard";
 
+/// The most runners started in an hour for a repository's jobs its queue refuses (each fails the refused job at
+/// GitHub, or runs a job the queue takes).
+pub const REFUSED_RUNNERS_PER_HOUR: u32 = 10;
+
 /// A queue: where its jobs may run (runner words, in order: exactly these), the machine a label leaves unsaid, the
 /// largest machine and longest job it allows, its limits, and who may use it. Every queue has the same parts; the CI
 /// names one as its default (`Routing::default_queue`), where a label without `queue=` goes.
@@ -1062,8 +1068,7 @@ const SETTINGS_TRIES: usize = 8;
 /// AWS is two places: `aws`, its spot machines, and `AWS_ON_DEMAND`, its on-demand ones (right after `aws` unless the
 /// order puts it elsewhere, or turns it off). A job goes to the next place that can run it when the one before cannot
 /// start its machine: AWS has no spot machine for it, or starting it failed. With no spot machine and no other place,
-/// it waits for one. On-demand machines kept for the jobs that ask for one (`Pool::asked_only`) are no next place
-/// to the others.
+/// it waits for one.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Routing {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1233,7 +1238,10 @@ impl Allow {
                 return Some(format!("{queue} takes {} only, and this is of {}", said.join(" and "), f.branch))
             }
         }
-        if !self.workflows.is_empty() && !self.workflows.contains(&f.path) { return Some(format!("{queue} takes {} only, and this is {}", self.workflows.join(", "), f.path)) }
+        if !self.workflows.is_empty() && !self.workflows.contains(&f.path) {
+            // (A GitLab job has no workflow file: a queue that names workflows takes none.)
+            return Some(if f.path.is_empty() { format!("{queue} takes the workflows {} only, and a GitLab job has none", self.workflows.join(", ")) } else { format!("{queue} takes {} only, and this is {}", self.workflows.join(", "), f.path) })
+        }
         None
     }
 }
@@ -1264,15 +1272,10 @@ pub struct Pool {
     /// AWS's: the regions its machines start in, in order (the next when one has no room). None: all of the regions
     /// the control plane is set up in (`Config::aws_regions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub regions: Vec<String>,
-    /// AWS's on-demand machines: only for a job whose label asks for one (`spot=false`: a deploy, a job that must
-    /// not be run twice). Every other job stays on spot machines: it waits for one where AWS has none, and is run
-    /// again on one when AWS took its machine back, where it would else have gone on to an on-demand one, at
-    /// three times the price and counted against the account's on-demand CPUs.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub asked_only: bool,
 }
 
 impl Pool {
-    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None, asked_only: false } }
+    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None } }
 }
 
 impl Routing {
@@ -2918,18 +2921,47 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
+    /// Why the GitLab job a runner of ours began may not run in the queue of the job the runner was made for (None: it
+    /// may, or that queue takes every run).
+    async fn gitlab_running_refused(&self, gl: &GitLab, made_for: &str, ev: &gitlab::JobEvent) -> Result<Option<String>> {
+        let Some(own) = get_json::<Job>(self.store, made_for).await? else { return Ok(None) };
+        if own.queue.is_empty() { return Ok(None) }
+        let queue = match self.config.queue_for(Some(&own.queue)) { Ok(q) => q, Err(why) => return Ok(Some(why)) };
+        if !queue.allow.has_rules() && queue.allow.forks { return Ok(None) }
+        Ok(match gitlab::job_facts(self.http, gl, ev.project_id, ev.job_id).await {
+            Ok((f, tag)) => queue.allow.refuses(&queue.name, &ev.project, &f, Some(tag)),
+            Err(e) => Some(format!("could not read its job from GitLab ({e}), so {} cannot tell whether it may take it", queue.name)),
+        })
+    }
+
+    /// Whether a runner may still be started for one more refused job of `repo` this hour (and it is counted).
+    async fn refused_room(&self, repo: &str) -> Result<bool> {
+        let now = self.clock.now_ms();
+        let key = format!("refused:{}:{}", repo.to_ascii_lowercase(), now / 3_600_000);
+        for _ in 0..8 {
+            let was = self.store.get(&key).await?;
+            let n = was.as_deref().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            if n >= REFUSED_RUNNERS_PER_HOUR { return Ok(false) }
+            if self.store.swap_until(&key, was.as_deref(), (n + 1).to_string(), Some((now / 3_600_000 + 2) * 3_600_000)).await? { return Ok(true) }
+        }
+        Err(format!("{key} kept changing while it was written"))
+    }
+
     async fn queue_refuses(&self, queue: &Queue, job: &Job) -> Option<String> {
         let rules = queue.allow.has_rules();
         if !rules && queue.allow.forks { return None }
         if job.provider == "local" { return rules.then(|| format!("{} takes runs from GitHub that its rules allow, and this is a run from a computer", queue.name)) }
-        if job.provider == "gitlab" { return None }
-        let facts = match self.github_for(job).await {
-            Some((app, token)) => github::run_facts(self.http, &app.api(), &token, &job.repo, job.run_id).await,
-            None => Err("GitHub is not connected".into()),
+        let facts = match (job.provider.as_str(), self.gitlab_of(job), job.project_id) {
+            ("gitlab", Some(gl), Some(project)) => gitlab::job_facts(self.http, gl, project, job.job_id).await.map(|(f, tag)| (f, Some(tag))),
+            ("gitlab", ..) => Err("its GitLab is not connected any more".into()),
+            _ => match self.github_for(job).await {
+                Some((app, token)) => github::run_facts(self.http, &app.api(), &token, &job.repo, job.run_id).await.map(|f| (f, None)),
+                None => Err("GitHub is not connected".into()),
+            },
         };
         match facts {
-            Ok(f) => queue.allow.refuses(&queue.name, &job.repo, &f, None),
-            Err(e) => Some(format!("could not read its run from GitHub ({e}), so {} cannot tell whether it may take it", queue.name)),
+            Ok((f, tag)) => queue.allow.refuses(&queue.name, &job.repo, &f, tag),
+            Err(e) => Some(format!("could not read its {} ({e}), so {} cannot tell whether it may take it", if job.provider == "gitlab" { "job from GitLab" } else { "run from GitHub" }, queue.name)),
         }
     }
 
@@ -3080,6 +3112,14 @@ impl<'a> ControlPlane<'a> {
                     // The runner that took it takes no other (a job that read its token gets nothing more with it).
                     let Some((r, _)) = made_for else { return Ok(Response::text(200, "not on a runner of ours")) };
                     let _ = gitlab::pause_runner(self.http, gl, r).await;
+                    // The job it took may be another than its own, with the same tags: judged by its queue's rules from
+                    // GitLab's record, and cancelled there if refused (a GitLab runner runs nothing outside the job's own
+                    // container before its script, so this is the check GitHub's runners make with their hook).
+                    if let Some(why) = self.gitlab_running_refused(gl, &machine_key, &ev).await? {
+                        let _ = gitlab::cancel_job(self.http, gl, ev.project_id, ev.job_id).await;
+                        if let Some(mut j) = get_json::<Job>(self.store, &key).await? { j.refused = Some(why.clone()); self.keep(&key, &j).await? }
+                        return Ok(Response::text(200, &format!("refused: {why}")));
+                    }
                     // What the job on the runner's machine runs for, for the cache there (see `machine_access`).
                     let at = format!("glrunner:{}", gitlab::local(&gl.id, r));
                     if let Some(mut v) = get_json::<serde_json::Value>(self.store, &at).await? {
@@ -3661,8 +3701,6 @@ impl<'a> ControlPlane<'a> {
             if self.config.records.aws_spot(cloud) && spec.on_demand() { never.push("AWS spot machines are not asked for (spot=false)".into()); continue }
             // (Nor preemptible Functions.)
             if self.config.records.modal_function(cloud) && spec.on_demand() { never.push("Modal's Functions are not asked for (spot=false)".into()); continue }
-            // On-demand machines kept for the jobs that ask for one: no place for the others to go on to.
-            if pool.is_some_and(|p| p.asked_only) && self.config.records.aws_on_demand(cloud) && !spec.on_demand() { never.push(format!("{name} takes only jobs that ask for it (spot=false)")); continue }
             places.push((cloud.clone(), runner, size));
         }
         // Spot is passed over only when something else can take the job: with nothing else, a spot machine it is.
@@ -4245,6 +4283,8 @@ impl<'a> ControlPlane<'a> {
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
         let mut intrinsic = false;
+        // Refused by its queue's rules, a GitLab job: cancelled there (GitLab cancels that one job).
+        let mut refused_gitlab = false;
         let result: Result<()> = async {
             let spec = match spec { Ok(s) => s, Err(e) => { intrinsic = true; return Err(e) } };
             // Its queue (one there is none of fails every job with this label alike); its largest machine is the
@@ -4253,11 +4293,21 @@ impl<'a> ControlPlane<'a> {
             job.queue = queue.name.clone();
             // Who may use the queue, from GitHub's own record of the job's run (never its label, which anyone who
             // can push a workflow writes). Not for a run from a computer, which says its own branch and event.
-            if let Some(why) = self.queue_refuses(&queue, job).await { return Err(why) }
+            job.refused = None;
+            if let Some(why) = self.queue_refuses(&queue, job).await {
+                if gitlab { refused_gitlab = true; return Err(why) }
+                // (A run from a computer says its own branch and event: never in a queue with rules.)
+                if job.provider == "local" { return Err(why) }
+                // GitHub keeps a refused job queued, for any runner with its label: one of the queue's own machines is
+                // started, whose runner checks the job it is given (see `runner_check`). It fails this one at once, and
+                // runs a job the queue takes. At most so many an hour for a repository's refused jobs (a fork's pull
+                // requests cannot start machines without end); past it GitHub drops the job after a day.
+                if !self.refused_room(&job.repo).await? { return Err(format!("{why}; no runner was started to fail it at GitHub ({} had {REFUSED_RUNNERS_PER_HOUR} refused jobs this hour, the most): GitHub drops it after a day", job.repo)) }
+                job.refused = Some(why);
+            }
             // GitHub hands a waiting job to any idle runner with its label, whoever's job it is: in a queue that does
-            // not take every run, a runner asks before the job it was given runs (a hook of bash, so not on Windows yet).
+            // not take every run, a runner asks before the job it was given runs (its job-started hook).
             let checked = queue.allow.has_rules() || !queue.allow.forks;
-            if checked && !gitlab && job.provider != "local" && spec.os() == "windows" { return Err(format!("{} does not take every run, and a runner that checks its job runs on Linux only for now", queue.name)) }
             let largest = Routing { max_cpu: queue.max_cpu.or(self.config.routing.max_cpu), ..Default::default() };
             if let Some(why) = largest.too_large(&spec) { intrinsic = true; return Err(why) }
             let image = match self.config.routing.image_of(&spec) { Ok(i) => i, Err(why) => { intrinsic = true; return Err(why) } };
@@ -4797,7 +4847,7 @@ impl<'a> ControlPlane<'a> {
             // It fails now at GitHub too, saying why, instead of waiting there a day: what its label asks that nothing
             // here can run, or a machine that would not start, three times. GitHub gives the failing runner any job with
             // the label, so not for what only its repository is refused (another repository's job could take it).
-            if intrinsic || !job.cloud.is_empty() { self.fail_fast(plane_url, job, &e).await; }
+            if intrinsic || refused_gitlab || !job.cloud.is_empty() { self.fail_fast(plane_url, job, &e).await; }
         }
         Ok(())
     }
@@ -4859,8 +4909,6 @@ impl<'a> ControlPlane<'a> {
                         let user_data = aws::runner_user_data(&work, 10)?;
                         // A spot machine in the first region that has one; where spot is refused (its limit may be
                         // the very reason the job fails), an on-demand one, unless on-demand is turned off in the order.
-                        // (Also where on-demand machines are kept for the jobs that ask: this one runs no job, and a job
-                        // that failed must be able to say why.)
                         let on_demand = !self.config.routing.pool(AWS_ON_DEMAND).is_some_and(|p| p.off);
                         let (mut started, mut regions): (Result<()>, _) = (Err("no AWS region".into()), self.aws_regions(&a).into_iter());
                         loop {

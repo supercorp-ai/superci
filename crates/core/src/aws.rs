@@ -1316,8 +1316,8 @@ pub fn runner_user_data_for(work: &crate::io::Work, max_minutes: u32, os: &str, 
         return Ok(script.replacen(at, &format!("{}{at}", SPOT_WATCH.replace("NOTICE_URL", url).replace("STOP_RUNNER", stop).replace("RUNNER_PROCESS", process)), 1));
     }
     let crate::io::Work::GitHub { jit, check } = work else { return Err("Windows machines run GitHub jobs only".into()) };
-    // (A queue's runner check is a bash hook: a queue with rules runs no Windows jobs yet, refused before any machine.)
-    if check.is_some() { return Err("a queue with rules runs no Windows jobs yet".into()) }
+    // A queue's check: its job-started hook in PowerShell (see `check_hook_windows`).
+    let hook = match check { Some(link) => format!("[IO.File]::WriteAllText('C:\\superci-check.ps1', [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))\n$env:ACTIONS_RUNNER_HOOK_JOB_STARTED = 'C:\\superci-check.ps1'\n", check_hook_windows(link)?), None => String::new() };
     if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
     let watch = notice.map(|url| SPOT_WATCH_WINDOWS.replace("NOTICE_URL", url)).unwrap_or_default();
     // PowerShell, run by EC2Launch at first boot. Bounded like Linux's: Windows powers off after the time bound
@@ -1343,11 +1343,11 @@ if (-not (Test-Path "$dir\run.cmd")) {{
   Expand-Archive "$env:TEMP\runner.zip" $dir -Force
 }}
 Set-Location $dir
-{reach}{watch}& .\run.cmd --jitconfig {jit}
+{hook}{reach}{watch}& .\run.cmd --jitconfig {jit}
 shutdown.exe /a
 shutdown.exe /s /f /t 0
 </powershell>
-"#, secs = max_minutes * 60, jit = jit, watch = watch, reach = reach))
+"#, secs = max_minutes * 60, jit = jit, watch = watch, reach = reach, hook = hook))
 }
 
 /// What a Windows machine adds before its runner starts (as `with_hello` on Linux): how its start went, said to the
@@ -1620,6 +1620,20 @@ pub fn check_hook(link: &str) -> Result<String> {
 a=$(curl -fsS -m 30 --retry 3 --retry-all-errors -X POST --data-urlencode "repo=$GITHUB_REPOSITORY" --data-urlencode "run=$GITHUB_RUN_ID" --data-urlencode "ref_type=$GITHUB_REF_TYPE" --data-urlencode "job=$GITHUB_JOB" '{link}') || a="SuperCI could not ask its control plane whether this job may use its queue, so it does not run it"
 [ "$a" = ok ] && exit 0
 echo "::error title=SuperCI did not run this job::$a"
+exit 1
+"#);
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(script))
+}
+
+/// The same check as `check_hook` for a Windows runner: PowerShell, which GitHub's runner runs as a job-started hook.
+pub fn check_hook_windows(link: &str) -> Result<String> {
+    if !link.starts_with("https://") || !link.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-?=&".contains(&b)) { return Err("invalid check address".into()) }
+    let script = format!(r#"$a = 'SuperCI could not ask its control plane whether this job may use its queue, so it does not run it'
+$body = @{{ repo = $env:GITHUB_REPOSITORY; run = $env:GITHUB_RUN_ID; ref_type = $env:GITHUB_REF_TYPE; job = $env:GITHUB_JOB }}
+foreach ($i in 1..4) {{ try {{ $a = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri '{link}' -Body $body -TimeoutSec 30).Content; break }} catch {{ Start-Sleep 2 }} }}
+if ($a -eq 'ok') {{ exit 0 }}
+Write-Output "::error title=SuperCI did not run this job::$a"
 exit 1
 "#);
     use base64::Engine;
