@@ -819,6 +819,8 @@ fn duration(j: &serde_json::Value) -> String {
 /// Jobs as a table: what the job is (its name, repository and workflow), the runner it got, how long it ran, what it
 /// cost, how it ended, and when. Each row opens the job on its code host.
 fn job_table(jobs: &[serde_json::Value]) -> String {
+    // (Its queue under its runner, when the jobs shown went to more than one.)
+    let queues: HashSet<&str> = jobs.iter().filter_map(|j| j["queue"].as_str()).filter(|q| !q.is_empty()).collect();
     let rows = jobs.iter().map(|j| {
         let s = |k: &str| j[k].as_str().unwrap_or_default().to_string();
         let state = s("state");
@@ -827,6 +829,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let host = if j["provider"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
         let (runner_logo, runner) = runner_text(j);
         let runner = if runner.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!("{}<span>{}</span>", logo(&runner_logo, 16), esc(&runner)) };
+        let runner = match j["queue"].as_str().filter(|q| !q.is_empty() && queues.len() > 1) { Some(q) => format!(r#"{runner}<small class="jt-queue">{}</small>"#, esc(q)), None => runner };
         let took = duration(j);
         let cost = job_cost(j).filter(|c| *c > 0.0).map(|c| cost_text(j, c)).unwrap_or_default();
         let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, esc(&plain_reason(j))) }
@@ -5601,6 +5604,9 @@ mark();load()})();</script>"#;
         let facts = [
             row("Status", format!(r#"<span class="jt-state {kind}"><i></i>{word}</span>"#)),
             row("Run", run),
+            // Its queue, and why it refused the job when it did (its runner failed it before any step).
+            row("Queue", j["queue"].as_str().filter(|q| !q.is_empty()).map(|q| format!(r#"<a href="/?p=queue&name={0}">{0}</a>{1}"#, esc(q),
+                j["refused"].as_str().map(|why| format!(r#"<span class="faint">did not take it: {}</span>"#, esc(why))).unwrap_or_default())).unwrap_or_default()),
             // An AWS machine: what it is, how it was bought (spot, or on-demand and why), and where it ran.
             match aws_machine(&j) {
                 Some((machine, market, place)) => [row("Machine", format!("{}<span>{}</span>", logo("aws", 16), esc(&machine))), row("Spot or on-demand", esc(&market)), row("Region", esc(&place))].concat(),
@@ -11753,6 +11759,17 @@ mod rest_tests {
         assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("20 at once"), "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
+    }
+
+    /// A job list says each job's queue under its runner when the jobs shown went to more than one queue; with one,
+    /// nothing (it would say the same on every row).
+    #[test]
+    fn a_job_list_says_the_queue_when_jobs_went_to_more_than_one() {
+        let j = |id: u64, queue: &str| serde_json::json!({ "job_id": id, "repo": "acme/app", "name": "test", "state": "done", "cloud": "aws", "queue": queue, "at_ms": 1 });
+        let two = job_table(&[j(1, "standard"), j(2, "release")]);
+        assert!(two.contains(r#"<small class="jt-queue">standard</small>"#) && two.contains(r#"<small class="jt-queue">release</small>"#), "{two}");
+        assert!(!job_table(&[j(1, "standard"), j(2, "standard")]).contains("jt-queue"));
+        assert!(!job_table(&[j(1, ""), serde_json::json!({ "job_id": 2, "repo": "acme/app", "state": "done", "at_ms": 1 })]).contains("jt-queue"));
     }
 
     #[test]

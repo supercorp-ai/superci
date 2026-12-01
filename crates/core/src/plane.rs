@@ -123,7 +123,11 @@ impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
     /// order and not taken out, in order).
     pub fn queues(&self) -> Vec<Queue> {
-        if !self.records.queues.is_empty() { return self.records.queues.clone() }
+        // (Kept: the default queue's runners are the order's, as placement reads them, see `keep_default`.)
+        if !self.records.queues.is_empty() {
+            let default = self.default_queue();
+            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect() } q }).collect()
+        }
         vec![Queue { name: STANDARD.into(), order: self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: self.machine.clone(),
             max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }]
     }
@@ -1013,6 +1017,11 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         return (default != STANDARD).then(|| format!("no queue is called {default}: the default is one of the queues"))
     }
     if before.1.queues.is_empty() && !records.queues.iter().any(|q| q.name == STANDARD) && routing.default_queue.is_none() { records.queues.insert(0, standard) }
+    // A runner there is: in the order, one of every CI's, or a further one not deleted. One a queue had whose runner
+    // was deleted since is taken out of it (never a reason to refuse every later change); one new must be there.
+    let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone);
+    let had = |queue: &str, w: &str| before.1.queues.iter().any(|q| q.name == queue && q.order.iter().any(|o| o == w));
+    let gone: Vec<(String, String)> = records.queues.iter().flat_map(|q| q.order.iter().filter(|w| !known(w) && had(&q.name, w)).map(|w| (q.name.clone(), w.clone()))).collect();
     let mut names = std::collections::HashSet::new();
     for q in &records.queues {
         if !crate::spec::queue_name(&q.name) { return Some(format!("{}: a queue's name is 2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default", q.name)) }
@@ -1020,14 +1029,14 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         if q.machine.queue.is_some() { return Some(format!("{}: a queue's machine names no queue", q.name)) }
         let mut rows = std::collections::HashSet::new();
         for w in &q.order {
-            let known = routing.order.iter().any(|p| p.cloud == *w) || CLOUD_NAMES.iter().any(|(c, _)| c == w) || records.runners.iter().any(|r| r.name == *w && !r.gone);
-            if !known { return Some(format!("{}: no runner called {w}", q.name)) }
+            if !known(w) && !had(&q.name, w) { return Some(format!("{}: no runner called {w}", q.name)) }
             if !rows.insert(w.as_str()) { return Some(format!("{}: {w} is in it twice", q.name)) }
         }
         let a = &q.allow;
         if [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|v| v.iter().any(|p| p.trim().is_empty() || p.len() > 200)) { return Some(format!("{}: a rule is empty or longer than 200 characters", q.name)) }
     }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
+    for (queue, w) in gone { if let Some(q) = records.queues.iter_mut().find(|q| q.name == queue) { q.order.retain(|o| *o != w) } }
     keep_default(before, routing, records, &default);
     None
 }

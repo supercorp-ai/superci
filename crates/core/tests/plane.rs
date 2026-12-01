@@ -2960,6 +2960,38 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
 }
 
+/// A runner deleted is taken out of every queue it was in (its word there is no reason to refuse every later change);
+/// a word for a runner there is none of, new in a queue, is refused.
+#[test]
+fn a_deleted_runner_leaves_the_queues_it_was_in() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://first.modal.example".into() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let write = |changes: serde_json::Value| { let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/settings")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "changes": changes }).to_string()))); (r.status, String::from_utf8_lossy(&r.body).to_string()) };
+    let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!(write(serde_json::json!([
+        set(&["accounts", "modal-gpu"], serde_json::json!({ "name": "modal-gpu", "provider": "modal" }), None),
+        set(&["runners", "modal-gpu"], serde_json::json!({ "name": "modal-gpu", "account": "modal-gpu" }), None),
+        set(&["launchers", "modal-gpu"], serde_json::json!({ "cloud": "modal-gpu", "url": "https://second.modal.example" }), None),
+        set(&["routing", "order", "modal"], serde_json::json!({ "cloud": "modal" }), None),
+        set(&["routing", "order", "modal-gpu"], serde_json::json!({ "cloud": "modal-gpu" }), None),
+        set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["modal-gpu", "modal"], "allow": { "forks": true } }), None),
+    ])).0, 200);
+    let gpu = || status()["queues"].as_array().unwrap().iter().find(|q| q["name"] == "gpu").map(|q| q["order"].clone()).unwrap();
+    assert_eq!(gpu(), serde_json::json!(["modal-gpu", "modal"]));
+    // Deleted (its record kept, marked gone; out of the order): out of gpu too, the change taken.
+    let (code, said) = write(serde_json::json!([set(&["runners", "modal-gpu", "gone"], true.into(), None), set(&["routing", "order", "modal-gpu"], serde_json::Value::Null, None), set(&["launchers", "modal-gpu"], serde_json::Value::Null, None)]));
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(gpu(), serde_json::json!(["modal"]));
+    // A later change of anything is taken; a word for no runner, new in a queue, is not.
+    assert_eq!(write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).0, 200);
+    let (code, said) = write(serde_json::json!([set(&["queues", "gpu", "order"], serde_json::json!(["modal", "modal-gpu"]), None)]));
+    assert!(code == 400 && said == "gpu: no runner called modal-gpu", "{code} {said}");
+}
+
 /// A queue's own limits: jobs at once (the next waits), its longest job (its machines' time bound), what it may spend in
 /// a month and a day (its jobs fail, saying what raises it), what one more machine could cost over its longest job
 /// against what is left of its day. Its spend is kept by queue beside the places'. A row's jobs at once are shared by
@@ -3434,6 +3466,12 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(ids(&list("/jobs?filter=repo:acme/web")), [1977]);
     assert_eq!(ids(&list("/jobs?filter=-host:gitlab%20created:2026-09-21")), [2, 1]);
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
+    // By queue: the jobs that went to standard (each job placed keeps its queue), none of a queue there is none of.
+    let in_standard: Vec<u64> = list("/jobs")["jobs"].as_array().unwrap().iter().filter(|j| j["queue"] == "standard").map(|j| j["job_id"].as_u64().unwrap()).collect();
+    assert!(!in_standard.is_empty());
+    assert_eq!(ids(&list("/jobs?filter=queue:standard")), in_standard);
+    assert_eq!(ids(&list("/jobs?filter=-queue:standard")).len(), ids(&list("/jobs")).len() - in_standard.len());
+    assert!(ids(&list("/jobs?filter=queue:release")).is_empty());
     let first = list("/jobs?limit=2");
     assert_eq!((ids(&first), first["has_more"].as_bool(), first["next"].as_u64()), (vec![1977, 2], Some(true), Some(2)), "{first}");
     let then = list("/jobs?limit=2&after=2");
@@ -3459,6 +3497,12 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     }
     assert_eq!(ids(&list("/jobs")), [2, 1977, 1]);
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
+    // By queue: the jobs that went to standard (each job placed keeps its queue), none of a queue there is none of.
+    let in_standard: Vec<u64> = list("/jobs")["jobs"].as_array().unwrap().iter().filter(|j| j["queue"] == "standard").map(|j| j["job_id"].as_u64().unwrap()).collect();
+    assert!(!in_standard.is_empty());
+    assert_eq!(ids(&list("/jobs?filter=queue:standard")), in_standard);
+    assert_eq!(ids(&list("/jobs?filter=-queue:standard")).len(), ids(&list("/jobs")).len() - in_standard.len());
+    assert!(ids(&list("/jobs?filter=queue:release")).is_empty());
     assert_eq!(ids(&list("/run?id=1")), [1, 2, 1977], "as the run index has them");
     // A run run again: placed by its first job ever, its attempts together, each a record a filter reads.
     // (And a job of no run, which is no run's: passed over.)
@@ -9051,6 +9095,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses,
         queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
         a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
+        a_deleted_runner_leaves_the_queues_it_was_in,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,

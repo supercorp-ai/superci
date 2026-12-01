@@ -25,6 +25,7 @@ pub const JOB_FIELDS: &[Field] = &[
     Field { json: "branch", kind: Kind::Text, about: "the branch it ran for" },
     Field { json: "host", kind: Kind::Word(HOSTS), about: "where it came from; local: a run from a computer" },
     Field { json: "status", kind: Kind::Word(JOB_STATUS), about: "how it stands" },
+    Field { json: "queue", kind: Kind::Text, about: "the queue it went to: standard, release…" },
     Field { json: "runner", kind: Kind::Text, about: "the runner it went to: aws, aws-acme, modal…" },
     Field { json: "machine", kind: Kind::Text, about: "its machine's type: c8a.xlarge, 4cpu-12gb" },
     Field { json: "cpu", kind: Kind::Number, about: "its machine's CPUs" },
@@ -95,7 +96,7 @@ pub fn job(j: &Value, now_ms: u64) -> Value {
     // (Spot or not is said of AWS's machines: theirs are the instances.)
     let spot = s("machine_id").filter(|m| m.starts_with("i-")).map(|_| j["on_demand"] != true);
     json!({ "id": j["job_id"], "run": n("run_id").filter(|r| *r > 0), "attempt": n("attempt").filter(|a| *a > 0), "repo": s("repo"), "workflow": s("workflow"), "job": s("name"),
-        "branch": s("branch"), "host": s("provider").unwrap_or("github"), "status": job_status(j), "runner": s("cloud"), "machine": s("machine_type"), "cpu": n("cpu"), "region": s("region"), "spot": spot,
+        "branch": s("branch"), "host": s("provider").unwrap_or("github"), "status": job_status(j), "queue": s("queue"), "runner": s("cloud"), "machine": s("machine_type"), "cpu": n("cpu"), "region": s("region"), "spot": spot,
         "created_at": at(n("at_ms")), "duration_ms": duration, "cost_usd": job_cost(j, now_ms).filter(|c| *c > 0.0) })
 }
 
