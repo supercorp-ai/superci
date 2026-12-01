@@ -249,7 +249,21 @@ impl Config {
 }
 
 /// What a sweep read once (see `Cache::sweeping`).
-struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<(HashMap<String, f64>, HashMap<String, f64>)> }
+struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent> }
+
+/// What machines cost this month and today, by place (see `place_of`), and by queue.
+#[derive(Clone, Default)]
+struct Spent { month: HashMap<String, f64>, today: HashMap<String, f64>, queue_month: HashMap<String, f64>, queue_today: HashMap<String, f64> }
+
+/// Minutes as a person says them (90 minutes, 6 hours, 1 hour 30 minutes).
+fn minutes_said(m: u32) -> String {
+    let (h, rest) = (m / 60, m % 60);
+    let unit = |n: u32, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    match (h, rest) { (0, r) => unit(r, "minute"), (h, 0) => unit(h, "hour"), (h, r) => format!("{} {}", unit(h, "hour"), unit(r, "minute")) }
+}
+
+/// Days' sums (by place or by queue), by the day's number since the epoch.
+type ByDay = std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>;
 
 /// What a runtime keeps between requests while it is alive (credentials, tokens, the image id).
 #[derive(Default)]
@@ -646,7 +660,11 @@ pub fn needs_care(j: &Job, now: u64) -> bool {
 
 /// A day's totals (UTC), from the jobs queued in it: what each place's machines cost (see `place_of`), and its hours.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
-pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour> }
+pub struct Day {
+    #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour>,
+    /// What the day's jobs cost by their queue, beside `spend` (whose places an older control plane adds up).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub queues: std::collections::BTreeMap<String, f64>,
+}
 
 /// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and the minutes the code
 /// host bills (each job rounded up); what they cost and what the code host's runners would have; each one's wait.
@@ -670,7 +688,7 @@ impl Hour {
 pub fn day_key(day: u64) -> String { format!("day:{day:06}") }
 
 /// What machines cost this month and today, by place, from each day's spend by place (days before this month left out).
-fn month_and_day(now: u64, by_day: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>) -> (HashMap<String, f64>, HashMap<String, f64>) {
+fn month_and_day(now: u64, by_day: ByDay) -> (HashMap<String, f64>, HashMap<String, f64>) {
     let (month_day, today) = (month_start_ms(now) / 86_400_000, now / 86_400_000);
     let (mut month, mut day) = (HashMap::new(), HashMap::new());
     by_day.into_iter().filter(|(d, _)| *d >= month_day).flat_map(|(d, by)| by.into_iter().map(move |(place, usd)| (d, place, usd))).for_each(|(d, place, usd)| {
@@ -2348,7 +2366,16 @@ impl<'a> ControlPlane<'a> {
     /// How long a job's machine lives in a cloud, in minutes: the longest a job may run as set (six hours unless set),
     /// and never more than that cloud lets a machine live. Enforced by the machine itself or its cloud, so it holds
     /// with the control plane gone; a job's own time limit (`timeout-minutes`) ends it sooner.
-    fn machine_minutes(&self, runner: &str) -> u32 { job_minutes(self.config.routing.max_minutes, self.config.records.provider_of(runner)) }
+    /// The longest a job of `queue` may run on `runner` (a queue there is none of: the CI's longest).
+    fn machine_minutes(&self, runner: &str, queue: &str) -> u32 {
+        let set = self.config.queue_for(Some(queue)).ok().and_then(|q| q.max_minutes).or(self.config.routing.max_minutes);
+        job_minutes(set, self.config.records.provider_of(runner))
+    }
+
+    /// The longest any job may run on `runner`, whatever its queue (what a token for any of them must last).
+    fn longest_minutes(&self, runner: &str) -> u32 {
+        self.config.queues().iter().map(|q| self.machine_minutes(runner, &q.name)).chain([job_minutes(self.config.routing.max_minutes, self.config.records.provider_of(runner))]).max().unwrap_or_default()
+    }
 
 
     /// Whether a request may read: a dashboard session's key, or a key that only reads and has not expired.
@@ -2666,10 +2693,11 @@ impl<'a> ControlPlane<'a> {
         let jobs = self.newest_jobs(50).await?;
         // (The jobs still going and the days' totals read once: thirty-one days hold this month's.)
         let live_kept = self.live_jobs().await?;
-        let (hours, by_day) = self.hours_with(31, &live_kept).await?;
+        let (hours, by_day, by_queue_day) = self.hours_with(31, &live_kept).await?;
         let live: Vec<Job> = live_kept.into_iter().map(|(_, j)| j).collect();
         let now = self.clock.now_ms();
         let (month_spend, day_spend) = month_and_day(now, by_day);
+        let (queue_month, queue_today) = month_and_day(now, by_queue_day);
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
         let with_machines = self.shown(&jobs).await;
@@ -2720,6 +2748,9 @@ impl<'a> ControlPlane<'a> {
             // unsaid, and jobs then start in any region.)
             "region_label": true,
             "spend_today": day_spend,
+            // The same by queue (what each queue's limits are held to).
+            "queue_spend": queue_month,
+            "queue_spend_today": queue_today,
             // Modal Functions preempted this month (UTC), and jobs run again for it (see `MODAL_FUNCTIONS`).
             "preempted": self.preempted(now).await,
             "aws_budget_stopped_ms": self.store.get(BUDGET_STOPPED_KEY).await.ok().flatten().and_then(|at| at.parse::<u64>().ok()),
@@ -3524,7 +3555,7 @@ impl<'a> ControlPlane<'a> {
             None => order,
         };
         if candidates.is_empty() { return Ok(Placement::Fail(format!("no cloud connected for jobs: connect one in the {} dashboard", self.config.name()))) }
-        let (spend, today) = self.spend().await?;
+        let Spent { month: spend, today, queue_month, queue_today } = self.spend().await?;
         let jobs: Vec<Job> = self.live_jobs().await?.into_iter().map(|(_, j)| j).collect();
         // The whole CI's limit for the month: at it nothing is started, wherever.
         if let Some(cap) = routing.monthly_usd {
@@ -3535,6 +3566,18 @@ impl<'a> ControlPlane<'a> {
         if let Some(cap) = routing.daily_usd {
             let spent: f64 = today.values().sum::<f64>() + 0.0;
             if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a day (${spent:.2} spent on machines today): no job starts until tomorrow (UTC), or until the limit is raised (Runners in the dashboard, or `superci limits update --daily-usd=N`)", self.config.name(), dollars(cap)))) }
+        }
+        // Its queue's limits: a month's and a day's spend as the CI's (no job of it starts); jobs at once, it waits.
+        if let Some(cap) = queue.monthly_usd {
+            let spent = queue_month.get(&queue.name).copied().unwrap_or(0.0);
+            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a month (${spent:.2} spent on machines): none of its jobs starts until next month, or until the limit is raised (`superci queues update {} --monthly-usd=N`)", queue.name, dollars(cap), queue.name))) }
+        }
+        if let Some(cap) = queue.daily_usd {
+            let spent = queue_today.get(&queue.name).copied().unwrap_or(0.0);
+            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a day (${spent:.2} spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update {} --daily-usd=N`)", queue.name, dollars(cap), queue.name))) }
+        }
+        if let Some(max) = queue.max_jobs {
+            if jobs.iter().filter(|j| j.queue == queue.name && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
         let mut each = candidates.iter();
@@ -3570,7 +3613,12 @@ impl<'a> ControlPlane<'a> {
                 if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
             }
             let max = pool.and_then(|p| p.max_jobs).unwrap_or(jobs_at_once(self.config.records.provider_of(cloud)));
-            if jobs.iter().filter(|j| place_of(j) == cloud && active(j)).count() as u32 >= max { later.push(format!("{name} runs {max} at once")); continue }
+            if jobs.iter().filter(|j| place_of(j) == cloud && active(j)).count() as u32 >= max {
+                // (Shared by the queues it is in: said so, when more than this one.)
+                let sharing: Vec<String> = self.config.queues().into_iter().filter(|q| q.order.contains(cloud)).map(|q| q.name).collect();
+                later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });
+                continue
+            }
             // A label that names this provider, and none of its runners is added here: said as it is.
             let Some((capacity, runner)) = runner else {
                 if spec.cloud.is_some() && !candidates.iter().any(|c| connected.contains(c)) { return Ok(Placement::Fail(format!("its label needs {} runners, which this control plane has not added", cloud_name(spec.cloud.as_deref().unwrap_or(cloud))))) }
@@ -3580,6 +3628,27 @@ impl<'a> ControlPlane<'a> {
             if gitlab && self.config.records.provider_of(cloud) == "modal" { never.push("Modal runs no Docker (GitLab jobs run in Docker)".into()); continue }
             if gitlab && spec.os() == "windows" { never.push(format!("{name} runs no GitLab jobs on Windows")); continue }
             let size = match capacity.fit(spec) { Ok(size) => size, Err(why) => { never.push(format!("{name} runs {why}")); continue } };
+            // What its machine could cost over the longest job its queue allows must fit in what is left of each limit
+            // for the day (the CI's, its account's, its queue's): one start never crosses one. (AWS's: as on-demand, the
+            // most it is; its GPUs at Modal's list prices, near AWS's.)
+            let usd_per_hour = match self.config.records.provider_of(cloud) {
+                "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb) + modal_gpu_usd_per_hour(size.gpu),
+                "cloudflare" => cloudflare_usd_per_hour(size),
+                _ => modal_price(size, self.config.records.modal_function(cloud)),
+            };
+            let minutes = self.machine_minutes(cloud, &queue.name);
+            let most = usd_per_hour * minutes as f64 / 60.0;
+            let account = self.config.records.account_of(cloud);
+            let limits = [
+                (routing.daily_usd, today.values().sum::<f64>(), format!("{}'s", self.config.name()), "`superci limits update --daily-usd=N`".to_string()),
+                (routing.account_daily_usd.get(account).copied(), self.config.records.account_spend(today.iter().map(|(c, u)| (c.as_str(), *u)), account), format!("the {} account's", cloud_name(account)), format!("`superci accounts update {account} --daily-usd=N`")),
+                (queue.daily_usd, queue_today.get(&queue.name).copied().unwrap_or(0.0), format!("the queue {}'s", queue.name), format!("`superci queues update {} --daily-usd=N`", queue.name)),
+            ];
+            if let Some((cap, spent, whose, raise)) = limits.into_iter().find_map(|(cap, spent, whose, raise)| cap.filter(|cap| spent + most > *cap).map(|cap| (cap, spent, whose, raise))) {
+                never.push(format!("{name}'s machine (${usd_per_hour:.2} an hour) could cost ${most:.2} over the longest job {} allows ({}), more than is left of {whose} {} a day (${:.2}): a shorter longest job (`superci queues update {} --max-minutes=N`) or {raise} makes room",
+                    queue.name, minutes_said(minutes), dollars(cap), (cap - spent).max(0.0), queue.name));
+                continue
+            }
             // Its label names an AWS region: AWS's runners that start machines there, and no others.
             if let Some(region) = &spec.region {
                 match &runner {
@@ -3843,25 +3912,26 @@ impl<'a> ControlPlane<'a> {
 
     /// Each hour's totals over the last `days` days and today, from each day's (jobs still going counted as they
     /// stand now), by the hour since the epoch; and each day's spend by place.
-    async fn hours(&self, days: u64) -> Result<(std::collections::BTreeMap<u64, Hour>, std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>)> {
+    async fn hours(&self, days: u64) -> Result<(std::collections::BTreeMap<u64, Hour>, ByDay, ByDay)> {
         let live = if self.indexed().await { self.live_jobs().await? } else { vec![] };
         self.hours_with(days, &live).await
     }
 
     /// The same, with the jobs still going as read already (see `live_jobs`; none needed before the indexes).
-    async fn hours_with(&self, days: u64, live: &[(String, Job)]) -> Result<(std::collections::BTreeMap<u64, Hour>, std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>)> {
+    async fn hours_with(&self, days: u64, live: &[(String, Job)]) -> Result<(std::collections::BTreeMap<u64, Hour>, ByDay, ByDay)> {
         let now = self.clock.now_ms();
         let today = now / 86_400_000;
-        let (mut hours, mut spend) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::<u64, std::collections::BTreeMap<String, f64>>::new());
-        let add = |j: &Job, hours: &mut std::collections::BTreeMap<u64, Hour>, spend: &mut std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>| {
+        let (mut hours, mut spend, mut queues) = (std::collections::BTreeMap::new(), ByDay::new(), ByDay::new());
+        let add = |j: &Job, hours: &mut std::collections::BTreeMap<u64, Hour>, spend: &mut ByDay, queues: &mut ByDay| {
             let (hour, h) = hour_of(j, self.host_price(j), now);
             *spend.entry(j.at_ms / 86_400_000).or_default().entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
+            if !j.queue.is_empty() { *queues.entry(j.at_ms / 86_400_000).or_default().entry(j.queue.clone()).or_insert(0.0) += h.usd }
             hours.entry(hour).or_insert_with(Hour::default).add(&h);
         };
         if !self.indexed().await {
             let since = (today - days) * 86_400_000;
-            for (_, v) in self.store.list("job:").await? { if let Ok(j) = serde_json::from_str::<Job>(&v) { if j.at_ms >= since { add(&j, &mut hours, &mut spend) } } }
-            return Ok((hours, spend))
+            for (_, v) in self.store.list("job:").await? { if let Ok(j) = serde_json::from_str::<Job>(&v) { if j.at_ms >= since { add(&j, &mut hours, &mut spend, &mut queues) } } }
+            return Ok((hours, spend, queues))
         }
         let keys: Vec<String> = (today - days..=today).map(day_key).collect();
         let kept = (today - days..=today).zip(self.store.get_many(&keys).await?).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<Day>(&v).ok()).map(|d| (day, d)));
@@ -3869,17 +3939,20 @@ impl<'a> ControlPlane<'a> {
             for (i, h) in d.hours.iter().enumerate() { if h.jobs > 0 || h.usd != 0.0 { hours.entry(day * 24 + i as u64).or_insert_with(Hour::default).add(h) } }
             let s = spend.entry(day).or_default();
             for (place, usd) in d.spend { *s.entry(place).or_insert(0.0) += usd }
+            let q = queues.entry(day).or_default();
+            for (queue, usd) in d.queues { *q.entry(queue).or_insert(0.0) += usd }
         }
-        for (_, j) in live { if j.counted_usd.is_none() && j.at_ms >= (today - days) * 86_400_000 { add(j, &mut hours, &mut spend) } }
-        Ok((hours, spend))
+        for (_, j) in live { if j.counted_usd.is_none() && j.at_ms >= (today - days) * 86_400_000 { add(j, &mut hours, &mut spend, &mut queues) } }
+        Ok((hours, spend, queues))
     }
 
     /// What machines cost this month and today, by place (see `place_of`).
-    async fn spend(&self) -> Result<(HashMap<String, f64>, HashMap<String, f64>)> {
+    async fn spend(&self) -> Result<Spent> {
         if let Some(spend) = self.cache.sweeping.borrow().as_ref().and_then(|s| s.spend.clone()) { return Ok(spend) }
         let now = self.clock.now_ms();
-        let (_, spend) = self.hours((now - month_start_ms(now)) / 86_400_000).await?;
-        let spend = month_and_day(now, spend);
+        let (_, spend, queues) = self.hours((now - month_start_ms(now)) / 86_400_000).await?;
+        let ((month, today), (queue_month, queue_today)) = (month_and_day(now, spend), month_and_day(now, queues));
+        let spend = Spent { month, today, queue_month, queue_today };
         // (A sweep reads it once: what its jobs add meanwhile is counted from the next.)
         if let Some(s) = self.cache.sweeping.borrow_mut().as_mut() { s.spend = Some(spend.clone()) }
         Ok(spend)
@@ -3906,6 +3979,7 @@ impl<'a> ControlPlane<'a> {
             d.hours.resize(24, Hour::default());
             d.hours[hour].add(h);
             *d.spend.entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
+            if !j.queue.is_empty() { *d.queues.entry(j.queue.clone()).or_insert(0.0) += h.usd }
             if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { return Ok(()) }
         }
     }
@@ -4321,7 +4395,7 @@ impl<'a> ControlPlane<'a> {
                         // A spot machine says when AWS takes it back, with a link only it has.
                         job.notice = (!on_demand).then(|| crate::crypto::random_token(18));
                         let notice = job.notice.as_ref().map(|t| if gitlab { format!("{plane_url}/interrupted?gl={}&t={t}", gitlab::local(&job.gitlab, job.job_id)) } else { format!("{plane_url}/interrupted?runner={name}&t={t}") });
-                        let user_data = aws::runner_user_data_for(&work, self.machine_minutes(&place), spec.os(), notice.as_deref())?;
+                        let user_data = aws::runner_user_data_for(&work, self.machine_minutes(&place, &job.queue), spec.os(), notice.as_deref())?;
                         // What a job writes most goes on the machine's own NVMe disk when it has one, or in memory
                         // when its label asks (`scratch=ramdisk`).
                         let user_data = aws::with_scratch(user_data, spec.ramdisk());
@@ -4502,7 +4576,7 @@ impl<'a> ControlPlane<'a> {
                         job.usd_per_hour = Some(if self.config.own_cloud == "modal" { modal_price(size, function) } else { cloudflare_usd_per_hour(size) });
                         if self.config.own_cloud == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size)) }
                         let containers = self.containers.ok_or("no containers here")?;
-                        let minutes = self.machine_minutes(&self.config.own_cloud);
+                        let minutes = self.machine_minutes(&self.config.own_cloud, &job.queue);
                         job.notice = function.then(|| crate::crypto::random_token(18));
                         if let Some(t) = &job.notice {
                             let id = containers.start_function(&name, &work, minutes, size, image.map(|i| (i.reference.as_str(), i.modal_secret.as_deref())), &format!("{plane_url}/interrupted?runner={name}&t={t}")).await?;
@@ -4521,7 +4595,7 @@ impl<'a> ControlPlane<'a> {
                                                 let function = self.config.records.modal_function(&place);
                         job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size) } else { modal_price(size, function) });
                         if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size)) }
-                        let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
+                        let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
                         // As a Function: with the link it says a preemption with.
                         job.notice = function.then(|| crate::crypto::random_token(18));
                         if let Some(t) = &job.notice { body["function"] = true.into(); body["notice"] = format!("{plane_url}/interrupted?runner={name}&t={t}").into() }
@@ -5720,7 +5794,7 @@ impl<'a> ControlPlane<'a> {
         (claims["iss"], claims["aud"], claims["sub"]) = (plane_url.into(), "superci-cache".into(), format!("run:{run_id}").into());
         // (Good from now, said as well: BuildKit's cache client takes no token without `nbf`, and says of one that it
         // has no expiration time.)
-        (claims["iat"], claims["nbf"], claims["exp"]) = (secs.into(), secs.into(), (secs + (self.machine_minutes("aws") as u64 + 60) * 60).into());
+        (claims["iat"], claims["nbf"], claims["exp"]) = (secs.into(), secs.into(), (secs + (self.longest_minutes("aws") as u64 + 60) * 60).into());
         let access_token = self.identity().await?.signing.jwt(&claims)?;
         let given = crate::runner_service::Given { workflow: &own_text, path: &path, job: key_name, secrets, vars: &vars, github, service: &service,
             access_token: &access_token, ids: crate::runner_service::Ids::new(1), matrix: inst["matrix"].clone(),
@@ -6311,7 +6385,7 @@ impl<'a> ControlPlane<'a> {
             }
             // Its machine's age (a job may have waited long for room before it got one).
             let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
-            let longest = self.machine_minutes(&j.cloud) as u64;
+            let longest = self.machine_minutes(&j.cloud, &j.queue) as u64;
             let past = before((longest + 5) * 60_000, age);
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
             if !stale { active += 1; continue; }
@@ -6564,7 +6638,7 @@ impl<'a> ControlPlane<'a> {
         // (Turned off in the dashboard: jobs use GitHub's cache.)
         if self.config.routing.cache.off || !plane_url.starts_with("https://") || !self.cache_ready(region, arch, creds, now).await { return (user_data, false, false) }
         let token = crate::crypto::random_token(18);
-        let until = now + (self.machine_minutes("aws") as u64 + 30) * 60_000;
+        let until = now + (self.longest_minutes("aws") as u64 + 30) * 60_000;
         if cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string() }).await.is_err() { return (user_data, false, false) }
         let link = format!("{plane_url}/cache/{token}");
         let with = if os == "windows" { aws::with_cache_windows(user_data.clone(), &link) } else if runner.starts_with("gl:") { aws::with_cache_gitlab(user_data.clone(), &link) } else { aws::with_cache(user_data.clone(), &link) }.unwrap_or(user_data);

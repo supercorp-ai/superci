@@ -1601,9 +1601,18 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
         "installation_id": 42, "cloud": "aws", "usd_per_hour": 50.0, "seen_in_progress": true }).to_string());
     config.routing.account_daily_usd.insert("aws".into(), 4.0);
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    // (Its longest job short: what it could cost fits in the fifty cents left of the day's $3.50.)
+    config.routing.max_minutes = Some(10);
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 61, "acme/app", None)));
     assert_eq!(job(&store, 61)["state"], "launched", "{}", job(&store, 61));
+    // Six hours, the most a job may run unless set: what its machine could cost then does not fit, and it is not
+    // started (one start never crosses a day's limit), saying what makes room.
+    config.routing.max_minutes = None;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 62, "acme/app", None)));
+    let e = job(&store, 62)["error"].as_str().unwrap_or_default().to_string();
+    assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or `superci limits update --daily-usd=N` makes room"), "{e}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert!(status["daily_limits"] == true && status["spend_today"]["aws"].as_f64().is_some_and(|t| t < 4.0) && status["spend"]["aws"].as_f64().is_some_and(|m| m > 50.0), "{}", status["spend_today"]);
 }
@@ -2940,6 +2949,59 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     // The default queue here takes forks, as it did.
     block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
     assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
+}
+
+/// A queue's own limits: jobs at once (the next waits), its longest job (its machines' time bound), what it may spend in
+/// a month and a day (its jobs fail, saying what raises it), what one more machine could cost over its longest job
+/// against what is left of its day. Its spend is kept by queue beside the places'. A row's jobs at once are shared by
+/// the queues it is in, and a wait says so.
+#[test]
+fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
+    use superci_core::plane::{Allow, Queue};
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let every = || Allow { forks: true, ..Default::default() };
+    let big = Queue { name: "big".into(), order: vec!["aws".into()], max_jobs: Some(1), max_minutes: Some(30), allow: every(), ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() }, big.clone()];
+    let queued = |config: &Config, id: u64, label: &str| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(plane.handle(labelled("queued", id, "acme/app", None, label)));
+        job(&store, id)
+    };
+    // Its longest job: its machine's time bound. One at once: the next waits, saying so.
+    let j = queued(&config, 1, "superci/queue=big");
+    assert_eq!((j["state"].as_str(), j["queue"].as_str()), (Some("launched"), Some("big")), "{j}");
+    assert!(user_data_of(&launches(&clouds)[0]).contains("( sleep 1800; poweroff )"));
+    let j = queued(&config, 2, "superci/queue=big");
+    assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("waiting"), Some("waiting: the queue big runs 1 at once")), "{j}");
+    // (The other queue is not held by it.)
+    assert_eq!(queued(&config, 3, "superci")["state"], "launched");
+    // Spent: $9 earlier this month and $1.90 today, both by big.
+    for (id, at, usd) in [(90u64, 1_789_900_000_000u64, 9.0), (91, 1_789_996_400_000, 1.9)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": at, "launched_ms": at, "ended_ms": at + 3_600_000,
+            "installation_id": 42, "cloud": "aws", "usd_per_hour": usd, "seen_in_progress": true, "queue": "big" }).to_string());
+    }
+    let with = |f: &dyn Fn(&mut Queue)| { let mut c = config.clone(); c.records.queues[1].max_jobs = None; f(&mut c.records.queues[1]); c };
+    let e = |j: serde_json::Value| { assert_eq!(j["state"], "failed", "{j}"); j["error"].as_str().unwrap_or_default().to_string() };
+    assert_eq!(e(queued(&with(&|q| q.monthly_usd = Some(10.0)), 4, "superci/queue=big")), "the queue big reached its limit of $10 a month ($10.90 spent on machines): none of its jobs starts until next month, or until the limit is raised (`superci queues update big --monthly-usd=N`)");
+    assert_eq!(e(queued(&with(&|q| q.daily_usd = Some(1.5)), 5, "superci/queue=big")), "the queue big reached its limit of $1.50 a day ($1.90 spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update big --daily-usd=N`)");
+    // Under its day's limit, by less than one more machine could cost over half an hour: not started.
+    assert!(e(queued(&with(&|q| q.daily_usd = Some(2.0)), 6, "superci/queue=big")).contains("AWS's machine ($0.21 an hour) could cost $0.10 over the longest job big allows (30 minutes), more than is left of the queue big's $2 a day ($0.10)"));
+    assert_eq!(queued(&with(&|q| q.daily_usd = Some(2.5)), 7, "superci/queue=big")["state"], "launched");
+    // Kept by queue: the status says each queue's month and day.
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert!(status["queue_spend"]["big"].as_f64().is_some_and(|m| (m - 10.9).abs() < 0.01) && status["queue_spend_today"]["big"].as_f64().is_some_and(|d| (d - 1.9).abs() < 0.01), "{} {}", status["queue_spend"], status["queue_spend_today"]);
+    // A row's jobs at once, shared by the queues it is in: the wait says which.
+    let mut shared = config.clone();
+    shared.routing.order[0].max_jobs = Some(3);
+    shared.records.queues[1].max_jobs = None;
+    let j = queued(&shared, 8, "superci");
+    assert_eq!(j["error"].as_str(), Some("waiting: AWS runs 3 at once, shared by standard and big"), "{j}");
 }
 
 /// The first queue kept is kept beside `standard`, today's settings as they were (its jobs go where they went). The
@@ -8976,6 +9038,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
         a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
         queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
+        a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
