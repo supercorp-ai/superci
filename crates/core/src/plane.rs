@@ -7258,9 +7258,49 @@ mod price_tests {
         assert_eq!((open.refuses("q", "a/b", &run("pull_request_target", "x", "y", false), None), Allow { forks: true, ..Default::default() }.refuses("q", "a/b", &run("pull_request", "x", "y", true), None)), (None, None));
         assert!(open.refuses("q", "a/b", &run("pull_request", "x", "y", true), None).is_some());
         // Patterns.
-        for (p, n, held) in [("v*", "v1", true), ("v*", "x1", false), ("release/*", "release/2026", true), ("*", "", true), ("a*b*c", "aXbYc", true), ("a*b*c", "aXc", false), ("main", "main", true), ("main", "mainx", false), ("*-rc", "1-rc", true), ("a*a", "a", false)] {
+        for (p, n, held) in [("v*", "v1", true), ("v*", "x1", false), ("release/*", "release/2026", true), ("*", "", true), ("a*b*c", "aXbYc", true), ("a*b*c", "aXc", false), ("main", "main", true), ("main", "mainx", false), ("*-rc", "1-rc", true), ("a*a", "a", false), ("*-rc", "1-rx", false), ("ab*", "a", false)] {
             assert_eq!(glob(p, n), held, "{p} {n}");
         }
+        // Any one rule alone is rules.
+        for a in [Allow { repos: vec!["a/b".into()], ..Default::default() }, Allow { branches: vec!["m".into()], ..Default::default() }, Allow { tags: vec!["v".into()], ..Default::default() },
+            Allow { events: vec!["push".into()], ..Default::default() }, Allow { workflows: vec!["w".into()], ..Default::default() }] { assert!(a.has_rules(), "{a:?}") }
+        // Branches alone, or tags alone: each says only its own; a ref not known to be a tag or a branch is either.
+        let branches = Allow { branches: vec!["main".into()], ..Default::default() };
+        let tags = Allow { tags: vec!["v*".into()], ..Default::default() };
+        assert_eq!(said(&branches, &run("push", "v1", "w", false), None), "release takes branches main only, and this is of v1");
+        assert_eq!(said(&tags, &run("push", "main", "w", false), None), "release takes tags v* only, and this is of main");
+        assert_eq!((tags.refuses("release", "acme/app", &run("push", "v1", "w", false), None), branches.refuses("release", "acme/app", &run("push", "main", "w", false), Some(false))), (None, None));
+        // A fork's run where forks are taken, a repository the rules take: held by the others.
+        let forks = Allow { forks: true, repos: vec!["acme/app".into()], ..Default::default() };
+        assert_eq!(forks.refuses("q", "acme/app", &run("pull_request", "x", "w", true), None), None);
+        // A GitLab job (no workflow file) in a queue naming workflows.
+        assert_eq!(said(&Allow { workflows: vec!["w".into()], branches: vec!["main".into()], ..Default::default() }, &run("push", "main", "", false), None), "release takes the workflows w only, and a GitLab job has none");
+    }
+
+    #[test]
+    fn minutes_are_said_as_a_person_says_them() {
+        assert_eq!([1, 2, 60, 61, 90, 120, 125].map(minutes_said), ["1 minute", "2 minutes", "1 hour", "1 hour 1 minute", "1 hour 30 minutes", "2 hours", "2 hours 5 minutes"]);
+    }
+
+    #[test]
+    fn queues_that_cannot_be_are_refused_as_written() {
+        let q = |name: &str, order: &[&str]| Queue { name: name.into(), order: order.iter().map(|w| w.to_string()).collect(), allow: Allow { forks: true, ..Default::default() }, ..Default::default() };
+        let routing = Routing { order: vec![Pool::of("aws")], ..Default::default() };
+        let refused = |queues: Vec<Queue>, runners: Vec<RunnerRecord>| { let (mut r, mut rec) = (routing.clone(), Records { queues, runners, ..Default::default() }); queues_refused((&routing, &Records::default()), &mut r, &mut rec, q("standard", &["aws"])) };
+        assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &[]), q("gpu", &[])], vec![]).as_deref(), Some("gpu is named twice"));
+        // A further runner there is, one deleted (its record kept), one of every CI's not in the order.
+        let gone = RunnerRecord { name: "modal-gpu".into(), account: "modal".into(), gone: true, on_demand: false, function: false };
+        let there = RunnerRecord { name: "modal-two".into(), gone: false, ..gone.clone() };
+        assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-gpu"])], vec![gone.clone()]).as_deref(), Some("gpu: no runner called modal-gpu"));
+        assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-two", "modal", "aws-on-demand"])], vec![there]), None);
+        let long = Queue { allow: Allow { branches: vec!["x".repeat(201)], ..Default::default() }, ..q("gpu", &["aws"]) };
+        assert!(refused(vec![q("standard", &["aws"]), long], vec![]).is_some_and(|w| w.starts_with("gpu: a rule is empty or longer than 200 characters")));
+        // A queue kept by a newer SuperCI with what this one does not know: its jobs refused, said so.
+        let mut config = Config::new("p".into());
+        let mut newer = q("standard", &["aws"]);
+        newer.allow.other.insert("teams".into(), serde_json::json!(["eu"]));
+        config.records.queues = vec![newer];
+        assert!(config.queue_for(None).unwrap_err().contains("has settings a newer SuperCI made"));
     }
 
     #[test]
