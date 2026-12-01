@@ -1309,7 +1309,7 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     let launch = clouds.calls.borrow().iter().find(|c| c.1 == "https://runners.acme.workers.dev/launch").cloned().expect("agent launch");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap()["gpu"], "T4", "any GPU: the least costly");
     let price = job(&store, 1)["usd_per_hour"].as_f64().unwrap();
-    assert!((price - superci_core::plane::modal_usd_per_hour(2, 8) - 0.5904).abs() < 1e-6, "{price}");
+    assert!((price - superci_core::plane::modal_usd_per_hour(2, 8) - 0.54).abs() < 1e-6, "{price}");
 }
 
 #[test]

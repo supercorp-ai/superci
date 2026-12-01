@@ -694,9 +694,9 @@ pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.
 /// a GiB-second (a third of a sandbox's).
 pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.0000131 + ram_gb as f64 * 0.00000222) * 3600.0 }
 
-/// Modal's per-second list price of each GPU (A100: the 40 GB one).
-pub const MODAL_GPU_USD_PER_SECOND: [(&str, f64); 8] = [("t4", 0.000164), ("l4", 0.000222), ("a10g", 0.000306), ("l40s", 0.000542), ("a100", 0.000583),
-    ("h100", 0.001097), ("h200", 0.001261), ("b200", 0.001736)];
+/// Modal's per-second list price of each GPU (A100: the 40 GB one), as modal.com/pricing said it on 2026-12-01.
+pub const MODAL_GPU_USD_PER_SECOND: [(&str, f64); 8] = [("t4", 0.000150), ("l4", 0.000206), ("a10g", 0.000275), ("l40s", 0.000553), ("a100", 0.000608),
+    ("h100", 0.001192), ("h200", 0.001386), ("b200", 0.002081)];
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
 pub fn modal_gpu_usd_per_hour(gpu: Option<&str>) -> f64 {
@@ -6744,7 +6744,7 @@ mod price_tests {
     fn every_gpu_a_job_may_ask_for_has_its_modal_price_and_anything_else_costs_nothing() {
         assert_eq!(MODAL_GPU_USD_PER_SECOND.map(|(g, _)| g), crate::spec::GPUS);
         for (gpu, per_second) in MODAL_GPU_USD_PER_SECOND { assert_eq!(modal_gpu_usd_per_hour(Some(gpu)), per_second * 3600.0, "{gpu}") }
-        assert_eq!((modal_gpu_usd_per_hour(Some("a10g")), modal_gpu_usd_per_hour(None), modal_gpu_usd_per_hour(Some("v100"))), (0.000306 * 3600.0, 0.0, 0.0));
+        assert_eq!((modal_gpu_usd_per_hour(Some("a10g")), modal_gpu_usd_per_hour(None), modal_gpu_usd_per_hour(Some("v100"))), (0.000275 * 3600.0, 0.0, 0.0));
     }
 }
 
