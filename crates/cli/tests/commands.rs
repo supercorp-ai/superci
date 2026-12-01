@@ -1011,6 +1011,33 @@ fn a_command_whose_cloud_sign_in_is_over_or_refused_says_which_and_what_to_do() 
     assert!(!ok && said.contains("Token not found"), "{said}");
 }
 
+/// AWS's on-demand machines kept for the jobs that ask for one (`spot=false`), from the command line: set, listed,
+/// left as set by a change that does not say it, and set back. Said of no other place, and with no other word.
+#[test]
+fn on_demand_machines_are_kept_for_the_jobs_that_ask_for_them_and_given_back_to_every_job() {
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    let home = common::signed_in(&served);
+    let ok = |args: &[&str]| { let (code, v) = json(&home, args); assert_eq!(code, 0, "{args:?}: {v}"); v };
+    let kept = |runners: &serde_json::Value| runners["order"].as_array().unwrap().iter().find(|p| p["cloud"] == "aws-on-demand").map(|p| p["asked_only"].clone()).unwrap_or_default();
+    let routing = || served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or_default();
+    assert_eq!(kept(&ok(&["runners", "list"])), false);
+    assert_eq!(kept(&ok(&["runners", "update", "aws-on-demand", "--fallback=false"])), true);
+    assert!(routing().contains(r#""asked_only":true"#), "{}", routing());
+    let listed = String::from_utf8_lossy(&superci(&home, &["runners", "list"]).stdout).to_string();
+    assert!(listed.lines().any(|l| l.contains("aws-on-demand") && l.ends_with("only jobs that ask for it (spot=false)")) && !listed.lines().any(|l| l.contains("aws ") && l.contains("only jobs")), "{listed}");
+    // (Another of its settings changed: this one stays.)
+    assert_eq!(kept(&ok(&["runners", "update", "aws-on-demand", "--max-jobs=3"])), true);
+    assert_eq!(kept(&ok(&["runners", "update", "aws-on-demand", "--fallback=true"])), false);
+    assert!(!routing().contains("asked_only"), "{}", routing());
+    for wrong in [&["runners", "update", "aws", "--fallback=false"][..], &["runners", "update", "aws-on-demand", "--fallback=sometimes"]] {
+        let (code, said) = json(&home, wrong);
+        assert!(code == 2 && said["error"].as_str().unwrap().starts_with("--fallback is true or false, for aws-on-demand"), "{wrong:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_region_is_added_with_its_network_and_its_network_deleted_as_aws_answered_a_real_account() {
     let served = serve(|c| {
