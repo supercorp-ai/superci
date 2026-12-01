@@ -3200,6 +3200,15 @@ fn a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time() {
     // Going on after a run, a filter few hold: where to go on from is older than that run.
     let after = list("/runs?filter=repo:acme/web&after=11099");
     assert!(after["runs"] == serde_json::json!([]) && after["has_more"] == true && after["next"].as_u64().is_some_and(|n| n < 11_099), "{after}");
+    // Runs of many jobs each (fourteen, the newest of all): a request ends at `LIST_READS` jobs read, fewer than
+    // `LIST_RUNS` runs met, and says where to go on from all the same.
+    for n in 0..2_100u64 {
+        let (id, run, when) = (20_000 + n, 5_000 + n / 14, at + 20_000 + n);
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "state": "done", "at_ms": when, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{when:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    let read = list("/runs?filter=repo:acme/web");
+    assert!(read["runs"] == serde_json::json!([]) && read["has_more"] == true && read["next"].as_u64().is_some_and(|n| (5_000..5_150).contains(&n)), "{read}");
 }
 
 /// Runs a page at a time, at the edges: runs begun at the same moment (each on its page, the higher id first), a
