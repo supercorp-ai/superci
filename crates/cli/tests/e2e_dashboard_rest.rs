@@ -1273,7 +1273,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     // Named in its dialog: on to its page.
     let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
-    until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("None yet: its jobs fail until one is added"));
+    until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("None yet: its jobs fail until one is added") && w.contains("Latest jobs None of its jobs among the latest"));
+    assert!(common::part(&link, "/?p=queue&name=release&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Arelease""#));
     // Each part in its dialog.
     for (fields, shown) in [
         (vec![("part", "rows"), ("rows", "cloudflare")], "Cloudflare"),

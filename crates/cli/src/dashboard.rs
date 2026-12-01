@@ -5257,7 +5257,11 @@ mark();load()})();</script>"#;
             end.push_str(&format!(r#"<form method="post" action="/queue"><input type="hidden" name="action" value="default"><input type="hidden" name="name" value="{0}"><button class="button secondary sm">Make default</button></form><form method="post" action="/queue" onsubmit="return confirm('Delete {0}? Its waiting jobs fail, and so does every job whose label names it from then on.')"><input type="hidden" name="action" value="delete"><input type="hidden" name="name" value="{0}"><button class="button danger sm">Delete</button></form>"#, esc(&q.name)));
         }
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
-        format!(r#"<div class="bar"><h1 class="page-title">{}{}</h1>{back}</div>{note}<div class="cards"><section class="card" id="queue"><div class="card-head"><h2>Jobs name it with {named}</h2><span class="pick-end">{end}</span></div><ul class="pools">{lines}</ul></section></div>{dialogs}"#,
+        // Its latest jobs (of the newest the control plane says), with a link to all of them.
+        let jobs: Vec<serde_json::Value> = v.jobs().iter().filter(|j| j["queue"] == q.name.as_str()).take(10).map(|j| with_hosts(v, j)).collect();
+        let latest = if jobs.is_empty() { format!(r#"<p class="note">None of its jobs among the latest. A label names it with {named}.</p>"#) } else { job_table(&jobs) };
+        let all = format!(r#"<a class="chip" href="/?p=jobs&filter=queue%3A{}">All its jobs</a>"#, esc(&q.name));
+        format!(r#"<div class="bar"><h1 class="page-title">{}{}</h1>{back}</div>{note}<div class="cards"><section class="card" id="queue"><div class="card-head"><h2>Jobs name it with {named}</h2><span class="pick-end">{end}</span></div><ul class="pools">{lines}</ul></section><section class="card" id="queue-jobs"><div class="card-head"><h2>Latest jobs</h2>{all}</div>{latest}</section></div>{dialogs}"#,
             esc(&q.name), if is_default { format!(" {}", pill("good", "default")) } else { String::new() })
     }
 
