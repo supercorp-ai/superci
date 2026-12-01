@@ -3038,7 +3038,11 @@ fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
     assert_eq!(e(queued(&with(&|q| q.daily_usd = Some(1.5)), 5, "superci/queue=big")), "the queue big reached its limit of $1.50 a day ($1.90 spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update big --daily-usd=N`)");
     // Under its day's limit, by less than one more machine could cost over half an hour: not started.
     assert!(e(queued(&with(&|q| q.daily_usd = Some(2.0)), 6, "superci/queue=big")).contains("AWS's machine ($0.21 an hour) could cost $0.10 over the longest job big allows (30 minutes), more than is left of the queue big's $2 a day ($0.10)"));
-    assert_eq!(queued(&with(&|q| q.daily_usd = Some(2.5)), 7, "superci/queue=big")["state"], "launched");
+    assert_eq!(queued(&with(&|q| { q.daily_usd = Some(2.5); q.monthly_usd = Some(20.0) }), 7, "superci/queue=big")["state"], "launched");
+    // Jobs at once counts its running jobs, not its waiting ones (job 2 waits).
+    let mut two = config.clone();
+    two.records.queues[1].max_jobs = Some(3);
+    assert_eq!(queued(&two, 10, "superci/queue=big")["state"], "launched");
     // Kept by queue: the status says each queue's month and day.
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
@@ -3123,7 +3127,7 @@ fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
 fn a_repository_pinned_to_a_queue_runs_in_no_other() {
     use superci_core::plane::{Allow, Queue};
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match r.url.as_str() {
-        "https://api.github.com/repos/acme/eu-app/actions/runs/3" => Some(Response::new(200, "application/json", serde_json::json!({ "event": "push", "head_branch": "main", "head_sha": "abc", "path": ".github/workflows/ci.yml", "repository": { "id": 1 }, "head_repository": { "id": 1 } }).to_string())),
+        "https://api.github.com/repos/acme/eu-app/actions/runs/3" | "https://api.github.com/repos/acme/app/actions/runs/3" => Some(Response::new(200, "application/json", serde_json::json!({ "event": "push", "head_branch": "main", "head_sha": "abc", "path": ".github/workflows/ci.yml", "repository": { "id": 1 }, "head_repository": { "id": 1 } }).to_string())),
         _ => None,
     });
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -3132,7 +3136,9 @@ fn a_repository_pinned_to_a_queue_runs_in_no_other() {
     (config.aws_own, config.aws_own_creds) = own_aws();
     let every = || Allow { forks: true, ..Default::default() };
     config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() },
-        Queue { name: "eu".into(), order: vec!["aws".into()], allow: every(), pins: vec!["acme/eu-*".into()], ..Default::default() }];
+        Queue { name: "eu".into(), order: vec!["aws".into()], allow: every(), pins: vec!["acme/eu-*".into()], ..Default::default() },
+        // (No rules, forks refused: checked, its runs read from GitHub.)
+        Queue { name: "forkless".into(), order: vec!["aws".into()], ..Default::default() }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     let before = launches(&clouds.0).len();
@@ -3147,6 +3153,9 @@ fn a_repository_pinned_to_a_queue_runs_in_no_other() {
     let ask = |t: &str, body: &str| String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-3&t={t}")).with_body(body.to_string())).body).unwrap();
     let token = job(&store, 3)["check"].as_str().unwrap().to_string();
     assert_eq!(ask(&token, "repo=acme/eu-app&run=3&ref_type=branch"), "acme/eu-app runs only in eu (pinned there), and this job's queue is standard");
+    // A queue that refuses forks alone: its job read from GitHub, a push, taken.
+    run(labelled("queued", 4, "acme/app", None, "superci/queue=forkless"));
+    assert_eq!((job(&store, 4)["state"].as_str(), job(&store, 4)["refused"].is_null()), (Some("launched"), true));
     // Job 2's runner given another of eu-app's: taken.
     let token = job(&store, 2)["check"].as_str().unwrap().to_string();
     assert_eq!(String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-2&t={token}")).with_body("repo=acme/eu-app&run=3&ref_type=branch".to_string())).body).unwrap(), "ok");
@@ -3256,6 +3265,14 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     for bad in ["run=3", "repo=acme&run=3", "repo=acme/app/x&run=3", "repo=acme/a%20b&run=3"] { assert_eq!(ask(&token, bad).1, "its runner did not say the job's repository", "{bad}") }
     assert_eq!(ask(&token, "repo=acme/app").1, "its runner did not say the job's run");
     assert!(ask(&token, "repo=acme/app&run=6").1.starts_with("could not read its run from GitHub"));
+    // A token too short to be one: nothing here, whatever is asked with it.
+    let mut short = job(&store, 1);
+    short["check"] = "short".into();
+    store.0.borrow_mut().insert("job:1".into(), short.to_string());
+    assert_eq!(ask("short", "repo=acme/app&run=3").0, 404);
+    let mut back = job(&store, 1);
+    back["check"] = token.clone().into();
+    store.0.borrow_mut().insert("job:1".into(), back.to_string());
     // Without its token, or with another's: nothing here.
     assert_eq!(ask("x".repeat(24).as_str(), "repo=acme/app&run=3").0, 404);
     assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=nobody&t={token}"))).status, 404);
