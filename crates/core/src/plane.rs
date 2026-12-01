@@ -824,6 +824,9 @@ pub struct Stored {
     /// over what the record has, so a field changed there by hand leaves the changes made here since be. Not known
     /// (a record from before it was kept): the copy is taken whole.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub copy: Option<serde_json::Value>,
+    /// What a newer SuperCI keeps here that this one does not know (a record of a kind it has not), kept as it was
+    /// through every write of this one: an update or a rollback never drops it.
+    #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// The settings as the changes see them (see `settings`).
@@ -967,6 +970,9 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
+    /// Settings a newer SuperCI keeps here that this one does not know, kept as they were through its writes.
+    #[serde(flatten)]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// An image of a control plane's own, in a container registry (`ghcr.io/acme/ci:2026-10`, or by its digest), that a
@@ -1623,7 +1629,7 @@ impl<'a> ControlPlane<'a> {
     /// and the record as read. (One that is not settings was refused just before this: see `settled`.)
     async fn settings_now(&self) -> Result<(Stored, Option<String>)> {
         let raw = self.store.get(SETTINGS).await?;
-        let stored = raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or_else(|| Stored { version: 0, routing: self.config.routing.clone(), launchers: self.config.launchers.clone(), records: Records::default(), taken: vec![(self.cloud_copy(), self.clock.now_ms())], copy: Some(self.cloud_doc()) });
+        let stored = raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or_else(|| Stored { version: 0, routing: self.config.routing.clone(), launchers: self.config.launchers.clone(), records: Records::default(), taken: vec![(self.cloud_copy(), self.clock.now_ms())], copy: Some(self.cloud_doc()), other: Default::default() });
         Ok((stored, raw))
     }
 
@@ -1646,7 +1652,7 @@ impl<'a> ControlPlane<'a> {
             };
             let Ok(next) = serde_json::from_value::<Document>(changed) else { return Ok(Response::text(400, "those changes do not make settings SuperCI takes")) };
             if let Some(why) = records_refused(&next.records, &now.records) { return Ok(Response::text(400, &why)) }
-            let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy };
+            let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy, other: now.other };
             let written = crate::io::json(&next);
             if written.len() >= SETTINGS_MAX_BYTES { return Ok(Response::json(&serde_json::json!({ "error": "a setting longer than 60 kB" })).with_status(413)) }
             if self.store.swap(SETTINGS, raw.as_deref(), written.clone()).await? {

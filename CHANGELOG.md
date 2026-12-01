@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.21.1
+- A control plane keeps the settings a newer SuperCI wrote that it does not know, as they are, whenever it writes the settings: during an update, or after one is rolled back, nothing a newer version keeps is lost. It dropped them.
+
 ## 0.21.0 — 2026-12-01
 - Lists find any job or run the control plane keeps (ninety days), not only the latest fifty: `superci jobs list` and `superci runs list` take `--filter` in GitHub's search words, `--limit` (20 unless set, at most 100) and `--after=ID` for the next page, which the list's last line gives. `--filter='repo:acme/app status:failed created:>=-7d'`, `--filter='workflow:"Build and Tests" branch:main created:2026-11-29'`, `--filter='runner:aws spot:true cost:>0.50 duration:>10m'`: a key is a field of the list's JSON, commas for either, a `-` before a key for not, `>`, `<` and `a..b` for times, numbers, durations and dollars, a time as a day, a moment or how long ago (`-7d`). `superci jobs list --help` lists the keys. The dashboard's Runs and Jobs pages take the same filter in a box above them, kept in the page's address, with "Show more" for the next page. Paged by the control plane: update it for these; an older one gives its latest, said as that. A control plane put back to an older version for a while and then updated again lists the runs of that while too. Asked for by Philipp (github.com/Tentoxa), who added a day's jobs.
 - `superci jobs retrieve ID` and `superci runs retrieve ID` read any job or run the control plane keeps. A job no longer among the latest fifty was not found. By Philipp (github.com/Tentoxa).
