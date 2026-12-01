@@ -45,7 +45,11 @@ Take out of the order Cancel Save Modal Sandboxes · up to 64 CPU, x64 Jobs at o
 Left empty: 20.
 Monthly budget $ $0.00 this month.
 At the budget, jobs go to the next provider.
-Take out of the order Cancel Save Clouds The accounts your runners start machines in.
+Take out of the order Cancel Save Queues + New queue A job goes to the queue its label names, or to the default one.
+Each queue has its runners in order, its machine, its limits, and who may use it.
+standard AWS → aws-acme → modal-acme-two → cf-globex → Modal · any run · superci/queue=standard Default Open New queue Its runners, machine, limits and rules are set on its page Name What a label names it with: queue=release.
+Not default.
+Cancel Make it Clouds The accounts your runners start machines in.
 Removing one deletes what SuperCI made there.
 aws AWS account 111111111111 Set up in N.
 Virginia · networks SuperCI made Modal Its launcher starts the sandboxes modal-acme-two Its launcher starts the sandboxes cf-globex Its launcher starts the containers aws aws-acme: AWS account 222222222222 Set up in Ireland, London aws AWS account 111111111111 Set up in N.
