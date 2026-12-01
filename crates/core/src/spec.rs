@@ -44,7 +44,7 @@ pub struct Spec {
     /// Only this AWS region (`region=us-east-1`): for a job that must start where its network is (a NAT gateway, a
     /// peered VPC in one region). AWS's runners that start machines there; others pass it on down the order.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub region: Option<String>,
-    /// The queue a job goes to (`queue=release`): its rows, its machine, who may use it. Unset: the CI's default
+    /// The queue a job goes to (`queue=release`): its rows, its machine, who may use it. Unset (or `queue=default`): the CI's default
     /// queue. A label's only: never a machine's, nor a default's.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub queue: Option<String>,
 }
@@ -53,7 +53,7 @@ pub struct Spec {
 pub const KEYS: [&str; 16] = ["cpu", "ram", "disk", "disk-speed", "disk-iops", "arch", "os", "image", "gpu", "family", "scratch", "provider", "region", "spot", "docker-cache", "queue"];
 
 /// Whether a word can name a queue: 2 to 32 lowercase letters, digits and dashes, no dash first or last, and not
-/// `default` (what a label without `queue=` goes to is the CI's default queue, whatever it is called).
+/// `default` (what a label without `queue=`, or with `queue=default`, goes to: the CI's default queue, whatever it is called).
 pub fn queue_name(word: &str) -> bool {
     (2..=32).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !word.starts_with('-') && !word.ends_with('-') && word != "default"
 }
@@ -191,6 +191,9 @@ impl Spec {
             "region" => self.region = Some(if aws_region(value) { value.to_string() } else { return Err(format!("region is an AWS region (us-east-1), not “{value}”")) }),
             "spot" => self.spot = Some(one_of(&["true", "false"])? == "true"),
             "docker-cache" => self.docker_cache = Some(one_of(&["true", "false"])? == "true"),
+            // (`default`: the CI's default queue, as a label without the key, so a workflow can choose between a
+            // queue and the default in one expression; no queue is ever named so.)
+            "queue" if value == "default" => self.queue = None,
             "queue" => self.queue = Some(if queue_name(value) { value.to_string() } else { return Err(format!("queue is the name of one of your queues (2 to 32 lowercase letters, digits and dashes), not “{value}”")) }),
             _ => return Err(format!("“{key}” is not a key a label has. {HOW}")),
         }
@@ -534,11 +537,12 @@ mod tests {
         // not one of its words, a pair with no "=", a key said twice.
         let err = |label: &str| Spec::parse(label, "superci").unwrap().unwrap_err();
         assert!(err("superci/cores=8").starts_with("“cores” is not a key a label has. A label says a machine as key=value pairs after its name, like superci/cpu=8/ram=32. The keys: cpu, ram, disk, disk-speed, disk-iops, arch, os, image, gpu, family, scratch, provider, region, spot, docker-cache, queue"), "{}", err("superci/cores=8"));
-        // A queue, by its name: a label's alone (a default never gives one), and never `default` (what no queue= is).
+        // A queue, by its name: a label's alone (a default never gives one); `default` is the default queue, as no queue= is.
         let q = Spec::parse("superci/queue=release/cpu=8", "superci").unwrap().unwrap();
         assert_eq!((q.queue.as_deref(), q.cpu, q.or(&Spec { queue: Some("other".into()), cpu: Some(2), ..Default::default() }).queue.as_deref()), (Some("release"), Some(8), Some("release")));
         assert_eq!(Spec::default().or(&Spec { queue: Some("other".into()), ..Default::default() }).queue, None);
-        for bad in ["superci/queue=default", "superci/queue=x", "superci/queue=-x", "superci/queue=x-", "superci/queue=Re_lease"] { assert!(err(bad).contains("queue is the name of one of your queues"), "{bad}: {}", err(bad)) }
+        assert_eq!(Spec::parse("superci/queue=default/cpu=4", "superci").unwrap().unwrap(), Spec::parse("superci/cpu=4", "superci").unwrap().unwrap());
+        for bad in ["superci/queue=x", "superci/queue=-x", "superci/queue=x-", "superci/queue=Re_lease"] { assert!(err(bad).contains("queue is the name of one of your queues"), "{bad}: {}", err(bad)) }
         assert!(queue_name("gpu-a100") && !queue_name(&"q".repeat(33)));
         assert_eq!(err("superci/cpu=500"), "cpu is a number of CPUs from 1 to 192, not “500” (runs-on: superci/cpu=500)");
         assert_eq!(err("superci/arch=arm"), "arch is x64 or arm64, not “arm” (runs-on: superci/arch=arm)");
