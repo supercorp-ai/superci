@@ -70,7 +70,7 @@ runs:
     # are run against it with Go.)
     - name: mkfs.erofs
       shell: bash
-      run: sudo apt-get install -y -qq erofs-utils >/dev/null
+      run: sudo sed -i -E 's#https?://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true; sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq erofs-utils >/dev/null
     - uses: actions/setup-go@v6
       with:
         go-version-file: crates/layers/conformance/go.mod
