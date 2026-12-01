@@ -1280,7 +1280,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("part", "rows"), ("rows", "cloudflare")], "Cloudflare"),
         (vec![("part", "machine"), ("machine", "cpu=2/ram=8")], "2 CPU"),
         (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "longest job 30 minutes, 2 at once"),
-        (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("forks", "refuse")], "branches main, release/*; tags v*; events push; forks' pull requests refused"),
+        (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("forks", "refuse"), ("pins", "acme/eu-*")], "branches main, release/*; tags v*; events push; forks' pull requests refused. Pinned here, run nowhere else: acme/eu-*."),
     ] {
         let mut all = vec![("action", "update"), ("name", "release")];
         all.extend(fields.iter().copied());

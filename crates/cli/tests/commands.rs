@@ -204,6 +204,10 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     assert_eq!((names(&list), list["kept"].as_bool(), list["queues"][0]["machine"]["cpu"].as_u64()), (vec!["standard".to_string(), "release".into()], Some(true), Some(8)), "{list}");
     let one = ok(&["queues", "retrieve", "release"]);
     assert!(one["default"] == false && one["queue"]["allow"]["forks"].is_null(), "{one}");
+    // Pinned: said, and cleared with none.
+    assert_eq!(ok(&["queues", "update", "release", "--pins=acme/eu-app,acme/eu-*"])["queue"]["pins"], serde_json::json!(["acme/eu-app", "acme/eu-*"]));
+    assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "release"]).stdout).contains("Pinned here, and run nowhere else: acme/eu-app, acme/eu-*."));
+    assert!(ok(&["queues", "update", "release", "--pins=none"])["queue"]["pins"].is_null());
     // Made the default: listed first; the default cannot be deleted; standard again, then release goes.
     assert_eq!(ok(&["queues", "update", "release", "--default"])["default"], true);
     assert_eq!(ok(&["queues", "list"])["default"], "release");
