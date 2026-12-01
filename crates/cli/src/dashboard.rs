@@ -511,7 +511,7 @@ pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
     let mut r = superci_core::records::job(j, now_ms());
     let why = if ["failed", "waiting"].contains(&r["status"].as_str().unwrap_or_default()) && j["state"] != "done" { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
     let said = [("machine_words", runner_text(j).1), ("why", why), ("link", job_link(j))];
-    for (k, v) in said { if !v.is_empty() { r[k] = v.into() } }
+    said.into_iter().filter(|(_, v)| !v.is_empty()).for_each(|(k, v)| r[k] = v.into());
     for (k, v) in [("choice", choice_said(j)), ("images", images_said(j))] { if let Some(v) = v { r[k] = v.into() } }
     for (k, v) in [("disk", job_disk(j)), ("start", job_start(j))] { if !v.is_null() { r[k] = v } }
     r
@@ -7487,7 +7487,7 @@ impl Dashboard {
         let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { run_table(&runs) } }
             else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
         let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
-        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), next.as_u64().map(|n| n.to_string()).or_else(|| next.as_str().map(str::to_string)).unwrap_or_default()) } else { String::new() };
+        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), next.as_u64().map(|n| n.to_string()).unwrap_or_default()) } else { String::new() };
         let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
         head(format!("{body}{more}{older}"))
     }
@@ -9087,14 +9087,16 @@ mod tests {
         (again["cloud"], again["spot_again"]) = ("aws".into(), true.into());
         // A disk that is not the standard one is in the job's row, beside its machine.
         (again["disk_gb"], again["machine_type"], again["cpu"]) = (120.into(), "r8a.8xlarge".into(), 32.into());
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 120 GB disk");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 120 GB disk");
+        // A job with no name is said by its repository, under its owner.
+        assert_eq!(job_title(&serde_json::json!({ "repo": "acme/app" })), ("app".to_string(), "acme".to_string()));
         again["disk_gb"] = 60.into();
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge");
         // Its disk's speed too, when above what AWS includes; and where its files went, when its label asked.
         again["disk_mibs"] = 1000.into();
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 1000 MiB/s disk");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 1000 MiB/s disk");
         (again["disk_gb"], again["ramdisk"]) = (120.into(), true.into());
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 120 GB disk at 1000 MiB/s · RAM disk");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 120 GB disk at 1000 MiB/s · RAM disk");
         let words = job_words(&again);
         assert_eq!((words["disk"]["gb"].as_u64(), words["disk"]["mibs"].as_u64(), words["disk"]["iops"].as_u64(), words["disk"]["ramdisk"].as_bool()), (Some(120), Some(1000), Some(4000), Some(true)));
         assert_eq!(job_words(&ran(None))["why"], "", "a job whose label asked for on-demand");

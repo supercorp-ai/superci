@@ -159,9 +159,9 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     }
     // (A page once the dashboard has read its control plane.)
     let read = |link: &str, path: &str| {
-        let mut page = String::new();
-        for _ in 0..40 { let (status, got) = common::part(link, path); assert_eq!(status, 200, "{path}"); page = got; if !page.contains("Reading your control plane") { break } std::thread::sleep(std::time::Duration::from_millis(250)) }
-        page
+        // (Within the browser tests' wait: a dashboard among many tests at once, under coverage, may take a while.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(std::env::var("SUPERCI_BROWSER_WAIT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(30));
+        loop { let (status, page) = common::part(link, path); assert_eq!(status, 200, "{path}"); if !page.contains("Reading your control plane") || std::time::Instant::now() > until { break page } std::thread::sleep(std::time::Duration::from_millis(250)) }
     };
     let (mut child, link) = dashboard(&home);
     let shown = |path: &str| read(&link, path);

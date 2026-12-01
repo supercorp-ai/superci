@@ -688,9 +688,10 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let of: Vec<Value> = runs_of(&jobs).iter().map(run_words).collect();
             if of.is_empty() { return Err("No such run is kept (ids are in `superci runs list`; an older control plane gives only its latest: `superci planes update`).".into()) }
             let (mut said, mut data) = (vec![], vec![]);
-            // (Each run found has its jobs: a run is made of them.)
+            // (Each run found has its jobs: a run is made of them. Every job here is of the run asked for: one
+            // repository's, and one attempt's, from another's that shares its id.)
             of.iter().rev().for_each(|r| {
-                let raw: Vec<&Value> = jobs.iter().filter(|j| j["run_id"] == r["id"] && j["repo"] == r["repo"] && j["attempt"].as_u64().filter(|a| *a != 0) == r["attempt"].as_u64()).collect();
+                let raw: Vec<&Value> = jobs.iter().filter(|j| j["repo"] == r["repo"] && j["attempt"].as_u64().filter(|a| *a != 0) == r["attempt"].as_u64()).collect();
                 let mut its: Vec<Value> = raw.iter().map(|j| job_words(j)).collect();
                 said.push(run_line(r));
                 said.push(r["link"].as_str().unwrap_or_default().to_string());

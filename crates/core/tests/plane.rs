@@ -3065,7 +3065,8 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(json(&ask("GET", "/job?id=1977&gl=", dashboard))["job"]["repo"], "acme/web");
     assert_eq!((ask("GET", "/job?id=x", agent).status, ask("GET", "/job?id=1&gl=no/such", agent).status, ask("GET", "/job?id=1", "superci_read_one-that-ended").status, block_on(plane.handle(get("/job?id=1"))).status), (400, 400, 401, 404));
     // Jobs as a filter holds them, the newest first, a page at a time. Before the jobs' indexes are built, from the
-    // jobs themselves.
+    // jobs themselves (one that cannot be read, passed over).
+    store.0.borrow_mut().insert("job:unreadable".into(), "not a job".into());
     let at = 1_789_999_000_000u64;
     let list = |path: &str| json(&ask("GET", path, agent));
     let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>();
@@ -3116,6 +3117,16 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!((first["runs"].clone(), first["has_more"].as_bool(), first["next"].as_u64()), (serde_json::json!([1]), Some(true), Some(1)), "{first}");
     let then = list("/runs?limit=1&after=1");
     assert_eq!((then["runs"].clone(), then["has_more"].as_bool(), ids(&then)), (serde_json::json!([900]), Some(false), vec![900, 901]), "{then}");
+    assert_eq!(list("/runs?limit=1&after=1&filter=created:<2099-01-01")["runs"], serde_json::json!([900]), "a time it ends at and a run to go on after");
+    // A span in no part of the index (all of it to come): none, and nothing more. A part whose jobs are all gone (an
+    // index entry left of a job no longer kept): passed over.
+    for path in ["/jobs?filter=created:>2099-01-01", "/runs?filter=created:>2099-01-01"] {
+        let got = list(path);
+        assert!(got["jobs"] == serde_json::json!([]) && got["has_more"] == false && got["next"].is_null(), "{path}: {got}");
+    }
+    store.0.borrow_mut().insert(format!("recent:{:013}:4242", at + 20_000_000), String::new());
+    assert_eq!(ids(&list("/jobs?limit=2")), [901, 2]);
+    assert_eq!(list("/runs?limit=1")["runs"], serde_json::json!([1]));
 }
 
 /// A filter few jobs hold, over more jobs than a request reads: each request reads so many at most and says where

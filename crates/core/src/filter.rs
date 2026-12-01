@@ -126,13 +126,11 @@ fn range(value: &str, kind: Kind, now_ms: u64) -> Result<Test, String> {
     let span = |v: &str| -> Result<(f64, f64), String> { let (from, to) = one(v, kind, now_ms)?; Ok((from, to.unwrap_or(from))) };
     let ops: [(&str, fn((f64, f64)) -> Test); 4] = [(">=", |(f, _)| Test::Range(Some(f), None)), ("<=", |(_, t)| Test::Range(None, Some(t))),
         (">", |(_, t)| Test::Range(Some(t), None)), ("<", |(f, _)| Test::Range(None, Some(f)))];
-    for (op, made) in ops {
-        if let Some(v) = value.strip_prefix(op) {
-            let (from, to) = span(v)?;
-            // (Strictly after a value that is a point: just past it. Up to and with one: just past it too.)
-            let past = |x: f64| if from == to { next_up(x) } else { x };
-            return Ok(match made((from, to)) { Test::Range(Some(f), None) if op == ">" => Test::Range(Some(past(f)), None), Test::Range(None, Some(t)) if op == "<=" => Test::Range(None, Some(past(t))), t => t })
-        }
+    if let Some((op, made, v)) = ops.into_iter().find_map(|(op, made)| value.strip_prefix(op).map(|v| (op, made, v))) {
+        let (from, to) = span(v)?;
+        // (Strictly after a value that is a point: just past it. Up to and with one: just past it too.)
+        let past = |x: f64| if from == to { next_up(x) } else { x };
+        return Ok(match made((from, to)) { Test::Range(Some(f), None) if op == ">" => Test::Range(Some(past(f)), None), Test::Range(None, Some(t)) if op == "<=" => Test::Range(None, Some(past(t))), t => t })
     }
     if let Some((a, b)) = value.split_once("..") {
         let from = if a == "*" { None } else { Some(span(a)?.0) };
@@ -280,6 +278,8 @@ mod tests {
         let f = parse("created:>=2026-11-29 created:>=2026-11-28 created:<2026-11-30 created:<2026-12-01 -created:2026-11-29T14:00:00Z repo:a", FIELDS, NOW).unwrap();
         assert_eq!(f.between("created_at"), (Some(1_795_910_400_000), Some(1_795_996_800_000)));
         assert_eq!((f.between("cpu"), parse("repo:a", FIELDS, NOW).unwrap().between("created_at")), ((None, None), (None, None)));
+        // (A field said by its words bounds no time: as nothing.)
+        assert_eq!(parse("repo:a repo:b", FIELDS, NOW).unwrap().between("repo"), (None, None));
     }
 
     #[test]
@@ -290,7 +290,8 @@ mod tests {
             ("cost:free", "no amount"), ("duration:10x", "no duration"), ("duration:m", "no duration"), ("duration:10", "no duration"), ("created:yesterday", "no time"), ("created:2026-02-30", "no time"),
             ("created:2026-11-29T25:00Z", "no time"), ("created:2026-11-29T14:00", "no time"), ("created:2026-11-29T14:00+1:00", "no time"), ("created:2026-11-29T14:00:00+01", "no time"),
             ("created:2026-11-29T14", "no time"), ("created:-soon", "no time"), ("cpu:*..*", "open at both ends"), ("cpu:>x", "no number"), ("cpu:1..x", "no number"), ("cpu:x..2", "no number"), ("id:latest", "id is an id"), ("id:1,", "id is an id"), ("repo:a)", "parentheses"), ("duration:10m5", "no duration"),
-            ("created:1969-12-31", "no time"), ("created:2026-11-29T14:00:00+25:00", "no time"), ("created:2026-11-29T4:00Z", "no time")] {
+            ("created:1969-12-31", "no time"), ("created:2026-11-29T14:00:00+25:00", "no time"), ("created:2026-11-29T4:00Z", "no time"),
+            ("created:-", "no time"), ("created:2026-11-29T14:00+01:60", "no time"), ("created:2026-11-29T14Z", "no time"), ("created:2026-11-29T14:00:00:00Z", "no time"), ("duration:18446744073709551s1s", "no duration")] {
             assert!(refused(q).contains(said), "{q}: {}", refused(q));
         }
         assert!(duration("99999999999999999999d").is_none() && duration("9999999999999w").is_none());
