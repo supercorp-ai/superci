@@ -2968,6 +2968,12 @@ fn on_demand_kept_for_the_jobs_that_ask_for_it_is_no_next_place_to_the_others() 
     block_on(plane.handle(job_event("queued", 10, "acme/app", None)));
     let e = job(&store, 10)["error"].as_str().unwrap().to_string();
     assert!(job(&store, 10)["state"] == "failed" && e.contains("AWS on-demand takes only jobs that ask for it (spot=false)"), "{e}");
+    // (Set on another place, by hand in its settings, it says nothing: spot machines take every job they did.)
+    config.routing.order = vec![Pool { asked_only: true, ..Pool::of("aws") }, Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    no_spot.set(false);
+    block_on(plane.handle(job_event("queued", 11, "acme/app", None)));
+    assert_eq!((job(&store, 11)["state"].as_str(), job(&store, 11).get("on_demand")), (Some("launched"), None), "{}", job(&store, 11));
 }
 
 #[test]
