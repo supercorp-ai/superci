@@ -970,9 +970,20 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
-    /// Settings a newer SuperCI keeps here that this one does not know, kept as they were through its writes.
-    #[serde(flatten)]
+    /// Settings a newer SuperCI keeps here that this one does not know, kept as they were through its writes (but
+    /// those an older one kept and this one gave up, see `RETIRED`).
+    #[serde(flatten, deserialize_with = "newer_only")]
     pub other: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Routing settings older SuperCIs kept that this one gave up (0.19.21's repository rules and default place): dropped
+/// as read, never kept as a newer one's.
+const RETIRED: [&str; 2] = ["rules", "default"];
+
+fn newer_only<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<std::collections::BTreeMap<String, serde_json::Value>, D::Error> {
+    let mut all = <std::collections::BTreeMap<String, serde_json::Value> as serde::Deserialize>::deserialize(d)?;
+    all.retain(|k, _| !RETIRED.contains(&k.as_str()));
+    Ok(all)
 }
 
 /// An image of a control plane's own, in a container registry (`ghcr.io/acme/ci:2026-10`, or by its digest), that a
