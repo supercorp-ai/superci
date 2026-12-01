@@ -2144,8 +2144,11 @@ fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_s
     further.routing.order = vec![Pool::of("aws"), Pool::of("modal")];
     // (With GitLab connected as well: a GitLab job would have only a spot machine again, Modal running no Docker.)
     further.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    // (In a store of its own: no machine taken back yet, so the job starts on a spot machine as the first in the order.)
+    let (store, cache) = (Mem::default(), Cache::default());
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &further, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+    assert_eq!((job(&store, 9)["cloud"].as_str(), job(&store, 9)["on_demand"].as_bool()), (Some("aws"), None), "{}", job(&store, 9));
     let (runner, token) = (format!("superci-{PLANE_ID}-9"), job(&store, 9)["notice"].as_str().unwrap_or_default().to_string());
     block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&runner))));
     let said = String::from_utf8(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/interrupted?runner={runner}&t={token}")))).body).unwrap();
