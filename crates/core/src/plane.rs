@@ -981,9 +981,7 @@ pub struct Routing {
 const RETIRED: [&str; 2] = ["rules", "default"];
 
 fn newer_only<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<std::collections::BTreeMap<String, serde_json::Value>, D::Error> {
-    let mut all = <std::collections::BTreeMap<String, serde_json::Value> as serde::Deserialize>::deserialize(d)?;
-    all.retain(|k, _| !RETIRED.contains(&k.as_str()));
-    Ok(all)
+    <std::collections::BTreeMap<String, serde_json::Value> as serde::Deserialize>::deserialize(d).map(|mut all| { all.retain(|k, _| !RETIRED.contains(&k.as_str())); all })
 }
 
 /// An image of a control plane's own, in a container registry (`ghcr.io/acme/ci:2026-10`, or by its digest), that a
