@@ -1280,7 +1280,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("part", "rows"), ("rows", "cloudflare")], "Cloudflare"),
         (vec![("part", "machine"), ("machine", "cpu=2/ram=8")], "2 CPU"),
         (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "longest job 30 minutes, 2 at once"),
-        (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("forks", "refuse"), ("pins", "acme/eu-*")], "branches main, release/*; tags v*; events push; forks' pull requests refused. Pinned here, run nowhere else: acme/eu-*."),
+        (vec![("part", "allow"), ("repos", ""), ("branches", "main\nrelease/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("forks", "refuse"), ("pins", "acme/eu-*")], "branches main, release/*; tags v*; events push; forks' pull requests refused. Pinned here, run nowhere else: acme/eu-*."),
     ] {
         let mut all = vec![("action", "update"), ("name", "release")];
         all.extend(fields.iter().copied());
@@ -1294,6 +1294,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "queue=other")], "A queue's machine names no queue"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_jobs", "none")], "max_jobs is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "-1")], "A limit is dollars above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "nowhere")], "release: no runner called nowhere"),
         (vec![("action", "update"), ("name", "release"), ("part", "colour")], "Say what to change"),
         (vec![("action", "update"), ("name", "nowhere"), ("part", "rows")], "nowhere is no queue of this CI"),
@@ -1305,6 +1306,13 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         assert!(status >= 400 && words.contains(said), "{fields:?}: {status} {words}");
     }
     assert!(page("queue&name=release").contains("Cloudflare"));
+    // A queue sent whole that is not the one named: not understood.
+    let (status, _, said) = common::post(&link, "/queues", &[("action", "update"), ("name", "release"), ("queue", r#"{"name":"other"}"#)]);
+    assert!(status == 400 && common::words(&said).contains("That queue is not understood"), "{status} {said}");
+    // The machine dialog once queues are kept: the default queue's machine.
+    let (status, _, _) = common::post(&link, "/machine", &[("cpu", "2")]);
+    assert_eq!(status, 303);
+    until("standard's machine", "queue&name=standard", &|w| w.contains("Machine 2 CPU"));
     // The default, and back; then deleted.
     assert_eq!(send(&[("action", "default"), ("name", "release")]).0, 303);
     until("release the default", "runners", &|w| w.contains("release") && w.find("release").zip(w.find("Default")).is_some_and(|(r, d)| r < d) && w.find("standard").zip(w.find("Default")).is_some_and(|(s, d)| s > d));

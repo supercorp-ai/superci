@@ -168,6 +168,18 @@ mod tests {
         }
     }
 
+    /// A job's queue, as lists give it and a filter takes it; none for a job from before queues.
+    #[test]
+    fn a_job_says_its_queue_and_a_filter_holds_it_to_one() {
+        let mut j = job(7, 70, "done", Some("success"));
+        let before = super::job(&j, T);
+        j["queue"] = "release".into();
+        let row = super::job(&j, T);
+        assert_eq!((row["queue"].as_str(), before["queue"].is_null()), (Some("release"), true));
+        let holds = |q: &str, r: &Value| crate::filter::parse(q, JOB_FIELDS, T).unwrap().matches(r);
+        assert!(holds("queue:release", &row) && !holds("queue:standard", &row) && holds("-queue:standard", &row) && !holds("queue:release", &before) && holds("-queue:release", &before));
+    }
+
     #[test]
     fn a_job_record_says_what_is_kept_and_nothing_for_what_is_not() {
         let mut j = job(7, 70, "done", Some("success"));

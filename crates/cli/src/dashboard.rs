@@ -2447,7 +2447,6 @@ impl Dashboard {
     /// control plane will check it, written in one change of the settings, and waited for until the control plane
     /// shows it. Before any queue is kept, `standard`'s machine alone is the control plane's machine, as it always was.
     fn write_queue(&mut self, action: &str, name: &str, want: Option<superci_core::plane::Queue>, make_default: bool) -> Result<Response> {
-        use superci_core::plane::STANDARD;
         let plane = self.plane()?;
         let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(message(503, "The control plane did not answer yet", "Try again in a few seconds.")) };
         match queue_write(&status, action, name, want, make_default) {
@@ -2462,7 +2461,7 @@ impl Dashboard {
                 // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
                 if let Some(m) = machine { self.put_secret(&plane, "MACHINE", &m.to_string())? }
                 let shown = name.to_string();
-                self.shown(&plane, move |s| s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == shown.as_str()) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(STANDARD) == default)?;
+                self.shown(&plane, move |s| queue_shown(s, &shown, gone, &default))?;
                 Ok(Response::redirect(&if gone { "/?p=runners#queues".to_string() } else { format!("/?p=queue&name={name}") }))
             }
         }
@@ -5168,9 +5167,14 @@ mark();load()})();</script>"#;
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
     /// who may use it) a line with one button to its dialog; making it the default, and deleting it.
-    fn queue_page(&self, v: Option<&PlaneView>) -> String {
+    fn queue_page(&self, v: Option<&PlaneView>) -> String { queue_page_of(v, &self.queue_shown, self.flash.as_deref()) }
+}
+
+/// A queue's page (see `Dashboard::queue_page`), as it is for a control plane's view, the queue named and a note to
+/// show.
+fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> String {
         let back = r#"<a class="chip" href="/?p=runners#queues">‹ Runners</a>"#;
-        let name = self.queue_shown.clone();
+        let name = name.to_string();
         let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Queue</h1>{back}</div>"#) };
         let (queues, default) = view_queues(v);
         let Some(q) = queues.iter().find(|q| q.name == name) else {
@@ -5218,15 +5222,16 @@ mark();load()})();</script>"#;
         if !is_default {
             end.push_str(&format!(r#"<form method="post" action="/queue"><input type="hidden" name="action" value="default"><input type="hidden" name="name" value="{0}"><button class="button secondary sm">Make default</button></form><form method="post" action="/queue" onsubmit="return confirm('Delete {0}? Its waiting jobs fail, and so does every job whose label names it from then on.')"><input type="hidden" name="action" value="delete"><input type="hidden" name="name" value="{0}"><button class="button danger sm">Delete</button></form>"#, esc(&q.name)));
         }
-        let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
+        let note = match flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // Its latest jobs (of the newest the control plane says), with a link to all of them.
         let jobs: Vec<serde_json::Value> = v.jobs().iter().filter(|j| j["queue"] == q.name.as_str()).take(10).map(|j| with_hosts(v, j)).collect();
         let latest = if jobs.is_empty() { format!(r#"<p class="note">None of its jobs among the latest. A label names it with {named}.</p>"#) } else { job_table(&jobs) };
         let all = format!(r#"<a class="chip" href="/?p=jobs&filter=queue%3A{}">All its jobs</a>"#, esc(&q.name));
         format!(r#"<div class="bar"><h1 class="page-title">{}{}</h1>{back}</div>{note}<div class="cards"><section class="card" id="queue"><div class="card-head"><h2>Jobs name it with {named}</h2><span class="pick-end">{end}</span></div><ul class="pools">{lines}</ul></section><section class="card" id="queue-jobs"><div class="card-head"><h2>Latest jobs</h2>{all}</div>{latest}</section></div>{dialogs}"#,
             esc(&q.name), if is_default { format!(" {}", pill("good", "default")) } else { String::new() })
-    }
+}
 
+impl Dashboard {
     /// The providers runners can come from: the connect screen's list, a row each with its state or its one step.
     fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
         let Some(v) = v else {
@@ -7016,6 +7021,11 @@ fn brand_logo(size: u32) -> String {
 /// What the CI may spend on machines in a month: all its providers together, and a cloud account with several
 /// providers (AWS: its spot and on-demand machines together). A provider's own budget is in its settings. Each is a
 /// row with what was spent this month and its limit, changed in its own dialog.
+/// Whether a control plane's status shows a queue's change: queues kept, the queue there (or gone), the default as said.
+fn queue_shown(s: &serde_json::Value, name: &str, gone: bool, default: &str) -> bool {
+    s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == name) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD) == default
+}
+
 /// What a queue's change writes: before any queue is kept, `standard`'s machine alone is the control plane's machine,
 /// as it always was (any control plane takes it); anything else is a change of the settings (the queues, and the
 /// default when it moves), with the control plane's machine when the default queue's is another now.
@@ -7071,12 +7081,7 @@ fn queue_write(status: &serde_json::Value, action: &str, name: &str, want: Optio
 }
 
 /// The CI's queues and the default's name (a control plane that does not know queues: `standard` alone).
-fn view_queues(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) {
-    let s = v.status.clone().unwrap_or_default();
-    let default = s["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD).to_string();
-    let queues = serde_json::from_value(s["queues"].clone()).unwrap_or_else(|_| vec![superci_core::plane::Queue { name: superci_core::plane::STANDARD.into(), machine: v.machine(), ..Default::default() }]);
-    (queues, default)
-}
+fn view_queues(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) { view::queues_in(&v.status.clone().unwrap_or_default(), &v.machine()) }
 
 /// The Runners page's Queues: a line per queue (its runners in order, who may use it), the default marked, each opening
 /// its page; and a new one, named in a dialog. A control plane that does not know queues says so.
@@ -7091,7 +7096,7 @@ fn queues_card(v: &PlaneView) -> String {
         let a = &q.allow;
         let rules = [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|l| !l.is_empty());
         let who = match (rules, a.forks) { (false, true) => "any run", (false, false) => "any run but forks'", (true, _) => "runs its rules allow" };
-        let now = crate::commands::queue_now(q, v);
+        let now = crate::commands::queue_now(&q.name, &s);
         format!(r#"<li class="pool still"><span class="pool-main"><strong>{}</strong><small>{} · {who} · <code>{}/queue={}</code></small></span><span class="pool-now">{}{}</span><a class="button secondary sm" href="/?p=queue&name={}">Open</a></li>"#,
             esc(&q.name), esc(&rows), esc(&label), esc(&q.name), if now.is_empty() { String::new() } else { format!(r#"<span class="lim">{}</span>"#, esc(&now)) }, if q.name == default { pill("good", "default") } else { String::new() }, esc(&q.name))
     }).collect();
@@ -11780,6 +11785,30 @@ mod rest_tests {
         assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("20 at once"), "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
+    }
+
+    /// A queue's page as the control plane's status has it: the default one's (no Make default, no Delete), another's
+    /// with its limits, rules, pins and latest jobs; none such, said so; no control plane, its title alone.
+    #[test]
+    fn a_queues_page_says_each_part_of_it() {
+        let status = serde_json::json!({ "labels": ["superci"], "routing": { "default_queue": "standard" }, "queues": [
+            { "name": "standard", "order": ["aws"] },
+            { "name": "release", "order": ["aws-on-demand"], "max_cpu": 16, "daily_usd": 20.5, "monthly_usd": 200.0, "pins": ["acme/eu-*"], "allow": { "events": ["push", "merge_group"], "branches": ["main"], "forks": true } }],
+            "queue_spend": { "release": 12.25 }, "jobs": [{ "job_id": 9, "repo": "acme/app", "name": "deploy", "state": "done", "cloud": "aws", "queue": "release", "at_ms": 1 }] });
+        let v = seen_as(aws_plane("p0", NOWHERE), status);
+        let page = |name: &str| plain(&queue_page_of(Some(&v), name, Some("Saved.")));
+        let standard = page("standard");
+        assert!(standard.contains("standard Default") && standard.contains("runs-on: superci, or superci/queue=standard") && !standard.contains("Make default") && !standard.contains("Delete")
+            && standard.contains("The default queue's runners are the order above.") && standard.contains("None of its jobs among the latest") && standard.contains("Saved."), "{standard}");
+        let release = page("release");
+        assert!(release.contains("Make default") && release.contains("Delete") && release.contains("$12.25 of $200.00 this month; $0.00 of $20.50 today. Largest machine 16 CPUs")
+            && release.contains("forks' pull requests allowed. Pinned here, run nowhere else: acme/eu-*. merge_group runs test code not merged yet.") && release.contains("deploy") && queue_page_of(Some(&v), "release", None).contains(r#"value="20.50""#), "{release}");
+        assert!(page("nope").contains("No such queue nope is no queue of this CI"));
+        assert!(plain(&queue_page_of(None, "release", None)).contains("Queue"));
+        // (What a change waits for in the status.)
+        let s = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "release" }], "routing": { "default_queue": "release" } });
+        assert!(queue_shown(&s, "release", false, "release") && !queue_shown(&s, "release", true, "release") && !queue_shown(&s, "release", false, "standard") && !queue_shown(&serde_json::json!({ "queues_kept": false }), "release", false, "standard"));
+        assert!(queue_shown(&serde_json::json!({ "queues_kept": true, "queues": [] }), "gone", true, "standard"));
     }
 
     /// A queue's change, against each kind of control plane: what it writes, or why not.

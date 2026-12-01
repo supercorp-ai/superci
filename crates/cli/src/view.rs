@@ -333,3 +333,13 @@ pub fn image_kind_name(kind: &str) -> String {
         _ => kind.to_string(),
     }
 }
+
+/// The CI's queues (the default one first) and the default's name, from a control plane's status; one that does not
+/// know queues: `machine` as `standard`'s, the only queue there is.
+pub fn queues_in(status: &Value, machine: &superci_core::spec::Spec) -> (Vec<superci_core::plane::Queue>, String) {
+    use superci_core::plane::{Queue, STANDARD};
+    let default = status["routing"]["default_queue"].as_str().unwrap_or(STANDARD).to_string();
+    let queues = serde_json::from_value::<Vec<Queue>>(status["queues"].clone()).ok().filter(|_| status["queues"].is_array())
+        .unwrap_or_else(|| vec![Queue { name: STANDARD.into(), machine: machine.clone(), ..Default::default() }]);
+    (queues, default)
+}

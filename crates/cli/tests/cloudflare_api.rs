@@ -57,7 +57,7 @@ fn a_cloudflare_control_plane_is_deployed_given_its_containers_shown_and_deleted
     let (ok, said) = run(&["runners", "create", "cloudflare", "--plane=cfplane00001", "--queue=small"]);
     assert!(ok && said.contains("cloudflare runs jobs now, in the default queue's order and in small's."), "{said}");
     let (ok, said) = run(&["queues", "retrieve", "small", "--plane=cfplane00001", "--json"]);
-    assert!(ok && said.contains(r#""order":["cloudflare"]"#), "{said}");
+    assert!(ok && serde_json::Deserializer::from_str(&said).into_iter::<serde_json::Value>().next().is_some_and(|v| v.is_ok_and(|v| v["queue"]["order"] == serde_json::json!(["cloudflare"]))), "{said}");
     assert_eq!(served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == "CONTAINERS").map(|(_, v)| v).as_deref(), Some("on"));
     let (ok, said) = run(&["runners", "list", "--plane=cfplane00001"]);
     // With no number set, the 20 it runs at once is said, never left out as if there were no limit.

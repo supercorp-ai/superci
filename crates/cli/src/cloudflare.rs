@@ -544,11 +544,14 @@ pub fn plane_settings(plane_url: &str, key: &str, changes: &[superci_core::setti
     let mut r = quick().post(&crate::aws::stand_in(&format!("{plane_url}/settings"))).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json")
         .send(serde_json::json!({ "changes": changes }).to_string()).map_err(|e| e.to_string())?;
     let status = r.status();
-    let body = r.body_mut().read_json::<Value>().unwrap_or_default();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    let body = serde_json::from_str::<Value>(&text).unwrap_or_default();
+    // (Why it refused: its JSON's error, or its words as they are, a refusal of what a queue may be among them.)
+    let why = body["error"].as_str().map(str::to_string).or_else(|| Some(text.trim().chars().take(300).collect::<String>()).filter(|t| !t.is_empty() && body.is_null()));
     match status.as_u16() {
         200 => Ok(Ok(())),
         409 => Ok(Err(serde_json::from_value(body["conflicts"].clone()).unwrap_or_default())),
-        _ => Err(format!("the control plane answered {status}{}", body["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default())),
+        _ => Err(format!("the control plane answered {status}{}", why.map(|e| format!(": {e}")).unwrap_or_default())),
     }
 }
 

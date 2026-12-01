@@ -1325,11 +1325,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 None => None,
                 Some(q) => {
                     let (queues, default) = queues_of(&view(&mut d)?)?;
-                    match queues.into_iter().find(|x| x.name == q) {
-                        None => return usage(format!("{q} is no queue of this CI: make it first (`superci queues create {q}`).")),
-                        Some(x) if x.name == default => None,
-                        Some(x) => Some(x),
-                    }
+                    match queue_to_join(queues, &default, q) { Ok(x) => x, Err(e) => return usage(e) }
                 }
             };
             // As the Add runners page does: a control plane starts machines in its own cloud itself; elsewhere it is
@@ -1375,8 +1371,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 records.accounts.iter().find(|c| c.cloud_id.as_deref() == Some(a)).map(|c| c.name.clone())
                     .or_else(|| v.launchers().into_iter().find(|l| l.url.starts_with(&format!("https://{a}--"))).map(|l| l.cloud))
             })).unwrap_or_else(|| cloud.to_string());
-            if let Some(mut q) = joins {
-                if !q.order.contains(&word) { q.order.push(word.clone()) }
+            if let Some(q) = joins {
+                let q = joined(q, &word);
                 let name = q.name.clone();
                 apply!(d, args, format!("add {word} to the queue {name}"), "/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")]);
                 return Ok(Done::said(format!("{word} runs jobs now, in the default queue's order and in {name}'s.")))
@@ -1468,7 +1464,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let v = view(&mut d)?;
             let (queues, default) = queues_of(&v)?;
-            let said = queues.iter().map(|q| queue_line(q, &default, &v)).collect();
+            let status = v.status.clone().unwrap_or_default();
+            let said = queues.iter().map(|q| queue_line(q, &default, &status)).collect();
             Ok(Done { said, data: json!({ "queues": queues, "default": default, "kept": v.status.as_ref().is_some_and(|s| s["queues_kept"] == true) }) })
         }
         ("queues", "retrieve") => {
@@ -1477,8 +1474,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let v = view(&mut d)?;
             let (queues, default) = queues_of(&v)?;
-            let Some(q) = queues.iter().find(|q| q.name == name || (name == "default" && q.name == default)) else { return usage(format!("{name} is no queue of this CI (its queues: {}).", queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", "))) };
-            Ok(Done { said: queue_lines(q, &default, &v), data: json!({ "queue": q, "default": q.name == default }) })
+            let want = if name == "default" { default.as_str() } else { name };
+            let Some(q) = queues.iter().find(|q| q.name == want) else { return usage(format!("{name} is no queue of this CI (its queues: {}).", queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", "))) };
+            Ok(Done { said: queue_lines(q, &default, &v.status.clone().unwrap_or_default(), &v.label()), data: json!({ "queue": q, "default": q.name == default }) })
         }
         ("queues", operation @ ("create" | "update" | "delete")) => {
             use superci_core::plane::Queue;
@@ -1511,7 +1509,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let v = view(&mut d)?;
             let (queues, default) = queues_of(&v)?;
             let q = queues.into_iter().find(|q| q.name == name).ok_or("The control plane does not show the queue yet: look again in a moment (`superci queues list`).")?;
-            Ok(Done { said: queue_lines(&q, &default, &v), data: json!({ "ok": true, "queue": q, "default": q.name == default }) })
+            Ok(Done { said: queue_lines(&q, &default, &v.status.clone().unwrap_or_default(), &v.label()), data: json!({ "ok": true, "queue": q, "default": q.name == default }) })
         }
         // (The default queue's machine: what `runs-on: superci` alone gets; the dashboard keeps it the default queue's.)
         ("machine", operation @ ("retrieve" | "update")) => {
@@ -2004,15 +2002,24 @@ fn job_line(j: &Value) -> String {
     format!("{:<12} {:<9} {} · {}{}", j["id"].as_u64().unwrap_or_default(), s("status"), title, sub, if tail.is_empty() { String::new() } else { format!("  ({})", tail.join(" · ")) })
 }
 
-/// The CI's queues (the default one first) and the default's name; a control plane that does not know queues: its
-/// machine as `standard`'s, the only queue there is.
+/// The CI's queues (the default one first) and the default's name, as the control plane says them (one that did not
+/// answer: said so).
 fn queues_of(v: &PlaneView) -> Result<(Vec<superci_core::plane::Queue>, String)> {
     let s = v.status.as_ref().ok_or("The control plane did not answer: try again in a few seconds.")?;
-    let default = s["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD).to_string();
-    match serde_json::from_value::<Vec<superci_core::plane::Queue>>(s["queues"].clone()) {
-        Ok(q) if s["queues"].is_array() => Ok((q, default)),
-        _ => Ok((vec![superci_core::plane::Queue { name: superci_core::plane::STANDARD.into(), machine: v.machine(), ..Default::default() }], default)),
-    }
+    Ok(crate::view::queues_in(s, &v.machine()))
+}
+
+/// The queue `--queue=NAME` names for a new runner to join, at its end: none for the default (every new runner joins
+/// its order), or why there is none to join.
+fn queue_to_join(queues: Vec<superci_core::plane::Queue>, default: &str, name: &str) -> std::result::Result<Option<superci_core::plane::Queue>, String> {
+    let q = queues.into_iter().find(|x| x.name == name).ok_or_else(|| format!("{name} is no queue of this CI: make it first (`superci queues create {name}`)."))?;
+    Ok((q.name != default).then_some(q))
+}
+
+/// A queue with a runner at its end (where it is not already).
+fn joined(mut q: superci_core::plane::Queue, word: &str) -> superci_core::plane::Queue {
+    if !q.order.iter().any(|w| w == word) { q.order.push(word.to_string()) }
+    q
 }
 
 /// A queue changed by the flags given (each as `superci help queues` says; `none` clears one).
@@ -2042,35 +2049,33 @@ fn queue_given(args: &Args, mut q: superci_core::plane::Queue) -> Result<superci
     Ok(q)
 }
 
-/// A queue in one line: its name (the default marked), its rows, its machine.
-fn queue_line(q: &superci_core::plane::Queue, default: &str, v: &PlaneView) -> String {
-    let rows = if q.name == default && q.order.is_empty() { "the order".to_string() } else if q.order.is_empty() { "no runners yet".to_string() } else { q.order.join(" → ") };
-    let now = queue_now(q, v);
-    format!("{:<16} {}{}{}  ({})", q.name, rows, if q.name == default { "  · default" } else { "" }, if now.is_empty() { String::new() } else { format!("  · {now}") }, machine_words(&json!(if q.name == default && v.status.as_ref().is_some_and(|s| s["queues_kept"] != true) { json!(v.machine()) } else { json!(q.machine) })))
+/// A queue in one line: its name (the default marked), its rows, what runs and waits now, its machine.
+fn queue_line(q: &superci_core::plane::Queue, default: &str, status: &Value) -> String {
+    let rows = if q.order.is_empty() { "no runners yet".to_string() } else { q.order.join(" → ") };
+    let now = queue_now(&q.name, status);
+    format!("{:<16} {}{}{}  ({})", q.name, rows, if q.name == default { "  · default" } else { "" }, if now.is_empty() { String::new() } else { format!("  · {now}") }, machine_words(&json!(q.machine)))
 }
 
 /// A queue's jobs running and waiting now, as words (empty: none).
-pub fn queue_now(q: &superci_core::plane::Queue, v: &PlaneView) -> String {
-    let n = |k: &str| v.status.as_ref().and_then(|s| s["queue_jobs"][&q.name][k].as_u64()).unwrap_or(0);
+pub fn queue_now(name: &str, status: &Value) -> String {
+    let n = |k: &str| status["queue_jobs"][name][k].as_u64().unwrap_or(0);
     [(n("running"), "running"), (n("waiting"), "waiting")].iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(", ")
 }
 
-/// A queue as `superci queues retrieve` says it.
-fn queue_lines(q: &superci_core::plane::Queue, default: &str, v: &PlaneView) -> Vec<String> {
-    let label = v.label();
+/// A queue as `superci queues retrieve` says it (`label`: the CI's).
+fn queue_lines(q: &superci_core::plane::Queue, default: &str, status: &Value, label: &str) -> Vec<String> {
     let mut said = vec![format!("{}{}: `runs-on: {label}/queue={}`{}.", q.name, if q.name == default { " (the default)" } else { "" }, q.name, if q.name == default { format!(" or `runs-on: {label}`") } else { String::new() })];
-    let now = queue_now(q, v);
+    let now = queue_now(&q.name, status);
     if !now.is_empty() { said.push(format!("Now: {now}.")) }
     said.push(format!("Runners, in order: {}.", if q.order.is_empty() { "none yet (its jobs fail until one is added: --rows=…)".to_string() } else { q.order.join(", ") }));
     said.push(format!("Machine: {}.", machine_words(&json!(q.machine))));
     let n = |v: Option<u32>, unit: &str| v.map(|n| format!("{n} {unit}")).unwrap_or_else(|| "the CI's".into());
-    let usd = |v: Option<f64>| v.map(|n| superci_core::plane::dollars(n)).unwrap_or_else(|| "no limit".into());
+    let usd = |v: Option<f64>| v.map(superci_core::plane::dollars).unwrap_or_else(|| "no limit".into());
     said.push(format!("Largest machine: {}; longest job: {}; jobs at once: {}.", n(q.max_cpu, "CPUs"), n(q.max_minutes, "minutes"), q.max_jobs.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())));
-    let spent = |key: &str| v.status.as_ref().and_then(|s| s[key][&q.name].as_f64()).unwrap_or(0.0);
+    let spent = |key: &str| status[key][&q.name].as_f64().unwrap_or(0.0);
     said.push(format!("Spend: {} a month (${:.2} so far), {} a day (${:.2} today).", usd(q.monthly_usd), spent("queue_spend"), usd(q.daily_usd), spent("queue_spend_today")));
     let a = &q.allow;
-    let mut who = vec![];
-    for (what, list) in [("repositories", &a.repos), ("branches", &a.branches), ("tags", &a.tags), ("events", &a.events), ("workflows", &a.workflows)] { if !list.is_empty() { who.push(format!("{what} {}", list.join(", "))) } }
+    let who: Vec<String> = [("repositories", &a.repos), ("branches", &a.branches), ("tags", &a.tags), ("events", &a.events), ("workflows", &a.workflows)].iter().filter(|(_, l)| !l.is_empty()).map(|(what, l)| format!("{what} {}", l.join(", "))).collect();
     if !q.pins.is_empty() { said.push(format!("Pinned here, and run nowhere else: {}.", q.pins.join(", "))) }
     said.push(format!("Who may use it: {}; forks' pull requests {}.", if who.is_empty() { "any run this CI takes".to_string() } else { who.join("; ") }, if a.forks { "allowed" } else { "refused" }));
     said
@@ -2144,6 +2149,34 @@ fn planes() -> Result<Done> {
 mod tests {
     /// How long ago, at each change of words; tests that failed as expected listed only past 30 (with 30 or fewer, each
     /// is among those that ran, listed there).
+    /// A queue's lines as the CLI says them, what runs and waits in it now among them; the queue a new runner joins.
+    #[test]
+    fn a_queue_is_said_with_what_runs_in_it_and_a_runner_joins_one_at_its_end() {
+        use superci_core::plane::Queue;
+        let status = json!({ "queue_jobs": { "release": { "running": 2, "waiting": 1 }, "standard": { "running": 0, "waiting": 3 } }, "queue_spend": { "release": 1.5 } });
+        let release = Queue { name: "release".into(), order: vec!["aws".into(), "modal".into()], pins: vec!["acme/eu".into()], allow: superci_core::plane::Allow { tags: vec!["v*".into()], ..Default::default() }, ..Default::default() };
+        let empty = Queue { name: "standard".into(), ..Default::default() };
+        assert_eq!((queue_now("release", &status), queue_now("standard", &status), queue_now("nope", &status)), ("2 running, 1 waiting".to_string(), "3 waiting".to_string(), String::new()));
+        assert!(queue_line(&release, "standard", &status).starts_with("release          aws → modal  · 2 running, 1 waiting  ("));
+        assert!(queue_line(&empty, "standard", &json!({})).starts_with("standard         no runners yet  · default  ("));
+        let lines = queue_lines(&release, "standard", &status, "acmeci");
+        assert_eq!(lines[..2], ["release: `runs-on: acmeci/queue=release`.".to_string(), "Now: 2 running, 1 waiting.".into()]);
+        assert!(lines.contains(&"Pinned here, and run nowhere else: acme/eu.".to_string()) && lines.contains(&"Who may use it: tags v*; forks' pull requests refused.".to_string()) && lines.contains(&"Spend: no limit a month ($1.50 so far), no limit a day ($0.00 today).".to_string()), "{lines:?}");
+        assert_eq!(queue_lines(&empty, "standard", &json!({}), "acmeci")[..2], ["standard (the default): `runs-on: acmeci/queue=standard` or `runs-on: acmeci`.".to_string(), "Runners, in order: none yet (its jobs fail until one is added: --rows=…).".into()]);
+        // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.
+        let queues = vec![empty.clone(), release.clone()];
+        assert_eq!(queue_to_join(queues.clone(), "standard", "standard"), Ok(None));
+        assert_eq!(queue_to_join(queues.clone(), "standard", "nope").unwrap_err(), "nope is no queue of this CI: make it first (`superci queues create nope`).");
+        let joins = queue_to_join(queues, "standard", "release").unwrap().unwrap();
+        assert_eq!((joined(joins.clone(), "cloudflare").order, joined(joins, "aws").order), (vec!["aws".to_string(), "modal".into(), "cloudflare".into()], vec!["aws".to_string(), "modal".into()]));
+        // A control plane that does not know queues: standard alone, the machine as its machine.
+        let machine = superci_core::spec::Spec { cpu: Some(8), ..Default::default() };
+        let (old, default) = crate::view::queues_in(&json!({ "routing": {} }), &machine);
+        assert_eq!((old.len(), old[0].name.as_str(), old[0].machine.cpu, default.as_str()), (1, "standard", Some(8), "standard"));
+        let (kept, default) = crate::view::queues_in(&json!({ "queues": [{ "name": "a" }, { "name": "b" }], "routing": { "default_queue": "b" } }), &machine);
+        assert_eq!((kept.len(), default.as_str()), (2, "b"));
+    }
+
     #[test]
     fn how_long_ago_and_tests_that_failed_as_expected_are_said_at_their_edges() {
         let now = 10_000_000_000u64;
