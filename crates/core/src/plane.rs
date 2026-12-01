@@ -926,7 +926,8 @@ const SETTINGS_TRIES: usize = 8;
 /// AWS is two places: `aws`, its spot machines, and `AWS_ON_DEMAND`, its on-demand ones (right after `aws` unless the
 /// order puts it elsewhere, or turns it off). A job goes to the next place that can run it when the one before cannot
 /// start its machine: AWS has no spot machine for it, or starting it failed. With no spot machine and no other place,
-/// it waits for one.
+/// it waits for one. On-demand machines kept for the jobs that ask for one (`Pool::asked_only`) are no next place
+/// to the others.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Routing {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1081,10 +1082,15 @@ pub struct Pool {
     /// AWS's: the regions its machines start in, in order (the next when one has no room). None: all of the regions
     /// the control plane is set up in (`Config::aws_regions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub regions: Vec<String>,
+    /// AWS's on-demand machines: only for a job whose label asks for one (`spot=false`: a deploy, a job that must
+    /// not be run twice). Every other job stays on spot machines: it waits for one where AWS has none, and is run
+    /// again on one when AWS took its machine back, where it would else have gone on to an on-demand one, at
+    /// three times the price and counted against the account's on-demand CPUs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub asked_only: bool,
 }
 
 impl Pool {
-    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None } }
+    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None, asked_only: false } }
 }
 
 impl Routing {
@@ -3343,6 +3349,8 @@ impl<'a> ControlPlane<'a> {
             if self.config.records.aws_spot(cloud) && spec.on_demand() { never.push("AWS spot machines are not asked for (spot=false)".into()); continue }
             // (Nor preemptible Functions.)
             if self.config.records.modal_function(cloud) && spec.on_demand() { never.push("Modal's Functions are not asked for (spot=false)".into()); continue }
+            // On-demand machines kept for the jobs that ask for one: no place for the others to go on to.
+            if pool.is_some_and(|p| p.asked_only) && self.config.records.aws_on_demand(cloud) && !spec.on_demand() { never.push(format!("{name} takes only jobs that ask for it (spot=false)")); continue }
             places.push((cloud.clone(), runner, size));
         }
         // Spot is passed over only when something else can take the job: with nothing else, a spot machine it is.
@@ -4521,6 +4529,8 @@ impl<'a> ControlPlane<'a> {
                         let user_data = aws::runner_user_data(&work, 10)?;
                         // A spot machine in the first region that has one; where spot is refused (its limit may be
                         // the very reason the job fails), an on-demand one, unless on-demand is turned off in the order.
+                        // (Also where on-demand machines are kept for the jobs that ask: this one runs no job, and a job
+                        // that failed must be able to say why.)
                         let on_demand = !self.config.routing.pool(AWS_ON_DEMAND).is_some_and(|p| p.off);
                         let (mut started, mut regions): (Result<()>, _) = (Err("no AWS region".into()), self.aws_regions(&a).into_iter());
                         loop {

@@ -4355,6 +4355,8 @@ impl Dashboard {
                             order.iter_mut().filter(|p| p.cloud == cloud).for_each(|p| {
                                 p.max_jobs = field("max").parse().ok().filter(|n| *n > 0 && *n <= 999);
                                 p.monthly_usd = field("usd").parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                                // (AWS's on-demand machines', and only when said: a form that does not say it leaves it.)
+                                if records.aws_on_demand(&cloud) && !field("fallback").is_empty() { p.asked_only = field("fallback") == "false" }
                             });
                         }
                         routing.order = order;
@@ -6628,13 +6630,14 @@ fn regions_text(regions: &[String]) -> String {
 /// A place in the order as shown: its logo key, its name, and what it starts and where.
 fn pool_text(v: &PlaneView, pool: &Pool) -> (String, String, String) {
     let at = |p: &Pool| { let r = regions_text(&v.pool_regions(p)); if r.is_empty() { r } else { format!(" · {r}") } };
+    let on_demand = |p: &Pool| format!("On-demand machines of any size, never taken back{} · x64, arm64{}", if p.asked_only { ", for the jobs that ask for one (spot=false)" } else { "" }, at(p));
     let (name, what) = match pool.cloud.as_str() {
         "aws" => ("AWS spot".to_string(), format!("Spot machines of any size · x64, arm64{}", at(pool))),
-        AWS_ON_DEMAND => ("AWS on-demand".to_string(), format!("On-demand machines of any size, never taken back · x64, arm64{}", at(pool))),
+        AWS_ON_DEMAND => ("AWS on-demand".to_string(), on_demand(pool)),
         "cloudflare" => (cloud_name("cloudflare").to_string(), "Containers sized per job · up to 4 CPU, 12 GB, x64".into()),
         "modal" => (cloud_name("modal").to_string(), "Sandboxes · up to 64 CPU, x64".into()),
         c if v.records().modal_function(c) => (if c == MODAL_FUNCTIONS { cloud_name(c).to_string() } else { c.to_string() }, "Preemptible, at a third of a sandbox's price: a job Modal preempts runs again, down the order · up to 64 CPU, x64".into()),
-        c if v.records().aws_on_demand(c) => (c.to_string(), format!("On-demand machines of any size, never taken back · x64, arm64{}", at(pool))),
+        c if v.records().aws_on_demand(c) => (c.to_string(), on_demand(pool)),
         c if v.records().provider_of(c) == "aws" => (c.to_string(), format!("Spot machines of any size · x64, arm64{}", at(pool))),
         c if v.records().provider_of(c) == "cloudflare" => (c.to_string(), "Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64".into()),
         c if v.records().provider_of(c) == "modal" => (c.to_string(), format!("Sandboxes in the Modal workspace {} · up to 64 CPU, x64", v.launchers().iter().find(|a| a.cloud == c).map_or("", |a| launcher_workspace(&a.url)))),
@@ -6773,6 +6776,11 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
                 let opts = CF_LOCATIONS.iter().map(|(k, name)| format!(r#"<option value="{k}"{}>{name}{}</option>"#, if *k == current { " selected" } else { "" }, if *k == "enam" { format!(" · {best}") } else { String::new() })).collect::<String>();
                 format!(r#"<label class="field"><span>Location</span><select name="location">{opts}</select><small>Where its containers start. Cloudflare places each one; this is the area it starts in.</small></label>"#)
             } else { String::new() };
+        // AWS's on-demand machines: for every job with no spot machine to be had, or kept for those that ask for one.
+        let place = if v.records().aws_on_demand(&p.cloud) {
+            let chosen = |asked_only: bool| if p.asked_only == asked_only { " selected" } else { "" };
+            format!(r#"{place}<label class="field"><span>Jobs it takes</span><select name="fallback"><option value="true"{}>Jobs with no spot machine to be had, and jobs that ask for it</option><option value="false"{}>Only jobs that ask for it (spot=false)</option></select><small>Kept for the jobs that ask, every other job stays on spot machines: it waits for one, and runs again on one when AWS takes its machine back.</small></label>"#, chosen(false), chosen(true))
+        } else { place };
         // (Taking it out keeps its settings; nothing is deleted anywhere.)
         let take_out = r#"<button type="button" class="button secondary sm" style="margin-right:auto" onclick="var f=this.form;f.elements.action.value='take_out';f.requestSubmit()">Take out of the order</button>"#;
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
@@ -8341,7 +8349,7 @@ fn changed_meanwhile(conflicts: &[Conflict], fields: &[(String, String)]) -> Res
 /// A setting's name, as the pages say it: the provider it is of, and what it is.
 fn setting_name(path: &[String]) -> String {
     let what = |field: &str| match field {
-        "max_jobs" => "jobs at once", "monthly_usd" => "monthly limit", "daily_usd" => "daily limit", "regions" => "regions", "off" => "taken out of the order",
+        "max_jobs" => "jobs at once", "monthly_usd" => "monthly limit", "daily_usd" => "daily limit", "regions" => "regions", "off" => "taken out of the order", "asked_only" => "the jobs it takes",
         "max_cpu" => "the largest machine", "max_minutes" => "the longest job", "public_repos" => "public repositories", "aws_budget" => "AWS's budget", "cache" => "the cache", "order" => "the order",
         "launchers" => "the launchers", other => other,
     }.to_string();
@@ -10724,7 +10732,7 @@ mod rest_tests {
     #[test]
     fn a_setting_refused_is_said_by_its_name() {
         let name = |path: &[&str]| setting_name(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        for (field, said) in [("max_jobs", "jobs at once"), ("monthly_usd", "monthly limit"), ("daily_usd", "daily limit"), ("regions", "regions"), ("off", "taken out of the order"), ("other", "other")] {
+        for (field, said) in [("max_jobs", "jobs at once"), ("monthly_usd", "monthly limit"), ("daily_usd", "daily limit"), ("regions", "regions"), ("off", "taken out of the order"), ("asked_only", "the jobs it takes"), ("other", "other")] {
             assert_eq!(name(&["routing", "order", "modal", field]), format!("Modal's {said}"));
         }
         for (field, said) in [("max_cpu", "the largest machine"), ("max_minutes", "the longest job"), ("public_repos", "public repositories"), ("aws_budget", "AWS's budget"), ("cache", "the cache"), ("order", "the order")] {
@@ -11544,6 +11552,13 @@ mod rest_tests {
         assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("20 at once"), "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
+        // AWS's on-demand machines: which jobs they take is theirs alone to set, and said on their row when it is
+        // only the jobs that ask.
+        for (asked_only, chosen, said) in [(false, r#"<option value="true" selected>"#, false), (true, r#"<option value="false" selected>"#, true)] {
+            let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand", "asked_only": asked_only }] } })) };
+            let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None);
+            assert_eq!((card.matches(r#"<select name="fallback">"#).count(), card.contains(chosen), card.contains("never taken back, for the jobs that ask for one (spot=false)")), (1, true, said), "{card}");
+        }
     }
 
     #[test]
