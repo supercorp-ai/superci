@@ -3116,6 +3116,27 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!((first["runs"].clone(), first["has_more"].as_bool(), first["next"].as_u64()), (serde_json::json!([1]), Some(true), Some(1)), "{first}");
     let then = list("/runs?limit=1&after=1");
     assert_eq!((then["runs"].clone(), then["has_more"].as_bool(), ids(&then)), (serde_json::json!([900]), Some(false), vec![900, 901]), "{then}");
+}
+
+/// A filter few jobs hold, over more jobs than a request reads: each request reads so many at most and says where
+/// to go on from. (Kept out of the sweeps, as the one that measures over a thousand jobs: a fault there would only
+/// make it slower, and every step it takes is swept in the read key's test above, over a few jobs.)
+#[test]
+fn a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(1_800_000_000_000, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let at = 1_789_999_000_000u64;
+    for (key, id, repo, when) in [("job:1", 1u64, "acme/app", at), ("job:2", 2, "acme/app", at + 5_000), ("job:gl1977", 1977, "acme/web", at)] {
+        store.0.borrow_mut().insert(key.into(), serde_json::json!({ "job_id": id, "run_id": 1, "repo": repo, "state": "done", "at_ms": when, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+    }
+    for key in [format!("recent:{at:013}:1"), format!("recent:{:013}:2", at + 5_000), format!("recent:{at:013}:gl1977"), "indexed".to_string(), "runs-indexed".to_string(), "runjob:1:0:1".to_string(), "runjob:1:0:2".to_string(), "runjob:1:0:gl1977".to_string()] {
+        store.0.borrow_mut().insert(key, String::new());
+    }
+    let list = |path: &str| json(&block_on(plane.handle(Request::new("GET", &format!("{PLANE_URL}{path}")).with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let ids = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>();
     // A filter few jobs hold: a request reads so many at most, and says where to go on from.
     for id in 9_000..11_100u64 {
         store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "done", "at_ms": at + 1_000 + id - 9_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
@@ -3123,7 +3144,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
         store.0.borrow_mut().insert(format!("runjob:{id}:0:{id}"), String::new());
     }
     let capped = list("/jobs?filter=repo:acme/web");
-    assert!(ids(&capped).is_empty() && capped["has_more"] == true && capped["next"] == 9_102, "{capped}");
+    assert!(ids(&capped).is_empty() && capped["has_more"] == true && capped["next"] == 9_101, "{capped}");
     let on = list(&format!("/jobs?filter=repo:acme/web&after={}", capped["next"]));
     assert_eq!((ids(&on), on["has_more"].as_bool()), (vec![1977], Some(false)), "{on}");
     // Runs a page at a time, the newest first; where a filter holds none of those read, where to go on from.
@@ -8502,7 +8523,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
         "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
-        "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it"];
+        "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
     let missing: Vec<&&str> = all.iter().filter(|t| !stepping.contains(t) && !tests.iter().any(|(n, _)| n == *t)).collect();
     assert!(missing.is_empty(), "tests not in the sweep: {missing:?}");
