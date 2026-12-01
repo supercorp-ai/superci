@@ -4094,13 +4094,13 @@ impl Dashboard {
             }
             // The same from a queue's page: one part of it at a time (`part`), from its dialog's fields.
             ("POST", "/queue") => {
-                use superci_core::plane::{Queue, STANDARD};
+                use superci_core::plane::Queue;
                 let (action, name) = (field("action"), field("name"));
                 if action == "create" && !superci_core::spec::queue_name(&name) { return Ok(message(400, "That cannot name a queue", "2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default (what a label without queue= goes to).")) }
                 if action != "update" { return self.write_queue(&action, &name, (action == "create").then(|| Queue { name: name.clone(), ..Default::default() }), action == "default") }
                 let plane = self.plane()?;
                 let status = status_soon(plane.url(), &self.status_key).unwrap_or_default();
-                let queues: Vec<Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_else(|_| vec![Queue { name: STANDARD.into(), ..Default::default() }]);
+                let (queues, _) = view::queues_in(&status, &Spec::default());
                 let Some(mut q) = queues.into_iter().find(|q| q.name == name) else { return Ok(message(404, "No such queue", &format!("{} is no queue of this CI.", esc(&name)))) };
                 let list = |f: &str| words_list(&field(f));
                 let number = |f: &str| -> std::result::Result<Option<u32>, String> { let v = field(f); if v.trim().is_empty() { Ok(None) } else { v.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some).ok_or(format!("{f} is a whole number above 0, or empty for none")) } };
@@ -4154,14 +4154,8 @@ impl Dashboard {
                 let want = json_value(&spec);
                 // (Queues kept: the machine is the default queue's, and kept as the control plane's too, which an
                 // older one put back for a while gives every job.)
-                if let Some(status) = status_soon(plane.url(), &self.status_key).filter(|s| s["queues_kept"] == true) {
-                    let default = status["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD).to_string();
-                    let queues: Vec<superci_core::plane::Queue> = serde_json::from_value(status["queues"].clone()).unwrap_or_default();
-                    let Some(mut q) = queues.into_iter().find(|q| q.name == default) else { return Ok(message(409, "No default queue", "The control plane names a default queue it does not have. Nothing was changed.")) };
-                    let before = json_value(&q);
-                    q.machine = spec.clone();
-                    self.put_as_said(&plane, &status, serde_json::json!({ "queues": [before] }), serde_json::json!({ "queues": [json_value(&q)] }))?;
-                }
+                let status = status_soon(plane.url(), &self.status_key).unwrap_or_default();
+                if let Some((before, after)) = default_machine_change(&status, &spec) { self.put_as_said(&plane, &status, before, after)? }
                 self.put_secret(&plane, "MACHINE", &want.to_string())?;
                 self.shown(&plane, |s| s["machine"] == want)?;
                 // (Back where it is set: Workflows.)
@@ -5576,8 +5570,7 @@ impl Dashboard {
             row("Status", format!(r#"<span class="jt-state {kind}"><i></i>{word}</span>"#)),
             row("Run", run),
             // Its queue, and why it refused the job when it did (its runner failed it before any step).
-            row("Queue", j["queue"].as_str().filter(|q| !q.is_empty()).map(|q| format!(r#"<a href="/?p=queue&name={0}">{0}</a>{1}"#, esc(q),
-                j["refused"].as_str().map(|why| format!(r#"<span class="faint">did not take it: {}</span>"#, esc(why))).unwrap_or_default())).unwrap_or_default()),
+            row("Queue", queue_said(&j)),
             // An AWS machine: what it is, how it was bought (spot, or on-demand and why), and where it ran.
             match aws_machine(&j) {
                 Some((machine, market, place)) => [row("Machine", format!("{}<span>{}</span>", logo("aws", 16), esc(&machine))), row("Spot or on-demand", esc(&market)), row("Region", esc(&place))].concat(),
@@ -7021,6 +7014,22 @@ fn brand_logo(size: u32) -> String {
 /// What the CI may spend on machines in a month: all its providers together, and a cloud account with several
 /// providers (AWS: its spot and on-demand machines together). A provider's own budget is in its settings. Each is a
 /// row with what was spent this month and its limit, changed in its own dialog.
+/// A job's queue on its page, with why it did not take the job when it did not (empty: no queue kept for it).
+fn queue_said(j: &serde_json::Value) -> String {
+    let Some(q) = j["queue"].as_str().filter(|q| !q.is_empty()) else { return String::new() };
+    let why = j["refused"].as_str().map(|why| format!(r#"<span class="faint">did not take it: {}</span>"#, esc(why))).unwrap_or_default();
+    format!(r#"<a href="/?p=queue&name={0}">{0}</a>{why}"#, esc(q))
+}
+
+/// The settings' change the machine dialog makes once queues are kept: the default queue's machine (none before).
+fn default_machine_change(status: &serde_json::Value, spec: &Spec) -> Option<(serde_json::Value, serde_json::Value)> {
+    let (queues, default) = view::queues_in(status, spec);
+    let mut q = queues.into_iter().filter(|_| status["queues_kept"] == true).find(|q| q.name == default)?;
+    let before = json_value(&q);
+    q.machine = spec.clone();
+    Some((serde_json::json!({ "queues": [before] }), serde_json::json!({ "queues": [json_value(&q)] })))
+}
+
 /// A list as a dialog's field gives it: by commas or lines, each trimmed, none empty.
 fn words_list(s: &str) -> Vec<String> { s.split([',', '\n']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect() }
 
@@ -11193,7 +11202,7 @@ mod rest_tests {
     fn everything_that_changes_a_control_plane_needs_one_first() {
         let mut d = Dashboard::new();
         for path in ["/runners/aws-own", "/runners/remove", "/runners/modal-own", "/gitlab/connect", "/gitlab/project", "/gitlab/disconnect", "/github/start", "/github/remove", "/aws/connect",
-            "/runners/modal", "/runners/cloudflare", "/labels", "/name", "/machine", "/routing", "/run/cancel", "/caches/delete", "/plane/update"] {
+            "/runners/modal", "/runners/cloudflare", "/labels", "/name", "/machine", "/routing", "/run/cancel", "/caches/delete", "/plane/update", "/queue", "/queues"] {
             assert_eq!(send(&mut d, path, &[]).err().as_deref(), Some("no control plane yet"), "{path}");
         }
         assert_eq!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).err().as_deref(), Some("no control plane yet"));
@@ -11816,6 +11825,19 @@ mod rest_tests {
     }
 
     #[test]
+    fn a_jobs_queue_and_the_default_queues_machine_are_said_as_kept() {
+        assert_eq!(queue_said(&serde_json::json!({})), "");
+        assert_eq!(queue_said(&serde_json::json!({ "queue": "" })), "");
+        assert_eq!(queue_said(&serde_json::json!({ "queue": "release" })), r#"<a href="/?p=queue&name=release">release</a>"#);
+        assert!(queue_said(&serde_json::json!({ "queue": "release", "refused": "release takes no pull request from a fork" })).ends_with(r#"<span class="faint">did not take it: release takes no pull request from a fork</span>"#));
+        let spec = Spec { cpu: Some(8), ..Default::default() };
+        let kept = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "standard", "order": ["aws"] }, { "name": "gpu" }], "routing": { "default_queue": "gpu" } });
+        let (before, after) = default_machine_change(&kept, &spec).unwrap();
+        assert_eq!((before["queues"][0]["name"].as_str(), after["queues"][0]["machine"]["cpu"].as_u64()), (Some("gpu"), Some(8)));
+        assert_eq!(default_machine_change(&serde_json::json!({ "queues_kept": false, "queues": [{ "name": "standard" }] }), &spec), None);
+    }
+
+    #[test]
     fn a_dialogs_list_is_split_by_commas_and_lines() {
         assert_eq!(words_list(" main, release/*\nv*\n\n ,"), ["main", "release/*", "v*"]);
         assert!(words_list("").is_empty());
@@ -11843,6 +11865,8 @@ mod rest_tests {
         assert_eq!((before, after["queues"][0]["max_jobs"].as_u64(), machine, default.as_str(), gone), (serde_json::json!({ "queues": [] }), Some(3), None, "standard", false));
         let Ok(QueueWrite::Settings { after, .. }) = queue_write(&unkept, "create", "gpu", Some(q("gpu", None)), false) else { panic!() };
         assert_eq!(after["queues"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap()).collect::<Vec<_>>(), ["standard", "gpu"]);
+        // Not kept, standard made anew (it is there): no machine alone, refused as there already.
+        assert!(why(queue_write(&unkept, "create", "standard", Some(q("standard", Some(4))), false)).starts_with("409 That queue is there already"));
         // Kept, standard's machine alone: a change of the settings (and the control plane's machine with it).
         let Ok(QueueWrite::Settings { machine, .. }) = queue_write(&kept, "update", "standard", Some(q("standard", Some(8))), false) else { panic!() };
         assert_eq!(machine, Some(serde_json::json!({ "cpu": 8 })));

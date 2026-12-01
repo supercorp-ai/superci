@@ -3272,6 +3272,19 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     let asked = clouds.0.calls.borrow().len();
     run(gitlab_event_on(2010, "running", secret, Some(r)));
     assert!(job(2010)["state"] == "running" && cancelled(2010) == 0 && !clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/jobs/2010")), "{}", job(2010));
+    // 2004 begins after release was deleted: cancelled, saying so. With release taking every run but forks (no
+    // rules), its job read from GitLab: a push, it runs.
+    let mut gone = config.clone();
+    gone.records.queues.retain(|q| q.name != "release");
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &gone, cache: &cache, containers: Some(&own) };
+    block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(56))));
+    assert!(cancelled(2004) == 1 && job(2004)["refused"].as_str().unwrap_or_default().starts_with("queue=release is no queue"), "{}", job(2004));
+    let mut forkless = config.clone();
+    forkless.records.queues[1].allow = Allow::default();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &forkless, cache: &cache, containers: Some(&own) };
+    let asked = clouds.0.calls.borrow().len();
+    block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(56))));
+    assert!(cancelled(2004) == 1 && clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/projects/380/jobs/2004")));
     // A queue with tags alone: protected refs too. And acme/app pinned to another queue: its jobs cancelled here.
     let mut tagged = config.clone();
     tagged.records.queues[1].allow.branches = vec![];
@@ -3289,7 +3302,7 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     // And one beginning on a release runner, pinned to standard: cancelled as it begins.
     let r = job(2004)["runner_id"].as_u64().unwrap();
     block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(r))));
-    assert!(cancelled(2004) == 1 && job(2004)["refused"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there), and this job's queue is release"), "{}", job(2004));
+    assert!(cancelled(2004) == 2 && job(2004)["refused"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there), and this job's queue is release"), "{}", job(2004));
 }
 
 /// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks
@@ -3339,6 +3352,18 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     for bad in ["run=3", "repo=acme&run=3", "repo=acme/app/x&run=3", "repo=acme/a%20b&run=3"] { assert_eq!(ask(&token, bad).1, "its runner did not say the job's repository", "{bad}") }
     assert_eq!(ask(&token, "repo=acme/app").1, "its runner did not say the job's run");
     assert!(ask(&token, "repo=acme/app&run=6").1.starts_with("could not read its run from GitHub"));
+    // Asked after its queue was deleted, or with GitHub no longer connected: not taken, saying why.
+    let mut gone = config.clone();
+    gone.records.queues.retain(|q| q.name != "release");
+    let plane2 = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &gone, cache: &cache, containers: None };
+    let said = String::from_utf8(block_on(plane2.handle(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={token}")).with_body("repo=acme/app&run=3".to_string()))).body).unwrap();
+    assert!(said.starts_with("queue=release is no queue of SuperCI"), "{said}");
+    let mut unconnected = config.clone();
+    unconnected.app = None;
+    let cache2 = Cache::default();
+    let plane2 = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &unconnected, cache: &cache2, containers: None };
+    let said = String::from_utf8(block_on(plane2.handle(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={token}")).with_body("repo=acme/app&run=3".to_string()))).body).unwrap();
+    assert_eq!(said, "could not read its run from GitHub (GitHub is not connected), so release cannot tell whether it may take it");
     // A token too short to be one: nothing here, whatever is asked with it.
     let mut short = job(&store, 1);
     short["check"] = "short".into();

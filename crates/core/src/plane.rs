@@ -1038,9 +1038,10 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
     // was deleted since is taken out of it (never a reason to refuse every later change); one new must be there.
     let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone);
     let had = |queue: &str, w: &str| before.1.queues.iter().any(|q| q.name == queue && q.order.iter().any(|o| o == w));
-    let gone: Vec<(String, String)> = records.queues.iter().flat_map(|q| q.order.iter().filter(|w| !known(w) && had(&q.name, w)).map(|w| (q.name.clone(), w.clone()))).collect();
+    // (The words of runners there are: a word kept in a queue and not among them is a deleted runner's, see below.)
+    let there: std::collections::HashSet<String> = records.queues.iter().flat_map(|q| q.order.iter()).filter(|w| known(w)).cloned().collect();
     let mut names = std::collections::HashSet::new();
-    for q in &records.queues {
+    if let Some(why) = records.queues.iter().find_map(|q| {
         if !crate::spec::queue_name(&q.name) { return Some(format!("{}: a queue's name is 2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default", q.name)) }
         if !names.insert(q.name.as_str()) { return Some(format!("{} is named twice", q.name)) }
         if q.machine.queue.is_some() { return Some(format!("{}: a queue's machine names no queue", q.name)) }
@@ -1063,9 +1064,11 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
             capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
         }).collect();
         if !cannot.is_empty() && cannot.len() == q.order.iter().filter(|w| known(w)).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
-    }
+        None
+    }) { return Some(why) }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
-    for q in records.queues.iter_mut() { let name = q.name.clone(); q.order.retain(|w| !gone.iter().any(|(n, g)| *n == name && g == w)) }
+    // (Every word left that is not a runner's was one a queue had: its runner deleted since.)
+    records.queues.iter_mut().for_each(|q| q.order.retain(|w| there.contains(w)));
     keep_default(before, routing, records, &default);
     None
 }
@@ -3522,7 +3525,9 @@ impl<'a> ControlPlane<'a> {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) == "modal" { return again }
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
-        match self.place(&spec, j.provider == "gitlab", true, &SpotOut::default(), false, &[]).await {
+        // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
+        let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
+        match self.place(&queue, &spec, j.provider == "gitlab", true, &SpotOut::default(), false, &[]).await {
             Ok(Placement::Run(places)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -3629,7 +3634,7 @@ impl<'a> ControlPlane<'a> {
     /// `no_spot`: AWS's spot machines are passed over when another place can run it (see `Job::no_spot`, `spot_out`);
     /// `out`: so are those of a place whose regions are all passed over.
     /// `no_function`: Modal's Functions likewise, for a job Modal preempted.
-    async fn place(&self, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String]) -> Result<Placement> {
+    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String]) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let mut connected = vec![];
@@ -3641,7 +3646,6 @@ impl<'a> ControlPlane<'a> {
         for a in &self.config.launchers { if !connected.contains(&a.cloud) { connected.push(a.cloud.clone()) } }
         // The job's queue (none named: the default one). One there is none of, or that a newer SuperCI keeps with what
         // this one does not know: the job fails, saying so.
-        let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(why) => return Ok(Placement::Fail(why)) };
         // The default queue: the order, as it has always been (the settings keep the two the same, see `keep_default`):
         // as set, the rows taken out passed over, and places connected since then after it (AWS's on-demand machines:
         // right after its spot ones). Any other: its rows, exactly, in its order (a row taken out of the default order
@@ -4050,11 +4054,8 @@ impl<'a> ControlPlane<'a> {
             let s = spend.entry(day).or_default();
             for (place, usd) in d.spend { *s.entry(place).or_insert(0.0) += usd }
         }
-        for (day, v) in (today - days..=today).zip(by_queue) {
-            let Some(q) = v.and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, f64>>(&v).ok()) else { continue };
-            let into = queues.entry(day).or_default();
-            for (queue, usd) in q { *into.entry(queue).or_insert(0.0) += usd }
-        }
+        (today - days..=today).zip(by_queue).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, f64>>(&v).ok()).map(|q| (day, q)))
+            .flat_map(|(day, q)| q.into_iter().map(move |(queue, usd)| (day, queue, usd))).for_each(|(day, queue, usd)| *queues.entry(day).or_default().entry(queue).or_insert(0.0) += usd);
         for (_, j) in live { if j.counted_usd.is_none() && j.at_ms >= (today - days) * 86_400_000 { add(j, &mut hours, &mut spend, &mut queues) } }
         Ok((hours, spend, queues))
     }
@@ -4405,7 +4406,7 @@ impl<'a> ControlPlane<'a> {
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
-            let places = match self.place(&spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at).await? {
+            let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
@@ -4816,7 +4817,7 @@ impl<'a> ControlPlane<'a> {
                     // limit not letting its machine start: a job larger than that limit would wait for room that
                     // never comes, when the spot limit it ran under a moment ago is free. A spot machine is asked
                     // for again (the pool that took one back is asked last, see `pools_to_avoid`).
-                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at).await, Ok(Placement::Run(p)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
+                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&queue, &spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at).await, Ok(Placement::Run(p)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
                         return Err(format!("{BACK_ON_SPOT}{}", answers.join("; ")))
                     }
                     if at_limit { return Err(format!("{AT_LIMIT}{}", answers.join("; "))) }

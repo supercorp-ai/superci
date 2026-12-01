@@ -1324,7 +1324,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let joins = match args.get("queue") {
                 None => None,
                 Some(q) => {
-                    let (queues, default) = queues_of(&view(&mut d)?)?;
+                    let (queues, default) = queues_of(&view(&mut d)?);
                     match queue_to_join(queues, &default, q) { Ok(x) => x, Err(e) => return usage(e) }
                 }
             };
@@ -1463,7 +1463,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("queues", "list") => {
             let mut d = signed_in();
             let v = view(&mut d)?;
-            let (queues, default) = queues_of(&v)?;
+            let (queues, default) = queues_of(&v);
             let status = v.status.clone().unwrap_or_default();
             let said = queues.iter().map(|q| queue_line(q, &default, &status)).collect();
             Ok(Done { said, data: json!({ "queues": queues, "default": default, "kept": v.status.as_ref().is_some_and(|s| s["queues_kept"] == true) }) })
@@ -1473,7 +1473,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if name.is_empty() { return usage("Say which: `superci queues retrieve standard` (`superci queues list` lists them).") }
             let mut d = signed_in();
             let v = view(&mut d)?;
-            let (queues, default) = queues_of(&v)?;
+            let (queues, default) = queues_of(&v);
             let want = if name == "default" { default.as_str() } else { name };
             let Some(q) = queues.iter().find(|q| q.name == want) else { return usage(format!("{name} is no queue of this CI (its queues: {}).", queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", "))) };
             Ok(Done { said: queue_lines(q, &default, &v.status.clone().unwrap_or_default(), &v.label()), data: json!({ "queue": q, "default": q.name == default }) })
@@ -1484,11 +1484,11 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if name.is_empty() { return usage(format!("Say which: `superci queues {operation} release`.")) }
             if operation == "delete" { confirmed(args, &format!("delete the queue {name}: its jobs that wait fail, and so does every job whose label names it from then on"))? }
             if operation == "create" && !superci_core::spec::queue_name(&name) { return usage(format!("{name} cannot name a queue: 2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default (what a label without queue= goes to).")) }
+            // (What there is, read first: then a sign-in to change it.)
             let mut d = signed_in();
-            to_set(&mut d)?;
-            in_use(&d)?;
             let v = view(&mut d)?;
-            let (queues, default) = queues_of(&v)?;
+            to_set(&mut d)?;
+            let (queues, default) = queues_of(&v);
             let found = queues.iter().find(|q| q.name == name).cloned();
             match (operation, &found) {
                 ("create", Some(_)) => return usage(format!("{name} is a queue of this CI already: `superci queues update {name} …` changes it.")),
@@ -1506,9 +1506,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if operation == "update" && q == was && !make_default { return usage(format!("Say what to change: `superci queues update {name} --rows=aws,aws-on-demand` (see `superci help queues`).")) }
             let would = format!("{} the queue {name}{}", if operation == "create" { "make" } else { "change" }, if make_default && name != default { ", and make it the default" } else { "" });
             apply!(d, args, would, "/queues", &[field("action", operation), field("name", name), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", if make_default { "on" } else { "" })]);
-            let v = view(&mut d)?;
-            let (queues, default) = queues_of(&v)?;
-            let q = queues.into_iter().find(|q| q.name == name).ok_or("The control plane does not show the queue yet: look again in a moment (`superci queues list`).")?;
+            // (As written: the dashboard waited until the control plane showed it.)
+            let default = if make_default { name.to_string() } else { default };
             Ok(Done { said: queue_lines(&q, &default, &v.status.clone().unwrap_or_default(), &v.label()), data: json!({ "ok": true, "queue": q, "default": q.name == default }) })
         }
         // (The default queue's machine: what `runs-on: superci` alone gets; the dashboard keeps it the default queue's.)
@@ -2004,10 +2003,7 @@ fn job_line(j: &Value) -> String {
 
 /// The CI's queues (the default one first) and the default's name, as the control plane says them (one that did not
 /// answer: said so).
-fn queues_of(v: &PlaneView) -> Result<(Vec<superci_core::plane::Queue>, String)> {
-    let s = v.status.as_ref().ok_or("The control plane did not answer: try again in a few seconds.")?;
-    Ok(crate::view::queues_in(s, &v.machine()))
-}
+fn queues_of(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) { crate::view::queues_in(&v.status.clone().unwrap_or_default(), &v.machine()) }
 
 /// The queue `--queue=NAME` names for a new runner to join, at its end: none for the default (every new runner joins
 /// its order), or why there is none to join.
@@ -2032,9 +2028,8 @@ fn queue_given(args: &Args, mut q: superci_core::plane::Queue) -> Result<superci
     if let Some(rows) = args.get("rows") { q.order = list(rows) }
     // The machine: each key a label has, by the same rules (`default` leaves it to each provider's standard).
     let mut pairs = q.machine.pairs();
-    for key in superci_core::spec::KEYS.iter().filter(|k| **k != "queue") {
-        if let Some(value) = args.get(key) { pairs.retain(|(k, _)| k != key); if value != "default" { pairs.push((key, value.to_string())) } }
-    }
+    let given: Vec<(&str, &str)> = superci_core::spec::KEYS.iter().filter(|k| **k != "queue").filter_map(|k| args.get(k).map(|v| (*k, v))).collect();
+    for (key, value) in given { pairs.retain(|(k, _)| *k != key); if value != "default" { pairs.push((key, value.to_string())) } }
     let mut machine = superci_core::spec::Spec::default();
     for (key, value) in &pairs { if let Err(e) = machine.set(key, value) { return usage(e) } }
     if let Err(e) = machine.check() { return usage(e) }
@@ -2154,14 +2149,15 @@ mod tests {
     fn a_queue_is_said_with_what_runs_in_it_and_a_runner_joins_one_at_its_end() {
         use superci_core::plane::Queue;
         let status = json!({ "queue_jobs": { "release": { "running": 2, "waiting": 1 }, "standard": { "running": 0, "waiting": 3 } }, "queue_spend": { "release": 1.5 } });
-        let release = Queue { name: "release".into(), order: vec!["aws".into(), "modal".into()], pins: vec!["acme/eu".into()], allow: superci_core::plane::Allow { tags: vec!["v*".into()], ..Default::default() }, ..Default::default() };
+        let release = Queue { name: "release".into(), order: vec!["aws".into(), "modal".into()], pins: vec!["acme/eu".into()], max_cpu: Some(16), max_minutes: Some(30), monthly_usd: Some(50.0), allow: superci_core::plane::Allow { tags: vec!["v*".into()], ..Default::default() }, ..Default::default() };
         let empty = Queue { name: "standard".into(), ..Default::default() };
         assert_eq!((queue_now("release", &status), queue_now("standard", &status), queue_now("nope", &status)), ("2 running, 1 waiting".to_string(), "3 waiting".to_string(), String::new()));
         assert!(queue_line(&release, "standard", &status).starts_with("release          aws → modal  · 2 running, 1 waiting  ("));
         assert!(queue_line(&empty, "standard", &json!({})).starts_with("standard         no runners yet  · default  ("));
         let lines = queue_lines(&release, "standard", &status, "acmeci");
         assert_eq!(lines[..2], ["release: `runs-on: acmeci/queue=release`.".to_string(), "Now: 2 running, 1 waiting.".into()]);
-        assert!(lines.contains(&"Pinned here, and run nowhere else: acme/eu.".to_string()) && lines.contains(&"Who may use it: tags v*; forks' pull requests refused.".to_string()) && lines.contains(&"Spend: no limit a month ($1.50 so far), no limit a day ($0.00 today).".to_string()), "{lines:?}");
+        assert!(lines.contains(&"Pinned here, and run nowhere else: acme/eu.".to_string()) && lines.contains(&"Who may use it: tags v*; forks' pull requests refused.".to_string()) && lines.contains(&"Spend: $50 a month ($1.50 so far), no limit a day ($0.00 today).".to_string())
+            && lines.contains(&"Largest machine: 16 CPUs; longest job: 30 minutes; jobs at once: no limit.".to_string()), "{lines:?}");
         assert_eq!(queue_lines(&empty, "standard", &json!({}), "acmeci")[..2], ["standard (the default): `runs-on: acmeci/queue=standard` or `runs-on: acmeci`.".to_string(), "Runners, in order: none yet (its jobs fail until one is added: --rows=…).".into()]);
         // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.
         let queues = vec![empty.clone(), release.clone()];

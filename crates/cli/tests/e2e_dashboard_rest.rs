@@ -149,8 +149,8 @@ fn runners_are_not_added_to_a_control_plane_that_does_not_answer() {
         k["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     });
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
-    for path in ["/runners/modal", "/runners/cloudflare"] {
-        let (status, said) = sent(&link, path, &[]);
+    for (path, fields) in [("/runners/modal", &[][..]), ("/runners/cloudflare", &[]), ("/queue", &[("action", "create"), ("name", "release")]), ("/queues", &[("action", "delete"), ("name", "release")])] {
+        let (status, said) = sent(&link, path, fields);
         assert!(status == 503 && said.contains("The control plane did not answer yet"), "{path}: {status} {said}");
     }
     let _ = std::fs::remove_dir_all(&home);
@@ -249,6 +249,18 @@ fn a_change_the_control_plane_does_not_show_is_said_as_not_taken() {
     // GitLab connected, but not shown by the control plane: said as not taken, never as connected.
     let (status, said) = sent(&link, "/gitlab/connect", &[("url", "https://gitlab.com"), ("token", superci_testkit::gitlab::TOKEN)]);
     assert!(status >= 400 && said.contains("did not show it within twenty seconds") && !said.contains("GitLab connected"), "{status} {said}");
+    // A queue's change not shown: standard's machine alone (the Worker's MACHINE); a queue made, while the control plane
+    // does not say queues are kept; and the control plane's machine for a new default that the Worker does not take.
+    let (status, said) = sent(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "machine"), ("machine", "cpu=8")]);
+    assert!(status >= 400 && said.contains("did not show it within twenty seconds"), "{status} {said}");
+    served.answer_as("", &["queues_kept"]);
+    let (status, said) = sent(&link, "/queue", &[("action", "create"), ("name", "big")]);
+    assert!(status >= 400 && said.contains("did not show it within twenty seconds"), "{status} {said}");
+    served.answer_as("", &[]);
+    assert_eq!(sent(&link, "/queue", &[("action", "update"), ("name", "big"), ("part", "machine"), ("machine", "cpu=2")]).0, 303);
+    served.aws.fail("/secrets|\"MACHINE\"", 500, CF_FAILED, None);
+    let (status, said) = sent(&link, "/queue", &[("action", "default"), ("name", "big")]);
+    assert!(status >= 400 && !said.contains("did not show it"), "{status} {said}");
     // (One from before settings were written through it, the same of a setting of where jobs run.)
     served.answer_as("0.19.21", &["settings", "settings_version"]);
     let (status, said) = sent(&link, "/routing", &[("action", "max_cpu"), ("max_cpu", "16")]);
@@ -1297,6 +1309,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_jobs", "none")], "max_jobs is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "-1")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_cpu", "x")], "max_cpu is a whole number above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_minutes", "0")], "max_minutes is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "nowhere")], "release: no runner called nowhere"),
         (vec![("action", "update"), ("name", "release"), ("part", "colour")], "Say what to change"),
         (vec![("action", "update"), ("name", "nowhere"), ("part", "rows")], "nowhere is no queue of this CI"),
@@ -1311,6 +1325,13 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     // A queue sent whole that is not the one named: not understood.
     let (status, _, said) = common::post(&link, "/queues", &[("action", "update"), ("name", "release"), ("queue", r#"{"name":"other"}"#)]);
     assert!(status == 400 && common::words(&said).contains("That queue is not understood"), "{status} {said}");
+    // A machine left empty: each provider's standard.
+    assert_eq!(send(&[("action", "update"), ("name", "release"), ("part", "machine"), ("machine", " ")]).0, 303);
+    until("release's standard machine", "queue&name=release", &|w| w.contains("Machine each provider's standard machine"));
+    // The machine dialog once queues are kept: one none of the default queue's runners runs, refused by the control
+    // plane, saying why; one they run, the default queue's machine.
+    let (status, _, said) = common::post(&link, "/machine", &[("gpu", "t4")]);
+    assert!(status >= 400 && common::words(&said).contains("none of its runners runs its machine"), "{status} {said}");
     // The machine dialog once queues are kept: the default queue's machine.
     let (status, _, _) = common::post(&link, "/machine", &[("cpu", "2")]);
     assert_eq!(status, 303);
