@@ -2906,6 +2906,40 @@ fn a_job_runs_in_its_queue_on_its_rows_with_its_machine() {
     }
 }
 
+/// Who may use a queue: GitHub's own record of the job's run is read (never its label): a release from main by its
+/// workflow is taken; a fork's pull request asking for the same queue fails, saying why, and no machine starts for it.
+#[test]
+fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let record = |event: &str, branch: &str, path: &str, head: u64| Some(Response::new(200, "application/json", serde_json::json!({ "event": event, "head_branch": branch, "head_sha": "abc", "path": path, "repository": { "id": 1 }, "head_repository": { "id": head } }).to_string()));
+        match r.url.as_str() {
+            "https://api.github.com/repos/acme/app/actions/runs/3" => record("push", "main", ".github/workflows/release.yml", 1),
+            "https://api.github.com/repos/acme/web/actions/runs/3" => record("pull_request", "main", ".github/workflows/release.yml", 99),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let allow = Allow { branches: vec!["main".into()], events: vec!["push".into()], workflows: vec![".github/workflows/release.yml".into()], ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws-on-demand".into()], allow, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/queue=release")));
+    assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 1)["on_demand"].as_bool()), (Some("launched"), Some(true)), "{}", job(&store, 1));
+    let before = launches(&clouds.0).len();
+    block_on(plane.handle(labelled("queued", 2, "acme/web", None, "superci/queue=release")));
+    let j = job(&store, 2);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("release takes no pull request from a fork"), "{j}");
+    assert_eq!(launches(&clouds.0).len(), before, "no machine for it");
+    // The default queue here takes forks, as it did.
+    block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
+    assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
+}
+
 #[test]
 fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_spot_machine() {
     let no_spot = std::cell::Cell::new(true);
@@ -8822,6 +8856,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_newest_jobs_are_read_from_one_record_made_once_from_the_index,
         settings_changed_at_the_same_moment_on_two_computers_are_both_kept,
         a_job_runs_in_its_queue_on_its_rows_with_its_machine,
+        a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,

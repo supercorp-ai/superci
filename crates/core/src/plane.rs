@@ -125,7 +125,7 @@ impl Config {
     pub fn queues(&self) -> Vec<Queue> {
         if !self.records.queues.is_empty() { return self.records.queues.clone() }
         vec![Queue { name: STANDARD.into(), order: self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: self.machine.clone(),
-            max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, ..Default::default() }]
+            max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }]
     }
 
     /// The queue a label without `queue=` goes to.
@@ -1136,6 +1136,49 @@ pub fn jobs_at_once(provider: &str) -> u32 { if provider == "cloudflare" { CLOUD
 fn matches_repo(pattern: &str, repo: &str) -> bool {
     pattern == "*" || pattern.eq_ignore_ascii_case(repo)
         || pattern.strip_suffix("/*").is_some_and(|owner| repo.split('/').next().is_some_and(|o| o.eq_ignore_ascii_case(owner)))
+}
+
+impl Allow {
+    /// Whether it says anything beyond forks: then GitHub's record of a job's run is read before it may use the queue.
+    pub fn has_rules(&self) -> bool { !(self.repos.is_empty() && self.branches.is_empty() && self.tags.is_empty() && self.events.is_empty() && self.workflows.is_empty()) }
+
+    /// Why a run may not use the queue `queue`, if so. `tag`: whether its ref is a tag, when that is known (the runner on
+    /// its machine knows; before, a ref is taken as either). Every rule must hold; with any rule at all, never a
+    /// `pull_request_target`, `workflow_run` or `issue_comment` run (they run with the repository's rights on code from
+    /// outside it).
+    pub fn refuses(&self, queue: &str, repo: &str, f: &crate::github::RunFacts, tag: Option<bool>) -> Option<String> {
+        if f.fork && !self.forks { return Some(format!("{queue} takes no pull request from a fork, and this is one")) }
+        if self.has_rules() && ["pull_request_target", "workflow_run", "issue_comment"].contains(&f.event.as_str()) { return Some(format!("{queue} takes no {} run", f.event)) }
+        if !self.repos.is_empty() && !self.repos.iter().any(|p| matches_repo(p, repo)) { return Some(format!("{queue} takes jobs of {} only, and this is {repo}", self.repos.join(", "))) }
+        if !self.events.is_empty() && !self.events.contains(&f.event) { return Some(format!("{queue} takes {} runs only, and this is a {} run", self.events.join(", "), f.event)) }
+        // (A merge queue's run is of its temporary branch, gh-readonly-queue/<base>/…: its base is what is matched.)
+        let branch = f.branch.strip_prefix("gh-readonly-queue/").map_or(f.branch.as_str(), |rest| rest.split('/').next().unwrap_or_default());
+        if !self.branches.is_empty() || !self.tags.is_empty() {
+            let (as_branch, as_tag) = (self.branches.iter().any(|p| glob(p, branch)), self.tags.iter().any(|p| glob(p, &f.branch)));
+            let held = match tag { Some(true) => as_tag, Some(false) => as_branch, None => as_branch || as_tag };
+            if !held {
+                let mut said = vec![];
+                if !self.branches.is_empty() { said.push(format!("branches {}", self.branches.join(", "))) }
+                if !self.tags.is_empty() { said.push(format!("tags {}", self.tags.join(", "))) }
+                return Some(format!("{queue} takes {} only, and this is of {}", said.join(" and "), f.branch))
+            }
+        }
+        if !self.workflows.is_empty() && !self.workflows.contains(&f.path) { return Some(format!("{queue} takes {} only, and this is {}", self.workflows.join(", "), f.path)) }
+        None
+    }
+}
+
+/// Whether a name matches a pattern where `*` stands for anything (`v*`, `release/*`, `*`).
+fn glob(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 { return pattern == name }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || !name[first.len()..].ends_with(last) || name.len() < first.len() + last.len() { return false }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) { Some(at) => rest = &rest[at + part.len()..], None => return false }
+    }
+    true
 }
 
 /// A place in the order (AWS's spot machines, its on-demand ones, Cloudflare, Modal), each with the same settings:
@@ -2742,6 +2785,24 @@ impl<'a> ControlPlane<'a> {
 
     fn owner_of(app: &App) -> Owner { Owner { org: app.owner_is_org, login: app.owner.clone() } }
 
+    /// Why a job may not use its queue, if so: a fork's run in a queue that takes none, or a run its rules do not take
+    /// (GitHub's record of the run read once per run; one that cannot be read refuses, in doubt). GitLab's jobs: its
+    /// runners for a queue with rules take protected refs only (see `start_gitlab`).
+    async fn queue_refuses(&self, queue: &Queue, job: &Job) -> Option<String> {
+        let rules = queue.allow.has_rules();
+        if !rules && queue.allow.forks { return None }
+        if job.provider == "local" { return rules.then(|| format!("{} takes runs from GitHub that its rules allow, and this is a run from a computer", queue.name)) }
+        if job.provider == "gitlab" { return None }
+        let facts = match self.github_for(job).await {
+            Some((app, token)) => github::run_facts(self.http, &app.api(), &token, &job.repo, job.run_id).await,
+            None => Err("GitHub is not connected".into()),
+        };
+        match facts {
+            Ok(f) => queue.allow.refuses(&queue.name, &job.repo, &f, None),
+            Err(e) => Some(format!("could not read its run from GitHub ({e}), so {} cannot tell whether it may take it", queue.name)),
+        }
+    }
+
     /// A job's App and an installation token for its repository (None without the App, or if GitHub would not give one).
     async fn github_for(&self, j: &Job) -> Option<(&App, String)> {
         let app = self.app_of(j)?;
@@ -4016,6 +4077,9 @@ impl<'a> ControlPlane<'a> {
             // queue's (`standard`'s: the CI's, as it was).
             let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(why) => { intrinsic = true; return Err(why) } };
             job.queue = queue.name.clone();
+            // Who may use the queue, from GitHub's own record of the job's run (never its label, which anyone who
+            // can push a workflow writes). Not for a run from a computer, which says its own branch and event.
+            if let Some(why) = self.queue_refuses(&queue, job).await { return Err(why) }
             let largest = Routing { max_cpu: queue.max_cpu.or(self.config.routing.max_cpu), ..Default::default() };
             if let Some(why) = largest.too_large(&spec) { intrinsic = true; return Err(why) }
             let image = match self.config.routing.image_of(&spec) { Ok(i) => i, Err(why) => { intrinsic = true; return Err(why) } };
@@ -6835,6 +6899,34 @@ mod price_tests {
     fn every_cloud_has_its_name_and_any_other_is_said_as_it_is() {
         for (id, name) in CLOUD_NAMES { assert_eq!(cloud_name(id), name) }
         assert_eq!((cloud_name("aws"), cloud_name(AWS_ON_DEMAND), cloud_name("machine")), ("AWS", "AWS on-demand", "machine"));
+    }
+
+    #[test]
+    fn a_queues_rules_take_a_run_or_say_why_not() {
+        use crate::github::RunFacts;
+        let run = |event: &str, branch: &str, path: &str, fork: bool| RunFacts { event: event.into(), branch: branch.into(), sha: "abc".into(), path: path.into(), fork };
+        let release = Allow { branches: vec!["main".into()], tags: vec!["v*".into()], events: vec!["push".into(), "release".into(), "merge_group".into()], workflows: vec![".github/workflows/release.yml".into()], repos: vec!["acme/*".into()], ..Default::default() };
+        let said = |a: &Allow, f: &RunFacts, tag: Option<bool>| a.refuses("release", "acme/app", f, tag).unwrap_or_default();
+        assert_eq!(release.refuses("release", "acme/app", &run("push", "main", ".github/workflows/release.yml", false), None), None);
+        assert_eq!(release.refuses("release", "acme/app", &run("push", "v1.2.0", ".github/workflows/release.yml", false), Some(true)), None, "a tag");
+        // (A merge queue's run: its base branch is what is matched.)
+        assert_eq!(release.refuses("release", "acme/app", &run("merge_group", "gh-readonly-queue/main/pr-7-abc", ".github/workflows/release.yml", false), None), None);
+        assert!(said(&release, &run("push", "v1.2.0", ".github/workflows/release.yml", false), Some(false)).contains("takes branches main and tags v* only, and this is of v1.2.0"), "a branch named like a tag");
+        assert!(said(&release, &run("push", "main", ".github/workflows/release.yml", true), None).contains("takes no pull request from a fork"));
+        assert!(said(&release, &run("pull_request", "main", ".github/workflows/release.yml", false), None).contains("takes push, release, merge_group runs only, and this is a pull_request run"));
+        assert!(said(&release, &run("push", "feature", ".github/workflows/release.yml", false), None).contains("this is of feature"));
+        assert!(said(&release, &run("push", "main", ".github/workflows/ci.yml", false), None).contains("takes .github/workflows/release.yml only, and this is .github/workflows/ci.yml"));
+        assert!(release.refuses("release", "other/app", &run("push", "main", ".github/workflows/release.yml", false), None).unwrap_or_default().contains("takes jobs of acme/* only, and this is other/app"));
+        assert!(said(&release, &run("pull_request_target", "main", ".github/workflows/release.yml", false), None).contains("takes no pull_request_target run"));
+        // No rules: anyone but a fork's run, unless forks are taken too.
+        let open = Allow::default();
+        assert!(!open.has_rules() && release.has_rules());
+        assert_eq!((open.refuses("q", "a/b", &run("pull_request_target", "x", "y", false), None), Allow { forks: true, ..Default::default() }.refuses("q", "a/b", &run("pull_request", "x", "y", true), None)), (None, None));
+        assert!(open.refuses("q", "a/b", &run("pull_request", "x", "y", true), None).is_some());
+        // Patterns.
+        for (p, n, held) in [("v*", "v1", true), ("v*", "x1", false), ("release/*", "release/2026", true), ("*", "", true), ("a*b*c", "aXbYc", true), ("a*b*c", "aXc", false), ("main", "main", true), ("main", "mainx", false), ("*-rc", "1-rc", true), ("a*a", "a", false)] {
+            assert_eq!(glob(p, n), held, "{p} {n}");
+        }
     }
 
     #[test]
