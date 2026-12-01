@@ -107,6 +107,22 @@ impl PlaneView {
         self.status.as_ref().and_then(|s| s["images_left"].as_array().cloned()).unwrap_or_default().iter()
             .filter_map(|i| Some((i["kind"].as_str()?.to_string(), i["used"].as_str()?.to_string()))).collect()
     }
+    /// Kinds of runner image jobs asked for where an AWS account's region had none (see `ImageAsked`): the account's
+    /// id, the region, the kind, and when last.
+    pub fn images_asked(&self) -> Vec<(String, String, String, u64)> {
+        let Some(s) = self.status.as_ref() else { return vec![] };
+        let id_of = |word: &str| if word == "aws" { s["aws"]["account_id"].as_str().map(str::to_string) }
+            else { s["aws_further"].as_array().and_then(|f| f.iter().find(|a| a["name"] == word)).and_then(|a| a["account_id"].as_str().map(str::to_string)) };
+        s["images_asked"].as_array().into_iter().flatten().filter_map(|a| Some((id_of(a["account"].as_str()?)?, a["region"].as_str()?.to_string(), a["kind"].as_str()?.to_string(), a["last_ms"].as_u64()?))).collect()
+    }
+    /// What an AWS account's spot machines are kept off for now, for those AWS took back lately (`spot_passed_over`
+    /// in the status): spot everywhere (a control plane's notes from before pools were noted), the account's regions,
+    /// and its pools ("c8a.xlarge in us-east-2a").
+    pub fn spot_passed_over(&self, account: &str) -> (bool, Vec<String>, Vec<String>) {
+        let s = self.status.as_ref().map(|s| &s["spot_passed_over"]);
+        let of = |key: &str, said: &dyn Fn(&serde_json::Value) -> Option<String>| s.and_then(|s| s[key].as_array().cloned()).unwrap_or_default().iter().filter(|p| p["account"] == account).filter_map(said).collect::<Vec<String>>();
+        (s.is_some_and(|s| s["everywhere"] == true), of("regions", &|r| r["region"].as_str().map(str::to_string)), of("pools", &|p| Some(format!("{} in {}", p["type"].as_str()?, p["zone"].as_str()?))))
+    }
     /// When AWS last refused a machine by its budget's rule, if it has.
     pub fn budget_stopped_ms(&self) -> Option<u64> { self.status.as_ref().and_then(|s| s["aws_budget_stopped_ms"].as_u64()) }
     /// Whether this control plane keeps a limit for the whole CI and for a cloud account (one from before does not).

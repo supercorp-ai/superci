@@ -265,6 +265,7 @@ pub fn make_networks(creds: &Credentials, plane_id: &str, regions: &[String]) ->
             let http = Blocking::new();
             futures::executor::block_on(aws::make_network(&http, r, creds, plane_id, now_ms())).map_err(|e| format!("{r}: {e}"))?;
             if let Err(e) = make_cache(&http, r, creds, plane_id) { eprintln!("The cache in {r} was not set up: {e}") }
+            images_in(creds, r);
             Ok(())
         })).collect();
         each.into_iter().map(|h| h.join().unwrap_or(Err("making a network stopped".into()))).collect()
@@ -276,10 +277,50 @@ pub fn make_networks(creds: &Credentials, plane_id: &str, regions: &[String]) ->
 /// its first AWS account, and a bucket's name is the same in every account: one made here would keep the first out.
 pub fn make_further_networks(creds: &Credentials, plane_id: &str, regions: &[String]) -> Result<()> {
     let made: Vec<Result<()>> = std::thread::scope(|s| {
-        let each: Vec<_> = regions.iter().map(|r| s.spawn(move || futures::executor::block_on(aws::make_network(&Blocking::new(), r, creds, plane_id, now_ms())).map(|_| ()).map_err(|e| format!("{r}: {e}")))).collect();
+        let each: Vec<_> = regions.iter().map(|r| s.spawn(move || {
+            futures::executor::block_on(aws::make_network(&Blocking::new(), r, creds, plane_id, now_ms())).map_err(|e| format!("{r}: {e}"))?;
+            images_in(creds, r);
+            Ok(())
+        })).collect();
         each.into_iter().map(|h| h.join().unwrap_or(Err("making a network stopped".into()))).collect()
     });
     made.into_iter().collect()
+}
+
+/// A region's runner images, seen to as its network is, with the person's sign-in (the control plane makes no
+/// copies): where its maker does not publish the kind jobs boot now, the account's own copy of it; and of each kind
+/// the account has copies of there, the build this version boots. What was asked for is said, and anything AWS refused
+/// (the region's row then says the image is not there, with Copy). Copies of older builds stay until the new one is
+/// there (`tidy_copies`).
+fn images_in(creds: &Credentials, region: &str) {
+    match copy_images_in(creds, region) {
+        Ok(kinds) => kinds.iter().for_each(|k| eprintln!("Copying the runner image ({k}) into {region}: about seven minutes.")),
+        Err(e) => eprintln!("The runner image was not copied into {region}: {e}"),
+    }
+}
+
+/// The kinds of runner image `images_in` asked to be copied into a region.
+pub fn copy_images_in(creds: &Credentials, region: &str) -> Result<Vec<String>> {
+    let copies: Vec<images::Copy> = copied_images(creds, region)?.into_iter().filter(images::Copy::live).collect();
+    let default = default_kind();
+    let mut kinds: Vec<String> = vec![];
+    copies.iter().for_each(|c| if !kinds.iter().any(|k| k == c.kind()) { kinds.push(c.kind().to_string()) });
+    if !kinds.contains(&default) {
+        let config = superci_core::plane::Config::new(String::new());
+        // (Its maker's, there: nothing to copy.)
+        match futures::executor::block_on(aws::latest_image(&Blocking::new(), region, creds, &config.image_owner, &default_image(), now_ms())) {
+            Err(e) if e.starts_with("no image ") => kinds.push(default),
+            r => { r.map_err(|e| format!("{region}: {e}"))?; }
+        }
+    }
+    let mut asked = vec![];
+    for kind in kinds {
+        let pinned = aws::pinned_build(&kind).unwrap_or_default();
+        if copies.iter().any(|c| c.kind() == kind && build_of(&c.name) >= pinned) { continue }
+        copy_image_into(creds, region, &kind, &copy_source_for(region, &kind, None)?)?;
+        asked.push(kind);
+    }
+    Ok(asked)
 }
 
 /// The cache bucket in each of these regions, in the first account (a further account's machines start there too).
@@ -435,6 +476,10 @@ impl Look {
 
     /// The regions allowed where the image jobs run on is missing: a control plane there could start no job until
     /// the image is copied in.
+    /// The regions a control plane or runners can be set up in: those jobs can run in now, and those its runner image
+    /// is copied into as they are set up (see `copy_images_in`), in the order they were looked at.
+    pub fn settable_regions(&self) -> Vec<&str> { self.images.iter().filter(|(_, there)| there.is_some()).map(|(r, _)| r.as_str()).collect() }
+
     pub fn regions_without_image(&self) -> Vec<&str> { self.images.iter().filter(|(_, there)| *there == Some(false)).map(|(r, _)| r.as_str()).collect() }
 
     /// The organization's refusal, when there is one (a region's, else spot's): it names the policy and the
@@ -545,16 +590,11 @@ fn account_regions(listed: &[(String, bool)]) -> (Vec<String>, Vec<String>) {
 }
 
 /// Whether a control plane with runners can be set up in a region, asked before anything is made there: the region
-/// is the account's to use (the read a set-up starts with), and the image jobs run on is there.
+/// is the account's to use (the read a set-up starts with).
 pub fn region_ready(creds: &Credentials, region: &str) -> Result<()> {
     let http = Blocking::new();
-    futures::executor::block_on(aws::ec2(&http, region, creds, "DescribeVpcs", serde_json::json!({ "MaxResults": 5 }), now_ms())).map_err(|e| format!("{region}: {e}"))?;
-    let config = superci_core::plane::Config::new(String::new());
-    match futures::executor::block_on(aws::latest_image(&http, region, creds, &config.image_owner, &default_image(), now_ms())) {
-        Err(e) if e.starts_with("no image ") => Err(format!("The image SuperCI's jobs run on is not in {region} yet, so no job could start there. Choose another region.")),
-        // (Whatever else AWS says of the image is left to the set-up, which says it where it meets it.)
-        _ => Ok(()),
-    }
+    // (A region without the runner image is set up too: the image is copied in with its network, see `images_in`.)
+    futures::executor::block_on(aws::ec2(&http, region, creds, "DescribeVpcs", serde_json::json!({ "MaxResults": 5 }), now_ms())).map(|_| ()).map_err(|e| format!("{region}: {e}"))
 }
 
 /// Where the image's maker lists each build's images, by region (public, read with no sign-in).
@@ -621,11 +661,14 @@ pub fn copy_source_for(region: &str, kind: &str, from: Option<(&str, &str)>) -> 
     }
 }
 
-/// Starts copying a kind of image into a region, from a source `copy_source_for` gave: the copy's id. Kept from
-/// removal from the moment it is asked for (see `images::copy`).
+/// Starts copying a kind of image into a region, from a source `copy_source_for` gave: the copy's id (empty while EC2
+/// does not list it yet). Whoever asks for the same build there within ten minutes, from here or another computer,
+/// gets the one image (see `images::want`).
 pub fn copy_image_into(creds: &Credentials, region: &str, kind: &str, (stamp, from_region, from_image): &(String, String, String)) -> Result<String> {
-    let made = futures::executor::block_on(images::copy(&Blocking::new(), region, creds, (from_region, from_image), &copy_name(kind, stamp), None, now_ms())).map_err(|e| format!("{region}: {e}"))?;
-    Ok(made.unwrap_or_default())
+    Ok(match futures::executor::block_on(images::want(&Blocking::new(), region, creds, (from_region, from_image), &copy_name(kind, stamp), now_ms())).map_err(|e| format!("{region}: {e}"))? {
+        images::Wanted::There(c) | images::Wanted::Coming(c) => c.id,
+        images::Wanted::Asked(id) => id.unwrap_or_default(),
+    })
 }
 
 /// Removes the account's own copies in a region, of every kind or of one, with their snapshots. How many, and how
@@ -671,14 +714,14 @@ pub fn build_to_copy(kind: &str) -> Option<String> {
 }
 
 /// Removes the account's older copies of each kind in a region once a newer one of the kind is there (a copy that
-/// replaced them), and a second copy of a name (two asked for at once: see `images::surplus`). The kind of each
-/// older one removed.
+/// replaced them), a second copy of a name (two asked for at once: see `images::surplus`), and one AWS failed to make.
+/// The kind of each older one removed.
 pub fn tidy_copies(creds: &Credentials, region: &str) -> Result<Vec<String>> {
     let http = Blocking::new();
     let copies = copied_images(creds, region)?;
     let newest = |kind: &str| copies.iter().filter(|c| c.kind() == kind && c.state == "available").map(|c| build_of(&c.name)).filter(|b| !b.is_empty()).max();
     let older: Vec<&images::Copy> = copies.iter().filter(|c| { let b = build_of(&c.name); !b.is_empty() && newest(c.kind()).is_some_and(|n| b < n) }).collect();
-    for copy in older.iter().chain(&images::surplus(&copies)) { futures::executor::block_on(images::remove(&http, region, creds, copy, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
+    for copy in older.iter().chain(&images::surplus(&copies)).chain(&copies.iter().filter(|c| !c.live()).collect::<Vec<_>>()) { futures::executor::block_on(images::remove(&http, region, creds, copy, now_ms())).map_err(|e| format!("{region}: {e}"))?; }
     Ok(older.iter().map(|c| c.kind().to_string()).collect())
 }
 
@@ -1068,6 +1111,64 @@ mod answers {
         with(&clouds::serve(|_, _, _| answer(200, &releases("us-east-1"))), || assert_eq!(copy_source_for("us-east-1", "ubuntu24-full-x64", None).unwrap_err(), "The image is published in no other region to copy it from."));
     }
 
+    /// A region's runner images seen to as it is set up: nothing where its maker publishes the kind jobs boot and the
+    /// account has no copies; the kind jobs boot where it is not published; the pinned build of each kind it holds an
+    /// older copy of (and nothing of one at the pinned build). What AWS refuses is said.
+    #[test]
+    fn a_regions_images_are_copied_in_as_it_is_set_up() {
+        use std::sync::{Arc, Mutex};
+        let (x64, arm) = (aws::pinned_build("ubuntu26-full-x64").unwrap(), aws::pinned_build("ubuntu26-full-arm64").unwrap());
+        let table = |kind: &str, ami: &str| format!("### `{kind}`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n");
+        let list = serde_json::json!([{ "tag_name": format!("linux-{}", aws::IMAGE_RELEASE), "body": format!("{}{}{}", table("ubuntu26-full-x64", "ami-0000000000000000a"), table("ubuntu26-full-arm64", "ami-0000000000000000b"), table("ubuntu24-full-x64", "ami-0000000000000000c")) }]).to_string();
+        let item = |id: &str, name: &str| format!("<item><imageId>{id}</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>{name}</name></item>");
+        // (The account's copies there, what its maker publishes there, and what each copy asked for was named.)
+        let at = |copies: String, published: &'static str, fail: Option<&'static str>| {
+            let asked = Arc::new(Mutex::new(vec![]));
+            let (kept, list) = (asked.clone(), list.clone());
+            let url = clouds::serve_aws(move |what, body| {
+                let body = String::from_utf8_lossy(body).to_string();
+                if fail.is_some_and(|f| body.contains(f)) { return aws_error("query:InternalError") }
+                match what {
+                    w if w.starts_with("GET /api.github.com/repos/runs-on/runner-images-for-aws/releases") => answer(200, &list),
+                    "DescribeImages" if body.contains("tag%3Asuperci") => answer(200, &format!("<DescribeImagesResponse><imagesSet>{copies}</imagesSet></DescribeImagesResponse>")),
+                    "DescribeImages" => answer(200, &format!("<DescribeImagesResponse><imagesSet>{published}</imagesSet></DescribeImagesResponse>")),
+                    "CopyImage" => { kept.lock().unwrap().push(body.split('&').find_map(|kv| kv.strip_prefix("Name=")).unwrap_or_default().to_string()); answer(200, "<CopyImageResponse><imageId>ami-0c00000000000000a</imageId></CopyImageResponse>") }
+                    other => panic!("{other}"),
+                }
+            });
+            (url, asked)
+        };
+        let published = "<item><imageId>ami-0123456789abcdef0</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>runs-on-v2.2-ubuntu26-full-x64-20261125104817</name></item>";
+        // Published there, no copies: nothing to copy.
+        let (url, asked) = at(String::new(), published, None);
+        with(&url, || assert_eq!(copy_images_in(&creds(), "eu-west-1").unwrap(), Vec::<String>::new()));
+        assert!(asked.lock().unwrap().is_empty());
+        // Not published: the kind jobs boot, of its pinned build, from the nearest region it is in.
+        let (url, asked) = at(String::new(), "", None);
+        with(&url, || { assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), [default_kind()]); images_in(&creds(), "eu-north-1") });
+        assert_eq!(asked.lock().unwrap()[0], format!("runs-on-v2.2-ubuntu26-full-x64-{x64}"));
+        // A copy of the kind jobs boot at its pinned build, and one of arm64 of an older build: arm64's pinned build.
+        // (Two older arm64 builds there are one kind to see to.)
+        let (url, asked) = at(format!("{}{}{}", item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), item("ami-0c000000000000002", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000"), item("ami-0c000000000000003", "runs-on-v2.2-ubuntu26-full-arm64-20260901000000")), "", None);
+        with(&url, || assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), ["ubuntu26-full-arm64"]));
+        assert_eq!(asked.lock().unwrap().as_slice(), [format!("runs-on-v2.2-ubuntu26-full-arm64-{arm}")]);
+        // A region set up by 0.20.5: its copy of Ubuntu 24.04, the kind jobs booted then, of an older build (tagged as
+        // the image alone, its snapshot not). An update keeps that kind, at the build this version boots, and copies
+        // in the kind jobs boot now; the old copy stays until the new one is there.
+        let (url, asked) = at(item("ami-0c000000000000024", "runs-on-v2.2-ubuntu24-full-x64-20261006080949"), "", None);
+        with(&url, || assert_eq!(copy_images_in(&creds(), "eu-north-1").unwrap(), ["ubuntu24-full-x64".to_string(), default_kind()]));
+        assert_eq!(asked.lock().unwrap().as_slice(), [format!("runs-on-v2.2-ubuntu24-full-x64-{}", aws::pinned_build("ubuntu24-full-x64").unwrap()), format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")]);
+        // A copy asked for of a build there already: that copy, and nothing copied.
+        let (url, asked) = at(item("ami-0c000000000000001", &format!("runs-on-v2.2-ubuntu26-full-x64-{x64}")), "", None);
+        with(&url, || assert_eq!(copy_image_into(&creds(), "eu-north-1", "ubuntu26-full-x64", &(x64.to_string(), "eu-west-1".to_string(), "ami-0000000000000000a".to_string())).unwrap(), "ami-0c000000000000001"));
+        assert!(asked.lock().unwrap().is_empty());
+        // What AWS refuses: listing the copies, finding the maker's, copying. Said, with the region.
+        for failing in ["tag%3Asuperci", "Filter.1.Value.1=runs-on", "Action=CopyImage"] {
+            let (url, _) = at(String::new(), "", Some(failing));
+            with(&url, || { assert!(copy_images_in(&creds(), "eu-north-1").unwrap_err().starts_with("eu-north-1: InternalError"), "{failing}"); images_in(&creds(), "eu-north-1") });
+        }
+    }
+
     /// The newest build: not known while GitHub does not answer; once read, kept for six hours.
     #[test]
     fn the_build_to_copy_is_kept_once_read() {
@@ -1079,6 +1180,40 @@ mod answers {
         // Six hours on it is read again: not known while GitHub does not answer.
         NEWEST.lock().unwrap()[0].1 = now_ms() - 6 * 3_600_000;
         with(&clouds::closed(), || assert_eq!(build_to_copy("ubuntu24-full-x64"), None));
+    }
+
+    /// Once a newer build of a kind is there, the older copies of it go (0.20.5's among them), with their snapshots
+    /// (theirs untagged, so removed with the image); so do a second copy of a name and one AWS failed to make. One
+    /// still being made, and the newest, stay.
+    #[test]
+    fn older_copies_go_once_the_new_one_is_there() {
+        use std::sync::{Arc, Mutex};
+        let pinned = aws::pinned_build("ubuntu24-full-x64").unwrap();
+        let item = |id: &str, name: &str, state: &str, at: &str| format!("<item><imageId>{id}</imageId><imageState>{state}</imageState><creationDate>{at}</creationDate><name>{name}</name></item>");
+        let listed = format!("<DescribeImagesResponse><imagesSet>{}{}{}{}{}</imagesSet></DescribeImagesResponse>",
+            item("ami-0c000000000000001", "runs-on-v2.2-ubuntu24-full-x64-20261006080949", "available", "2026-10-07T10:00:00.000Z"),
+            item("ami-0c000000000000002", &format!("runs-on-v2.2-ubuntu24-full-x64-{pinned}"), "available", "2026-11-26T10:00:00.000Z"),
+            item("ami-0c000000000000003", &format!("runs-on-v2.2-ubuntu24-full-x64-{pinned}"), "available", "2026-11-26T11:00:00.000Z"),
+            item("ami-0c000000000000004", "runs-on-v2.2-ubuntu26-full-arm64-20261001000000", "failed", "2026-10-02T10:00:00.000Z"),
+            item("ami-0c000000000000005", "runs-on-v2.2-ubuntu26-full-x64-20261001000000", "pending", "2026-10-02T10:00:00.000Z"));
+        let removed = Arc::new(Mutex::new(vec![]));
+        let kept = removed.clone();
+        let at = clouds::serve_aws(move |what, body| {
+            let body = String::from_utf8_lossy(body).to_string();
+            match what {
+                "DescribeImages" => answer(200, &listed),
+                "DeregisterImage" => {
+                    assert!(body.contains("DeleteAssociatedSnapshots=true"), "{body}");
+                    kept.lock().unwrap().push(body.split('&').find_map(|kv| kv.strip_prefix("ImageId=")).unwrap_or_default().to_string());
+                    answer(200, "<DeregisterImageResponse><return>true</return></DeregisterImageResponse>")
+                }
+                other => panic!("{other}"),
+            }
+        });
+        with(&at, || assert_eq!(tidy_copies(&creds(), "eu-west-1").unwrap(), ["ubuntu24-full-x64"]));
+        let mut gone = removed.lock().unwrap().clone();
+        gone.sort();
+        assert_eq!(gone, ["ami-0c000000000000001", "ami-0c000000000000003", "ami-0c000000000000004"]);
     }
 
     #[test]
@@ -1119,7 +1254,7 @@ mod look_tests {
 
     #[test]
     fn a_copy_of_an_older_build_is_known_as_behind() {
-        let copy = |name: &str, state: &str| images::Copy { id: "ami-00000000000000001".into(), name: name.into(), state: state.into(), snapshots: vec![], created_ms: 0, protected: true, released_ms: None, launched_ms: None };
+        let copy = |name: &str, state: &str| images::Copy { id: "ami-00000000000000001".into(), name: name.into(), state: state.into(), snapshots: vec![], created_ms: 0, launched_ms: None };
         let behind = |copies: &[images::Copy], newest: &str| behind(copies, "ubuntu24-full-x64", newest).map(str::to_string);
         assert_eq!((build_of("runs-on-v2.2-ubuntu24-full-x64-20261006080949"), build_of("runs-on-v2.2-ubuntu24-full-x64"), build_of("")), ("20261006080949", "", ""));
         let copies = [copy("runs-on-v2.2-ubuntu24-full-x64-20261006080949", "available")];

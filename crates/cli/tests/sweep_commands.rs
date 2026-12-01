@@ -148,9 +148,9 @@ fn reading_jobs_and_runs_holds_with_each_call_and_store_operation_failing() {
     let (_, store, _) = played_once();
     let at = store.iter().find(|(k, _)| k.starts_with("job:")).map(|(_, v)| serde_json::from_str::<Value>(v).unwrap()["at_ms"].as_u64().unwrap()).unwrap();
     let (y, m, d) = superci_core::plane::civil((at / 86_400_000) as i64);
-    let day = format!("--day={y}-{m:02}-{d:02}");
+    let day = format!("--filter=created:{y}-{m:02}-{d:02}");
     each(plane_by_key, &[], &[], &[
-        &["status"], &["jobs", "list"], &["jobs", "list", &day, "--json"], &["runs", "list", "--json"], &["usage", "retrieve", "--json"], &["jobs", "retrieve", &job], &["jobs", "retrieve", &job, "--tests", "--json"],
+        &["status"], &["jobs", "list"], &["jobs", "list", &day, "--json"], &["runs", "list", "--json"], &["runs", "list", &day, "--limit=1"], &["usage", "retrieve", "--json"], &["jobs", "retrieve", &job], &["jobs", "retrieve", &job, "--tests", "--json"],
         &["jobs", "retrieve", &format!("--run={run}"), &out, "--json"], &["runs", "retrieve", &run, "--tests", "--json"],
     ]);
 }

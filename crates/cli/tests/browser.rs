@@ -126,15 +126,102 @@ fn jobs_kept_without_how_they_ended_their_price_their_cloud_or_their_runner_are_
     assert_eq!(code, 0, "{listed}");
     let of = |id: u64| listed["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).cloned().unwrap_or_default();
     // Ended, how not said: done, and nothing more.
-    assert!(of(unsaid)["state"] == "done" && of(unsaid)["ended"].is_null(), "{}", of(unsaid));
+    assert!(of(unsaid)["status"] == "done", "{}", of(unsaid));
     // Its price as Cloudflare's containers were priced then.
-    assert!(of(unpriced)["usd"].as_f64().is_some_and(|u| u > 0.0), "{}", of(unpriced));
+    assert!(of(unpriced)["cost_usd"].as_f64().is_some_and(|u| u > 0.0), "{}", of(unpriced));
     // Its container not kept running, the cloud unsaid: Cloudflare's, whose containers those are.
     assert_eq!(of(nowhere)["why"], "Cloudflare could not keep its container running", "{listed}");
     // Its start as far as its machine said it: made and booted, no runner yet.
     let (code, one) = common::json(&home, &["jobs", "retrieve", &booted.to_string()]);
     let steps: Vec<String> = one["job"]["start"]["steps"].as_array().into_iter().flatten().filter_map(|s| s["what"].as_str().map(str::to_string)).collect();
     assert!(code == 0 && steps.contains(&"it booted".to_string()) && !steps.iter().any(|s| s.contains("runner")), "{one}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The Runs and Jobs pages take a filter, as `--filter` does, in their address: what it holds a page at a time,
+/// "Show more" for the next, what it does not take said; with none, the latest as before. An older control plane
+/// gives its latest, said as that.
+#[test]
+fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let now = served.now_ms();
+    {
+        let mut m = served.store.0.lock().unwrap();
+        for n in 0..60u64 {
+            let (id, at) = (5_000 + n, now - 3_600_000 + n);
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 600 + n, "repo": if n == 3 { "acme/web" } else { "acme/app" }, "name": format!("tests {n}"), "workflow": "CI", "state": "done", "conclusion": if n == 3 { "failure" } else { "success" }, "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+            m.insert(format!("recent:{at:013}:{id}"), String::new());
+            m.insert(format!("runjob:{}:0:{id}", 600 + n), String::new());
+        }
+        m.insert("runs-indexed".into(), String::new());
+    }
+    // (A page once the dashboard has read its control plane.)
+    let read = |link: &str, path: &str| {
+        // (Within the browser tests' wait: a dashboard among many tests at once, under coverage, may take a while.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(std::env::var("SUPERCI_BROWSER_WAIT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(30));
+        loop { let (status, page) = common::part(link, path); assert_eq!(status, 200, "{path}"); if !page.contains("Reading your control plane") || std::time::Instant::now() > until { break page } std::thread::sleep(std::time::Duration::from_millis(250)) }
+    };
+    let (mut child, link) = dashboard(&home);
+    let shown = |path: &str| read(&link, path);
+    // None: the latest, the box empty.
+    let page = shown("/?p=runs&fragment=1");
+    assert!(page.contains("<h2>Recent runs</h2>") && page.contains(r#"name="filter" value="""#) && !page.contains(">Clear<"), "{page}");
+    // One: what it holds, the box keeping it.
+    let page = shown("/?p=jobs&filter=status%3Afailed&fragment=1");
+    assert!(page.contains("tests 3") && !page.contains("tests 4") && page.contains(r#"value="status:failed""#) && page.contains(">Clear<") && !page.contains("Show more"), "{}", common::words(&page));
+    let page = shown("/?p=runs&filter=repo%3Aacme%2Fweb&fragment=1");
+    assert!(common::words(&page).contains("web") && !page.contains("Show more"), "{}", common::words(&page));
+    // More than a page: the newest fifty, and the next page from where it ended.
+    let page = shown("/?p=jobs&filter=repo%3Aacme%2Fapp&fragment=1");
+    assert!(page.contains("tests 59") && !page.contains("tests 9<") && page.contains("Show more ›") && page.contains("&after=5010\""), "{}", &page[page.len().saturating_sub(800)..]);
+    let page = shown("/?p=jobs&filter=repo%3Aacme%2Fapp&after=5010&fragment=1");
+    assert!(page.contains("tests 9") && page.contains("tests 0") && !page.contains("tests 10<") && !page.contains("Show more"), "{}", common::words(&page));
+    let page = shown("/?p=runs&filter=status%3Apassed&fragment=1");
+    assert!(page.contains("Show more ›"), "{}", common::words(&page));
+    // A page further on with no filter: from where the last ended; none held by a filter among runs either.
+    let page = shown("/?p=jobs&after=5010&fragment=1");
+    assert!(page.contains("tests 9") && !page.contains("tests 10<"), "{}", common::words(&page));
+    assert!(common::words(&shown("/?p=runs&filter=status%3Acancelled&fragment=1")).contains("No runs hold to that filter"));
+    // Nothing held, and what is not taken: said, with the box to change it.
+    assert!(common::words(&shown("/?p=jobs&filter=status%3Acancelled&fragment=1")).contains("No jobs hold to that filter"));
+    let page = common::words(&shown("/?p=runs&filter=nope%3A1&fragment=1"));
+    assert!(page.contains("no key `nope` here (the keys: id, attempt, repo"), "{page}");
+    let _ = child.kill();
+    // An older control plane: its latest, said as that.
+    // (Answering as 0.20.5 did, at its own address: this computer's key for it is made with that address.)
+    *served.aws.old_version.lock().unwrap() = Some("0.20.5".into());
+    let (mut child, link) = dashboard(&home);
+    let page = read(&link, "/?p=jobs&filter=status%3Apassed&fragment=1");
+    assert!(common::words(&page).contains("Its latest only: an older control plane") && page.contains("tests 59") && !page.contains("Show more"), "{}", common::words(&page));
+    let page = read(&link, "/?p=runs&filter=status%3Afailed&fragment=1");
+    assert!(common::words(&page).contains("Its latest only: an older control plane"), "{}", common::words(&page));
+    // Runs all still going when a page ends (each begun hours ago, its newest job minutes ago): Show more goes on from
+    // where its reading stopped, and that page is read from there.
+    *served.aws.old_version.lock().unwrap() = None;
+    {
+        let mut m = served.store.0.lock().unwrap();
+        for r in 1..=210u64 {
+            for (id, at) in [(70_000 + r, now - 3 * 3_600_000 + r), (80_000 + r, now - 600_000 + r)] {
+                m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 900 + r, "repo": "acme/app", "name": format!("open {r}"), "workflow": "CI", "state": "running", "at_ms": at, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+                m.insert(format!("recent:{at:013}:{id}"), String::new());
+                m.insert(format!("runjob:{}:0:{id}", 900 + r), String::new());
+            }
+        }
+    }
+    // (Once the dashboard has read the control plane's status again: until then it knows the version it said before.)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(std::env::var("SUPERCI_BROWSER_WAIT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(30));
+    let page = loop {
+        let page = read(&link, "/?p=runs&filter=repo%3Aacme%2Fapp&fragment=1");
+        if !page.contains("Its latest only") || std::time::Instant::now() > until { break page }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let more = page.split("&amp;after=").nth(1).or_else(|| page.split("&after=").nth(1)).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_string();
+    assert!(page.contains("Show more") && more.contains("%3A"), "{}", &page[page.len().saturating_sub(600)..]);
+    let page = read(&link, &format!("/?p=runs&filter=repo%3Aacme%2Fapp&after={more}&fragment=1"));
+    assert!(page.contains(r#"class="jt-row"#) && !page.contains("did not answer") && !page.contains("after is an id"), "{}", common::words(&page));
+    let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -716,7 +803,7 @@ fn the_aws_account_section_and_its_regions_say_what_more_kinds_of_account_allow(
         ("kept out of other regions by its role", others("us-east-1").into_iter().map(|o| (o, 403, role("ec2:DescribeVpcs"))).collect(), "planes",
             &["Restricted", "Some of what SuperCI does there is refused", "By the permissions of the role or user signed in as."]),
         ("kept by its organization to a region without the image", others("us-east-1").into_iter().map(|o| (o, 403, scp("ec2:DescribeVpcs"))).chain([("DescribeImages".to_string(), 200, no_images.clone())]).collect(), "planes",
-            &["Restricted", "Not in N. Virginia", "No job can start there until it is copied in"]),
+            &["Restricted", "Not in N. Virginia", "It is copied in as a control plane or its runners are set up there"]),
         ("N. Virginia refused by the role", vec![("DescribeVpcs|ec2.us-east-1.".to_string(), 403, role("ec2:DescribeVpcs"))], "add-runners",
             &["us-east-1 · not allowed for this sign-in", "Change region"]),
         ("its spot CPUs not said", vec![("L-34B43A08".to_string(), 400, superci_testkit::json_error("NoSuchResourceException", "The request failed because the specified service does not exist."))], "planes",
@@ -1532,7 +1619,7 @@ fn an_update_from_before_actions_says_it_asks_for_one_new_permission_in_github()
     served.answer_as("0.9.28", &[]);
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 8 new permissions in AWS, 1 new permission in GitHub."));
+    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 5 new permissions in AWS, 1 new permission in GitHub."));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2061,10 +2148,10 @@ fn modal_signed_in_again_after_its_sign_in_ended_is_taken_as_signed_in() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// An update of a control plane whose role was found to lack what lets it read prices: counted with what this version
-/// asks for that the control plane's did not (its copies of the runner image, three).
+/// An update whose version asks for nothing new, of a control plane whose role was found to lack only what lets it
+/// read: said as that many new read permissions in AWS.
 #[test]
-fn an_update_for_a_role_that_lacks_a_read_permission_counts_it_with_what_the_version_adds() {
+fn an_update_for_a_role_that_lacks_only_a_read_permission_says_it_asks_for_a_read_permission() {
     let served = serve(|_| {});
     let mut policy = superci_core::permissions::aws_runner_policy(superci_testkit::ACCOUNT, PLANE);
     policy["Statement"].as_array_mut().unwrap().retain(|s| s["Sid"] != "Prices");
@@ -2074,7 +2161,7 @@ fn an_update_for_a_role_that_lacks_a_read_permission_counts_it_with_what_the_ver
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     until("the role read", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("1 permission to allow"));
-    until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("4 new permissions in AWS"));
+    until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("1 new read permission in AWS"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -4705,10 +4792,9 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
         let (got, text) = post(&mut b, "/plane/aws", fields);
         assert!(got == status && text.contains(said), "{fields:?}: {got} {text}");
     }
-    // As a classic account answered: a region where the image jobs run on is not yet, refused. As a project of AWS's
-    // new sign-up: a region its organization refuses, refused, saying whose rule it is.
-    for (look, region, marker, said) in [(include_str!("../fixtures/aws/classic/look.jsonl"), "ca-central-1", "Not in Canada", "No job could start in Canada"),
-        (include_str!("../fixtures/aws/project-activated/look.jsonl"), "us-east-1", "The other 11 are refused", "AWS account 111111111111 cannot use N. Virginia")] {
+    // As a project of AWS's new sign-up: a region its organization refuses, refused, saying whose rule it is. (A region
+    // the image jobs run on is not in yet is set up, its image copied in with it.)
+    for (look, region, marker, said) in [(include_str!("../fixtures/aws/project-activated/look.jsonl"), "us-east-1", "The other 11 are refused", "AWS account 111111111111 cannot use N. Virginia")] {
         account.replaying(look, &[]);
         // (Looked at again, as its Refresh does; the page shows that account before anything is asked of it.)
         post(&mut b, "/aws/look", &[("next", "?p=plane")]);
@@ -4735,6 +4821,18 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
         assert!(std::time::Instant::now() < end, "{}", b.text("main"));
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    // A region AWS will not let it read: said, before anything is made there.
+    account.fail("DescribeVpcs", 403, &superci_testkit::ec2_error("UnauthorizedOperation", "You are not authorized to perform this operation."), None);
+    let (got, text) = post(&mut b, "/plane/aws", &[("region", "us-east-1"), ("account", "111111111111")]);
+    assert!(got < 400, "{got} {text}");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Try again") { assert!(std::time::Instant::now() < end, "{}", common::words(&common::part(&link, "/?p=plane&fragment=1").1)); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    let page = common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    assert!(page.contains("us-east-1: ") && page.contains("not authorized"), "{page}");
+    assert!(!account.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().unwrap_or_default().contains("CreateRole")), "nothing made");
+    account.fail_none();
+    let (got, text) = post(&mut b, "/plane/start-over", &[]);
+    assert!(got < 400, "{got} {text}");
     // With nothing answered by AWS it stops, and says so; started over, what it made is removed.
     let (got, text) = post(&mut b, "/plane/aws", &[("region", "us-east-1"), ("account", "111111111111")]);
     assert!(got < 400, "{got} {text}");
@@ -6841,7 +6939,7 @@ fn a_control_plane_that_stops_taking_the_key_while_its_reading_is_kept_is_read_a
 }
 
 #[test]
-fn an_account_that_may_run_only_where_the_image_is_not_is_offered_the_copy_first_then_waits_for_it() {
+fn an_account_that_may_run_only_where_the_image_is_not_is_set_up_there_with_the_image_copied_in() {
     // As a project of AWS's new sign-up answered (Stockholm alone allowed), without the image jobs run on there yet.
     let account = superci_testkit::Aws::serve();
     let none = r#"<?xml version="1.0" encoding="UTF-8"?><DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>"#;
@@ -6850,14 +6948,15 @@ fn an_account_that_may_run_only_where_the_image_is_not_is_offered_the_copy_first
     let home = common::aws_only(&account);
     let (mut child, link) = common::dashboard(&home);
     let page = || common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    // Set up there all the same: its image is copied in as it is set up, and said.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !page().contains("Needed before Set up: about ten minutes Copy the image into Stockholm") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
-    // Copied in (as AWS copied it into Canada): the row waits for the copy.
+    while !page().contains("Stockholm · its runner image is copied in Set up") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    // Copied in by itself (as AWS copied it into Canada): the account's section says it is on its way.
     account.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[("ca-central-1", "eu-north-1")]);
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "eu-north-1")]);
     assert!(status == 303 && to == "/?p=plane", "{status} {to} {}", common::words(&said));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !page().contains("Copying the image into Stockholm: about ten minutes") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    while !page().contains("It is being copied in: about ten minutes.") { assert!(std::time::Instant::now() < end, "{}", page()); std::thread::sleep(std::time::Duration::from_millis(300)) }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10655,7 +10754,7 @@ fn the_aws_account_card_says_what_each_kind_of_account_allows_and_whose_rule_a_r
         ("AWS not answering", vec![("DescribeVpcs".into(), 503, superci_testkit::ec2_error("Unavailable", "The service is unavailable. Please try again shortly."))],
             &["Not known", "AWS did not answer when asked what this account allows"]),
         ("the runner image in none of its regions", vec![("DescribeImages".into(), 200, "<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>".into())],
-            &["Runner image\nNot in", "No job can start there until it is copied in"]),
+            &["Runner image\nNot in", "It is copied in as a control plane or its runners are set up there"]),
     ];
     for (what, fails, says) in cases {
         let served = serve(|c| {
@@ -11327,7 +11426,7 @@ mod github_in_browser {
         // Listed, with its repository and its page at GitHub.
         let jobs = json(&home, &["jobs", "list"]).1;
         let listed = &jobs["jobs"][0];
-        assert_eq!((listed["job"].as_str(), listed["ended"].as_str()), (Some("test"), Some("passed")), "{jobs}");
+        assert_eq!((listed["job"].as_str(), listed["status"].as_str()), (Some("test"), Some("passed")), "{jobs}");
         assert!(listed["link"].as_str().unwrap().starts_with("https://github.com/acme/app/actions/runs/"), "{jobs}");
         // Its log, from GitHub.
         let o = superci(&home, &["jobs", "retrieve", &id.to_string()]);
@@ -12228,7 +12327,7 @@ mod gitlab_in_browser {
 
         let jobs = json(&home, &["jobs", "list"]).1;
         let listed = &jobs["jobs"][0];
-        assert_eq!((listed["job"].as_str(), listed["ended"].as_str()), (Some("test"), Some("passed")), "{jobs}");
+        assert_eq!((listed["job"].as_str(), listed["status"].as_str()), (Some("test"), Some("passed")), "{jobs}");
         assert_eq!(listed["link"].as_str(), Some(format!("https://gitlab.com/acme/app/-/jobs/{id}").as_str()), "{jobs}");
         let o = superci(&home, &["jobs", "retrieve", &id.to_string()]);
         let said = String::from_utf8_lossy(&o.stdout);
@@ -16014,7 +16113,7 @@ mod commands_dashboard_in_browser {
                 &["A project of AWS's new sign-up: it works in Stockholm only", "The other 11 are refused. By its AWS organization (policy p-example1)", "16 on-demand · 32 spot", "Runner image In Stockholm", "Managed from account 222222222222"]),
             ("project-paid/look", include_str!("../fixtures/aws/project-paid/look.jsonl"), "Kind          an AWS project (AWS's new sign-up): it works in eu-north-1 only, and spot machines are refused",
                 &["AWS keeps it to Stockholm and allows it no spot machines, so jobs run on on-demand machines", "Spot machines Not allowed By its AWS organization (policy p-example2)", "5 on-demand · 5 spot",
-                    "Not in Stockholm No job can start there until it is copied in", "Managed from account 222222222222"]),
+                    "Not in Stockholm It is copied in as a control plane or its runners are set up there", "Managed from account 222222222222"]),
         ];
         for (name, recording, said, shown) in cases {
             let served = serve(|_| {});
@@ -18363,9 +18462,9 @@ fn a_change_needing_a_cloud_whose_sign_in_is_over_says_so() {
     }
 }
 
-/// A control plane asked for in AWS where it could not run: a region the account's organization closes, one without
-/// the image jobs run on (both said before anything is made); then one that AWS stops, asked for again meanwhile,
-/// and started over, what it made removed (or said as left).
+/// A control plane asked for in AWS where it could not run: a region the account's organization closes (said before
+/// anything is made); then one that AWS stops, asked for again meanwhile, and started over, what it made removed (or
+/// said as left).
 #[test]
 fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_started_over() {
     let Some(mut b) = Browser::open(1300, 1000) else { eprintln!("no Chrome here: skipped"); return };
@@ -18379,8 +18478,6 @@ fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_s
     b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
     let (got, text) = post(&mut b, "/plane/aws", &[("region", "eu-west-1"), ("account", "111111111111")]);
     assert!(got == 409 && text.contains("cannot use Ireland") && text.contains("organization"), "{got} {text}");
-    let (got, text) = post(&mut b, "/plane/aws", &[("region", "ca-central-1"), ("account", "111111111111")]);
-    assert!(got == 409 && text.contains("No job could start in Canada"), "{got} {text}");
     // One AWS stops (it answers nothing more), asked for again while it runs; then started over.
     served.aws.fail_none();
     served.aws.fail("CreateRole", 503, &superci_testkit::ec2_error("ServiceUnavailable", "Service is unavailable."), None);

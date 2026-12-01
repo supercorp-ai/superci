@@ -27,9 +27,6 @@ pub const AWS_RUNNER: &[Need] = &[
     Need { id: "UseItsOwnLaunchTemplates", what: "Start machines from, and remove, launch templates tagged as this control plane's", why: "The same: only its own templates, each used once.", since: "0.17.0", writes: true },
     Need { id: "TagLaunchTemplates", what: "Tag launch templates as they are made", why: "Only templates tagged as this control plane's can be used or removed by it.", since: "0.17.0", writes: true },
     Need { id: "CacheBucket", what: "Read, write and remove what is in its own cache buckets (superci-plane-<id>-<region>)", why: "Jobs' caches are kept in your account, in the region their machines run in: it signs a job's links to what it may read and write, and removes what is old.", since: "0.18.0", writes: true },
-    Need { id: "CopyRunnerImages", what: "Copy an image into a region", why: "Where the image jobs run on is not published (Stockholm, Spain), a job that asks for it gets your account's own copy: made when the first job asks, in some seven minutes, and kept in your storage there (about $1.15 a month for each kind of image in use).", since: "0.20.6", writes: true },
-    Need { id: "TagRunnerImages", what: "Tag such a copy and its snapshots as it is made", why: "Only images and snapshots tagged as SuperCI's runner image can be kept or removed by it.", since: "0.20.6", writes: true },
-    Need { id: "KeepRunnerImages", what: "Keep from removal, mark and remove images and snapshots tagged as SuperCI's runner image", why: "A copy is kept while jobs start from it, and removed with its storage once none has for a fortnight.", since: "0.20.6", writes: true },
 ];
 
 /// How each of `AWS_RUNNER`'s permissions is written as an IAM statement (its action, resource and condition), in the
@@ -52,12 +49,6 @@ const AWS_STATEMENTS: [(&str, Statement); AWS_RUNNER.len()] = [
     ("TagLaunchTemplates", |arn, _| ("ec2:CreateTags".into(), arn("*/*").into(), Some(json!({ "StringEquals": { "ec2:CreateAction": ["CreateLaunchTemplate", "CreateFleet"] } })))),
     // Objects only, in its own buckets (a bucket is made and removed by the dashboard, with your sign-in).
     ("CacheBucket", |_, plane_id| (json!(["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]), format!("arn:aws:s3:::superci-plane-{plane_id}-*/*").into(), None)),
-    // (A copy is the account's own, of an image it can read: nothing of anyone's is changed by making one.)
-    ("CopyRunnerImages", |_, _| ("ec2:CopyImage".into(), "*".into(), None)),
-    ("TagRunnerImages", |_, _| ("ec2:CreateTags".into(), json!(["arn:aws:ec2:*::image/*", "arn:aws:ec2:*::snapshot/*"]), Some(json!({ "StringEquals": { "ec2:CreateAction": "CopyImage" } })))),
-    // Only what carries the tag (`aws::IMAGE_TAG`): no other image or snapshot of the account's.
-    ("KeepRunnerImages", |_, _| (json!(["ec2:EnableImageDeregistrationProtection", "ec2:DisableImageDeregistrationProtection", "ec2:DeregisterImage", "ec2:DeleteSnapshot", "ec2:CreateTags", "ec2:DeleteTags"]),
-        json!(["arn:aws:ec2:*::image/*", "arn:aws:ec2:*::snapshot/*"]), Some(json!({ "StringEquals": { "aws:ResourceTag/superci": "runner-image" } })))),
 ];
 
 /// One of `AWS_RUNNER`'s statements, for this account and control plane.

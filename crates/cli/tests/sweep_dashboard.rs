@@ -173,6 +173,8 @@ pages! {
     the_workflows_page_holds_with_each_call_and_store_operation_failing: "the workflows page", none, "/?p=workflows&fragment=1", "Workflows";
     the_runs_page_holds_with_each_call_and_store_operation_failing: "the runs page", with_run, "/?p=runs&fragment=1", "Runs";
     the_jobs_page_holds_with_each_call_and_store_operation_failing: "the jobs page", with_run, "/?p=jobs&fragment=1", "Jobs";
+    a_filtered_runs_page_holds_with_each_call_and_store_operation_failing: "a filtered runs page", with_run, "/?p=runs&filter=status%3Apassed&fragment=1", "Runs";
+    a_filtered_jobs_page_holds_with_each_call_and_store_operation_failing: "a filtered jobs page", with_run, "/?p=jobs&filter=status%3Apassed&after=1&fragment=1", "Jobs";
     the_control_planes_page_holds_with_each_call_and_store_operation_failing: "the control planes page", none, "/?p=planes&fragment=1", "Control plane";
     the_settings_page_holds_with_each_call_and_store_operation_failing: "the settings page", none, "/?p=settings&fragment=1", "Settings";
     the_changelog_holds_with_each_call_and_store_operation_failing: "the changelog", none, "/?p=changes&fragment=1", "Changelog";

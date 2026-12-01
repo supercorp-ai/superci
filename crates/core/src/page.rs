@@ -357,7 +357,7 @@ body.busy::before{content:"";position:fixed;z-index:50;top:0;left:0;height:2px;w
 .spark{display:block;width:100%;height:36px;margin:14px 0 2px;overflow:visible}.spark .base{stroke:var(--rule);stroke-width:1}.spark .a{fill:var(--accent);opacity:.8}.spark .b{fill:var(--bad-fill);opacity:.75}.spark .hit{fill:transparent}.spark g:hover .a{opacity:1}
 .jobs-card .card-head{align-items:baseline}.kpi-num{font-size:30px;font-weight:650;letter-spacing:-.04em;line-height:1.05;font-variant-numeric:tabular-nums}.kpi-cap{margin-top:4px;font-size:13.5px;color:var(--muted)}.kpi-sub{margin-top:8px;min-height:24px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:12.5px;color:var(--muted)}
 .list-title{font-size:15px;font-weight:600;margin:28px 0 10px}.needs{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:12px}.needs li{display:grid;gap:3px}.need-what{display:flex;align-items:center;gap:8px;justify-content:space-between}.needs small{color:var(--muted);font-size:12.5px;line-height:1.45}.side-update .asks{display:block;margin-top:4px;color:var(--muted)}.asks-list{border-bottom:1px solid var(--rule-soft);padding-bottom:14px;margin-bottom:6px}.limits{display:grid;gap:14px}.limits.out{margin-top:14px;padding:12px 12px 12px 14px;border:1px dashed var(--rule-soft);border-radius:12px}
-.log-card .card-head{flex-wrap:wrap}.log-tools{margin-left:auto;display:flex;gap:6px;align-items:center}.log-search{height:28px;width:160px;padding:0 10px;border:1px solid var(--rule-soft);border-radius:999px;background:var(--card-2);color:var(--ink);font-size:12.5px}.log-tools .chip.on{background:var(--ink);color:var(--card)}
+.list-filter{margin-left:auto;display:flex;gap:6px;align-items:center}.list-filter .log-search{width:300px;max-width:52vw}.log-card .card-head{flex-wrap:wrap}.log-tools{margin-left:auto;display:flex;gap:6px;align-items:center}.log-search{height:28px;width:160px;padding:0 10px;border:1px solid var(--rule-soft);border-radius:999px;background:var(--card-2);color:var(--ink);font-size:12.5px}.log-tools .chip.on{background:var(--ink);color:var(--card)}
 .log-steps{margin-top:10px;border:1px solid var(--rule-soft);border-radius:12px;overflow:hidden}.lstep+.lstep{border-top:1px solid var(--rule-soft)}.lstep>summary{display:flex;align-items:center;gap:10px;padding:9px 14px;cursor:pointer;list-style:none;font-size:13px}.lstep>summary::-webkit-details-marker{display:none}.lstep>summary:hover{background:var(--card-2)}.lstep[open]>summary{background:var(--card-2)}
 .lsn{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lsb{flex:1;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}
@@ -515,6 +515,10 @@ fn aws_region(id: &str) -> Option<&'static Region> { AWS_REGIONS.iter().find(|r|
 /// A region's name as AWS's console writes it (one not named here: its id).
 pub fn region_name(region: &str) -> &str { aws_region(region).map_or(region, |r| r.name) }
 
+/// A region with its name, as pickers show it: "US East (N. Virginia) · us-east-1", with `between` between them (one
+/// not named here: its id, once).
+pub fn region_said(region: &str, between: &str) -> String { aws_region(region).map_or_else(|| region.to_string(), |r| format!("{}{between}{region}", r.name)) }
+
 /// A region's short name: "N. Virginia" for us-east-1 (one not named here: its id).
 pub fn region_short(region: &str) -> String { aws_region(region).map_or(region, |r| r.short).to_string() }
 
@@ -550,6 +554,7 @@ mod tests {
         assert_eq!((region_name("eu-south-2"), region_short("eu-south-2"), nearby_regions("eu-south-2")), ("Europe (Spain)", "Spain".to_string(), &["eu-west-1", "eu-central-1"][..]));
         // A region AWS opens after this was written is called by its id, and put after the ones named.
         assert_eq!((region_name("mars-1"), region_short("mars-1"), nearby_regions("mars-1")), ("mars-1", "mars-1".to_string(), &[][..]));
+        assert_eq!((region_said("eu-south-2", " · "), region_said("mars-1", " · ")), ("Europe (Spain) · eu-south-2".to_string(), "mars-1".to_string()));
         let mut listed = vec!["mars-1".to_string(), "eu-south-2".into(), "us-east-1".into(), "eu-west-1".into()];
         sort_regions(&mut listed);
         assert_eq!(listed, ["us-east-1", "eu-west-1", "eu-south-2", "mars-1"]);

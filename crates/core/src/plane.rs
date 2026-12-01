@@ -508,16 +508,21 @@ fn is_zero(n: &u32) -> bool { *n == 0 }
 /// (see `spot_out`).
 const SPOT_PAUSE: (usize, u64, u64) = (2, 15 * 60_000, 30 * 60_000);
 
-/// Where spot machines are passed over now, for those AWS took back lately (see `ControlPlane::spot_out`): a region,
-/// each pool (its region, type and zone), or everywhere.
+/// Where spot machines are passed over now, for those AWS took back lately (see `ControlPlane::spot_out`): a region of
+/// an account (by its word), each pool (its account, region, type and zone), or everywhere. By account: a zone's name
+/// (`us-east-2a`) is another zone in another account, and one account short of machines says nothing of another's.
 #[derive(Default)]
-struct SpotOut { everywhere: bool, regions: Vec<String>, pools: Vec<(String, String, String)> }
+struct SpotOut { everywhere: bool, regions: Vec<(String, String)>, pools: Vec<(String, String, String, String)> }
 
 impl SpotOut {
     /// As the status says it.
     fn said(&self) -> serde_json::Value {
-        serde_json::json!({ "everywhere": self.everywhere, "regions": self.regions, "pools": self.pools.iter().map(|(region, kind, zone)| serde_json::json!({ "region": region, "type": kind, "zone": zone })).collect::<Vec<_>>() })
+        serde_json::json!({ "everywhere": self.everywhere, "regions": self.regions.iter().map(|(account, region)| serde_json::json!({ "account": account, "region": region })).collect::<Vec<_>>(),
+            "pools": self.pools.iter().map(|(account, region, kind, zone)| serde_json::json!({ "account": account, "region": region, "type": kind, "zone": zone })).collect::<Vec<_>>() })
     }
+
+    /// Whether an account's region is passed over.
+    fn region_out(&self, account: &str, region: &str) -> bool { self.regions.iter().any(|(a, r)| a == account && r == region) }
 }
 
 /// Where each Modal Function preempted is noted (`modal:preempted:<ms>:<job>`), and each job run again for one
@@ -1019,17 +1024,15 @@ pub const CLOUD_SAYS_KEY: &str = "cloud:says";
 /// of its own version, so the dashboard asks for an update (which brings a newer pin).
 const IMAGE_LEFT: &str = "image:left:";
 
-/// Where the control plane notes an image a job asked for that a region of an AWS account did not have, by account,
-/// region and kind (see `ImageAsked`): kept a fortnight, and said by its status.
+/// Where the control plane notes a kind of image jobs asked for in a region of an AWS account that has none (its
+/// maker does not publish it there, and the account has no copy), by account, region and kind (see `ImageAsked`):
+/// kept a fortnight after the last ask, gone once the region has it, and said by its status. A person copies it in
+/// (the dashboard, `superci images create`): the control plane makes no copies.
 const IMAGE_ASKED: &str = "image:asked:";
 
-/// An image a job asked for where it was not (a region its maker does not publish it in), and what came of it:
-/// `copying` (a copy is on its way, some seven minutes), `there`, or `failed` with what AWS said (the role may not
-/// copy images, or cannot read the regions it would come from).
+/// A kind of image jobs asked for where a region had none: since when, and when last (noted once a minute at most).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct ImageAsked { pub account: String, pub region: String, pub kind: String, pub at_ms: u64, pub looked_ms: u64, pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String> }
+pub struct ImageAsked { pub account: String, pub region: String, pub kind: String, pub first_ms: u64, pub last_ms: u64 }
 
 /// Where the control plane notes a spot pool (a machine type in a zone of a region) that had no machine or took one
 /// back, with when: the next jobs ask the other pools first.
@@ -1118,8 +1121,51 @@ fn recent_of(key: &str) -> Option<(u64, String)> {
     Some((at.parse().ok()?, id.to_string()))
 }
 
-/// How many of a day's jobs are given at once (see `jobs_of_day`).
-const DAY_SHOWN: usize = 500;
+/// How many a page of a list holds unless it asks (`limit=`), and at most.
+pub const PAGE: (usize, usize) = (20, 100);
+/// How many jobs one request for a list reads at most: a page a filter few jobs match ends there, saying where to go
+/// on from (`next`), so no request reads ninety days at once.
+pub const LIST_READS: usize = 2_000;
+/// How many runs one request for runs reads at most (each one's jobs are a listing of the run index): a page a
+/// filter few runs hold ends there too, saying where to go on from.
+pub const LIST_RUNS: usize = 200;
+/// The span of one part of the `recent:` index (see `ControlPlane::recent_parts`): the first five of its thirteen digits.
+const RECENT_PART: u64 = 100_000_000;
+/// Where it is said that every job kept is in the `runjob:` index (`index_runs`).
+const RUNS_INDEXED: &str = "runs-indexed";
+/// When this version last swept (see `index_runs_gap`), and where a pass over the jobs a gap left out goes on from.
+const SWEPT_AT: &str = "swept-at";
+const RUNS_GAP_FROM: &str = "runs-index-gap";
+/// A gap in the sweeps this long or longer (they come every five minutes at most) is taken as another version's.
+const SWEEP_GAP_MS: u64 = 10 * 60_000;
+
+/// A job's place in the `runjob:` index: its run, the run's attempt, and the job (`runjob:<run>:<attempt>:<id>`), so that a
+/// run's jobs are read by its id alone. A pointer to the job's record (empty), kept as long as the job.
+fn run_index(j: &Job, id: &str) -> String { format!("runjob:{}:{}:{id}", j.run_id, j.attempt.unwrap_or(0)) }
+
+/// What a list asks: its filter, read against `fields` (as of `now`), how many, and the id to go on after. A filter
+/// or a limit not taken is said.
+fn list_asked(url: &url::Url, fields: &[crate::filter::Field], runs: bool, now: u64) -> std::result::Result<(crate::filter::Filter, usize, Option<String>), Response> {
+    let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
+    let filter = crate::filter::parse(&q("filter").unwrap_or_default(), fields, now).map_err(|e| Response::text(400, &e))?;
+    let limit = match q("limit") {
+        None => PAGE.0,
+        Some(n) => n.parse::<usize>().ok().filter(|n| (1..=PAGE.1).contains(n)).ok_or_else(|| Response::text(400, &format!("limit is 1 to {}", PAGE.1)))?,
+    };
+    let after = q("after").filter(|a| !a.is_empty());
+    if after.as_deref().is_some_and(|a| !after_valid(a, runs)) { return Err(Response::text(400, "after is an id (as a list gives them)")) }
+    Ok((filter, limit, after))
+}
+
+/// Whether `after` is what a list goes on from: an id; for runs also where reading stopped (`<when>:<job>`, as a
+/// page gives it when no run was in its place yet).
+pub fn after_valid(after: &str, runs: bool) -> bool {
+    let id = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    match after.split_once(':') {
+        None => id(after),
+        Some((at, job)) => runs && id(at) && !job.is_empty() && job.len() <= 80 && job.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+    }
+}
 
 /// The record a request names by `id` (a GitLab job is kept under its connection's name and its id: `gl`, the name,
 /// nothing for the first). What names no job is the asker's mistake: said as that, not as the control plane's failure.
@@ -1670,11 +1716,12 @@ impl<'a> ControlPlane<'a> {
                     j.interrupted = true;
                     self.keep(&job_key(&j), &j).await?;
                     // The pool that took it back is asked last for a while (it is short of machines now), and said
-                    // with the note of it, which `spot_out` goes by.
+                    // with the note of it, by its account, which `spot_out` goes by.
                     let mut pool = String::new();
                     if let (Some(region), Some(kind), Some(zone)) = (&j.region, &j.machine_type, &j.zone) {
-                        let _ = self.store.put(&pool_key(self.config.records.account_of(&j.cloud), region, kind, zone), self.clock.now_ms().to_string()).await;
-                        pool = format!(":{region}:{kind}:{zone}");
+                        let account = self.config.records.account_of(&j.cloud);
+                        let _ = self.store.put(&pool_key(account, region, kind, zone), self.clock.now_ms().to_string()).await;
+                        pool = format!(":{account}:{region}:{kind}:{zone}");
                     }
                     // One record each (two machines may say so at once), read by `spot_out`; Modal's apart (kept for
                     // the month's count, see `preempted`), so they never keep jobs off AWS's spot machines.
@@ -1744,9 +1791,12 @@ impl<'a> ControlPlane<'a> {
             // GitLab's projects, for the dashboard: which send their jobs here; switching one on or off; after the
             // connection changes, every webhook here gets the new secret.
             ("GET", "/job/log") if self.reader(&req) => self.job_log(&url).await,
-            // One job by its id, and a day's jobs: those no longer among the newest, which the status holds.
+            // One job or run by its id, and pages of jobs and runs by a filter: those no longer among the newest too,
+            // which the status holds.
             ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
-            ("GET", "/jobs") if self.reader(&req) => self.jobs_of_day(&url).await,
+            ("GET", "/jobs") if self.reader(&req) => self.jobs_listed(&url).await,
+            ("GET", "/runs") if self.reader(&req) => self.runs_listed(&url).await,
+            ("GET", "/run") if self.reader(&req) => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
             ("GET", "/github/deliveries") if self.reader(&req) => {
@@ -2160,27 +2210,173 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::json(&serde_json::json!({ "job": self.shown(&kept).await.pop() })))
     }
 
-    /// `GET /jobs?day=YYYY-MM-DD`: the jobs queued that day (UTC, as the limits count a day), the newest first, as
-    /// the status shows them; `more` when the day had over `DAY_SHOWN`.
-    async fn jobs_of_day(&self, url: &url::Url) -> Result<Response> {
-        let Some(day) = url.query_pairs().find(|(k, _)| k == "day").and_then(|(_, d)| day_of(&d)) else { return Ok(Response::text(400, "which day? (day=YYYY-MM-DD)")) };
-        let (from, to) = (day * 86_400_000, (day + 1) * 86_400_000);
-        let mut jobs: Vec<Job> = if self.indexed().await {
-            // (`recent:<when>:<id>`, when in thirteen digits of milliseconds: under three hours of them begin with
-            // the same six, so a day's are a few short listings, on any store.)
-            let (mut names, mut parts) = (vec![], from / 10_000_000..=(to - 1) / 10_000_000);
-            loop {
-                let Some(part) = parts.next() else { break };
-                names.extend(self.store.list(&format!("recent:{part:06}")).await?.iter().filter_map(|(k, _)| recent_of(k)).filter(|(at, _)| (from..to).contains(at)).map(|(_, id)| format!("job:{id}")));
-            }
-            self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
-        } else {
-            self.store.list("job:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).filter(|j| (from..to).contains(&j.at_ms)).collect()
+    /// The parts of the `recent:` index a span covers, the newest first (`None`: before the indexes are built, every
+    /// job at once). A part is `RECENT_PART` milliseconds: `recent:<when>:<id>`, when in thirteen digits, about a day
+    /// of them beginning with the same five, so the ninety days kept are some eighty listings at most (each one a
+    /// query on DynamoDB), and the newest part, read first, holds a day of jobs.
+    async fn recent_parts(&self, from: u64, to: u64) -> Vec<Option<u64>> {
+        if !self.indexed().await { return vec![None] }
+        (from / RECENT_PART..=to.saturating_sub(1) / RECENT_PART).rev().map(Some).collect()
+    }
+
+    /// One part's jobs (see `recent_parts`) between two times (`from` inclusive, `to` exclusive) and below a job's
+    /// (its time and id), the newest first: each one's time and id.
+    async fn recent_part(&self, part: Option<u64>, from: u64, to: u64, below: &Option<(u64, String)>) -> Result<Vec<(u64, String)>> {
+        let mut keys: Vec<(u64, String)> = match part {
+            Some(part) => self.store.list(&format!("recent:{part:05}")).await?.iter().filter_map(|(k, _)| recent_of(k)).collect(),
+            None => self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((serde_json::from_str::<Job>(&v).ok()?.at_ms, k.trim_start_matches("job:").to_string()))).collect(),
         };
-        jobs.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
-        let more = jobs.len() > DAY_SHOWN;
-        jobs.truncate(DAY_SHOWN);
-        Ok(Response::json(&serde_json::json!({ "jobs": self.shown(&jobs).await, "more": more })))
+        keys.retain(|(at, id)| (from..to).contains(at) && below.as_ref().is_none_or(|(b_at, b_id)| (*at, id.as_str()) < (*b_at, b_id.as_str())));
+        keys.sort_by(|a, b| b.cmp(a));
+        Ok(keys)
+    }
+
+    /// The same, each with its place in the index (its time there and its id), for those still kept.
+    async fn recent_jobs_keyed(&self, keys: &[(u64, String)]) -> Result<Vec<((u64, String), serde_json::Value)>> {
+        let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
+        let (kept, jobs): (Vec<(u64, String)>, Vec<Job>) = keys.iter().cloned().zip(self.store.get_many(&names).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).unzip();
+        Ok(kept.into_iter().zip(self.shown(&jobs).await).collect())
+    }
+
+    /// Jobs by their ids in the `recent:` index, as the status shows them.
+    async fn recent_jobs(&self, keys: &[(u64, String)]) -> Result<Vec<serde_json::Value>> {
+        let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
+        let jobs: Vec<Job> = self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect();
+        Ok(self.shown(&jobs).await)
+    }
+
+    /// The span a list reads: from a time (else as far back as jobs are kept) to one (else now).
+    fn list_span(&self, from: Option<u64>, to: Option<u64>) -> (u64, u64) {
+        let now = self.clock.now_ms();
+        (from.unwrap_or(now.saturating_sub(JOB_KEPT_MS + 86_400_000)), to.unwrap_or(u64::MAX).min(now + 86_400_000))
+    }
+
+    /// A job by its id as lists give it (a GitLab job's record is kept under its connection's name too: looked for
+    /// among those when no other has the id).
+    async fn job_by_id(&self, id: &str) -> Result<Option<Job>> {
+        if let Some(j) = get_json::<Job>(self.store, &format!("job:{id}")).await? { return Ok(Some(j)) }
+        Ok(self.store.list("job:gl").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).find(|j| j.job_id.to_string() == id))
+    }
+
+    /// `GET /jobs?filter=&limit=&after=`: the jobs a filter holds (see `records::JOB_FIELDS`), the newest first (by
+    /// when each was queued), a page of them as the status shows jobs; `has_more` and `next` (the id to go on after)
+    /// when there are more, or when `LIST_READS` jobs were read first.
+    async fn jobs_listed(&self, url: &url::Url) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let (filter, limit, after) = match list_asked(url, crate::records::JOB_FIELDS, false, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
+        let below = match after {
+            None => None,
+            Some(id) => match self.job_by_id(&id).await? { Some(j) => Some((j.at_ms, job_key(&j).trim_start_matches("job:").to_string())), None => return Ok(Response::text(404, "no such job kept")) },
+        };
+        let (from, to) = self.list_span(filter.between("created_at").0, filter.between("created_at").1);
+        let (mut found, mut read, mut last) = (vec![], 0usize, serde_json::Value::Null);
+        'parts: for part in self.recent_parts(from, to).await {
+            for keys in self.recent_part(part, from, to, &below).await?.chunks(100) {
+                for j in self.recent_jobs(keys).await? {
+                    read += 1;
+                    last = j["job_id"].clone();
+                    if filter.matches(&crate::records::job(&j, now)) { found.push(j) }
+                    if found.len() > limit || read >= LIST_READS { break 'parts }
+                }
+            }
+        }
+        let more = found.len() > limit || read >= LIST_READS;
+        found.truncate(limit);
+        let next = if !more { serde_json::Value::Null } else if found.len() == limit { found[limit - 1]["job_id"].clone() } else { last };
+        Ok(Response::json(&serde_json::json!({ "jobs": found, "has_more": more, "next": next })))
+    }
+
+    /// Every job kept, by its run, for reading runs before the `runjob:` index is complete (`index_runs`); None once it is.
+    async fn runs_unindexed(&self) -> Result<Option<HashMap<u64, Vec<Job>>>> {
+        if self.store.get(RUNS_INDEXED).await?.is_some() { return Ok(None) }
+        let mut by: HashMap<u64, Vec<Job>> = HashMap::new();
+        self.store.list("job:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).for_each(|j| by.entry(j.run_id).or_default().push(j));
+        Ok(Some(by))
+    }
+
+    /// A run's jobs, every attempt's, every one kept, as the status shows jobs (`unindexed`: see `runs_unindexed`).
+    async fn run_jobs(&self, run: u64, unindexed: &Option<HashMap<u64, Vec<Job>>>) -> Result<Vec<serde_json::Value>> {
+        let jobs: Vec<Job> = match unindexed {
+            Some(by) => by.get(&run).cloned().unwrap_or_default(),
+            None => {
+                let names: Vec<String> = self.store.list(&format!("runjob:{run}:")).await?.iter().filter_map(|(k, _)| k.splitn(4, ':').nth(3).map(|id| format!("job:{id}"))).collect();
+                self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
+            }
+        };
+        Ok(self.shown(&jobs).await)
+    }
+
+    /// `GET /run?id=`: a run kept, every attempt of it, its jobs as the status shows them (`jobs` empty when none).
+    async fn run_kept(&self, url: &url::Url) -> Result<Response> {
+        let Some(id) = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|r| *r > 0) else { return Ok(Response::text(400, "which run?")) };
+        let unindexed = self.runs_unindexed().await?;
+        Ok(Response::json(&serde_json::json!({ "jobs": self.run_jobs(id, &unindexed).await? })))
+    }
+
+    /// `GET /runs?filter=&limit=&after=`: the runs a filter holds (see `records::RUN_FIELDS`: each attempt a run of
+    /// its own), the newest first by when each run's first job was ever queued (its attempts together), a page of
+    /// them: their jobs, every one kept, as the status shows jobs. `next` is the run to go on after, or, when a page
+    /// ended with no run in its place yet, where its reading stopped (`<when>:<job>`), which `after` takes as well.
+    ///
+    /// Read from the newest jobs back. Each run met is made whole from the `runjob:` index, and is in its place once
+    /// the jobs read are older than its first: no run not met yet can come before it.
+    async fn runs_listed(&self, url: &url::Url) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let (filter, limit, after) = match list_asked(url, crate::records::RUN_FIELDS, true, now) { Ok(asked) => asked, Err(said) => return Ok(said) };
+        // (A run: its first job's time ever, its id, the records of its attempts that the filter holds, its jobs.)
+        type Met = (u64, u64, usize, Vec<serde_json::Value>);
+        let first_ever = |jobs: &[serde_json::Value]| jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min();
+        let unindexed = self.runs_unindexed().await?;
+        // Where to go on from: after a run (its first job's time and its id), or below where a page's reading stopped.
+        let (mut below, mut stopped): (Option<(u64, u64)>, Option<(u64, String)>) = (None, None);
+        match after.as_deref().map(|a| a.split_once(':')) {
+            None => {}
+            Some(Some((at, job))) => stopped = Some((at.parse().unwrap_or_default(), job.to_string())),
+            Some(None) => {
+                let run = after.as_deref().unwrap_or_default().parse::<u64>().unwrap_or_default();
+                match first_ever(&self.run_jobs(run, &unindexed).await?) { Some(at) => below = Some((at, run)), None => return Ok(Response::text(404, "no such run kept")) }
+            }
+        }
+        // (A run that began before `to` may have jobs after it, but its first is before it: reading jobs up to `to`
+        // meets every run there is to list.)
+        let (from, to) = filter.between("created_at");
+        let upper = match (to, below.map(|(at, _)| at + 1).or(stopped.as_ref().map(|(at, _)| at + 1))) { (Some(t), Some(b)) => Some(t.min(b)), (t, b) => t.or(b) };
+        let (from, to) = self.list_span(from, upper);
+        let (mut met, mut seen, mut read, mut position) = (Vec::<Met>::new(), std::collections::HashSet::new(), 0usize, u64::MAX);
+        // (In its place: older jobs read than its first; holding to the filter and coming after `below`.)
+        let placed = |m: &Met, position: u64| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b) && m.2 > 0;
+        let mut capped = false;
+        let mut last = String::new();
+        'parts: for part in self.recent_parts(from, to).await {
+            for keys in self.recent_part(part, from, to, &stopped).await?.chunks(100) {
+                for (key, j) in self.recent_jobs_keyed(keys).await? {
+                    read += 1;
+                    (position, last) = key;
+                    let run = j["run_id"].as_u64().unwrap_or_default();
+                    if run > 0 && seen.insert(run) {
+                        let jobs = self.run_jobs(run, &unindexed).await?;
+                        let holding = crate::records::runs(&jobs, now).iter().filter(|r| filter.matches(r)).count();
+                        met.push((first_ever(&jobs).unwrap_or(position), run, holding, jobs));
+                    }
+                    if met.iter().filter(|m| placed(m, position)).count() > limit { break 'parts }
+                    if read >= LIST_READS || met.len() >= LIST_RUNS { capped = true; break 'parts }
+                }
+            }
+        }
+        // (Every job read: every run met is in its place.)
+        if !capped && met.iter().filter(|m| placed(m, position)).count() <= limit { position = 0 }
+        let mut placed_runs: Vec<&Met> = met.iter().filter(|m| placed(m, position)).collect();
+        placed_runs.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        let more = placed_runs.len() > limit || capped;
+        placed_runs.truncate(limit);
+        // (Where to go on from: the last run given, or with none to give the oldest run met in its place, so that
+        // the next page reads on from there.)
+        // With none in its place yet (every run met began before the jobs read), where reading stopped: every run not
+        // given yet began there or before, and the next page reads on below it.
+        let next = if !more { serde_json::Value::Null } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1).into() }
+            else { match met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)) { Some(m) => m.1.into(), None => format!("{position}:{last}").into() } };
+        let jobs: Vec<&serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter()).collect();
+        Ok(Response::json(&serde_json::json!({ "jobs": jobs, "runs": placed_runs.iter().map(|m| m.1).collect::<Vec<_>>(), "has_more": more, "next": next })))
     }
 
     /// A job's log, for whoever may read: GitHub's for the job (with the App's token for its repository), or GitLab's
@@ -2344,9 +2540,9 @@ impl<'a> ControlPlane<'a> {
             // Kinds of image whose pinned build its maker deleted, with the one jobs boot instead (see `IMAGE_LEFT`).
             "images_left": self.store.list(IMAGE_LEFT).await.unwrap_or_default().into_iter().filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok())
                 .filter(|v| v["version"] == VERSION).collect::<Vec<_>>(),
-            // Images jobs asked for where a region did not have them, and what came of each (see `ImageAsked`).
+            // Kinds of image jobs asked for where a region had none (see `ImageAsked`).
             "images_asked": self.store.list(IMAGE_ASKED).await.unwrap_or_default().into_iter().filter_map(|(_, v)| serde_json::from_str::<ImageAsked>(&v).ok())
-                .map(|a| serde_json::json!({ "account": a.account, "region": a.region, "kind": a.kind, "at_ms": a.at_ms, "state": a.state, "image": a.image, "error": a.error })).collect::<Vec<_>>(),
+                .map(|a| serde_json::json!({ "account": a.account, "region": a.region, "kind": a.kind, "first_ms": a.first_ms, "last_ms": a.last_ms })).collect::<Vec<_>>(),
             // Machines up now in each cloud, over every job (`jobs` is the newest fifty).
             "active": live.iter().filter(|j| active(j) && !j.cloud.is_empty()).fold(HashMap::<String, u32>::new(), |mut m, j| { *m.entry(place_of(j).to_string()).or_default() += 1; m }),
             // What the clouds and code hosts allow it (see permissions.rs): what the App asks for (each installation's
@@ -2791,7 +2987,7 @@ impl<'a> ControlPlane<'a> {
     async fn spot_steps(&self, a: &AwsConnection, place: &str, only: Option<&str>, types: &[String], os: &str, creds: &Credentials, out: &SpotOut, now: u64) -> Vec<(String, Vec<String>, Vec<(String, String)>)> {
         // (Not a region passed over for the machines it took back, see `spot_out`, while another is left.)
         let mut regions = self.place_regions(a, place, only);
-        if regions.iter().any(|r| !out.regions.contains(r)) { regions.retain(|r| !out.regions.contains(r)) }
+        if regions.iter().any(|r| !out.region_out(a.account(), r)) { regions.retain(|r| !out.region_out(a.account(), r)) }
         if regions.len() < 2 { return regions.into_iter().map(|r| (r, types.to_vec(), vec![])).collect() }
         let (mut seen, mut each) = (vec![], regions.iter().enumerate());
         loop {
@@ -2834,12 +3030,9 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// The current machine image in a region for a machine (Linux x64 or arm64, Linux with NVIDIA's drivers for GPUs,
-    /// Windows), with its disk's size (looked up at most every six hours).
-    ///
-    /// Where its maker does not publish it, the account's own copy of it (see `images`): taken up each time it is
-    /// looked up, before anything is started from it, and seen to when it is not there or of a build before the one
-    /// this version boots (`image_wanted`). Until its copy is there a region has no image, and the job goes to the
-    /// next, or waits when it names this one.
+    /// Windows), with its disk's size (looked up at most every six hours). Where its maker does not publish it, the
+    /// account's own copy of it (see `images`). A region with neither is passed by (or waited for, when a job's label
+    /// names it), and the kind asked for is noted for a person to copy in (`ImageAsked`).
     async fn image(&self, account: &str, region: &str, spec: &Spec, creds: &Credentials, now: u64) -> Result<(String, u32)> {
         let pattern = image_pattern(&self.config.image_name, spec, now);
         let key = format!("{region}/{pattern}");
@@ -2847,62 +3040,31 @@ impl<'a> ControlPlane<'a> {
         // The build this version pins; once its maker has deleted it, the oldest newer one, noted for the status.
         let kind = aws::image_flavor(&pattern);
         let pinned = aws::pinned_build(kind);
-        let owner = self.config.image_owner.as_str();
-        let picked = match aws::image_picked(self.http, region, creds, &[owner, "self"], owner, &pattern, pinned, now).await {
-            Ok(image) if image.own => match crate::images::take_up(self.http, region, creds, &image.id, image.released, now).await {
-                // (Removed between its listing and now: not there.)
-                Err(e) if crate::images::removed(&e) => Err(format!("no image {owner}/{pattern} in {region}")),
-                // (A role that may not keep images still starts machines from one: EC2 says each start, a day late.)
-                taken => { self.note_permission(account, "KeepRunnerImages", &taken).await; Ok(image) }
-            },
-            other => other,
+        let asked = format!("{IMAGE_ASKED}{account}:{region}:{kind}");
+        let (id, gb, instead) = match aws::image_for(self.http, region, creds, &self.config.image_owner, &pattern, pinned, now).await {
+            Err(e) if e.starts_with("no image ") => {
+                self.image_asked(&asked, account, region, kind, now).await;
+                return Err(format!("no {kind} runner image in {region}: `superci images create {region} --kind={kind}` copies it in"))
+            }
+            r => r?,
         };
-        let wanted = match &picked { Ok(image) => image.own && pinned.is_some_and(|pin| aws::build_of(&image.name) < pin), Err(e) => e.starts_with("no image ") };
-        if wanted { self.image_wanted(account, region, &pattern, pinned, creds, now).await }
-        let image = picked?;
+        let _ = self.store.delete(&asked).await;
         let note = format!("{IMAGE_LEFT}{kind}");
-        let _ = match (&image.instead, pinned) {
+        let _ = match (instead, pinned) {
             (Some(used), Some(pinned)) => self.store.put(&note, serde_json::json!({ "kind": kind, "pinned": pinned, "used": used, "version": VERSION }).to_string()).await,
             _ => self.store.delete(&note).await,
         };
-        self.cache.image.borrow_mut().insert(key, ((image.id.clone(), image.gb), now + 6 * 3_600_000));
-        Ok((image.id, image.gb))
+        self.cache.image.borrow_mut().insert(key, ((id.clone(), gb), now + 6 * 3_600_000));
+        Ok((id, gb))
     }
 
-    /// Looks after each AWS account's own copies of the runner image, in the regions its machines start in (see
-    /// `images::upkeep`): one no machine was started from for a fortnight is let go of, and removed two days on unless
-    /// one is. Nothing is asked of an account that has no copy but their listing.
-    async fn images_upkeep(&self, plane_url: &str, now: u64) {
-        let accounts: Vec<AwsConnection> = self.aws_connection().await.ok().flatten().into_iter().chain(self.further_aws().await.unwrap_or_default()).filter(|a| a.connected).collect();
-        let places: Vec<(&AwsConnection, String)> = accounts.iter().flat_map(|a| self.aws_regions(a).into_iter().map(move |region| (a, region))).collect();
-        for (a, region) in places {
-            let Ok(creds) = self.aws_creds(plane_url, a).await else { continue };
-            let kept = crate::images::upkeep(self.http, &region, &creds, now).await;
-            self.note_permission(a.account(), "KeepRunnerImages", &kept).await;
-        }
-    }
-
-    /// Sees to a copy of an image a region lacks (see `images::want`): looked into once a minute at most, however
-    /// many jobs ask, and noted for the status with what came of it (`ImageAsked`). Never an error of the job's: a
-    /// region without the image is one the job passes by, as before.
-    async fn image_wanted(&self, account: &str, region: &str, pattern: &str, pinned: Option<&str>, creds: &Credentials, now: u64) {
-        let kind = aws::image_flavor(pattern);
-        let key = format!("{IMAGE_ASKED}{account}:{region}:{kind}");
-        let was: Option<ImageAsked> = get_json(self.store, &key).await.ok().flatten();
-        if was.as_ref().is_some_and(|w| before(now, w.looked_ms + 60_000)) { return }
-        let seen = async {
-            let (from, image) = crate::images::source(self.http, creds, &self.config.image_owner, pattern, pinned, region, now).await?;
-            crate::images::want(self.http, region, creds, (from, &image.id), &image.name, now).await
-        }.await;
-        self.note_permission(account, "CopyRunnerImages", &seen).await;
-        let (state, image, error) = match seen {
-            Ok(crate::images::Wanted::There(copy)) => ("there", Some(copy.id), None),
-            Ok(crate::images::Wanted::Coming(copy)) => ("copying", Some(copy.id), None),
-            Ok(crate::images::Wanted::Asked(image)) => ("copying", image, None),
-            Err(e) => ("failed", None, Some(e.chars().take(300).collect())),
-        };
-        let asked = ImageAsked { account: account.into(), region: region.into(), kind: kind.into(), at_ms: was.map_or(now, |w| w.at_ms), looked_ms: now, state: state.into(), image, error };
-        let _ = self.store.put_until(&key, crate::io::json(&asked), now + crate::images::IDLE_MS).await;
+    /// Notes that jobs asked for a kind of image where a region has none (see `ImageAsked`): once a minute at most,
+    /// however many ask.
+    async fn image_asked(&self, key: &str, account: &str, region: &str, kind: &str, now: u64) {
+        let was: Option<ImageAsked> = get_json(self.store, key).await.ok().flatten();
+        if was.as_ref().is_some_and(|w| before(now, w.last_ms + 60_000)) { return }
+        let asked = ImageAsked { account: account.into(), region: region.into(), kind: kind.into(), first_ms: was.map_or(now, |w| w.first_ms), last_ms: now };
+        let _ = self.store.put_until(key, crate::io::json(&asked), now + 14 * 86_400_000).await;
     }
 
     /// The types among these that a region has, in their order (asked at most every six hours). One a region does
@@ -2933,7 +3095,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn pools_to_avoid(&self, account: &str, region: &str, out: &SpotOut, now: u64) -> Vec<(String, String)> {
         // (And those that took a machine back in the last half hour: see `spot_out`.)
-        let mut pools: Vec<(String, String)> = out.pools.iter().filter(|(r, _, _)| r == region).map(|(_, kind, zone)| (kind.clone(), zone.clone())).collect();
+        let mut pools: Vec<(String, String)> = out.pools.iter().filter(|(a, r, _, _)| a == account && r == region).map(|(_, _, kind, zone)| (kind.clone(), zone.clone())).collect();
         for (key, at) in self.store.list(&format!("{}pool:{region}:", aws_notes(account))).await.unwrap_or_default() {
             if at.parse::<u64>().is_ok_and(|at| before(now, at + 900_000)) { pools.push(pool_of(&key)) } else { let _ = self.store.delete(&key).await; }
         }
@@ -2964,15 +3126,15 @@ impl<'a> ControlPlane<'a> {
             .filter_map(|(k, v)| v.parse().ok().map(|at| (at, k.split(':').skip(4).map(str::to_string).collect()))).collect();
         taken.sort();
         let lately = |at: u64| now.saturating_sub(at) < pause;
-        let (placed, unplaced): (Vec<&(u64, Vec<String>)>, Vec<&(u64, Vec<String>)>) = taken.iter().partition(|(_, pool)| pool.len() == 3);
+        let (placed, unplaced): (Vec<&(u64, Vec<String>)>, Vec<&(u64, Vec<String>)>) = taken.iter().partition(|(_, pool)| pool.len() == 4);
         let everywhere = unplaced.windows(count).any(|w| w[count - 1].0.saturating_sub(w[0].0) <= within && lately(w[count - 1].0));
-        // How many different pools of its region took a machine back in the quarter of an hour up to this one.
-        let pools_then = |at: u64, region: &str| placed.iter().filter(|(then, pool)| pool[0] == region && *then <= at && at - then <= within).map(|(_, pool)| pool).collect::<std::collections::BTreeSet<_>>().len();
+        // How many different pools of its account's region took a machine back in the quarter of an hour up to this one.
+        let pools_then = |at: u64, account: &str, region: &str| placed.iter().filter(|(then, pool)| pool[0] == account && pool[1] == region && *then <= at && at - then <= within).map(|(_, pool)| pool).collect::<std::collections::BTreeSet<_>>().len();
         let mut out = SpotOut { everywhere, ..Default::default() };
         placed.iter().filter(|(at, _)| lately(*at)).for_each(|(at, pool)| {
-            let taken = (pool[0].clone(), pool[1].clone(), pool[2].clone());
+            let taken = (pool[0].clone(), pool[1].clone(), pool[2].clone(), pool[3].clone());
             if !out.pools.contains(&taken) { out.pools.push(taken) }
-            if pools_then(*at, &pool[0]) >= count && !out.regions.contains(&pool[0]) { out.regions.push(pool[0].clone()) }
+            if pools_then(*at, &pool[0], &pool[1]) >= count && !out.region_out(&pool[0], &pool[1]) { out.regions.push((pool[0].clone(), pool[1].clone())) }
         });
         out
     }
@@ -2984,7 +3146,7 @@ impl<'a> ControlPlane<'a> {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) == "modal" { return again }
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| s.or(&self.config.machine)).unwrap_or_default();
-        match self.place(&spec, j.provider == "gitlab", true, &[], false, &[]).await {
+        match self.place(&spec, j.provider == "gitlab", true, &SpotOut::default(), false, &[]).await {
             Ok(Placement::Run(places)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -2995,6 +3157,9 @@ impl<'a> ControlPlane<'a> {
     async fn run_again(&self, j: &mut Job, mut r: Rerun, now: u64) -> bool {
         let settled = async {
             if now.saturating_sub(r.at_ms) > 6 * 3_600_000 { return Some("not run again: its run was still going six hours later".to_string()) }
+            // (Asked for already, with another job of its run that got here first: run again, whatever its new attempt
+            // did since. Its run passing is then that attempt passing, not its run passing without it.)
+            if self.store.get(&format!("rerun-asked:{}", r.job_id)).await.ok().flatten().is_some() { return Some("asked".into()) }
             // GitHub not answering now (a token, the run's status): asked again the next minute.
             let (app, token) = self.github_for(j).await?;
             let api = app.api();
@@ -3088,7 +3253,7 @@ impl<'a> ControlPlane<'a> {
     /// `no_spot`: AWS's spot machines are passed over when another place can run it (see `Job::no_spot`, `spot_out`);
     /// `out`: so are those of a place whose regions are all passed over.
     /// `no_function`: Modal's Functions likewise, for a job Modal preempted.
-    async fn place(&self, spec: &Spec, gitlab: bool, no_spot: bool, out: &[String], no_function: bool, failed_at: &[String]) -> Result<Placement> {
+    async fn place(&self, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String]) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let mut connected = vec![];
@@ -3181,7 +3346,7 @@ impl<'a> ControlPlane<'a> {
             places.push((cloud.clone(), runner, size));
         }
         // Spot is passed over only when something else can take the job: with nothing else, a spot machine it is.
-        let all_out = |runner: &Runner, place: &str| matches!(runner, Runner::Aws(a) if self.place_regions(a, place, spec.region.as_deref()).iter().all(|r| out.contains(r)));
+        let all_out = |runner: &Runner, place: &str| matches!(runner, Runner::Aws(a) if self.place_regions(a, place, spec.region.as_deref()).iter().all(|r| out.region_out(a.account(), r)));
         let passed = |(c, runner, _): &(String, Runner, Size)| (no_spot || all_out(runner, c)) && self.config.records.aws_spot(c);
         if places.iter().any(|p| !passed(p)) { places.retain(|p| !passed(p)) }
         // (And Functions, for a job Modal preempted.)
@@ -3521,6 +3686,7 @@ impl<'a> ControlPlane<'a> {
         else { self.store.put_until(&format!("live:{id}"), String::new(), now + LIVE_AFTER_MS).await? }
         if new {
             self.store.put_until(&format!("recent:{:013}:{id}", j.at_ms), String::new(), j.at_ms + JOB_KEPT_MS).await?;
+            if j.run_id > 0 { self.store.put_until(&run_index(j, id), String::new(), j.at_ms + JOB_KEPT_MS).await? }
             // (Not put in it, the record goes: the next read makes it again from the index, this job among them.)
             if self.note_newest(j.at_ms, id).await.is_err() { self.store.delete(NEWEST).await? }
             // A repository's newest job of GitHub's, for the look for jobs GitHub never told of (two weeks of them).
@@ -3571,6 +3737,56 @@ impl<'a> ControlPlane<'a> {
         self.store.delete("reindex-at").await?;
         self.cache.indexed.set(true);
         Ok(true)
+    }
+
+    /// Puts the jobs kept before the `runjob:` index (0.21.0) in it, `budget` jobs at a time (the first one not done yet
+    /// is kept, to go on from), once: until then runs are read from every job (`runs_unindexed`).
+    async fn index_runs(&self, budget: usize) -> Result<bool> {
+        if self.store.get(RUNS_INDEXED).await?.is_some() { return Ok(true) }
+        let after = self.store.get("runs-index-at").await?.unwrap_or_default();
+        for (done, (key, v)) in self.store.list("job:").await?.into_iter().filter(|(k, _)| *k >= after).enumerate() {
+            if done == budget { self.store.put("runs-index-at", key).await?; return Ok(false) }
+            let Ok(j) = serde_json::from_str::<Job>(&v) else { continue };
+            if j.run_id > 0 { self.store.put_until(&run_index(&j, key.trim_start_matches("job:")), String::new(), j.at_ms + JOB_KEPT_MS).await? }
+        }
+        self.store.put(RUNS_INDEXED, self.clock.now_ms().to_string()).await?;
+        self.store.delete("runs-index-at").await?;
+        Ok(true)
+    }
+
+    /// Puts in the run index the jobs a gap in this version's sweeps may have left out of it: when its last sweep is
+    /// more than `SWEEP_GAP_MS` ago, another version may have run meanwhile (one from before the run index, after a
+    /// rollback), whose jobs it never indexed. Those queued since a while before that sweep are put in, `budget` at a
+    /// time from where the last sweep left off (`RUNS_GAP_FROM`); none are when the sweeps came as they do.
+    async fn index_runs_gap(&self, now: u64, budget: usize) -> Result<()> {
+        let last = self.store.get(SWEPT_AT).await?.and_then(|v| v.parse::<u64>().ok());
+        if last.is_none_or(|l| now.saturating_sub(l) >= 60_000) { self.store.put(SWEPT_AT, now.to_string()).await? }
+        let pending = self.store.get(RUNS_GAP_FROM).await?.and_then(|c| recent_of(&format!("recent:{c}")));
+        let from = match (last.filter(|l| now.saturating_sub(*l) > SWEEP_GAP_MS), pending) {
+            // (The older of the two; from a moment's start, before any job of it, where they share the moment.)
+            (Some(l), Some(p)) => if l.saturating_sub(SWEEP_GAP_MS) <= p.0 { (l.saturating_sub(SWEEP_GAP_MS), String::new()) } else { p },
+            (Some(l), None) => (l.saturating_sub(SWEEP_GAP_MS), String::new()),
+            (None, Some(p)) => p,
+            (None, None) => return Ok(()),
+        };
+        // (The oldest first, after where it left off: a day of the index at a time.)
+        let mut keys: Vec<(u64, String)> = vec![];
+        for part in from.0 / RECENT_PART..=now / RECENT_PART {
+            keys.extend(self.store.list(&format!("recent:{part:05}")).await?.iter().filter_map(|(k, _)| recent_of(k)).filter(|k| (k.0, k.1.as_str()) > (from.0, from.1.as_str()) && k.0 <= now));
+            if keys.len() >= budget { break }
+        }
+        keys.sort();
+        keys.truncate(budget);
+        let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
+        for ((_, id), v) in keys.iter().zip(self.store.get_many(&names).await?) {
+            let Some(j) = v.and_then(|v| serde_json::from_str::<Job>(&v).ok()) else { continue };
+            if j.run_id > 0 { self.store.put_until(&run_index(&j, id), String::new(), j.at_ms + JOB_KEPT_MS).await? }
+        }
+        match keys.last() {
+            Some((at, id)) if keys.len() == budget => self.store.put(RUNS_GAP_FROM, format!("{at:013}:{id}")).await?,
+            _ => self.store.delete(RUNS_GAP_FROM).await?,
+        }
+        Ok(())
     }
 
     /// Counts the runs of jobs counted before runs were (0.19.6), `budget` jobs at a time (the first one not done yet is kept, to go on from),
@@ -3711,7 +3927,7 @@ impl<'a> ControlPlane<'a> {
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
-            let places = match self.place(&spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back.regions, job.no_spot, &job.failed_at).await? {
+            let places = match self.place(&spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
@@ -4121,7 +4337,7 @@ impl<'a> ControlPlane<'a> {
                     // limit not letting its machine start: a job larger than that limit would wait for room that
                     // never comes, when the spot limit it ran under a moment ago is free. A spot machine is asked
                     // for again (the pool that took one back is asked last, see `pools_to_avoid`).
-                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&spec, gitlab, false, &[], job.no_spot, &job.failed_at).await, Ok(Placement::Run(p)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
+                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at).await, Ok(Placement::Run(p)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
                         return Err(format!("{BACK_ON_SPOT}{}", answers.join("; ")))
                     }
                     if at_limit { return Err(format!("{AT_LIMIT}{}", answers.join("; "))) }
@@ -5611,19 +5827,19 @@ impl<'a> ControlPlane<'a> {
         // The store's own upkeep: what an earlier layout left is moved, a little each minute; what has passed its end
         // goes, once an hour (where the store does not remove it by itself).
         let _ = self.store.migrate(500).await;
-        let hourly = self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false);
-        if hourly {
+        if self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false) {
             let _ = self.store.put_until(&format!("upkeep:{}", now / 3_600_000), now.to_string(), now + 2 * 3_600_000).await;
             let _ = self.store.expire(now).await;
         }
         let plane_url = get_json::<String>(self.store, "plane_url").await?.unwrap_or_default();
-        // Its accounts' own copies of the runner image, looked after in that hour's turn too (see `images_upkeep`).
-        if hourly { self.images_upkeep(&plane_url, now).await }
         let (mut active, mut waiting) = (0, 0);
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
         // (And the runs of jobs counted before runs were, once the indexes are there.)
-        if self.indexed().await { let _ = self.recount_runs(150).await; }
+        if self.indexed().await {
+            let _ = self.recount_runs(150).await;
+            if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
+        }
         let kept = self.live_jobs().await?;
         *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs

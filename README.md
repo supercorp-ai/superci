@@ -70,8 +70,12 @@ The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS,
 
 ## Contributors
 
-- [Domas Bitvinskas](https://github.com/Nedomas)
-- [Taras Kornichuk](https://github.com/artile): Modal deploys in a new workspace and Modal sign-ins ([#2](https://github.com/supercorp-ai/superci/pull/2), [#7](https://github.com/supercorp-ai/superci/pull/7))
+- Domas Bitvinskas ([@Nedomas](https://github.com/Nedomas))
+- Taras Kornichuk ([@artile](https://github.com/artile))
+- [@hogyny](https://github.com/hogyny)
+- [@alen-hubora](https://github.com/alen-hubora)
+- Nathan Palmer ([@nathanpalmer](https://github.com/nathanpalmer))
+- Philipp ([@Tentoxa](https://github.com/Tentoxa))
 
 ## License
 

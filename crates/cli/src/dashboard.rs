@@ -21,7 +21,7 @@ use superci_core::io::Response;
 use superci_core::settings::Conflict;
 use superci_core::plane::{Account, AwsBudget, Launcher, Pool, Records, Routing, RunnerRecord, AWS_ON_DEMAND, MODAL_FUNCTIONS, CLOUDFLARE_LOCATIONS as CF_LOCATIONS, MAX_CPU, MAX_JOB_MINUTES};
 use superci_core::spec::{Capacity, Spec};
-use superci_core::page::{document, esc, manifest_form, nearby_regions, region_name, region_short, REGIONS};
+use superci_core::page::{document, esc, manifest_form, nearby_regions, region_name, region_said, region_short, REGIONS};
 
 use crate::aws;
 use crate::aws_plane;
@@ -113,6 +113,8 @@ pub struct Dashboard {
     job_shown: (String, String),
     /// The run its page shows (`?p=run&repo=…&id=…&attempt=…`).
     run_shown: (String, String, String),
+    /// The Runs and Jobs pages' filter and the id to go on after, as their address says them.
+    list_shown: (String, String),
     aws_pending: Option<aws::Pending>,
     /// When the sign-in with AWS under way was started (see `aws_stuck`).
     aws_asked_ms: u64,
@@ -466,7 +468,7 @@ fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
 
 /// The dashboard's time. In a debug build, `SUPERCI_LATER` names a file holding how many milliseconds a test moved it
 /// on: what it does after minutes is tested without waiting them.
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     #[cfg(debug_assertions)]
     if let Some(file) = std::env::var_os("SUPERCI_LATER") { return now + std::fs::read_to_string(file).ok().and_then(|ms| ms.trim().parse::<u64>().ok()).unwrap_or(0) }
@@ -496,38 +498,42 @@ pub enum Background { Deploy, Update, Move }
 /// job itself ended, as its code host said: Passed, or Failed when its own steps failed. Done, when that was not
 /// said (a job from before it was kept). Failed is also a job SuperCI could not run or finish; its row says why.
 fn job_ended(j: &serde_json::Value) -> (&'static str, &'static str) {
-    match (j["state"].as_str().unwrap_or_default(), j["conclusion"].as_str()) {
-        ("done", Some("success")) => ("good", "Passed"),
-        ("done", Some("failure" | "timed_out" | "startup_failure")) => ("bad", "Failed"),
-        ("done", Some("cancelled")) => ("", "Cancelled"),
-        ("done", Some("skipped" | "neutral")) => ("", "Skipped"),
-        ("done", _) => ("good", "Done"),
-        ("failed" | "swept", _) => ("bad", "Failed"),
-        // (An orphan is a job cancelled while its machine came up: that machine is ended unless it takes another job.)
-        ("cancelled" | "orphan", _) => ("", "Cancelled"),
-        ("running", _) => ("accent", "Running"),
-        ("waiting", _) => ("open", "Waiting"),
-        _ => ("open", "Starting"),
+    match superci_core::records::job_status(j) {
+        "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "skipped" => ("", "Skipped"), "done" => ("good", "Done"),
+        "running" => ("accent", "Running"), "waiting" => ("open", "Waiting"), _ => ("open", "Starting"),
     }
 }
 
-/// A job as commands say it: how it stands, what it is (its name, repository and workflow), the runner it got, how
-/// long it ran, what it cost, and why (when it failed or waits): the words the Jobs page has.
+/// A job as commands give it: its record (`superci_core::records::job`, what a filter reads), and words for people:
+/// its machine in words, why it failed or waits (or went off spot), the choice made for it, its Docker images, its
+/// disk, how its start went, and where its code host shows it.
 pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
-    let state = match j["state"].as_str().unwrap_or_default() { "done" => "done", "failed" | "swept" => "failed", "cancelled" | "orphan" => "cancelled", "running" => "running", "waiting" => "waiting", _ => "starting" };
-    let (title, sub) = job_names(j);
-    let why = if ["failed", "waiting"].contains(&state) { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
-    // (How the job itself ended, where a machine ran it to its end: `passed`, `failed`, …; apart from `state`.)
-    let ended = Some(job_ended(j).1.to_lowercase()).filter(|_| state == "done" && j["conclusion"].is_string());
-    serde_json::json!({ "id": j["job_id"], "state": state, "ended": ended, "job": title, "in": sub, "runner": runner_text(j).1, "disk": job_disk(j), "choice": choice_said(j), "images": images_said(j), "start": job_start(j), "cloud": j["cloud"], "took": duration(j), "usd": job_cost(j).filter(|c| *c > 0.0), "why": why, "link": job_link(j), "at_ms": j["at_ms"] })
+    let mut r = superci_core::records::job(j, now_ms());
+    let why = if ["failed", "waiting"].contains(&r["status"].as_str().unwrap_or_default()) && j["state"] != "done" { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
+    let said = [("machine_words", runner_text(j).1), ("why", why), ("link", job_link(j))];
+    said.into_iter().filter(|(_, v)| !v.is_empty()).for_each(|(k, v)| r[k] = v.into());
+    for (k, v) in [("choice", choice_said(j)), ("images", images_said(j))] { if let Some(v) = v { r[k] = v.into() } }
+    for (k, v) in [("disk", job_disk(j)), ("start", job_start(j))] { if !v.is_null() { r[k] = v } }
+    r
 }
 
-/// A run as commands say it: how it stands, what it is, how many of its jobs ran here, how long it took (ms, from its
-/// first job queued to its last one over), what it cost, and the job that was over last.
+/// A job's name for people and the line under it, from its record: "four" with "superci-bench · sizes".
+pub fn job_title(r: &serde_json::Value) -> (String, String) {
+    let repo = r["repo"].as_str().unwrap_or_default();
+    let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
+    match (r["job"].as_str(), r["workflow"].as_str()) {
+        (None, _) => (short, repo.split('/').next().unwrap_or_default().to_string()),
+        (Some(name), Some(w)) => (name.to_string(), format!("{short} · {w}")),
+        (Some(name), None) => (name.to_string(), short),
+    }
+}
+
+/// A run as commands give it: its record (`superci_core::records::runs`, what a filter reads), and the job it waited
+/// for, in words.
 pub fn run_words(r: &serde_json::Value) -> serde_json::Value {
-    let (title, sub) = run_names(r);
-    serde_json::json!({ "id": r["id"], "attempt": r["attempt"], "state": r["state"], "run": title, "in": sub, "jobs": r["jobs"], "job_ids": r["job_ids"], "took": r["took_ms"].as_u64().map(span), "took_ms": r["took_ms"],
-        "usd": r["usd"], "last": r["last"], "last_said": Some(run_last(r)).filter(|l| !l.is_empty()), "link": r["link"], "at_ms": r["at_ms"] })
+    let mut w = r.clone();
+    if let Some(last) = Some(run_last(r)).filter(|l| !l.is_empty()) { w["last_said"] = last.into() }
+    w
 }
 
 /// A control plane as commands say it.
@@ -611,6 +617,9 @@ fn steered_before(status: &serde_json::Value) -> String {
     if said.is_empty() { String::new() } else { format!("Repository rules are gone. {}", said.join(" ")) }
 }
 
+/// A record's time (ISO 8601) in milliseconds; 0 for none.
+fn time_ms(v: &serde_json::Value) -> u64 { v.as_str().and_then(superci_core::aws::parse_iso_ms).unwrap_or_default() }
+
 fn ago(at_ms: u64) -> String {
     let s = now_ms().saturating_sub(at_ms) / 1000;
     match s { 0..=59 => "just now".into(), 60..=3599 => format!("{}m ago", s / 60), 3600..=86399 => format!("{}h ago", s / 3600), _ => format!("{}d ago", s / 86400) }
@@ -619,9 +628,10 @@ fn ago(at_ms: u64) -> String {
 fn region_options() -> String { region_select_options("us-east-1", &HashMap::new(), &closest(None), None) }
 
 /// The same, of the regions an account can use: the first of them chosen (N. Virginia when it is one).
-fn region_options_among(usable: &[&str]) -> String {
+fn region_options_among(usable: &[&str], without_image: &[&str]) -> String {
     let best = closest(None);
-    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{} · {r}{}</option>"#, if i == 0 { " selected" } else { "" }, region_name(r), if *r == "us-east-1" { format!(" · {best}") } else { String::new() })).collect()
+    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{}{}{}</option>"#, if i == 0 { " selected" } else { "" }, region_said(r, " · "), if *r == "us-east-1" { format!(" · {best}") } else { String::new() },
+        if without_image.contains(r) { " · its runner image is copied in" } else { "" })).collect()
 }
 
 /// Why one place is best for runners: where the code hosts connected are (GitHub's Actions and gitlab.com both run
@@ -638,10 +648,11 @@ fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, 
     // The one chosen to begin with: the one asked for, or the first the account can use when it cannot use that.
     let selected = if region_unusable(look, selected).is_some() { offered.iter().find(|r| region_unusable(look, r).is_none()).map_or(selected, String::as_str) } else { selected };
     offered.iter().map(|r| {
-        if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(r)) }
+        if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(r, " · ")) }
         let quota = match quotas.get(r) { Some(Ok(n)) => format!(" · up to {n} CPUs"), _ => String::new() };
         let best = if r == "us-east-1" { format!(" · {best}") } else { String::new() };
-        format!(r#"<option value="{r}"{}>{} · {r}{best}{quota}</option>"#, if r == selected { " selected" } else { "" }, region_name(r))
+        let copied = if look.is_some_and(|l| l.regions_without_image().contains(&r.as_str())) { " · its runner image is copied in" } else { "" };
+        format!(r#"<option value="{r}"{}>{}{best}{quota}{copied}</option>"#, if r == selected { " selected" } else { "" }, region_said(r, " · "))
     }).collect()
 }
 
@@ -650,8 +661,8 @@ fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, 
 fn offered_regions(look: Option<&aws::Look>) -> Vec<String> { look.map_or_else(|| REGIONS.iter().map(|r| r.to_string()).collect(), |l| l.offered()) }
 
 /// Why the AWS account in hand cannot run jobs in a region, in a few words (None: it can, or it has not been looked
-/// at): it has not turned the region on, its organization or its sign-in does not allow the region, or the image
-/// jobs run on is not there. A region AWS gave no clear answer for (an error that is no refusal, as while a policy
+/// at): it has not turned the region on, or its organization or its sign-in does not allow the region. (One without
+/// the runner image can be chosen: the image is copied in as it is set up, see `aws::copy_images_in`.) A region AWS gave no clear answer for (an error that is no refusal, as while a policy
 /// changes) is not taken as allowed, unless AWS answered for none (it could not be reached: nothing is known of any).
 fn region_unusable(look: Option<&aws::Look>, region: &str) -> Option<&'static str> {
     let look = look?;
@@ -659,7 +670,6 @@ fn region_unusable(look: Option<&aws::Look>, region: &str) -> Option<&'static st
     match look.regions.iter().find(|(r, _)| r == region) {
         Some((_, aws::Answer::Refused(r))) => Some(if matches!(r.by, superci_core::aws::By::Organization | superci_core::aws::By::OrganizationResources) { "not allowed by your AWS organization" } else { "not allowed for this sign-in" }),
         Some((_, aws::Answer::Unknown(_))) if look.unanswered().is_none() => Some("AWS did not say: Refresh under Control plane"),
-        _ if look.regions_without_image().contains(&region) => Some("copy the runner image in first"),
         _ => None,
     }
 }
@@ -714,21 +724,7 @@ fn pill(kind: &str, text: &str) -> String {
 }
 
 /// A job's machine cost (estimated, the control plane's own estimate): its price per hour over the time it was paid for.
-fn job_cost(j: &serde_json::Value) -> Option<f64> {
-    j["machine_id"].as_str()?;
-    let mut job: superci_core::plane::Job = serde_json::from_value(j.clone()).ok()?;
-    // Jobs recorded before prices were: the price of the machines started then.
-    if job.usd_per_hour.is_none() {
-        job.usd_per_hour = match job.cloud.as_str() { "cloudflare" => Some(superci_core::plane::CLOUDFLARE_CONTAINER_USD_PER_HOUR), "modal" => Some(superci_core::plane::MODAL_SANDBOX_USD_PER_HOUR), _ => None };
-        job.started_ms = job.started_ms.or(Some(job.at_ms));
-    }
-    // A Cloudflare container while its runner waits: memory and disk only (CPU is billed as used).
-    if job.cloud == "cloudflare" && job.waiting_usd_per_hour.is_none() {
-        job.waiting_usd_per_hour = job.usd_per_hour.map(|p| (p - job.cpu.unwrap_or(4) as f64 * 0.000020 * 3600.0).max(0.0));
-    }
-    job.usd_per_hour?;
-    Some(superci_core::plane::job_usd(&job, now_ms()))
-}
+fn job_cost(j: &serde_json::Value) -> Option<f64> { superci_core::records::job_cost(j, now_ms()) }
 
 /// What the same job would have cost on GitHub's hosted runner of its size (from when it began, in whole minutes).
 fn github_cost(j: &serde_json::Value) -> Option<f64> {
@@ -842,7 +838,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
 }
 
 /// A span of time in words: "45s", "6m 12s", "25m".
-fn span(ms: u64) -> String {
+pub fn span(ms: u64) -> String {
     let s = ms / 1000;
     if s < 60 { format!("{s}s") } else if s % 60 == 0 || s >= 600 { format!("{}m", s / 60) } else { format!("{}m {}s", s / 60, s % 60) }
 }
@@ -851,47 +847,7 @@ fn span(ms: u64) -> String {
 /// control plane kept which), newest first. Each with how it stands, how long it took from its first job queued to
 /// its last one over, what its machines cost together, and the job that was over last: the one the run waited for.
 /// Only the jobs SuperCI ran are counted: a run's jobs on other runners are not known here.
-pub fn runs_of(jobs: &[serde_json::Value]) -> Vec<serde_json::Value> {
-    let key = |j: &serde_json::Value| (j["repo"].as_str().unwrap_or_default().to_string(), j["run_id"].as_u64().unwrap_or_default(), j["attempt"].as_u64().unwrap_or_default());
-    let mut order: Vec<(String, u64, u64)> = vec![];
-    let mut by: HashMap<(String, u64, u64), Vec<&serde_json::Value>> = HashMap::new();
-    for j in jobs.iter().filter(|j| j["run_id"].as_u64().is_some_and(|r| r > 0)) {
-        let k = key(j);
-        if !by.contains_key(&k) { order.push(k.clone()) }
-        by.entry(k).or_default().push(j);
-    }
-    let now = now_ms();
-    let mut runs: Vec<serde_json::Value> = order.into_iter().map(|k| {
-        let rows = &by[&k];
-        let n = |j: &serde_json::Value, f: &str| j[f].as_u64();
-        // (A first attempt its machine was taken back from, which SuperCI starts again by itself: the run is as its next
-        // attempt is, once there is one.)
-        let again = |j: &&&serde_json::Value| j["provider"] == "local" && j["interrupted"] == true && j["no_spot"] != true && job_ended(j).1 == "Failed";
-        let words: Vec<&str> = rows.iter().filter(|j| !again(j)).map(|j| job_ended(j).1).collect();
-        let going = words.is_empty() || words.iter().any(|w| ["Running", "Waiting", "Starting"].contains(w));
-        let state = if going { "running" } else if words.contains(&"Failed") { "failed" } else if words.contains(&"Cancelled") { "cancelled" }
-            else if words.iter().all(|w| ["Passed", "Skipped"].contains(w)) { "passed" } else { "done" };
-        let at = rows.iter().filter_map(|j| n(j, "at_ms")).min().unwrap_or_default();
-        // (A job that never got a machine has no end of its own: the run is over when its last machine was.)
-        let end = if going { None } else { rows.iter().filter_map(|j| n(j, "ended_ms")).max() };
-        let took_ms = match end { Some(end) => Some(end.saturating_sub(at)), None if going => Some(now.saturating_sub(at)), None => None };
-        let usd: f64 = rows.iter().filter_map(|j| job_cost(j)).sum::<f64>() + 0.0;
-        // The one over last, with how long it waited for a machine and how long it ran.
-        let last = rows.iter().filter(|j| n(j, "ended_ms").is_some() && n(j, "started_ms").is_some()).max_by_key(|j| n(j, "ended_ms")).map(|j| {
-            let (queued, started, ended) = (n(j, "at_ms").unwrap_or_default(), n(j, "started_ms").unwrap_or_default(), n(j, "ended_ms").unwrap_or_default());
-            serde_json::json!({ "id": j["job_id"], "job": job_names(j).0, "waited_ms": started.saturating_sub(queued), "ran_ms": ended.saturating_sub(started) })
-        });
-        let mut ids: Vec<u64> = rows.iter().filter_map(|j| n(j, "job_id")).collect();
-        ids.sort_unstable(); ids.dedup();
-        let first = rows[0];
-        let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
-            else { format!("{}/{}/actions/runs/{}{}", first["github_web"].as_str().unwrap_or("https://github.com"), k.0, k.1, if k.2 > 1 { format!("/attempts/{}", k.2) } else { String::new() }) };
-        serde_json::json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"], "provider": first["provider"], "state": state, "jobs": ids.len(), "job_ids": ids,
-            "took_ms": took_ms, "usd": Some(usd).filter(|c| *c > 0.0), "last": last, "link": link, "at_ms": at })
-    }).collect();
-    runs.sort_by_key(|r| std::cmp::Reverse(r["at_ms"].as_u64().unwrap_or_default()));
-    runs
-}
+pub fn runs_of(jobs: &[serde_json::Value]) -> Vec<serde_json::Value> { superci_core::records::runs(jobs, now_ms()) }
 
 /// What is said of the job a run waited for: "Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine".
 pub fn run_last(r: &serde_json::Value) -> String {
@@ -906,21 +862,26 @@ pub fn run_names(r: &serde_json::Value) -> (String, String) {
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
     let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(" · attempt {a}")).unwrap_or_default();
     // (A GitLab job keeps its stage where a GitHub job keeps its workflow: a pipeline goes by its number.)
-    if r["provider"] == "gitlab" { return (format!("Pipeline {}", r["id"].as_u64().unwrap_or_default()), format!("{short}{again}")) }
+    if r["host"] == "gitlab" { return (format!("Pipeline {}", r["id"].as_u64().unwrap_or_default()), format!("{short}{again}")) }
     match r["workflow"].as_str().filter(|w| !w.is_empty()) { Some(w) => (w.to_string(), format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
+}
+
+/// How a run stands, as its row and its page say it: the dot's kind and the word.
+fn run_state(r: &serde_json::Value) -> (&'static str, &'static str) {
+    match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") }
 }
 
 /// Runs as a table, like the jobs': what the run is, how many jobs of it ran here, how long it took, what it cost,
 /// how it stands, and when. Each row opens the run's page here.
 fn run_table(runs: &[serde_json::Value]) -> String {
     let rows = runs.iter().map(|r| {
-        let (kind, word) = match r["state"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
+        let (kind, word) = run_state(r);
         let (title, sub) = run_names(r);
-        let host = if r["provider"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let host = if r["host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
         let last = Some(run_last(r)).filter(|l| !l.is_empty()).map(|l| format!(r#"<small class="jt-why held">{}</small>"#, esc(&l))).unwrap_or_default();
         let count = r["jobs"].as_u64().unwrap_or_default();
         format!(r#"<a class="jt-row" href="{}"><span class="jt-job"><strong>{}</strong><small>{host}{}</small>{last}</span><span class="jt-runner count">{count} {}</span><span class="jt-num">{}</span><span class="jt-num">{}</span><span class="jt-state {kind}"><i></i>{word}</span><span class="jt-when">{}</span></a>"#,
-            esc(&run_page_link(r)), esc(&title), esc(&sub), if count == 1 { "job" } else { "jobs" }, r["took_ms"].as_u64().map(span).unwrap_or_default(), r["usd"].as_f64().map(usd_fine).unwrap_or_default(), ago(r["at_ms"].as_u64().unwrap_or_default()))
+            esc(&run_page_link(r)), esc(&title), esc(&sub), if count == 1 { "job" } else { "jobs" }, r["duration_ms"].as_u64().map(span).unwrap_or_default(), r["cost_usd"].as_f64().map(usd_fine).unwrap_or_default(), ago(time_ms(&r["created_at"])))
     }).collect::<String>();
     format!(r#"<div class="jt"><div class="jt-head"><span>Run</span><span>Jobs here</span><span class="jt-num">Time</span><span class="jt-num">Cost</span><span>Status</span><span class="jt-when"></span></div>{rows}</div>"#)
 }
@@ -1238,7 +1199,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), run_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -2117,7 +2078,7 @@ impl Dashboard {
             let (more, end) = match (&behind, usable.is_empty()) {
                 // In none of its regions: nothing can run until it is copied in (setting up offers that first).
                 (_, true) if without.iter().any(being_copied) => ("It is being copied in: about ten minutes.".to_string(), String::new()),
-                (_, true) => (esc("No job can start there until it is copied in: about ten minutes, and about $1.50 a month for the copy's storage in your account."), String::new()),
+                (_, true) => (esc("It is copied in as a control plane or its runners are set up there: about seven minutes, and about $1.50 a month for the copy's storage in your account."), String::new()),
                 (Some((region, _, newest, true)), _) => (esc(&format!("The build of {} is being copied into {}: about ten minutes. Jobs start from your older copy until it is there.", aws::build_day(newest), region_short(region))), String::new()),
                 (Some((region, have, newest, false)), _) => (esc(&format!("Your copy in {} is the build of {}. This SuperCI uses the build of {}.", region_short(region), aws::build_day(have), aws::build_day(newest))),
                     format!(r#"<form method="post" action="/aws/image"><input type="hidden" name="account" value="{}"><input type="hidden" name="region" value="{}"><input type="hidden" name="newer" value="1"><button class="button secondary sm">Copy the new one in</button></form>"#, esc(&account), esc(region))),
@@ -2138,6 +2099,14 @@ impl Dashboard {
             // when there is more to say, or nowhere to run.)
             let said_by_regions = !in_use.is_empty() && behind.is_none() && !usable.is_empty() && !without.iter().any(being_copied);
             if !said_by_regions { rows.push(row("Runner image", value, more, if end.is_empty() { String::new() } else { format!(r#"<span class="acct-do">{end}</span>"#) })) }
+        }
+        // Kinds of runner image jobs asked for in a region that has none (arm64, GPU, Windows): the jobs ran elsewhere,
+        // or waited; copied in at a press, with this sign-in (the control plane makes no copies).
+        for (_, region, kind, last) in v.map(|v| v.images_asked()).unwrap_or_default().into_iter().filter(|(a, ..)| *a == account) {
+            let copy = format!(r#"<form method="post" action="/aws/image"><input type="hidden" name="account" value="{}"><input type="hidden" name="region" value="{}"><input type="hidden" name="kind" value="{}"><input type="hidden" name="next"><button class="button secondary sm">Copy into {}</button></form>"#,
+                esc(&account), esc(&region), esc(&kind), esc(&region_short(&region)));
+            rows.push(row("Image asked for", format!("{} in {}", esc(&kind), esc(&region_short(&region))),
+                esc(&format!("Jobs asked for it there (the last {}) and ran elsewhere or waited: it is not published there. Copying it in takes about seven minutes, and about $1.50 a month for its storage.", ago(last))), format!(r#"<span class="acct-do">{copy}</span>"#)));
         }
         if let (Some(org), Some(managed)) = (&look.organization_id, look.management_account.as_deref().filter(|m| *m != account)) {
             rows.push(row("Organization", esc(org), esc(&format!("Managed from account {managed}: its policies are not this account's to read or change.")), String::new()));
@@ -3419,7 +3388,6 @@ impl Dashboard {
                         let whose = if r.by == superci_core::aws::By::Organization { "The AWS organization the account is in does not allow it there" } else { "The sign-in is not allowed there" };
                         return Ok(message(409, &format!("AWS account {account_id} cannot use {}", region_short(&region)), &format!("{whose}. {}", if allowed.is_empty() { "It allows none of the regions SuperCI works in.".to_string() } else { format!("It can use: {}.", allowed.iter().map(|r| format!("{} ({r})", region_short(r))).collect::<Vec<_>>().join(", ")) })))
                     }
-                    if look.regions_without_image().contains(&region.as_str()) { return Ok(message(409, &format!("No job could start in {}", region_short(&region)), &format!("The image SuperCI's jobs run on is not in {region} yet. Choose another region."))) }
                 }
                 let label = "superci".to_string();
                 // Trying again after a stop reuses what the first try created (same id, same names).
@@ -3658,6 +3626,10 @@ impl Dashboard {
                     if let Some(why) = self.key_refused(&view::plane_view(&plane, Some(&self.status_key))) { return Ok(message(403, "The control plane does not take this computer's key", &esc(&why))) }
                     return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds."))
                 };
+                // (One a newer SuperCI put there is not put back to this one: a page loaded before it was, say.)
+                if let Some(v) = cloudflare::health(plane.url()).and_then(|h| h["version"].as_str().map(str::to_string)).filter(|v| view::older(Some(DASHBOARD_VERSION), v)) {
+                    return Ok(message(409, "The control plane is newer than this SuperCI", &esc(&crate::commands::newer_plane(&v))))
+                }
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| j["cloud"] == "cloudflare" && ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
                 if running > 0 {
                     return Ok(message(409, &format!("{running} job{} running on Cloudflare", if running == 1 { " is" } else { "s are" }), "Update when they finish: the update gives Cloudflare's containers a new setup, which would stop them."))
@@ -4816,10 +4788,10 @@ mark();load()})();</script>"#;
             // (With what the AWS account in hand allows, when that is not everything.)
             "add-runners" => (format!("{}{}", self.add_runners_page(current), self.aws_account_section()), self.modal_pending.is_some()),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
-            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Jobs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), jobs_card(current, 200)), false),
+            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Jobs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), self.listed_card("jobs", current)), false),
             "job" => (self.job_page(current), false),
             "run" => (self.run_page(current), false),
-            "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(true), runs_card(current)), false),
+            "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(true), self.listed_card("runs", current)), false),
             "planes" => (self.planes_page(views), self.deploy_running()),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
@@ -4911,20 +4883,14 @@ mark();load()})();</script>"#;
             (_, free) => {
                 let account = match free { [id] => format!(r#"<input type="hidden" name="account" value="{}">"#, esc(id)), list => format!(r#"<select name="account" aria-label="Account">{}</select>"#, list.iter().map(|id| format!(r#"<option value="{0}">account {0}</option>"#, esc(id))).collect::<String>()) };
                 // The regions the account in hand can use (all of them until it has been looked at): one alone is
-                // said, several are chosen among, none leaves nothing to set up.
-                match self.aws_look().map(|l| l.usable_regions()) {
-                    // Allowed somewhere, but the image jobs run on is not there: copied in first (one press, AWS
-                    // takes about ten minutes), then set up.
-                    Some(usable) if usable.is_empty() => {
-                        let (without, copying) = (self.aws_look().map(|l| l.regions_without_image()).unwrap_or_default(), self.aws.as_ref().and_then(|a| self.aws_copying.get(&a.account_id)).cloned().unwrap_or_default());
-                        Some(match without.first() {
-                            Some(region) if copying.iter().any(|c| c == region) => format!(r#"<span class="waiting-for"><span class="mini-spin"></span>Copying the image into {}: about ten minutes</span>"#, esc(&region_short(region))),
-                            Some(region) => format!(r#"<form method="post" action="/aws/image" class="aws-add">{account}<input type="hidden" name="region" value="{}"><span class="note">Needed before Set up: about ten minutes</span><button class="button primary sm">Copy the image into {1}</button></form>"#, esc(region), esc(&region_short(region))),
-                            None => r#"<span class="note">No region to set it up in</span>"#.to_string(),
-                        })
-                    }
-                    Some(usable) if usable.len() == 1 => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<input type="hidden" name="region" value="{0}"><span class="note">{1}</span><button class="button primary sm">Set up</button></form>"#, esc(usable[0]), esc(&region_short(usable[0])))),
-                    Some(usable) => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Set up</button></form>"#, region_options_among(&usable))),
+                // said, several are chosen among, none leaves nothing to set up. One the runner image is not
+                // published in is set up too: the image is copied in with it (about seven minutes), and said.
+                let without = self.aws_look().map(|l| l.regions_without_image()).unwrap_or_default();
+                match self.aws_look().map(|l| l.settable_regions()) {
+                    Some(settable) if settable.is_empty() => Some(r#"<span class="note">No region to set it up in</span>"#.to_string()),
+                    Some(settable) if settable.len() == 1 => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<input type="hidden" name="region" value="{0}"><span class="note">{1}{2}</span><button class="button primary sm">Set up</button></form>"#,
+                        esc(settable[0]), esc(&region_short(settable[0])), if without.contains(&settable[0]) { " · its runner image is copied in" } else { "" })),
+                    Some(settable) => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Set up</button></form>"#, region_options_among(&settable, &without))),
                     None => Some(format!(r#"<form method="post" action="/plane/aws" class="aws-add">{account}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Set up</button></form>"#, region_options())),
                 }
             }
@@ -4937,7 +4903,7 @@ mark();load()})();</script>"#;
         };
         vec![
             ("cloudflare", format!("A Worker with its own storage{}", signed(self.cf.as_ref().map(|_| cf_free.iter().map(|a| a.1.as_str()).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()))), cloudflare),
-            ("aws", format!("A Lambda function with a table{}", signed(aws_free.first().cloned().or_else(|| self.aws.as_ref().map(|a| a.account_id.clone())).map(|a| match self.aws_look().map(|l| l.usable_regions()) { Some(usable) if !usable.is_empty() && !usable.contains(&"us-east-1") => format!("account {a} · {}", region_name(usable[0])), Some(usable) if usable.is_empty() => format!("account {a}"), _ => format!("account {a} · US East (N. Virginia)") }))), aws),
+            ("aws", format!("A Lambda function with a table{}", signed(aws_free.first().cloned().or_else(|| self.aws.as_ref().map(|a| a.account_id.clone())).map(|a| match self.aws_look().map(|l| l.settable_regions()) { Some(usable) if !usable.is_empty() && !usable.contains(&"us-east-1") => format!("account {a} · {}", region_name(usable[0])), Some(usable) if usable.is_empty() => format!("account {a}"), _ => format!("account {a} · US East (N. Virginia)") }))), aws),
             ("modal", format!("A web endpoint with a Dict{}", signed(self.modal.as_ref().map(|m| format!("workspace {}", m.workspace)))), modal),
         ]
     }
@@ -5394,25 +5360,25 @@ mark();load()})();</script>"#;
             return format!(r#"<div class="bar"><h1 class="page-title">Run</h1>{back}</div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
         };
         let (title, sub) = run_names(&r);
-        let (kind, word) = match r["state"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") };
+        let (kind, word) = run_state(&r);
         let ids: Vec<u64> = r["job_ids"].as_array().into_iter().flatten().filter_map(|i| i.as_u64()).collect();
         let mut its: Vec<serde_json::Value> = jobs.into_iter().filter(|j| j["repo"] == r["repo"] && j["run_id"] == r["id"] && j["job_id"].as_u64().is_some_and(|i| ids.contains(&i))
             && j["attempt"].as_u64().filter(|a| *a > 0) == r["attempt"].as_u64()).collect();
         its.sort_by_key(|j| j["at_ms"].as_u64().unwrap_or_default());
         let link = r["link"].as_str().unwrap_or_default().to_string();
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
-            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}On {} ›</a>"#, esc(&link), crate::logos::bare(if r["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
+            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}On {} ›</a>"#, esc(&link), crate::logos::bare(if r["host"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["host"] == "gitlab" { "GitLab" } else { "GitHub" }) };
         let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div class="limit"><span class="limit-text"><strong>{label}</strong></span><span class="limit-do">{value}</span></div>"#) };
         let facts = [
             row("Status", format!(r#"<span class="jt-state {kind}"><i></i>{word}</span>"#)),
             row("Jobs here", its.len().to_string()),
-            row("Time", r["took_ms"].as_u64().map(span).unwrap_or_default()),
-            row("Cost", r["usd"].as_f64().map(usd).unwrap_or_default()),
+            row("Time", r["duration_ms"].as_u64().map(span).unwrap_or_default()),
+            row("Cost", r["cost_usd"].as_f64().map(usd).unwrap_or_default()),
             row("Last to end", esc(run_last(&r).trim_start_matches("Last to end: "))),
         ].concat();
         let going = kind == "accent";
         // While it runs: Cancel, as GitHub's does (a run of GitHub's, cancelled by GitHub; one from a computer, here).
-        let at = if going && r["provider"] != "gitlab" {
+        let at = if going && r["host"] != "gitlab" {
             format!(r#"{at}<form method="post" action="/run/cancel"><input type="hidden" name="id" value="{}"><input type="hidden" name="repo" value="{}"><input type="hidden" name="attempt" value="{}"><button class="button secondary sm">Cancel run</button></form>"#,
                 r["id"], esc(r["repo"].as_str().unwrap_or_default()), r["attempt"].as_u64().unwrap_or(0))
         } else { at };
@@ -6674,8 +6640,21 @@ fn pool_text(v: &PlaneView, pool: &Pool) -> (String, String, String) {
         c if v.records().provider_of(c) == "modal" => (c.to_string(), format!("Sandboxes in the Modal workspace {} · up to 64 CPU, x64", v.launchers().iter().find(|a| a.cloud == c).map_or("", |a| launcher_workspace(&a.url)))),
         c => (cloud_name(c).to_string(), String::new()),
     };
+    // (A spot row, while AWS's taking machines back keeps its jobs off some of them: what, for now.)
+    let what = if v.records().aws_spot(&pool.cloud) { format!("{what}{}", spot_avoided(v, v.records().account_of(&pool.cloud))) } else { what };
     // AWS's on-demand machines carry AWS's logo.
     (v.records().provider_of(&pool.cloud).to_string(), name, what)
+}
+
+/// What an AWS account's spot machines are kept off for now, as a row says it (see `PlaneView::spot_passed_over`):
+/// nothing, its regions, else its pools.
+fn spot_avoided(v: &PlaneView, account: &str) -> String {
+    match v.spot_passed_over(account) {
+        (true, ..) => " · for now passed over: AWS took back two spot machines within 15 minutes".into(),
+        (_, regions, _) if !regions.is_empty() => format!(" · for now kept out of {}: AWS took back spot machines of two kinds there", regions.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", ")),
+        (_, _, pools) if !pools.is_empty() => format!(" · for now asked last: {} (AWS took one back)", pools.join(", ")),
+        _ => String::new(),
+    }
 }
 
 /// What each pool can run, for the machine picker: its capacity (the largest machine, systems, standard machine and
@@ -6707,12 +6686,13 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     let rows = list.iter().map(|r| row(r)).collect::<String>();
     // (A region the account cannot use is shown, and cannot be chosen: why is said beside it.)
     let more = offered_regions(look).into_iter().filter(|r| !list.contains(r)).map(|r| match region_unusable(look, &r) {
-        Some(why) => format!(r#"<option value="{r}" disabled>{} · {r} · {why}</option>"#, region_name(&r)),
-        None => format!(r#"<option value="{r}">{} · {r}{}</option>"#, region_name(&r), if r == "us-east-1" { format!(" · {best}") } else { String::new() }),
+        Some(why) => format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(&r, " · ")),
+        None => format!(r#"<option value="{r}">{}{}{}</option>"#, region_said(&r, " · "), if r == "us-east-1" { format!(" · {best}") } else { String::new() },
+            if look.is_some_and(|l| l.regions_without_image().contains(&r.as_str())) { " · its runner image is copied in" } else { "" }),
     }).collect::<String>();
-    // A region the account may use and the runner image is not in: where it is copied in.
+    // A region the account may use and the runner image is not published in: copied in when it is added.
     let image_first = match look.map(|l| l.regions_without_image()).filter(|w| !w.is_empty()) {
-        Some(without) => format!(r#" The runner image is not in {} yet: <a href="/?p=planes#aws-account">copy it in</a> under Control plane, then add the region here."#, esc(&without.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", "))),
+        Some(without) => format!(" The runner image is not published in {}: adding one copies it into your account with it (about seven minutes, and about $1.50 a month for its storage).", esc(&without.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", "))),
         None => String::new(),
     };
     let quota = if !spot { String::new() } else {
@@ -7085,7 +7065,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
     // (A control plane in AWS, before it has said its regions: its own.)
     if let (true, Plane::Aws { region, .. }) = (regions.is_empty(), &v.plane) { regions.push(region.clone()) }
     if let Some(r) = m.region.clone().filter(|r| !regions.contains(r)) { regions.push(r) }
-    let region_names: Vec<(String, String)> = regions.iter().map(|r| (r.clone(), format!("{} ({r})", region_name(r)))).collect();
+    let region_names: Vec<(String, String)> = regions.iter().map(|r| (r.clone(), match region_said(r, " (") { s if s == *r => s, s => s + ")" })).collect();
     let region_choices: Vec<(&str, &str)> = region_names.iter().map(|(r, n)| (r.as_str(), n.as_str())).collect();
     // (None without AWS, or with a control plane from before `region=`, which would drop it unsaid.)
     let region = |first: &str, current: Option<&str>| if region_choices.is_empty() || !v.region_label() { String::new() } else { choice("region", "Region (AWS)", first, &region_choices, current) };
@@ -7340,7 +7320,8 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
             let period = if ["week", "month"].contains(&period) { period } else { "day" };
             let u = &all[period];
             let head = format!(r#"<h2>Usage</h2><span class="card-sub"></span>{}"#, usage_switch(period));
-            let figures = if u["jobs"].as_u64().unwrap_or(0) == 0 { format!(r#"<p class="note">No jobs in the last {}.</p>"#, match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else { usage_figures(u, period, &jobs) };
+            // (A period with none still has its four figures, at nothing, and their charts, empty.)
+            let figures = usage_figures(u, period, &jobs);
             (head, figures, if period == "day" { split } else { String::new() })
         }
         None => (r#"<h2>Jobs</h2><span class="card-sub">Last 24 hours</span>"#.to_string(), figures, split),
@@ -7393,7 +7374,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     // Jobs: those that ran and those that did not.
     let jobs_spark = spark((0..count).map(|i| (s(i, "ran"), s(i, "not_ran"), format!("{}: {} ran{}", step_name(i), s(i, "ran"), if s(i, "not_ran") > 0.0 { format!(", {} did not", s(i, "not_ran")) } else { String::new() }))).collect());
     let jobs_kpi = kpi(n("jobs").to_string(), if n("jobs") == 1 { "job" } else { "jobs" }, jobs_spark,
-        if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, n("ran"), n("not_ran")) });
+        if n("jobs") == 0 { format!("No jobs in the last {}", match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, n("ran"), n("not_ran")) });
     // Runs, from a control plane that counts them (0.19.6 and newer): their number, with their jobs beside it.
     let jobs_kpi = if u["runs"].is_u64() && n("runs") > 0 {
         let runs_spark = spark((0..count).map(|i| (s(i, "runs"), 0.0, format!("{}: {} {}", step_name(i), s(i, "runs"), if s(i, "runs") == 1.0 { "run" } else { "runs" }))).collect());
@@ -7401,7 +7382,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
             if n("not_ran") == 0 { format!("{} {}", n("jobs"), if n("jobs") == 1 { "job" } else { "jobs" }) } else { format!(r#"{} {}<span class="sep">·</span><span class="bad-text">{} did not run</span>"#, n("jobs"), if n("jobs") == 1 { "job" } else { "jobs" }, n("not_ran")) })
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
-    let minutes = |m: f64| if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
+    let minutes = |m: f64| if m == 0.0 { "0 min".to_string() } else if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
     let host = if jobs.iter().any(|j| j["provider"] == "gitlab") && jobs.iter().any(|j| j["provider"] != "gitlab") { "GitHub and GitLab" } else if jobs.iter().any(|j| j["provider"] == "gitlab") { "GitLab" } else { "GitHub" };
     let minutes_spark = spark((0..count).map(|i| (s(i, "minutes"), 0.0, format!("{}: {}", step_name(i), minutes(s(i, "minutes"))))).collect());
     // (Its label in the unit its figure is in: hours from 6,000 minutes on.)
@@ -7419,8 +7400,11 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         spent / top * 100.0, usd(spent), theirs / top * 100.0, usd(theirs));
     let saved = if theirs > spent { format!(r#"<span class="good-text">{} saved</span><span class="sep">·</span>{:.0}% less"#, usd(theirs - spent), (1.0 - spent / theirs) * 100.0) } else if theirs > 0.0 { format!("{}: {}", host, usd(theirs)) } else { String::new() };
     let versus = format!(r#"<span class="gh-mark" tabindex="0">{saved}<span class="gh-pop" role="tooltip"><strong>Against {host}'s own runners</strong>{compare}<small>The same jobs on runners of the same size there, each billed by the minute.</small></span></span>"#);
+    // (With nothing on either side, nothing to compare: what it will say.)
+    let versus = if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
     let spend_kpi = kpi(usd(spent), "spent", spend_spark, versus);
-    format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#)
+    let figures = format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#);
+    if n("jobs") == 0 { figures.replace(r#"<div class="kpi">"#, r#"<div class="kpi is-empty">"#) } else { figures }
 }
 
 /// Overview's cards before any job has run: the same shapes with nothing in them yet, so the page already shows what
@@ -7449,7 +7433,7 @@ const ICON_ALERT: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 3.5 2.5 20h19L
 
 const LOADING: &str = r#"<span class="loading-note"><span class="mini-spin"></span>Reading your control plane…</span>"#;
 
-fn jobs_card(v: Option<&PlaneView>, limit: usize) -> String {
+fn jobs_card(v: Option<&PlaneView>, limit: usize, form: &str) -> String {
     let jobs = v.map(|v| v.jobs()).unwrap_or_default();
     // Each job links to where its GitHub or GitLab is.
     let listed: Vec<serde_json::Value> = v.map(|v| jobs.iter().take(limit).map(|j| with_hosts(v, j)).collect()).unwrap_or_default();
@@ -7464,7 +7448,56 @@ fn jobs_card(v: Option<&PlaneView>, limit: usize) -> String {
         Some(_) => format!("{}{rows}", spot_limit_notice(&jobs)),
         None => empty_state(&icon("play"), "No jobs yet", "Once setup is done, every job with this label shows up here, with the machine it ran on:", &snippet),
     };
-    format!(r#"<section class="card"><div class="card-head"><h2>Recent jobs</h2></div>{body}</section>"#)
+    format!(r#"<section class="card"><div class="card-head"><h2>Recent jobs</h2>{form}</div>{body}</section>"#)
+}
+
+/// A page of jobs or runs from the control plane (`path`: `/jobs` or `/runs`), as a filter, a limit and an id to go
+/// on after ask: their jobs, whether there are more, the id to go on after, and whether the control plane is one from
+/// before lists were paged (its latest jobs then, the filter held here: for jobs, a run's are kept whole).
+pub fn list_page(v: &PlaneView, key: &str, path: &str, (filter, limit, after): &(String, usize, Option<String>)) -> Result<(Vec<serde_json::Value>, bool, serde_json::Value, bool)> {
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    // (Before 0.21.0, as the control plane's status says its version: its latest jobs, as its status gives them. Not
+    // asked: one from before answers a route it does not have as a key it takes asking for what it may not, 403.)
+    if view::older(v.version.as_deref(), LISTS_SINCE) {
+        let jobs = v.jobs();
+        let held = if path == "/jobs" {
+            let f = superci_core::filter::parse(filter, superci_core::records::JOB_FIELDS, now_ms()).unwrap_or_default();
+            jobs.into_iter().filter(|j| f.matches(&superci_core::records::job(j, now_ms()))).take(*limit).collect()
+        } else { jobs };
+        return Ok((held, false, serde_json::Value::Null, true))
+    }
+    let asked = format!("{path}?filter={}&limit={limit}{}", enc(filter), after.as_ref().map(|a| format!("&after={a}")).unwrap_or_default());
+    let got = cloudflare::plane_get(v.plane.url(), key, &asked)?;
+    Ok((got["jobs"].as_array().cloned().unwrap_or_default(), got["has_more"] == true, got["next"].clone(), false))
+}
+
+/// The version lists by a filter, a page at a time, came in (`list_page`).
+const LISTS_SINCE: &str = "0.21.0";
+
+impl Dashboard {
+    /// The Runs or Jobs page's card: with no filter and no page asked, the latest (as the control plane's status gives
+    /// them); else that page, from the control plane. A filter box above, the same words as `--filter` takes, its
+    /// keys a tooltip away; "Show more" for the page after.
+    fn listed_card(&self, list: &str, v: Option<&PlaneView>) -> String {
+        let (filter, after) = self.list_shown.clone();
+        let fields = if list == "runs" { superci_core::records::RUN_FIELDS } else { superci_core::records::JOB_FIELDS };
+        let keys = fields.iter().map(|f| f.key()).collect::<Vec<_>>().join(" ");
+        let form = format!(r#"<form class="list-filter" method="get" action="/"><input type="hidden" name="p" value="{list}"><input class="log-search" name="filter" value="{}" placeholder="repo:acme/app status:failed created:>=-7d" aria-label="Filter" title="Keys: {keys}"><button class="chip">Filter</button>{}</form>"#,
+            esc(&filter), if filter.is_empty() { String::new() } else { format!(r#"<a class="chip" href="/?p={list}">Clear</a>"#) });
+        let head = |body: String| format!(r#"<section class="card"><div class="card-head"><h2>{}</h2>{form}</div>{body}</section>"#, if list == "runs" { "Runs" } else { "Jobs" });
+        let (Some(v), false) = (v, filter.is_empty() && after.is_empty()) else { return if list == "runs" { runs_card(v, &form) } else { jobs_card(v, 200, &form) } };
+        if let Err(e) = superci_core::filter::parse(&filter, fields, now_ms()) { return head(format!(r#"<p class="note bad-text" style="margin:10px 8px">{}.</p>"#, esc(&e))) }
+        let page = (filter.clone(), 50, Some(after.clone()).filter(|a| !a.is_empty()));
+        let (got, more, next, older) = match list_page(v, &self.status_key, &format!("/{list}"), &page) { Ok(got) => got, Err(e) => return head(format!(r#"<p class="note bad-text" style="margin:10px 8px">The control plane did not answer: {}.</p>"#, esc(&e.to_string()))) };
+        let jobs: Vec<serde_json::Value> = got.iter().map(|j| with_hosts(v, j)).collect();
+        let f = superci_core::filter::parse(&filter, fields, now_ms()).unwrap_or_default();
+        let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { run_table(&runs) } }
+            else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
+        let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
+        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(next.as_str().map_or_else(|| next.to_string(), str::to_string).as_bytes()).collect::<String>()) } else { String::new() };
+        let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
+        head(format!("{body}{more}{older}"))
+    }
 }
 
 /// The Jobs page's two ways to look: job by job, or by the run they are of.
@@ -7473,7 +7506,7 @@ fn jobs_tabs(runs: bool) -> String {
 }
 
 /// The latest runs, of the jobs the control plane keeps.
-fn runs_card(v: Option<&PlaneView>) -> String {
+fn runs_card(v: Option<&PlaneView>, form: &str) -> String {
     let jobs: Vec<serde_json::Value> = v.map(|v| v.jobs().iter().map(|j| with_hosts(v, j)).collect()).unwrap_or_default();
     let runs = runs_of(&jobs);
     // (As for jobs: one whose status is not read never gets here.)
@@ -7481,7 +7514,7 @@ fn runs_card(v: Option<&PlaneView>) -> String {
         _ if runs.is_empty() => empty_state(&icon("play"), "No runs yet", "A workflow's jobs that ran here show up together, with how long the run took and what it cost.", ""),
         _ => format!(r#"{}<p class="note" style="margin:10px 8px 0">A run's time is from its first job queued here to its last one over. Jobs of it on other runners are not counted.</p>"#, run_table(&runs)),
     };
-    format!(r#"<section class="card"><div class="card-head"><h2>Recent runs</h2></div>{body}</section>"#)
+    format!(r#"<section class="card"><div class="card-head"><h2>Recent runs</h2>{form}</div>{body}</section>"#)
 }
 
 const ICON_OVERVIEW: &str = r#"<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>"#;
@@ -7907,6 +7940,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
+            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
             if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
             if q("p") == "job" { lock(&shared).job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref()))
@@ -8555,27 +8589,20 @@ mod tests {
             "<dt>Spot machines</dt><dd>Not allowed<small>By its AWS organization (policy p-example2). Jobs run on on-demand machines, at about twice the price.</small></dd>",
             "<dt>On-demand machines</dt><dd>Allowed</dd>",
             r#"<dt>CPUs at once</dt><dd>5 on-demand · 5 spot<small>One job of the default size at a time, in Stockholm.</small></dd><a class="button secondary sm" href="https://eu-north-1.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-1216C47A" target="_blank" rel="noopener">Ask AWS for more ↗</a>"#,
-            "<dt>Runner image</dt><dd>Not in Stockholm<small>No job can start there until it is copied in: about ten minutes, and about $1.50 a month for the copy&#39;s storage in your account.</small></dd>",
+            "<dt>Runner image</dt><dd>Not in Stockholm<small>It is copied in as a control plane or its runners are set up there: about seven minutes, and about $1.50 a month for the copy&#39;s storage in your account.</small></dd>",
             "<dt>Organization</dt><dd>o-example001<small>Managed from account 222222222222: its policies are not this account&#39;s to read or change.</small></dd>"] {
             assert!(page.contains(said), "{said}\n\n{page}");
         }
-        // (The row says the account alone: there is no region to name until the image is there.)
-        assert!(page.contains("A Lambda function with a table · account 111111111111</small>") && !page.contains("N. Virginia"), "{page}");
-        // The one thing to press is copying the image in; setting up comes after.
-        assert!(page.contains(r#"<form method="post" action="/aws/image" class="aws-add"><input type="hidden" name="account" value="111111111111"><input type="hidden" name="region" value="eu-north-1"><span class="note">Needed before Set up: about ten minutes</span><button class="button primary sm">Copy the image into Stockholm</button></form>"#) && !page.contains(r#"action="/plane/aws""#), "{page}");
-        // While AWS copies, that is said, and the page looks again by itself.
-        d.aws_copying.insert("111111111111".into(), vec!["eu-north-1".into()]);
-        let copying = d.plane_page();
-        assert!(copying.starts_with(r#"<div data-refresh="10"></div>"#) && copying.contains(r#"<span class="waiting-for"><span class="mini-spin"></span>Copying the image into Stockholm: about ten minutes</span>"#) && !copying.contains(r#"action="/aws/image""#));
-        d.aws_copying.clear();
-        // A deploy asked for anyway (a command, an old page) is refused, with what the account can use.
+        // (The row names the one region it may use, where the image is copied in as it is set up.)
+        assert!(page.contains("A Lambda function with a table · account 111111111111 · Europe (Stockholm)</small>") && !page.contains("N. Virginia"), "{page}");
+        // Set up there, saying the image is copied in with it.
+        assert!(page.contains(r#"<form method="post" action="/plane/aws" class="aws-add"><input type="hidden" name="account" value="111111111111"><input type="hidden" name="region" value="eu-north-1"><span class="note">Stockholm · its runner image is copied in</span><button class="button primary sm">Set up</button></form>"#) && !page.contains(r#"action="/aws/image""#), "{page}");
+        // A deploy asked for anyway where it may not (a command, an old page) is refused, with what the account can use.
         // (What a page that says one thing said: its heading and its text.)
         let post = |d: &mut Dashboard, region: &str| { let r = d.handle(&Req { method: "POST".into(), path: "/plane/aws".into(), query: vec![], cookie: None, last: None, body: format!("region={region}").into_bytes(), host: String::new(), origin: None, fetch_site: None }).unwrap();
             (r.status, SAID.with(|s| s.borrow().clone()).map(|(_, heading, text)| format!("{heading} | {text}")).unwrap_or_default()) };
         let (status, said) = post(&mut d, "us-east-1");
         assert!(status == 409 && said.contains("AWS account 111111111111 cannot use N. Virginia") && said.contains("The AWS organization the account is in does not allow it there. It can use: Stockholm (eu-north-1)."), "{status} {said}");
-        let (status, said) = post(&mut d, "eu-north-1");
-        assert!(status == 409 && said.contains("No job could start in Stockholm") && said.contains("The image SuperCI's jobs run on is not in eu-north-1 yet"), "{status} {said}");
         assert!(lock(&d.deploying).is_none(), "nothing was started");
         // The same project once its owner activated AWS's advanced features: spot is allowed. It is said as it is,
         // with nothing to change: SuperCI works where the account may.
@@ -8664,15 +8691,16 @@ mod tests {
         let page = d.plane_page();
         assert!(page.contains(r#"<span class="pill good"><i></i>Nothing refused</span>"#) && page.contains("<dt>Regions</dt><dd>All 12 SuperCI works in</dd>") && page.contains("<dt>Spot machines</dt><dd>Allowed</dd>")
             && page.contains("<dt>CPUs at once</dt><dd>64 on-demand · 96 spot<small>24 jobs of the default size at a time, in N. Virginia.</small></dd>") && page.contains("<dt>Runner image</dt><dd>In 10 of the 12 regions it may use<small>Not in Canada, Stockholm, which this account may also use. To run jobs there too, copy it in:") && page.contains(r#"<button class="button secondary sm">Copy into Canada</button>"#) && page.contains(r#"<button class="button secondary sm">Copy into Stockholm</button>"#), "{page}");
-        assert!(page.contains(r#"<option value="us-east-1" selected>"#) && page.contains(r#"<option value="eu-west-1">"#) && !page.contains(r#"<option value="eu-north-1">"#) && !page.contains(r#"<option value="ca-central-1">"#), "{page}");
+        // (Set up where the image is not published too: it is copied in with it, and said.)
+        assert!(page.contains(r#"<option value="us-east-1" selected>"#) && page.contains(r#"<option value="eu-west-1">"#) && page.contains(r#"<option value="eu-north-1">Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#) && page.contains(r#"<option value="ca-central-1">Canada (Central) · ca-central-1 · its runner image is copied in</option>"#), "{page}");
         // Where regions are chosen (a provider's regions on Runners), one the account cannot use is shown and cannot
         // be chosen, with why; the one chosen to begin with is one it can use.
         let (project, classic) = (looked(include_str!("../fixtures/aws/project-paid/look.jsonl")), looked(include_str!("../fixtures/aws/classic/look.jsonl")));
-        assert_eq!((region_unusable(Some(&project), "us-east-1"), region_unusable(Some(&project), "eu-north-1"), region_unusable(None, "us-east-1")), (Some("not allowed by your AWS organization"), Some("copy the runner image in first"), None));
+        assert_eq!((region_unusable(Some(&project), "us-east-1"), region_unusable(Some(&project), "eu-north-1"), region_unusable(None, "us-east-1")), (Some("not allowed by your AWS organization"), None, None));
         let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&classic));
-        assert!(options.contains(r#"<option value="us-east-1" selected>US East (N. Virginia) · us-east-1 · closest to GitHub</option>"#) && options.contains(r#"<option value="eu-north-1" disabled>Europe (Stockholm) · eu-north-1 · copy the runner image in first</option>"#) && options.contains(r#"<option value="eu-west-1">"#), "{options}");
+        assert!(options.contains(r#"<option value="us-east-1" selected>US East (N. Virginia) · us-east-1 · closest to GitHub</option>"#) && options.contains(r#"<option value="eu-north-1">Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#) && options.contains(r#"<option value="eu-west-1">"#), "{options}");
         let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&project));
-        assert!(options.contains(r#"<option value="us-east-1" disabled>US East (N. Virginia) · us-east-1 · not allowed by your AWS organization</option>"#) && !options.contains("selected"), "{options}");
+        assert!(options.contains(r#"<option value="us-east-1" disabled>US East (N. Virginia) · us-east-1 · not allowed by your AWS organization</option>"#) && options.contains(r#"<option value="eu-north-1" selected>Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#), "{options}");
         // A refusal in plain words, by whose rule it is (the first as the project answered a deploy to N. Virginia).
         let refused = "us-east-1: UnauthorizedOperation: You are not authorized to perform this operation. User: arn:aws:sts::111111111111:assumed-role/AccountFullAccessRole/someone is not authorized to perform: ec2:DescribeVpcs with an explicit deny in a service control policy: arn:aws:organizations::222222222222:policy/o-example001/service_control_policy/p-example1";
         assert_eq!(plain_refusal(refused).unwrap(), "AWS refuses this (ec2:DescribeVpcs) in N. Virginia (us-east-1) for the whole account: the AWS organization the account is in does not allow it, and nothing inside the account lifts that. Its policy is p-example1, managed from account 222222222222. `superci accounts retrieve aws` shows what the account allows.");
@@ -9062,21 +9090,23 @@ mod tests {
         again["spot_again"] = false.into();
         assert_eq!(job_words(&again)["why"], "On a spot machine again: run again after AWS took back its spot machine, with nothing else in the order to run it");
         again["cloud"] = "cloudflare".into();
-        assert_eq!(job_words(&again)["why"], "");
+        assert!(job_words(&again)["why"].is_null());
         (again["cloud"], again["spot_again"]) = ("aws".into(), true.into());
         // A disk that is not the standard one is in the job's row, beside its machine.
         (again["disk_gb"], again["machine_type"], again["cpu"]) = (120.into(), "r8a.8xlarge".into(), 32.into());
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 120 GB disk");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 120 GB disk");
+        // A job with no name is said by its repository, under its owner.
+        assert_eq!(job_title(&serde_json::json!({ "repo": "acme/app" })), ("app".to_string(), "acme".to_string()));
         again["disk_gb"] = 60.into();
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge");
         // Its disk's speed too, when above what AWS includes; and where its files went, when its label asked.
         again["disk_mibs"] = 1000.into();
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 1000 MiB/s disk");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 1000 MiB/s disk");
         (again["disk_gb"], again["ramdisk"]) = (120.into(), true.into());
-        assert_eq!(job_words(&again)["runner"], "32 CPU · r8a.8xlarge · 120 GB disk at 1000 MiB/s · RAM disk");
+        assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 120 GB disk at 1000 MiB/s · RAM disk");
         let words = job_words(&again);
         assert_eq!((words["disk"]["gb"].as_u64(), words["disk"]["mibs"].as_u64(), words["disk"]["iops"].as_u64(), words["disk"]["ramdisk"].as_bool()), (Some(120), Some(1000), Some(4000), Some(true)));
-        assert_eq!(job_words(&ran(None))["why"], "", "a job whose label asked for on-demand");
+        assert!(job_words(&ran(None))["why"].is_null(), "a job whose label asked for on-demand");
         assert!(job_table(&[limited.clone()]).contains(r#"<small class="jt-why open">On-demand: your AWS spot limit in N. Virginia was reached</small>"#));
         let notice = spot_limit_notice(&[limited.clone(), limited, ran(None)]);
         assert!(notice.contains("2 jobs in the last day ran on on-demand machines") && notice.contains("us-east-1.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-34B43A08"), "{notice}");
@@ -9277,10 +9307,9 @@ mod tests {
         assert_eq!((listed[0]["name"].as_str(), listed[0]["job_id"].as_u64(), listed[0]["state"].as_str(), listed[0]["started_for"].as_u64()), (Some("E2E (1/2)"), Some(11), Some("failed"), Some(12)));
         assert_eq!((listed[1]["name"].as_str(), listed[1]["job_id"].as_u64(), listed[1]["conclusion"].as_str()), (Some("E2E (2/2)"), Some(12), None));
         assert!(job_link(&listed[0]).ends_with("/acme/app/actions/runs/5/job/11"));
-        // Commands say the same in a job's line, and keep `state` as it was beside it.
-        let words = job_words(&job("done", Some("failure")));
-        assert_eq!((words["state"].as_str(), words["ended"].as_str()), (Some("done"), Some("failed")));
-        assert!(job_words(&job("done", None))["ended"].is_null() && job_words(&job("failed", None))["ended"].is_null());
+        // Commands say the same in a job's line: how it ended, else how far SuperCI got with it.
+        assert_eq!(job_words(&job("done", Some("failure")))["status"], "failed");
+        assert_eq!((job_words(&job("done", None))["status"].as_str(), job_words(&job("failed", None))["status"].as_str()), (Some("done"), Some("failed")));
     }
 
     #[test]
@@ -9539,12 +9568,12 @@ mod tests {
         // An older control plane: its update says what it also asks for.
         let mut old = view(status(serde_json::json!({})));
         old.version = Some("0.9.11".into());
-        assert!(side_update(&old, None, &[], true).contains("It also asks for 12 new permissions in AWS, 1 new permission in GitHub."));
+        assert!(side_update(&old, None, &[], true).contains("It also asks for 9 new permissions in AWS, 1 new permission in GitHub."));
         // Its cloud's sign-in ended: the card signs in first (and comes back), not an Update that cannot go on.
         let card = side_update(&old, None, &[], false);
         assert!(card.contains(&format!(r#"<form method="post" action="/{}/signin"><input type="hidden" name="next"><button class="button primary sm">Sign in with {} to update</button></form>"#, old.plane.cloud(), provider_name(old.plane.cloud()))) && !card.contains(r#"action="/plane/update""#), "{card}");
         old.version = Some("0.9.20".into());
-        assert!(side_update(&old, None, &[], true).contains("It also asks for 10 new permissions in AWS, 1 new permission in GitHub."), "reading its network, and the network; one request for many spot pools (four); its cache buckets; copies of the runner image (three); running a job again");
+        assert!(side_update(&old, None, &[], true).contains("It also asks for 7 new permissions in AWS, 1 new permission in GitHub."), "reading its network, and the network; one request for many spot pools (four); its cache buckets; running a job again");
         // While it updates, on every page: says so (also when the control plane does not answer a moment, or already
         // answers with the new version); once done, that it is.
         let mut u = Update { plane: "p1".into(), steps: &UPDATE_CLOUDFLARE, at: 1, result: None, ended_ms: 0, note: String::new() };
@@ -9570,9 +9599,8 @@ mod tests {
         // Its version had them, but its role was found to lack them (made before): the update says so too.
         old.version = Some("0.9.29".into());
         let lacks: Vec<_> = AWS_RUNNER.iter().filter(|n| n.since == "0.9.12").collect();
-        // (Beside what came since its version: one request for many spot pools, four permissions, its cache buckets, and
-        // copies of the runner image, three.)
-        assert!(side_update(&old, None, &lacks, true).contains("It also asks for 9 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 8 new permissions in AWS."));
+        // (Beside what came since its version: one request for many spot pools, four permissions, and its cache buckets.)
+        assert!(side_update(&old, None, &lacks, true).contains("It also asks for 6 new permissions in AWS.") && side_update(&old, None, &[], true).contains("It also asks for 5 new permissions in AWS."));
         // What only lets it read is said as that: one, or several.
         let reads: Vec<(&str, superci_core::permissions::Need)> = AWS_RUNNER.iter().filter(|n| !n.writes && n.since != "0.1.0").map(|n| ("aws", *n)).collect();
         assert_eq!((needs_text(&reads[..1]), needs_text(&reads)), ("1 new read permission in AWS".to_string(), "3 new read permissions in AWS".to_string()));
@@ -10019,17 +10047,17 @@ mod tests {
             // One still going, and a job alone in its run (from before attempts were kept).
             job(5, 71, Some(1), "Unit", 1000, 8, 0, "running", None), job(6, 72, None, "Deploy", 2000, 5, 40, "done", Some("success")) ];
         let runs = runs_of(&jobs);
-        let said: Vec<(u64, Option<u64>, &str, u64, Option<u64>)> = runs.iter().map(|r| (r["id"].as_u64().unwrap(), r["attempt"].as_u64(), r["state"].as_str().unwrap(), r["jobs"].as_u64().unwrap(), r["took_ms"].as_u64().filter(|_| r["state"] != "running"))).collect();
+        let said: Vec<(u64, Option<u64>, &str, u64, Option<u64>)> = runs.iter().map(|r| (r["id"].as_u64().unwrap(), r["attempt"].as_u64(), r["status"].as_str().unwrap(), r["jobs"].as_u64().unwrap(), r["duration_ms"].as_u64().filter(|_| r["status"] != "running"))).collect();
         assert_eq!(said, vec![(72, None, "passed", 1, Some(45_000)), (71, Some(1), "running", 1, None), (70, Some(2), "passed", 1, Some(305_000)), (70, Some(1), "failed", 3, Some(557_000))]);
         // The run's cost is its machines' together; the job it waited for is the one over last.
         let first = &runs[3];
-        assert!((first["usd"].as_f64().unwrap() - 0.53).abs() < 0.001, "{first}");
+        assert!((first["cost_usd"].as_f64().unwrap() - 0.53).abs() < 0.001, "{first}");
         assert_eq!(run_last(first), "Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine");
         assert_eq!((run_last(&runs[0]).as_str(), run_last(&runs[1]).as_str()), ("", ""), "one job: nothing to compare");
         assert_eq!((first["link"].as_str(), runs[2]["link"].as_str()), (Some("https://github.com/acme/app/actions/runs/70"), Some("https://github.com/acme/app/actions/runs/70/attempts/2")));
         assert_eq!(run_names(&runs[2]), ("Tests".to_string(), "app · attempt 2".to_string()));
         let words = run_words(first);
-        assert_eq!((words["state"].as_str(), words["took"].as_str(), words["jobs"].as_u64(), words["last"]["job"].as_str(), words["job_ids"].to_string()), (Some("failed"), Some("9m 17s"), Some(3), Some("E2E (1/2)"), "[1,2,3]".to_string()));
+        assert_eq!((words["status"].as_str(), words["duration_ms"].as_u64(), words["jobs"].as_u64(), words["last"]["job"].as_str(), words["job_ids"].to_string(), words["last_said"].as_str()), (Some("failed"), Some(557_000), Some(3), Some("E2E (1/2)"), "[1,2,3]".to_string(), Some("Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine")));
         // The Jobs page has them under Runs, beside the jobs one by one.
         let status = serde_json::json!({ "containers": true, "launchers": [], "aws": { "account_id": "1", "region": "us-east-1" }, "jobs": jobs });
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
@@ -10747,6 +10775,26 @@ mod rest_tests {
         let figures = |usd: f64, host: f64| plain(&usage_figures(&serde_json::json!({ "jobs": 1, "usd": usd, "host_usd": host, "wait_median_ms": 60_000, "steps": [] }), "day", &[]));
         assert!(figures(2.0, 2.0).contains("1 min") && !figures(2.0, 2.0).contains("saved") && figures(1.0, 2.0).contains("saved"), "{}", figures(2.0, 2.0));
         assert!(!figures(0.0, 0.0).contains("GitHub: "), "{}", figures(0.0, 0.0));
+        // Spent where the code host's would have cost nothing: compared all the same; nothing on either side: what it
+        // will say.
+        assert!(figures(1.0, 0.0).contains("Against GitHub's own runners") && !figures(1.0, 0.0).contains("Beside what"), "{}", figures(1.0, 0.0));
+        assert!(figures(0.0, 0.0).contains("Beside what GitHub would charge") && figures(0.0, 1.0).contains("saved"), "{}", figures(0.0, 0.0));
+        // Machine minutes: none, a fraction under a hundred, whole ones, and hours from 6,000 on.
+        let minutes = |m: f64, said: &str, caption: &str| usage_figures(&serde_json::json!({ "jobs": 1, "machine_minutes": m, "steps": [] }), "day", &[])
+            .contains(&format!(r#"<div class="kpi-num">{said}</div><div class="kpi-cap">{caption}</div>"#));
+        assert!(minutes(0.0, "0 min", "machine minutes") && minutes(50.0, "50.0 min", "machine minutes") && minutes(150.0, "150 min", "machine minutes")
+            && minutes(7_000.0, "117 h", "machine hours") && minutes(5_999.0, "5999 min", "machine minutes"));
+        // With jobs, the figures are no empty ones.
+        let raw = |jobs: u64| usage_figures(&serde_json::json!({ "jobs": jobs, "steps": [] }), "day", &[]);
+        assert!(raw(0).contains("kpi is-empty") && !raw(1).contains("is-empty"));
+        // A run's state in words, on its row and its page alike; GitLab's run with GitLab's mark.
+        for (status, said) in [("passed", ("good", "Passed")), ("failed", ("bad", "Failed")), ("cancelled", ("", "Cancelled")), ("running", ("accent", "Running")), ("done", ("good", "Done"))] {
+            assert_eq!(run_state(&serde_json::json!({ "status": status })), said);
+        }
+        let row = |host: &str| run_table(&[serde_json::json!({ "id": 1, "repo": "acme/app", "host": host, "status": "passed", "jobs": 1, "job_ids": [1] })]);
+        assert!(row("gitlab").contains(&logo("gitlab", 14)) && !row("gitlab").contains(&logo("github", 14)) && row("github").contains(&logo("github", 14)));
+        // A record's time.
+        assert_eq!((time_ms(&serde_json::json!("2026-11-29T14:00:00Z")), time_ms(&serde_json::json!(null))), (1_795_960_800_000, 0));
         // Overview: a job that failed is counted in its hour.
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] }));
         let at = now_ms() - 3_600_000;
@@ -10857,7 +10905,7 @@ mod rest_tests {
         // A key listed without its name or its end is none.
         assert_eq!(read_keys(&serde_json::json!({ "read_keys": [{ "until_ms": 1 }, { "name": "AGENT" }, { "name": "CI", "until_ms": 2 }] })), [("CI".to_string(), 2)]);
         // A job cancelled while its machine came up is cancelled.
-        for state in ["cancelled", "orphan"] { assert_eq!(job_words(&serde_json::json!({ "state": state }))["state"], "cancelled") }
+        for state in ["cancelled", "orphan"] { assert_eq!(job_words(&serde_json::json!({ "state": state }))["status"], "cancelled") }
         assert_eq!(plain_reason(&serde_json::json!({ "state": "waiting" })), "Waiting for a free runner");
         // GitLab's own, alone, is what runners are best near.
         let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, moved_to: None, standby: false, version: None,
@@ -11384,7 +11432,7 @@ mod rest_tests {
         // Networks: a region with nothing after it.
         assert!(given_networks("us-east-1").unwrap_err().contains("name at least one subnet and one security group"));
         // Jobs before there is a control plane, and a week or a month with none.
-        assert!(plain(&jobs_card(None, 5)).contains("Once setup is done"));
+        assert!(plain(&jobs_card(None, 5, "")).contains("Once setup is done"));
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "usage": { "day": { "jobs": 0 }, "week": { "jobs": 0 }, "month": { "jobs": 0 } } }));
         let long_ago = [serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/web", "state": "done", "at_ms": 1 })];
         assert!(plain(&overview_cards(&v, &long_ago, "week")).contains("No jobs in the last 7 days") && plain(&overview_cards(&v, &long_ago, "month")).contains("No jobs in the last 30 days"));
@@ -11566,6 +11614,43 @@ mod rest_tests {
         assert!(section.contains("Spot when cheaper · on-demand first") && section.contains("Spot when cheaper · on-demand when Ohio has none"), "{section}");
     }
 
+    /// Kinds of runner image jobs asked for where a region had none: said in the account's own section with Copy, by
+    /// that account's id (the first's, and a further one's that is not this one's); none from a status without them.
+    #[test]
+    fn images_jobs_asked_for_are_offered_to_copy_in_by_their_own_account() {
+        let mut d = Dashboard::new();
+        d.aws = Some(aws::Session::for_test_until("111111111111", u64::MAX));
+        let look = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Allowed)).collect(), asked_in: Some("us-east-1".into()), spot: Some(aws::Answer::Allowed), on_demand: Some(aws::Answer::Allowed),
+            spot_cpus: Some(96), on_demand_cpus: Some(64), images: vec![], organization_id: None, management_account: None, not_enabled: vec![] };
+        d.aws_looks.insert("111111111111".into(), (now_ms(), look));
+        let status = serde_json::json!({ "aws": { "account_id": "111111111111", "region": "us-east-1", "connected": true }, "aws_further": [{ "name": "acme", "account_id": "222222222222" }],
+            "images_asked": [{ "account": "aws", "region": "eu-north-1", "kind": "ubuntu26-full-arm64", "first_ms": 1, "last_ms": now_ms() - 7_200_000 },
+                { "account": "acme", "region": "eu-west-3", "kind": "windows25-full-x64", "first_ms": 1, "last_ms": 1 }, { "account": "gone", "region": "eu-west-3", "kind": "x", "last_ms": 1 },
+                { "region": "eu-west-3", "kind": "x", "last_ms": 1 }, { "account": "aws", "kind": "x", "last_ms": 1 }, { "account": "aws", "region": "eu-west-3", "last_ms": 1 }, { "account": "aws", "region": "eu-west-3", "kind": "x" }] });
+        let v = PlaneView { aws: true, ..seen_as(Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: NOWHERE.into(), plane_id: "p0".into(), label: "superci".into() }, status) };
+        assert_eq!(v.images_asked().iter().map(|(a, r, k, _)| format!("{a} {r} {k}")).collect::<Vec<_>>(), ["111111111111 eu-north-1 ubuntu26-full-arm64", "222222222222 eu-west-3 windows25-full-x64"]);
+        let section = d.aws_account_section_for(Some(&v));
+        assert!(section.contains("<dt>Image asked for</dt><dd>ubuntu26-full-arm64 in Stockholm<small>Jobs asked for it there (the last 2h ago) and ran elsewhere or waited") && section.contains(r#"<input type="hidden" name="kind" value="ubuntu26-full-arm64"><input type="hidden" name="next"><button class="button secondary sm">Copy into Stockholm</button>"#)
+            && !section.contains("windows25"), "{section}");
+        assert!(PlaneView { status: None, ..v.clone() }.images_asked().is_empty());
+    }
+
+    /// A spot row says what its account's jobs are kept off for now, for machines AWS took back (its regions, else its
+    /// pools, or spot everywhere from notes of before), and nothing of another account's.
+    #[test]
+    fn a_spot_row_says_what_its_jobs_are_kept_off_for_now() {
+        let row = |out: serde_json::Value| pool_text(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "spot_passed_over": out })), &Pool::of("aws")).2;
+        let pool = |account: &str| serde_json::json!({ "account": account, "region": "us-east-2", "type": "c8a.xlarge", "zone": "us-east-2a" });
+        assert!(!row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("acme")] })).contains("for now"));
+        // (A pool said without its type or zone is none to say.)
+        let partial = [serde_json::json!({ "account": "aws", "region": "us-east-2", "zone": "us-east-2b" }), serde_json::json!({ "account": "aws", "region": "us-east-2", "type": "m8a.xlarge" })];
+        assert!(row(serde_json::json!({ "everywhere": false, "regions": [], "pools": [pool("aws"), partial[0], partial[1]] })).ends_with(" · for now asked last: c8a.xlarge in us-east-2a (AWS took one back)"));
+        assert!(row(serde_json::json!({ "everywhere": false, "regions": [{ "account": "aws", "region": "us-east-2" }], "pools": [pool("aws")] })).ends_with(" · for now kept out of Ohio: AWS took back spot machines of two kinds there"));
+        assert!(row(serde_json::json!({ "everywhere": true, "regions": [], "pools": [] })).ends_with(" · for now passed over: AWS took back two spot machines within 15 minutes"));
+        // (A control plane from before says none.)
+        assert!(!pool_text(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({})), &Pool::of("aws")).2.contains("for now"));
+    }
+
     #[test]
     fn rarer_states_of_keys_runs_machines_caches_and_places_are_said() {
         let mut d = Dashboard::new();
@@ -11586,7 +11671,9 @@ mod rest_tests {
         let card = plain(&machines_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "machine": { "disk_mibs": 500 } }))).0);
         assert!(card.contains("500 MiB/s disk"), "{card}");
         // Held to a region the control plane no longer says it is in: still a choice in its dialog, where it is set.
-        let card = machines_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws_regions": ["us-east-1"], "machine": { "region": "eu-west-1" }, "region_label": true }))).0;
+        let card = machines_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws_regions": ["us-east-1", "xx-new-1"], "machine": { "region": "eu-west-1" }, "region_label": true }))).0;
+        // (A region SuperCI has no name for, one AWS opened since: its id, once.)
+        assert!(card.contains(r#"<option value="xx-new-1">xx-new-1</option>"#) && card.contains(r#"<option value="us-east-1">US East (N. Virginia) (us-east-1)</option>"#), "{card}");
         assert!(card.contains(r#"<option value="us-east-1""#) && card.contains(r#"<option value="eu-west-1" selected>"#), "{card}");
         // A control plane from before `region=` (it would drop the region unsaid): no region to choose, in the dialog or
         // the picker.
@@ -11809,9 +11896,9 @@ mod rest_tests {
         assert!(job_disk(&serde_json::json!({ "cloud": "modal-two", "disk_gb": 60 })).is_null());
         // A run with its first attempt taken back and nothing after it yet is going; with its next, as that one is.
         let taken = serde_json::json!({ "job_id": 1, "run_id": 7, "repo": "acme/a", "provider": "local", "state": "failed", "interrupted": true, "at_ms": now_ms(), "ended_ms": now_ms() });
-        assert_eq!(runs_of(std::slice::from_ref(&taken))[0]["state"], "running");
+        assert_eq!(runs_of(std::slice::from_ref(&taken))[0]["status"], "running");
         let next = serde_json::json!({ "job_id": 2, "run_id": 7, "repo": "acme/a", "provider": "local", "state": "done", "conclusion": "success", "no_spot": true, "at_ms": now_ms(), "ended_ms": now_ms() });
-        assert_eq!(runs_of(&[taken.clone(), next])[0]["state"], "passed");
+        assert_eq!(runs_of(&[taken.clone(), next])[0]["status"], "passed");
         // Words: a name with capitals and digits made safe; taken by a runner with no account, or a kept one.
         let none = Records::default();
         assert_eq!(modal_word(&[Launcher { cloud: "modal".into(), url: "https://acme--x.modal.run".into() }], &none, false, "Two2", ""), Ok("modal-two2".to_string()));

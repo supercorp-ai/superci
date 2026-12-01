@@ -166,7 +166,7 @@ fn the_regions_offered_are_the_ones_aws_lists_for_the_account() {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let (_, html) = common::part(&link, "/?p=runners&fragment=1");
-        if html.contains(r#"<option value="eu-south-2" disabled>Europe (Spain) · eu-south-2 · copy the runner image in first</option>"#)
+        if html.contains(r#"<option value="eu-south-2">Europe (Spain) · eu-south-2 · its runner image is copied in</option>"#)
             && html.contains(r#"<option value="eu-south-1" disabled>Europe (Milan) · eu-south-1 · not turned on in this AWS account</option>"#) { break }
         assert!(std::time::Instant::now() < end, "{}", common::words(&html));
         std::thread::sleep(std::time::Duration::from_millis(300));
