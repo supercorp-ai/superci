@@ -292,19 +292,19 @@ mod tests {
         PlaneView { plane: Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: None, status }
     }
 
-    /// A GitLab token is said by how it stands: renewing itself, not renewed yet (soon to end, or not), refused, or
-    /// not looked at yet (and a control plane that says nothing of it, or of that connection).
+    /// A GitLab token is said by how it stands: its end, a new one needed (refused, or ending within two weeks), not
+    /// asked; and a control plane that says nothing of it, or of that connection.
     #[test]
     fn a_gitlab_tokens_words_say_how_it_stands() {
         let now = superci_core::plane::day_of("2026-12-01").unwrap() * 86_400_000;
         let words = |t: Value| gitlab_token_words(&t, now);
         assert_eq!(words(Value::Null), None);
-        assert_eq!(words(serde_json::json!({ "dead": true, "ends": "2026-12-20" })), Some(("bad", "GitLab refuses its token: connect a new one".into())));
-        assert_eq!(words(serde_json::json!({ "ends": "2027-01-30" })), Some(("good", "Its token renews itself before it ends (2027-01-30)".into())));
-        assert_eq!(words(serde_json::json!({})), Some(("good", "Its token never ends".into())));
-        assert_eq!(words(serde_json::json!({ "ends": "2026-12-20", "note": "no scope" })), Some(("open", "Its token ends 2026-12-20 and has not renewed itself: no scope".into())));
-        assert_eq!(words(serde_json::json!({ "ends": "2026-12-07", "note": "no scope" })).map(|w| w.0), Some("bad"), "a week to go at most");
-        assert_eq!(words(serde_json::json!({ "note": "GitLab answered 500" })), Some(("open", "Its token was not looked at: GitLab answered 500".into())));
+        assert_eq!(words(serde_json::json!({ "dead": true })), Some(("bad", "GitLab refuses its token: connect a new one".into())));
+        assert_eq!(words(serde_json::json!({ "note": "GitLab answered 500 when asked of its token" })), Some(("open", "Its token was not looked at: GitLab answered 500 when asked of its token".into())));
+        assert_eq!(words(serde_json::json!({ "ends": "2027-11-30", "dead": false })), Some(("good", "Its token ends 2027-11-30".into())));
+        assert_eq!(words(serde_json::json!({ "ends": "2026-12-15", "dead": false })), Some(("good", "Its token ends 2026-12-15".into())), "two weeks to go");
+        assert_eq!(words(serde_json::json!({ "ends": "2026-12-14", "dead": false })), Some(("bad", "Its token ends 2026-12-14: connect a new one before then".into())));
+        assert_eq!(words(serde_json::json!({ "ends": null, "dead": false })), Some(("good", "Its token never ends".into())));
         let v = seen(Some(serde_json::json!({ "gitlabs": [{ "id": "", "url": "https://gitlab.com", "token": { "ends": "2027-01-30" } }, { "id": "corp", "url": "https://gitlab.corp" }] })));
         assert_eq!((v.gitlab_token("")["ends"].as_str(), v.gitlab_token("corp"), v.gitlab_token("none")), (Some("2027-01-30"), Value::Null, Value::Null));
         assert_eq!((seen(None).gitlab_token(""), seen(Some(serde_json::json!({}))).gitlab_token("")), (Value::Null, Value::Null));
@@ -356,19 +356,16 @@ pub fn image_kind_name(kind: &str) -> String {
     }
 }
 
-/// A GitLab token as said (`gitlab_token`) at `now_ms`: a dot's kind (bad: it needs a new one, or soon; open: it
-/// could not renew itself yet) and the words. None: not looked at yet (a control plane from before tokens renewed
-/// themselves, or before its first sweep).
+/// A GitLab token as said (`gitlab_token`) at `now_ms`: a dot's kind (bad: it needs a new one, now or within two
+/// weeks; open: GitLab could not be asked) and the words. None: a control plane from before it said.
 pub fn gitlab_token_words(t: &Value, now_ms: u64) -> Option<(&'static str, String)> {
     if !t.is_object() { return None }
     if t["dead"] == true { return Some(("bad", "GitLab refuses its token: connect a new one".into())) }
-    let ends = t["ends"].as_str();
-    let soon = ends.and_then(superci_core::plane::day_of).is_some_and(|d| d * 86_400_000 < now_ms + 7 * 86_400_000);
-    Some(match (t["note"].as_str(), ends) {
-        (Some(note), Some(e)) => (if soon { "bad" } else { "open" }, format!("Its token ends {e} and has not renewed itself: {note}")),
-        (Some(note), None) => ("open", format!("Its token was not looked at: {note}")),
-        (None, Some(e)) => ("good", format!("Its token renews itself before it ends ({e})")),
-        (None, None) => ("good", "Its token never ends".into()),
+    if let Some(note) = t["note"].as_str() { return Some(("open", format!("Its token was not looked at: {note}"))) }
+    Some(match t["ends"].as_str() {
+        Some(e) if superci_core::plane::day_of(e).is_some_and(|d| d * 86_400_000 < now_ms + 14 * 86_400_000) => ("bad", format!("Its token ends {e}: connect a new one before then")),
+        Some(e) => ("good", format!("Its token ends {e}")),
+        None => ("good", "Its token never ends".into()),
     })
 }
 

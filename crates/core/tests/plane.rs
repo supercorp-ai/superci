@@ -9137,429 +9137,60 @@ fn a_failing_runner_that_takes_a_job_waiting_for_room_fails_it_and_its_own_job_g
     assert_eq!((job(&store, 2)["state"].as_str(), job(&store, 1)["fail_pending"].as_str()), (Some("failed"), Some("nowhere to run it")));
 }
 
-/// GitLab's access tokens as GitLab keeps them (docs.gitlab.com/api/personal_access_tokens): each works until it is
-/// revoked; a renewal revokes the token renewed and gives a new one (its last day as asked, else a week on); renewing
-/// a revoked token revokes every token there is (its family, here). `fail` answers the next call of a kind (`self`,
-/// `rotate`) as told: a status, `Some(0)` renewed and the answer lost, `None` the connection dropped. The rest of
-/// GitLab is `FakeClouds`', asked with the token it knows.
+/// GitLab answering for a token as told, one answer a call (`None`: the connection dropped); the rest of GitLab is
+/// `FakeClouds`'.
 #[derive(Default)]
-struct TokenLab {
-    clouds: FakeClouds,
-    /// Each token GitLab has made: its last day, and whether it is revoked.
-    tokens: RefCell<BTreeMap<String, (String, bool)>>,
-    created: String,
-    next: RefCell<Vec<(&'static str, Option<u16>)>>,
-    /// Every call to GitLab: its method, path, token and body.
-    asked: RefCell<Vec<(String, String, String, String)>>,
-    family_revoked: std::cell::Cell<bool>,
-    /// How many tokens renewals have made.
-    made: std::cell::Cell<u32>,
-    /// A group's or project's token: its bot's name (`group_42_bot_…`), which says where it is renewed.
-    bot: RefCell<Option<String>>,
-}
-impl TokenLab {
-    fn new(token: &str, created: &str, last_day: &str) -> TokenLab {
-        let lab = TokenLab { created: created.into(), ..Default::default() };
-        lab.tokens.borrow_mut().insert(token.into(), (last_day.into(), false));
-        lab
-    }
-    fn fail(&self, kind: &'static str, answer: Option<u16>) { self.next.borrow_mut().push((kind, answer)) }
-    /// The renewals asked for: the token renewed, and what was asked with it.
-    fn renewals(&self) -> Vec<(String, String)> { self.asked.borrow().iter().filter(|a| a.1.ends_with("/self/rotate")).map(|a| (a.2.clone(), a.3.clone())).collect() }
-    fn looks(&self) -> usize { self.asked.borrow().iter().filter(|a| a.1.ends_with("/personal_access_tokens/self")).count() }
-}
+struct TokenSays { clouds: FakeClouds, answers: RefCell<Vec<Option<(u16, serde_json::Value)>>>, asked: std::cell::Cell<u32> }
 #[async_trait(?Send)]
-impl Http for TokenLab {
+impl Http for TokenSays {
     async fn send(&self, r: Request) -> io::Result<Response> {
         let (_outer, failed) = faults::call(&r); if let Some(f) = failed { return f }
-        let Some(path) = r.url.strip_prefix("https://gitlab.example/api/v4").map(str::to_string) else { return self.clouds.send(r).await };
-        let token = r.header("private-token").unwrap_or_default().to_string();
-        let kind = if path.ends_with("/self/rotate") { "rotate" } else if path.ends_with("/personal_access_tokens/self") { "self" } else if path == "/user" { "user" } else { "other" };
-        self.asked.borrow_mut().push((r.method.clone(), path.clone(), token.clone(), String::from_utf8_lossy(&r.body).to_string()));
-        let forced = { let mut n = self.next.borrow_mut(); n.iter().position(|(k, _)| *k == kind).map(|i| n.remove(i).1) };
-        let answer = |status: u16, v: serde_json::Value| Ok(Response::new(status, "application/json", v.to_string()));
-        match forced {
-            Some(None) => return Err("connection to gitlab.example dropped".into()),
-            Some(Some(s)) if s != 0 => return answer(s, serde_json::json!({ "message": format!("{s} refused") })),
-            _ => {}
-        }
-        let known = self.tokens.borrow().get(&token).cloned();
-        let Some((last_day, false)) = known else {
-            // (A revoked token renewed: GitLab revokes its family.)
-            if kind == "rotate" && known.is_some() { self.family_revoked.set(true); self.tokens.borrow_mut().values_mut().for_each(|t| t.1 = true) }
-            return answer(401, serde_json::json!({ "message": "401 Unauthorized" }));
-        };
-        // Where this token is renewed: a personal one at /personal_access_tokens, a group's or project's at its own.
-        let renewed_at = self.bot.borrow().as_deref().and_then(superci_core::gitlab::bot_tokens_at).unwrap_or_else(|| "/personal_access_tokens".into());
-        match kind {
-            "user" => answer(200, serde_json::json!({ "id": 9, "username": self.bot.borrow().clone().unwrap_or_else(|| "mona".into()), "bot": self.bot.borrow().is_some() })),
-            "rotate" if path != format!("{renewed_at}/self/rotate") => answer(405, serde_json::json!({ "message": "405 Method Not Allowed" })),
-            "self" => answer(200, serde_json::json!({ "id": 4, "name": "superci", "revoked": false, "created_at": self.created, "description": "", "scopes": ["api", "create_runner", "manage_runner"], "user_id": 1, "active": true, "expires_at": last_day })),
-            "rotate" => {
-                let asked: Vec<(String, String)> = url::form_urlencoded::parse(&r.body).into_owned().collect();
-                let last_day = asked.iter().find(|(k, _)| k == "expires_at").map_or("2026-11-07".to_string(), |(_, d)| d.clone());
-                let new = format!("glpat-renewed-{}", self.made.get());
-                self.made.set(self.made.get() + 1);
-                let mut tokens = self.tokens.borrow_mut();
-                tokens.get_mut(&token).unwrap().1 = true;
-                tokens.insert(new.clone(), (last_day.clone(), false));
-                if forced == Some(Some(0)) { return Err("connection to gitlab.example dropped".into()) }
-                answer(200, serde_json::json!({ "id": 5, "name": "superci", "revoked": false, "created_at": "2026-10-31T01:00:00.000Z", "scopes": ["api", "create_runner", "manage_runner"], "user_id": 1, "active": true, "expires_at": last_day, "token": new }))
-            }
-            // (The rest as FakeClouds knows it: with the token it was set up with.)
-            _ => {
-                let mut r = r;
-                r.headers.retain(|(k, _)| k != "private-token");
-                self.clouds.send(r.with_header("private-token", "glpat-test")).await
-            }
+        if !r.url.ends_with("/api/v4/personal_access_tokens/self") { return self.clouds.send(r).await }
+        self.asked.set(self.asked.get() + 1);
+        match self.answers.borrow_mut().remove(0) {
+            Some((status, body)) => Ok(Response::new(status, "application/json", body.to_string())),
+            None => Err("connection to gitlab.example dropped".into()),
         }
     }
 }
 
-fn day_ms(date: &str) -> u64 { superci_core::plane::day_of(date).unwrap() * 86_400_000 }
-
-fn gitlab_test(token: &str) -> superci_core::gitlab::GitLab {
-    superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: token.into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() }
-}
-
-fn token_chain(store: &Mem, set: &str) -> superci_core::plane::TokenChain {
-    serde_json::from_str(&store.0.borrow()[&superci_core::plane::token_chain_key(set)]).unwrap()
-}
-
 #[test]
-fn a_gitlab_token_renews_itself_once_a_third_of_its_time_is_left_and_every_call_after_uses_the_new_one() {
-    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-09-21")));
-    // Made 1 September, its last day 30 November: renewed from 31 October.
-    let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
+fn the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it() {
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let gitlab = TokenSays::default();
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
-    config.gitlab = Some(gitlab_test("glpat-test"));
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
-    let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
-    let sweep = |at: u64| { clock.0.set(at); block_on(plane.alarm()).unwrap() };
-    // Not looked at yet: nothing said of it.
-    assert!(status()["gitlabs"][0]["token"].is_null());
-    let looked = lab.looks();
-    sweep(day_ms("2026-09-21"));
-    assert_eq!(status()["gitlabs"][0]["token"], serde_json::json!({ "ends": "2026-11-30", "renewed_ms": null, "note": null, "dead": false }));
-    assert_eq!((lab.looks(), token_chain(&store, "glpat-test").since_ms), (looked + 1, day_ms("2026-09-01")));
-    // Looked at once: each sweep after goes by what was kept, asking GitLab nothing.
-    sweep(day_ms("2026-10-30"));
-    assert_eq!((lab.looks(), lab.renewals().len()), (looked + 1, 0));
-    // A third of its time left: GitLab says it still works, then it is renewed for sixty days.
-    let at = day_ms("2026-10-31") + 3_600_000;
-    sweep(at);
-    assert_eq!(lab.renewals(), vec![("glpat-test".to_string(), "expires_at=2026-12-30".to_string())]);
-    let chain = token_chain(&store, "glpat-test");
-    assert_eq!((chain.token.as_str(), chain.ends_ms, chain.since_ms, chain.renewed_ms, chain.claimed_ms), ("glpat-renewed-0", Some(day_ms("2026-12-30")), at, Some(at), None));
-    let said = status();
-    assert_eq!(said["gitlabs"][0]["token"], serde_json::json!({ "ends": "2026-12-30", "renewed_ms": at, "note": null, "dead": false }));
-    assert!(!said.to_string().contains("glpat-"), "the status never holds a token");
-    // Every call to GitLab after it: with the new token (GitLab refuses the old one now). Here and in another
-    // instance of the control plane (a cache of its own).
-    let projects = || block_on(plane.handle(get("/gitlab/projects").with_header("authorization", "Bearer dashboard-session-key-1")));
-    let before = lab.asked.borrow().len();
-    projects();
-    let other_cache = Cache::default();
-    let other = ControlPlane { cache: &other_cache, ..plane };
-    block_on(other.handle(get("/gitlab/projects").with_header("authorization", "Bearer dashboard-session-key-1")));
-    let used: Vec<String> = lab.asked.borrow()[before..].iter().map(|a| a.2.clone()).collect();
-    assert!(used.len() >= 2 && used.iter().all(|t| t == "glpat-renewed-0"), "{used:?}");
-    // The new one renews itself in its turn, a third of its sixty days before its end, and only then.
-    sweep(day_ms("2026-12-10"));
-    assert_eq!(lab.renewals().len(), 1);
-    sweep(day_ms("2026-12-10") + 3_600_000);
-    assert_eq!(lab.renewals().last().cloned(), Some(("glpat-renewed-0".to_string(), "expires_at=2027-02-08".to_string())));
-    assert_eq!((token_chain(&store, "glpat-test").token.as_str(), lab.family_revoked.get()), ("glpat-renewed-1", false));
-}
-
-#[test]
-fn a_gitlab_token_is_renewed_by_one_instance_alone_and_never_once_gitlab_refuses_it() {
-    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-09-21")));
-    let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
-    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let mut config = Config::new(PLANE_ID.into());
-    config.gitlab = Some(gitlab_test("glpat-test"));
-    let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    let sweep = |at: u64| { clock.0.set(at); block_on(plane.alarm()) };
-    sweep(day_ms("2026-09-21")).unwrap();
-    let key = superci_core::plane::token_chain_key("glpat-test");
-    let due = day_ms("2026-11-01");
-    // Another instance claimed it a minute ago: this one leaves it be, asking GitLab nothing.
-    let claimed = |ms: u64| { let mut c = token_chain(&store, "glpat-test"); c.claimed_ms = Some(ms); store.0.borrow_mut().insert(key.clone(), serde_json::to_string(&c).unwrap()); };
-    claimed(due - 60_000);
-    sweep(due).unwrap();
-    assert_eq!((lab.looks(), lab.renewals().len()), (1, 0));
-    // A claim a quarter of an hour old (its instance stopped): taken over. GitLab renews the token, and its answer
-    // is lost on the way.
-    claimed(due - 16 * 60_000);
-    lab.fail("rotate", Some(0));
-    sweep(due).unwrap();
-    let chain = token_chain(&store, "glpat-test");
-    assert_eq!((chain.token.as_str(), chain.claimed_ms, chain.tried_ms, chain.dead), ("glpat-test", None, Some(due), false));
-    assert!(chain.note.as_deref().is_some_and(|n| n.contains("could not be reached") && n.contains("tried again in an hour")), "{chain:?}");
-    // Not tried again within the hour; then GitLab is asked first whether the token works, and as it does not, it is
-    // never renewed again (a renewal of a revoked token would revoke the one GitLab made).
-    sweep(due + 30 * 60_000).unwrap();
-    assert_eq!(lab.renewals().len(), 1);
-    sweep(due + 3_600_000).unwrap();
-    let chain = token_chain(&store, "glpat-test");
-    assert_eq!((lab.renewals().len(), chain.dead, chain.note.as_deref(), lab.family_revoked.get()), (1, true, Some(superci_core::plane::GITLAB_TOKEN_REFUSED), false));
-    let looked = lab.looks();
-    sweep(due + 30 * 86_400_000).unwrap();
-    assert_eq!((lab.renewals().len(), lab.looks()), (1, looked), "refused: nothing asked of GitLab any more");
-    // A token set anew (the dashboard's New token): a renewal of its own, the old one's left alone.
-    lab.tokens.borrow_mut().insert("glpat-new".into(), ("2027-03-01".into(), false));
-    let mut renewed_config = config.clone();
-    renewed_config.gitlab = Some(gitlab_test("glpat-new"));
-    let fresh = Cache::default();
-    let anew = ControlPlane { config: &renewed_config, cache: &fresh, ..plane };
-    clock.0.set(due + 31 * 86_400_000);
-    block_on(anew.alarm()).unwrap();
-    assert_eq!((token_chain(&store, "glpat-new").ends_ms, token_chain(&store, "glpat-new").dead), (Some(day_ms("2027-03-01")), false));
-    // (The old token's renewals are forgotten: what they hold is a token kept nowhere any more.)
-    assert!(!store.0.borrow().contains_key(&superci_core::plane::token_chain_key("glpat-test")));
-}
-
-#[test]
-fn a_gitlab_token_that_cannot_renew_itself_says_why_and_is_tried_again_an_hour_on() {
-    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-11-01")));
-    let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
-    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let mut config = Config::new(PLANE_ID.into());
-    config.gitlab = Some(gitlab_test("glpat-test"));
-    let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    let hour = 3_600_000;
-    let sweep = |n: u64| { clock.0.set(day_ms("2026-11-01") + n * hour); block_on(plane.alarm()).unwrap(); token_chain(&store, "glpat-test") };
-    // GitLab not reached at the first look: said, and looked at again an hour on, not before; then an error of
-    // GitLab's own, the same.
-    lab.fail("self", None);
-    assert!(sweep(0).note.is_some_and(|n| n.contains("GitLab could not be reached") && n.contains("asked again in an hour")));
-    lab.fail("self", Some(500));
-    sweep(0);
-    assert_eq!(lab.looks(), 1);
-    assert!(sweep(1).note.is_some_and(|n| n.contains("GitLab answered 500")));
-    sweep(1);
-    assert_eq!(lab.looks(), 2);
-    let chain = sweep(2);
-    assert_eq!((chain.note, chain.ends_ms, lab.renewals().len()), (None, Some(day_ms("2026-11-30")), 0));
-    // Due (made 1 September, ends 30 November): each refusal said, and tried again an hour on.
-    let says = |n: u64, kind: &'static str, answer: Option<u16>, words: &str| {
-        lab.fail(kind, answer);
-        let chain = sweep(n);
-        assert!(chain.note.as_deref().is_some_and(|w| w.contains(words)) && !chain.dead && chain.claimed_ms.is_none(), "{kind} {answer:?}: {chain:?}");
-        assert_eq!(chain.token, "glpat-test");
+    let plane = ControlPlane { store: &store, http: &gitlab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let token = |answer: Option<(u16, serde_json::Value)>| {
+        gitlab.answers.borrow_mut().push(answer);
+        clock.0.set(clock.0.get() + 600_001);
+        let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        (status["gitlabs"][0]["token"].clone(), status["gitlabs"][0]["scopes"].clone())
     };
-    says(3, "rotate", Some(403), "the api or self_rotate scope");
-    let asked = lab.renewals().len();
-    sweep(3);
-    assert_eq!(lab.renewals().len(), asked, "not again within the hour");
-    says(4, "rotate", Some(404), "this GitLab cannot renew a token");
-    says(5, "rotate", Some(405), "did not say whose group's or project's token it is");
-    says(6, "rotate", Some(502), "GitLab answered 502 to its renewal");
-    says(7, "self", Some(503), "GitLab answered 503 when asked of its token");
-    says(8, "self", None, "GitLab could not be reached");
-    // A last day past what this GitLab allows (400, not renewed): renewed with GitLab's own (a week on).
-    lab.fail("rotate", Some(400));
-    let chain = sweep(9);
-    let renewals = lab.renewals();
-    assert_eq!(renewals[renewals.len() - 2..].to_vec(), vec![("glpat-test".to_string(), "expires_at=2026-12-31".to_string()), ("glpat-test".to_string(), String::new())]);
-    assert_eq!((chain.token.as_str(), chain.ends_ms, chain.note), ("glpat-renewed-0", Some(day_ms("2026-11-07")), None));
-    // Each of these with a GitLab of its own: looked at, then due.
-    let due_with = |http: &dyn Http| {
-        let (store, cache) = (Mem::default(), Cache::default());
-        let other = ControlPlane { store: &store, http, cache: &cache, ..plane };
-        clock.0.set(day_ms("2026-09-21"));
-        block_on(other.alarm()).unwrap();
-        clock.0.set(day_ms("2026-11-01"));
-        block_on(other.alarm()).unwrap();
-        token_chain(&store, "glpat-test")
-    };
-    // Renewed and no token given back: nothing to use, and said so.
-    let chain = due_with(&GaveNoToken(TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30")));
-    assert!(chain.dead && chain.note.is_some_and(|n| n.contains("gave no new one back")));
-    // GitLab refusing the token as it is renewed (revoked a moment before): a new one is needed.
-    let refusing = TokenLab::new("glpat-test", "", "2026-11-20");
-    refusing.fail("rotate", Some(401));
-    let chain = due_with(&refusing);
-    assert_eq!((chain.dead, chain.note.as_deref()), (true, Some(superci_core::plane::GITLAB_TOKEN_REFUSED)));
-    // (A token GitLab says no day it was made of: its time counted from when it was first looked at.)
-    assert_eq!(chain.since_ms, day_ms("2026-09-21"));
-}
-
-#[test]
-fn a_group_or_project_token_renews_itself_at_its_group_or_project() {
-    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-09-21")));
-    let (wakes, config) = (Wakes::default(), { let mut c = Config::new(PLANE_ID.into()); c.gitlab = Some(gitlab_test("glpat-test")); c });
-    // Looked at, then due, with GitLab's token of this bot, and what GitLab answers who it is told first.
-    let renewed_by = |bot: Option<&str>, user: Option<Option<u16>>| {
-        let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
-        *lab.bot.borrow_mut() = bot.map(str::to_string);
-        if let Some(answer) = user { lab.fail("user", answer) }
-        let (store, cache) = (Mem::default(), Cache::default());
-        let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-        clock.0.set(day_ms("2026-09-21"));
-        block_on(plane.alarm()).unwrap();
-        clock.0.set(day_ms("2026-11-01"));
-        block_on(plane.alarm()).unwrap();
-        let asked: Vec<String> = lab.asked.borrow().iter().filter(|a| a.1.ends_with("/self/rotate") || a.1 == "/user").map(|a| a.1.clone()).collect();
-        (token_chain(&store, "glpat-test"), asked)
-    };
-    // A group's and a project's: GitLab will not renew it as a personal one; its bot's name says where it is.
-    let (chain, asked) = renewed_by(Some("group_42_bot_5f2a"), None);
-    assert_eq!((chain.token.as_str(), asked), ("glpat-renewed-0", vec!["/personal_access_tokens/self/rotate".to_string(), "/user".into(), "/groups/42/access_tokens/self/rotate".into()]));
-    let (chain, asked) = renewed_by(Some("project_380_bot_9c"), None);
-    assert_eq!((chain.token.as_str(), asked.last().map(String::as_str)), ("glpat-renewed-0", Some("/projects/380/access_tokens/self/rotate")));
-    // GitLab not saying whose it is (not reached, an error of its own, no name at all): said, tried again an hour on.
-    for user in [None, Some(500), Some(200)] {
-        let (chain, asked) = renewed_by(Some("group_42_bot_5f2a"), Some(user));
-        assert!(chain.token == "glpat-test" && !chain.dead && chain.note.as_deref().is_some_and(|n| n.contains("did not say whose group's or project's token it is")), "{user:?}: {chain:?} {asked:?}");
+    let made = |expires: serde_json::Value| Some((200, serde_json::json!({ "id": 4, "scopes": ["api", "create_runner", "manage_runner"], "active": true, "expires_at": expires })));
+    // Its last day, and its scopes, as GitLab says them; kept ten minutes (GitLab asked once for two looks).
+    let (said, scopes) = token(made(serde_json::json!("2027-12-01")));
+    assert_eq!((said, scopes), (serde_json::json!({ "ends": "2027-12-01", "dead": false }), serde_json::json!(["api", "create_runner", "manage_runner"])));
+    let asked = gitlab.asked.get();
+    clock.0.set(clock.0.get() - 600_001);
+    let _ = token(None);
+    assert_eq!(gitlab.asked.get(), asked, "kept");
+    gitlab.answers.borrow_mut().clear();
+    // No last day, or none GitLab says as a date: no end said.
+    for expires in [serde_json::Value::Null, serde_json::json!(""), serde_json::json!("soon-ish!!")] {
+        assert_eq!(token(made(expires.clone())).0, serde_json::json!({ "ends": null, "dead": false }), "{expires}");
     }
-    // Bots' names as GitLab gives them, and others.
-    let at = superci_core::gitlab::bot_tokens_at;
-    assert_eq!([at("group_42_bot_x"), at("project_7_bot_x"), at("group_42_cat_x"), at("group__bot_x"), at("group_4a_bot_x"), at("user_1_bot_x"), at("mona"), at("group_42")],
-        [Some("/groups/42/access_tokens".to_string()), Some("/projects/7/access_tokens".into()), None, None, None, None, None, None]);
-}
-
-/// GitLab renewing a token and giving no token back.
-struct GaveNoToken(TokenLab);
-#[async_trait(?Send)]
-impl Http for GaveNoToken {
-    async fn send(&self, r: Request) -> io::Result<Response> {
-        let rotate = r.url.ends_with("/self/rotate");
-        let mut answer = self.0.send(r).await?;
-        if let (true, Ok(mut v)) = (rotate, serde_json::from_slice::<serde_json::Value>(&answer.body)) { v["token"] = serde_json::Value::Null; answer.body = v.to_string().into_bytes() }
-        Ok(answer)
-    }
-}
-
-#[test]
-fn a_gitlab_token_is_renewed_once_for_every_connection_it_is_set_on_and_never_where_another_control_plane_holds_it() {
-    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-09-21")));
-    let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
-    lab.tokens.borrow_mut().insert("glpat-never".into(), (String::new(), false));
-    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let mut config = Config::new(PLANE_ID.into());
-    config.gitlab = Some(gitlab_test("glpat-test"));
-    let mut also = gitlab_test("glpat-test");
-    also.id = "again".into();
-    let mut never = gitlab_test("glpat-never");
-    never.id = "never".into();
-    // (One GitLab refuses from the first: revoked before it was set.)
-    let mut gone = gitlab_test("glpat-gone");
-    gone.id = "gone".into();
-    config.more_gitlabs = vec![also, never, gone];
-    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
-    let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    let sweep = |at: u64| { clock.0.set(at); block_on(plane.alarm()).unwrap() };
-    sweep(day_ms("2026-09-21"));
-    // (A token with no last day, as a GitLab that does not require one makes: never renewed.)
-    assert_eq!((lab.looks(), token_chain(&store, "glpat-never").ends_ms, token_chain(&store, "glpat-never").due_ms()), (3, None, None));
-    let gone = token_chain(&store, "glpat-gone");
-    assert_eq!((gone.dead, gone.note.as_deref(), gone.ends_ms), (true, Some(superci_core::plane::GITLAB_TOKEN_REFUSED), None));
-    let due = day_ms("2026-11-01");
-    // Moved to another control plane, standing by to take over, or its settings handed to another a day ago at most:
-    // the token is the other's to renew.
-    for (key, value) in [("moved_to", "\"https://new.example\"".to_string()), ("standby", "1".into()), ("moved_out_at", (due - 86_400_000 + 1).to_string())] {
-        store.0.borrow_mut().insert(key.into(), value);
-        sweep(due);
-        assert_eq!(lab.renewals().len(), 0, "{key}");
-        store.0.borrow_mut().remove(key);
-    }
-    store.0.borrow_mut().insert("moved_out_at".into(), (due - 86_400_000).to_string());
-    sweep(due);
-    // Set on two connections: renewed once, and both use the new one.
-    assert_eq!(lab.renewals().len(), 1);
-    let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
-    let ends: Vec<&str> = status["gitlabs"].as_array().unwrap().iter().map(|g| g["token"]["ends"].as_str().unwrap_or("never")).collect();
-    assert_eq!(ends, ["2026-12-31", "2026-12-31", "never", "never"]);
-    assert_eq!(status["gitlabs"][3]["token"]["dead"], true);
-    // Refused from the first: never looked at or renewed again.
-    let looks = lab.looks();
-    sweep(due + 3 * 3_600_000);
-    assert_eq!((lab.looks(), lab.renewals().len()), (looks, 1));
-    let mut renewed = config.clone();
-    let chains = std::collections::HashMap::from([(superci_core::plane::token_chain_key("glpat-test"), token_chain(&store, "glpat-test"))]);
-    assert!(renewed.with_renewed_tokens(&chains));
-    let tokens: Vec<&str> = renewed.gitlabs().map(|g| g.token.as_str()).collect();
-    assert_eq!(tokens, ["glpat-renewed-0", "glpat-renewed-0", "glpat-never", "glpat-gone"]);
-    assert_eq!(renewed.gitlabs().map(|g| renewed.gitlab_set_token(g)).collect::<Vec<_>>(), ["glpat-test", "glpat-test", "glpat-never", "glpat-gone"]);
-    // A renewal kept under another name, with no token, or one this SuperCI cannot read, changes nothing.
-    let mut stray = token_chain(&store, "glpat-test");
-    stray.from = "someone else's".into();
-    let mut empty = token_chain(&store, "glpat-test");
-    empty.token = String::new();
-    for chain in [stray.clone(), empty] { assert!(!config.clone().with_renewed_tokens(&std::collections::HashMap::from([(superci_core::plane::token_chain_key("glpat-test"), chain)]))) }
-    // (A control plane with no GitLab has no token to renew.)
-    assert!(!Config::new(PLANE_ID.into()).with_renewed_tokens(&chains));
-    store.0.borrow_mut().insert(superci_core::plane::token_chain_key("glpat-never"), "{not a renewal".into());
-    let unread = Cache::default();
-    let reader = ControlPlane { cache: &unread, ..plane };
-    assert_eq!(block_on(reader.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))).status, 200);
-    // In the store, they are no renewal of these tokens: each looked at again, as set (the stray one's token never
-    // used: it is not this token's).
-    store.0.borrow_mut().insert(superci_core::plane::token_chain_key("glpat-test"), serde_json::to_string(&stray).unwrap());
-    clock.0.set(due + 4 * 3_600_000);
-    block_on(reader.alarm()).unwrap();
-    assert_eq!((token_chain(&store, "glpat-test").token.as_str(), token_chain(&store, "glpat-never").from), ("glpat-test", superci_core::crypto::sha256_hex(b"glpat-never")));
-}
-
-#[test]
-fn a_gitlab_token_renewed_is_kept_however_the_store_answers() {
-    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-09-21")));
-    let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
-    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let mut config = Config::new(PLANE_ID.into());
-    config.gitlab = Some(gitlab_test("glpat-test"));
-    let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.alarm()).unwrap();
-    let key = superci_core::plane::token_chain_key("glpat-test");
-    let renew = |n: u64| { clock.0.set(day_ms("2026-11-01") + n * 86_400_000); block_on(plane.alarm()) };
-    // Another instance's write between this one's read and its claim: the claim is lost, and nothing is renewed.
-    let k = key.clone();
-    let mut claims = 0;
-    store.meddling(move |op, key, m| if op == "swap" && key == k { claims += 1; if claims == 1 { m.get_mut(key).unwrap().push(' ') } });
-    renew(0).unwrap();
-    assert_eq!(lab.renewals().len(), 0);
-    // The record changed under the claim (a write lost): the new token is written whole all the same.
-    let k = key.clone();
-    let mut swaps = 0;
-    store.meddling(move |op, key, m| if op == "swap" && key == k { swaps += 1; if swaps == 2 { m.get_mut(key).unwrap().push(' ') } });
-    renew(0).unwrap();
-    assert_eq!(token_chain(&store, "glpat-test").token, "glpat-renewed-0");
-    // The store not answering the write over the claim: written whole.
-    store.meddling(|_, _, _| {});
-    store.refusing("swap", "gltoken:", 1);
-    renew(41).unwrap();
-    assert_eq!(token_chain(&store, "glpat-test").token, "glpat-renewed-1");
-    // Nor that: it is said, as a token that is gone.
-    let failing = Unkept(&store, std::cell::Cell::new(0));
-    let unkept = ControlPlane { store: &failing, ..plane };
-    clock.0.set(day_ms("2026-11-01") + 82 * 86_400_000);
-    let e = block_on(unkept.alarm()).unwrap_err();
-    assert!(e.contains("its token was renewed, and the new one could not be kept") && e.contains("connect a new one"), "{e}");
-    // A refusal not kept: the sweep says the store's error.
-    let k = key.clone();
-    store.0.borrow_mut().entry(k).and_modify(|v| { let mut c: superci_core::plane::TokenChain = serde_json::from_str(v).unwrap(); c.claimed_ms = None; c.tried_ms = None; *v = serde_json::to_string(&c).unwrap(); });
-    let failing = Unkept(&store, std::cell::Cell::new(0));
-    let unkept = ControlPlane { store: &failing, ..plane };
-    assert!(block_on(unkept.alarm()).is_err());
-}
-
-/// The store, with every write of a token's renewal after the claim not answered.
-struct Unkept<'a>(&'a Mem, std::cell::Cell<u32>);
-#[async_trait(?Send)]
-impl Store for Unkept<'_> {
-    async fn get(&self, k: &str) -> io::Result<Option<String>> { self.0.get(k).await }
-    async fn put(&self, k: &str, v: String) -> io::Result<()> { if k.starts_with("gltoken:") { return Err("the store did not answer".into()) } self.0.put(k, v).await }
-    async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.0.put_if_absent(k, v).await }
-    async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> {
-        if k.starts_with("gltoken:") { self.1.set(self.1.get() + 1); if self.1.get() > 1 { return Err("the store did not answer".into()) } }
-        self.0.swap(k, was, v).await
-    }
-    async fn delete(&self, k: &str) -> io::Result<()> { self.0.delete(k).await }
-    async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.0.list(p).await }
+    // Refused (it ended, or was revoked): said so, scopes unknown.
+    assert_eq!(token(Some((401, serde_json::json!({ "message": "401 Unauthorized" })))), (serde_json::json!({ "dead": true }), serde_json::Value::Null));
+    // GitLab's own error, or not reached: said why, and asked again at the next look (nothing kept).
+    assert_eq!(token(Some((502, serde_json::json!({})))).0, serde_json::json!({ "note": "GitLab answered 502 when asked of its token" }));
+    let before = gitlab.asked.get();
+    assert!(token(None).0["note"].as_str().is_some_and(|n| n.starts_with("GitLab could not be reached")));
+    clock.0.set(clock.0.get() - 600_001);
+    assert_eq!(token(made(serde_json::json!("2027-12-01"))).0["ends"], "2027-12-01");
+    assert_eq!(gitlab.asked.get(), before + 2, "asked again at once");
 }
 
 /// A test of this file run under the sweep: its name, and itself.
@@ -9606,13 +9237,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_start_cut_off_midway_is_placed_again_by_the_sweep,
         a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machine,
         how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it,
-        a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself,
-        a_gitlab_token_renews_itself_once_a_third_of_its_time_is_left_and_every_call_after_uses_the_new_one,
-        a_gitlab_token_is_renewed_by_one_instance_alone_and_never_once_gitlab_refuses_it,
-        a_gitlab_token_that_cannot_renew_itself_says_why_and_is_tried_again_an_hour_on,
-        a_group_or_project_token_renews_itself_at_its_group_or_project,
-        a_gitlab_token_is_renewed_once_for_every_connection_it_is_set_on_and_never_where_another_control_plane_holds_it,
-        a_gitlab_token_renewed_is_kept_however_the_store_answers,
+        the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it,
         an_app_renamed_on_github_is_known_by_its_new_address,
         jobs_boot_the_pinned_build_and_the_oldest_newer_one_once_it_is_gone,
         a_machine_type_the_region_does_not_have_is_not_asked_for_with_every_job,

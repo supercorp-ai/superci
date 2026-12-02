@@ -62,9 +62,6 @@ pub struct Config {
     pub gitlab: Option<GitLab>,
     /// Further GitLab connections (another GitLab, or another account's token); `gitlab` is the first one made.
     pub more_gitlabs: Vec<GitLab>,
-    /// Each connection whose token has renewed itself (see `TokenChain`): its name and the token as it was set, which
-    /// names its renewals in the store (the connection itself holds the token now).
-    pub gitlab_set: Vec<(String, String)>,
     pub aws_region: Option<String>,
     pub aws_connect_token: Option<String>,
     /// The AWS regions machines go to, in order, set from the dashboard: the next one when a region has no spot
@@ -228,7 +225,6 @@ impl Config {
             app: None,
             gitlab: None,
             more_gitlabs: Vec::new(),
-            gitlab_set: Vec::new(),
             more_apps: Vec::new(),
             aws_region: None,
             aws_connect_token: None,
@@ -260,86 +256,7 @@ impl Config {
 
     /// Every GitLab connection of this control plane: the first, then each further one.
     pub fn gitlabs(&self) -> impl Iterator<Item = &GitLab> { self.gitlab.iter().chain(self.more_gitlabs.iter()) }
-
-    /// A connection's token as it was set (from the dashboard), whatever it has renewed itself to since.
-    pub fn gitlab_set_token<'a>(&'a self, gl: &'a GitLab) -> &'a str { self.gitlab_set.iter().find(|(id, _)| *id == gl.id).map_or(gl.token.as_str(), |(_, t)| t.as_str()) }
-
-    /// The connections with the tokens they have renewed themselves to (`chains`, by `token_chain_key`), each kept as set
-    /// in `gitlab_set`; none renewed: none changed.
-    pub fn with_renewed_tokens(&mut self, chains: &HashMap<String, TokenChain>) -> bool {
-        let mut set = vec![];
-        for gl in self.gitlab.iter_mut().chain(self.more_gitlabs.iter_mut()) {
-            let Some(chain) = chains.get(&token_chain_key(&gl.token)) else { continue };
-            if chain.from != sha256_hex(gl.token.as_bytes()) || chain.token.is_empty() || chain.token == gl.token { continue }
-            set.push((gl.id.clone(), std::mem::replace(&mut gl.token, chain.token.clone())));
-        }
-        let renewed = !set.is_empty();
-        self.gitlab_set.extend(set);
-        renewed
-    }
 }
-
-/// How long a GitLab token is renewed for: GitLab gives every token a last day (a year at most, or less as a GitLab
-/// sets it), so the control plane renews its token itself (`POST /personal_access_tokens/self/rotate`) once a third of
-/// its time is left, and a fresh one lasts this long. A GitLab that allows less gives its own (a week).
-pub const GITLAB_TOKEN_DAYS: u64 = 60;
-/// How often a renewal that did not happen is tried again.
-const GITLAB_RENEW_RETRY_MS: u64 = 3_600_000;
-/// How long a renewal under way is left to the instance that claimed it before another may look at it again.
-const GITLAB_RENEW_CLAIM_MS: u64 = 15 * 60_000;
-/// How long a control plane that handed its settings to another (`move_out`) renews no token: the other holds it.
-const MOVED_OUT_HOLD_MS: u64 = 86_400_000;
-
-/// A GitLab token's renewals, kept in the store (`token_chain_key` of the token as set from the dashboard; never in
-/// the settings or the status): the token now and its end. GitLab revokes a token as it renews it, and revokes every
-/// token renewed from one when a revoked one is renewed again: so one instance at a time renews it (`claimed_ms`),
-/// only once GitLab says it still works, and the new token is kept before anything else.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct TokenChain {
-    /// The SHA-256 of the token as set (a token set anew starts a chain of its own).
-    pub from: String,
-    pub token: String,
-    /// When it stops working (ms): the start of its last day, UTC. None: it never ends.
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub ends_ms: Option<u64>,
-    /// Since when it is (ms): made, or renewed.
-    #[serde(default)] pub since_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub claimed_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub tried_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub renewed_ms: Option<u64>,
-    /// Why it was not renewed when it was due (tried again an hour on), or why it cannot be.
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub note: Option<String>,
-    /// GitLab refuses it: a token must be set anew.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub dead: bool,
-}
-
-impl TokenChain {
-    /// When it is renewed (ms): once a third of its time is left, and two days before its end at the latest. None:
-    /// it never ends.
-    pub fn due_ms(&self) -> Option<u64> {
-        let end = self.ends_ms?;
-        Some(end.saturating_sub((end.saturating_sub(self.since_ms) / 3).max(2 * 86_400_000)))
-    }
-    /// What the status says of it (never the token).
-    pub fn said(&self) -> serde_json::Value {
-        serde_json::json!({ "ends": self.ends_ms.map(date_of), "renewed_ms": self.renewed_ms, "note": self.note, "dead": self.dead })
-    }
-}
-
-/// Where a token's renewals are kept, by the token as set.
-pub fn token_chain_key(set: &str) -> String { format!("gltoken:{}", &sha256_hex(set.as_bytes())[..32]) }
-
-/// A day as GitLab writes one (`YYYY-MM-DD`), from a time (ms).
-pub fn date_of(ms: u64) -> String { let (y, m, d) = civil((ms / 86_400_000) as i64); format!("{y:04}-{m:02}-{d:02}") }
-
-/// When a token GitLab describes stops working (ms): the start of its last day, UTC (GitLab: "midnight UTC on the
-/// expiry date", read as the earliest it can mean). None: it has no last day, or one GitLab did not say as a date.
-pub fn token_ends_ms(v: &serde_json::Value) -> Option<u64> { v["expires_at"].as_str().and_then(|d| day_of(d.get(..10)?)).map(|d| d * 86_400_000) }
-
-/// What became of a renewal claimed (see `TokenChain`).
-enum Renewal { Renewed { token: String, ends_ms: Option<u64> }, Dead(String), NotNow(String) }
-
-/// What a GitLab that refuses a token is said as.
-pub const GITLAB_TOKEN_REFUSED: &str = "GitLab refuses its token (it ended, or was revoked): connect a new one";
 
 /// What a sweep read once (see `Cache::sweeping`).
 struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent> }
@@ -393,9 +310,8 @@ pub struct Cache {
     app_permissions: RefCell<HashMap<u64, (serde_json::Value, u64)>>,
     /// Each App's address on GitHub as GitHub last said it (its owner may rename the App there).
     app_slugs: RefCell<HashMap<u64, String>>,
-    gitlab_scopes: RefCell<HashMap<String, (Vec<String>, u64)>>,
-    /// The GitLab tokens' renewals (see `TokenChain`), by key, as last read, and when (ms): read with the settings.
-    gitlab_tokens: RefCell<Option<(u64, HashMap<String, TokenChain>)>>,
+    /// Each GitLab connection's token as GitLab last said it (its scopes; its last day, or that GitLab refuses it).
+    gitlab_tokens: RefCell<HashMap<String, (Option<Vec<String>>, serde_json::Value, u64)>>,
     /// The public repositories the App is installed on, and until when they are taken as current.
     public_repos: RefCell<Option<(Vec<String>, u64)>>,
     /// The control plane's own network per AWS region (None: not made there), and until when it is taken as current.
@@ -1929,30 +1845,8 @@ impl<'a> ControlPlane<'a> {
                 stored
             }
         };
-        let mut config = stored.map(|stored| Config { routing: stored.routing, launchers: stored.launchers, records: stored.records, ..self.config.clone() });
-        // Each GitLab token as it has renewed itself since it was set.
-        let chains = self.token_chains(fresh).await?;
-        if !chains.is_empty() {
-            let mut renewed = config.clone().unwrap_or_else(|| self.config.clone());
-            if renewed.with_renewed_tokens(&chains) { config = Some(renewed) }
-        }
-        Ok(config)
-    }
-
-    /// The renewals of the GitLab tokens as set (see `TokenChain`), as read in the last ten seconds, or now when
-    /// `fresh`. None kept (or no GitLab): none.
-    async fn token_chains(&self, fresh: bool) -> Result<HashMap<String, TokenChain>> {
-        let now = self.clock.now_ms();
-        if let Some((_, kept)) = self.cache.gitlab_tokens.borrow().as_ref().filter(|(at, _)| !fresh && now.saturating_sub(*at) < SETTINGS_READ_MS) { return Ok(kept.clone()) }
-        let mut chains = HashMap::new();
-        for gl in self.config.gitlabs() {
-            let key = token_chain_key(&gl.token);
-            if chains.contains_key(&key) { continue }
-            // (One this SuperCI cannot read is no renewal: the token as set stands.)
-            if let Some(chain) = self.store.get(&key).await?.and_then(|r| serde_json::from_str::<TokenChain>(&r).ok()) { chains.insert(key, chain); }
-        }
-        *self.cache.gitlab_tokens.borrow_mut() = Some((now, chains.clone()));
-        Ok(chains)
+        let Some(stored) = stored else { return Ok(None) };
+        Ok(Some(Config { routing: stored.routing, launchers: stored.launchers, records: stored.records, ..self.config.clone() }))
     }
 
     /// The queue today's settings are, before any queue is kept (see `Config::queues`).
@@ -2422,8 +2316,6 @@ impl<'a> ControlPlane<'a> {
     /// with the one-time move token.
     async fn move_out(&self, req: &Request) -> Result<Response> {
         if !self.move_token_ok(req).await? { return Ok(Response::text(403, "no move token, or one used already")) }
-        // The GitLab tokens go with it: renewed here no more (see `renew_gitlab_tokens`).
-        put_json(self.store, "moved_out_at", &self.clock.now_ms()).await?;
         let records = |prefix: &'static str| async move { self.store.list(prefix).await };
         Ok(Response::json(&serde_json::json!({
             "app": self.config.app, "more_apps": self.config.more_apps, "gitlab": self.config.gitlab, "more_gitlabs": self.config.more_gitlabs, "routing": self.config.routing, "machine": self.config.machine,
@@ -2483,7 +2375,6 @@ impl<'a> ControlPlane<'a> {
         // In use (again, when moving back to a control plane moved away from before).
         self.store.delete("moved_to").await?;
         self.store.delete("standby").await?;
-        self.store.delete("moved_out_at").await?;
         // GitHub can lose an event made in the seconds its App's address changes (seen: a job queued four seconds
         // after, never sent anywhere): for a while, jobs it did not tell of are looked for more often (`untold`).
         put_json(self.store, "claimed_at", &now).await?;
@@ -2870,9 +2761,8 @@ impl<'a> ControlPlane<'a> {
         }
         let mut gitlabs = vec![];
         for gl in self.config.gitlabs() {
-            // (Its token's end and renewals, as the store keeps them.)
-            let token = get_json::<TokenChain>(self.store, &token_chain_key(self.config.gitlab_set_token(gl))).await.ok().flatten().map(|c| c.said());
-            gitlabs.push(serde_json::json!({ "id": gl.id, "url": gl.url, "scopes": self.gitlab_scopes(gl).await, "token": token }));
+            let (scopes, token) = self.gitlab_token(gl).await;
+            gitlabs.push(serde_json::json!({ "id": gl.id, "url": gl.url, "scopes": scopes, "token": token }));
         }
         // The newest fifty jobs; the ones still going; what this month and today cost.
         let jobs = self.newest_jobs(50).await?;
@@ -2999,14 +2889,24 @@ impl<'a> ControlPlane<'a> {
     /// made. An App renamed on GitHub has another address, and the links the pages make to it follow.
     fn app_slug(&self, app: &App) -> String { self.cache.app_slugs.borrow().get(&app.id).cloned().unwrap_or_else(|| app.slug.clone()) }
 
-    /// The GitLab token's scopes (asked again after ten minutes).
-    async fn gitlab_scopes(&self, gl: &GitLab) -> Option<Vec<String>> {
+    /// The GitLab token's scopes, and what the status says of it: its last day (`ends`), that GitLab refuses it (`dead`:
+    /// it ended, or was revoked), or why it could not be asked (`note`). GitLab's answer kept ten minutes; none kept
+    /// while GitLab cannot answer.
+    async fn gitlab_token(&self, gl: &GitLab) -> (Option<Vec<String>>, serde_json::Value) {
         let now = self.clock.now_ms();
-        if let Some((s, until)) = self.cache.gitlab_scopes.borrow().get(&gl.id).cloned() { if before(now, until) { return Some(s) } }
-        let s = gitlab::token_scopes(self.http, gl).await.ok()?;
-        self.cache.gitlab_scopes.borrow_mut().insert(gl.id.clone(), (s.clone(), now + 600_000));
-        Some(s)
+        if let Some((s, said, until)) = self.cache.gitlab_tokens.borrow().get(&gl.id).cloned() { if before(now, until) { return (s, said) } }
+        let (scopes, said) = match gitlab::token_self(self.http, gl).await {
+            Ok((200, v)) => (Some(v["scopes"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()),
+                serde_json::json!({ "ends": v["expires_at"].as_str().and_then(|d| d.get(..10)).filter(|d| day_of(d).is_some()), "dead": false })),
+            Ok((401, _)) => (None, serde_json::json!({ "dead": true })),
+            Ok((s, _)) => return (None, serde_json::json!({ "note": format!("GitLab answered {s} when asked of its token") })),
+            Err(e) => return (None, serde_json::json!({ "note": format!("GitLab could not be reached ({e})") })),
+        };
+        self.cache.gitlab_tokens.borrow_mut().insert(gl.id.clone(), (scopes.clone(), said.clone(), now + 600_000));
+        (scopes, said)
     }
+
+    async fn gitlab_scopes(&self, gl: &GitLab) -> Option<Vec<String>> { self.gitlab_token(gl).await.0 }
 
     /// A GitLab connection by its name (nothing: the first), and the one a job came through.
     fn gitlab_by(&self, id: &str) -> Option<&GitLab> { self.config.gitlabs().find(|g| g.id == id) }
@@ -6422,134 +6322,7 @@ impl<'a> ControlPlane<'a> {
     async fn alarm_settled(&self) -> Result<()> {
         let done = self.sweep().await;
         *self.cache.sweeping.borrow_mut() = None;
-        // After the sweep (what it asked of GitLab, with the token as it was), whatever became of it.
-        let renewed = self.renew_gitlab_tokens().await;
-        done.and(renewed)
-    }
-
-    /// Renews each GitLab token that is due (see `TokenChain`), once for a token set on several connections. Not where
-    /// another control plane holds the token, or may soon: one moved to (or handed its settings to, lately), or one
-    /// standing by to take over. A token renewed on one would be dead on the other, and its renewing it there would
-    /// make GitLab revoke them all.
-    async fn renew_gitlab_tokens(&self) -> Result<()> {
-        let now = self.clock.now_ms();
-        let mut seen: Vec<&str> = vec![];
-        let mut failed = Ok(());
-        for (n, gl) in self.config.gitlabs().enumerate() {
-            // (Asked once, and only with a GitLab to renew a token of.)
-            if n == 0 && self.renewals_held().await? { break }
-            let set = self.config.gitlab_set_token(gl);
-            if seen.contains(&set) { continue }
-            seen.push(set);
-            if let Err(e) = self.renew_gitlab_token(gl, set, now).await { failed = Err(format!("GitLab {}: {e}", gl.url)) }
-        }
-        failed
-    }
-
-    /// Whether another control plane holds the GitLab tokens, or may soon (see `renew_gitlab_tokens`).
-    async fn renewals_held(&self) -> Result<bool> {
-        if self.store.get("moved_to").await?.is_some() || self.store.get("standby").await?.is_some() { return Ok(true) }
-        let now = self.clock.now_ms();
-        Ok(get_json::<u64>(self.store, "moved_out_at").await?.is_some_and(|at| now.saturating_sub(at) < MOVED_OUT_HOLD_MS))
-    }
-
-    /// The renewals of a token no longer set (another set in its place, or GitLab disconnected) forgotten: the token
-    /// they hold is used nowhere any more. Not while another control plane may hold the tokens.
-    async fn forget_gitlab_tokens(&self) -> Result<()> {
-        if self.renewals_held().await? { return Ok(()) }
-        let kept: Vec<String> = self.config.gitlabs().map(|gl| token_chain_key(self.config.gitlab_set_token(gl))).collect();
-        for (key, _) in self.store.list("gltoken:").await? { if !kept.contains(&key) { self.store.delete(&key).await? } }
-        Ok(())
-    }
-
-    /// One token's renewal: its first look (what GitLab says of it as set: its end) or, once a third of its time is
-    /// left, renewed by one instance alone (claimed in the store first), and the new token kept.
-    async fn renew_gitlab_token(&self, gl: &GitLab, set: &str, now: u64) -> Result<()> {
-        let (key, from) = (token_chain_key(set), sha256_hex(set.as_bytes()));
-        let raw = self.store.get(&key).await?;
-        let lately = |t: Option<u64>, ms: u64| t.is_some_and(|t| now.saturating_sub(t) < ms);
-        // Its first look, and again an hour after one GitLab gave no answer to (the token as set, then: one renewed
-        // has an end, or never ends and is never looked at again).
-        let chain = match raw.as_deref().and_then(|r| serde_json::from_str::<TokenChain>(r).ok()).filter(|c| c.from == from) {
-            Some(c) if !(c.ends_ms.is_none() && c.note.is_some() && !c.dead && !lately(c.tried_ms, GITLAB_RENEW_RETRY_MS)) => c,
-            _ => {
-                let (status, v, why) = match gitlab::token_self(self.http, &GitLab { token: set.to_string(), ..gl.clone() }).await {
-                    Ok((s, v)) => (s, v, format!("GitLab answered {s} when asked of its token")),
-                    Err(e) => (0, serde_json::Value::Null, format!("GitLab could not be reached ({e})")),
-                };
-                let since_ms = v["created_at"].as_str().and_then(|d| day_of(d.get(..10)?)).map_or(now, |d| d * 86_400_000);
-                let looked = TokenChain { from, token: set.to_string(), since_ms, ..Default::default() };
-                let looked = match status {
-                    200 => TokenChain { ends_ms: token_ends_ms(&v), ..looked },
-                    401 => TokenChain { note: Some(GITLAB_TOKEN_REFUSED.into()), dead: true, ..looked },
-                    _ => TokenChain { note: Some(format!("{why}; asked again in an hour")), tried_ms: Some(now), ..looked },
-                };
-                self.store.swap(&key, raw.as_deref(), crate::io::json(&looked)).await?;
-                *self.cache.gitlab_tokens.borrow_mut() = None;
-                return Ok(());
-            }
-        };
-        let Some(due) = chain.due_ms() else { return Ok(()) };
-        if chain.dead || before(now, due) || lately(chain.tried_ms, GITLAB_RENEW_RETRY_MS) || lately(chain.claimed_ms, GITLAB_RENEW_CLAIM_MS) { return Ok(()) }
-        // Claimed: no other instance renews it while this one does (a second renewal of the token renewed here would
-        // be one of a revoked token).
-        let claimed = TokenChain { claimed_ms: Some(now), tried_ms: Some(now), ..chain.clone() };
-        let claimed_raw = crate::io::json(&claimed);
-        if !self.store.swap(&key, raw.as_deref(), claimed_raw.clone()).await? { return Ok(()) }
-        let renewal = self.renewal(&GitLab { token: chain.token.clone(), ..gl.clone() }, now).await;
-        let renewed = matches!(renewal, Renewal::Renewed { .. });
-        let next = match renewal {
-            Renewal::Renewed { token, ends_ms } => TokenChain { from: chain.from, token, ends_ms, since_ms: now, renewed_ms: Some(now), ..Default::default() },
-            Renewal::Dead(note) => TokenChain { claimed_ms: None, note: Some(note), dead: true, ..claimed },
-            Renewal::NotNow(note) => TokenChain { claimed_ms: None, note: Some(note), ..claimed },
-        };
-        *self.cache.gitlab_tokens.borrow_mut() = None;
-        if !renewed { return self.store.swap(&key, Some(&claimed_raw), crate::io::json(&next)).await.map(|_| ()) }
-        // The old token works no more: the new one is kept whatever the record holds now (the claim's write lost, or
-        // not answered: written whole).
-        let kept = match self.store.swap(&key, Some(&claimed_raw), crate::io::json(&next)).await { Ok(true) => Ok(()), _ => self.store.put(&key, crate::io::json(&next)).await };
-        kept.map_err(|e| format!("its token was renewed, and the new one could not be kept ({e}): connect a new one"))
-    }
-
-    /// A renewal asked for at `at` (see `gitlab::rotate_token`) until `last_day`; refused and not renewed (a last
-    /// day past what this GitLab allows): asked again with none, for GitLab's own.
-    async fn rotate_at(&self, current: &GitLab, at: &str, last_day: &str) -> Result<(u16, serde_json::Value)> {
-        let answer = gitlab::rotate_token(self.http, current, at, Some(last_day)).await;
-        if matches!(answer, Ok((400, _))) { return gitlab::rotate_token(self.http, current, at, None).await }
-        answer
-    }
-
-    /// Renews a token claimed: only one GitLab says works (renewing a revoked one makes GitLab revoke all renewed
-    /// from it), for `GITLAB_TOKEN_DAYS`, or as long as the GitLab allows where it allows less.
-    async fn renewal(&self, current: &GitLab, now: u64) -> Renewal {
-        match gitlab::token_self(self.http, current).await {
-            // (GitLab answers 401 for a token that has ended or was revoked.)
-            Ok((200, _)) => {}
-            Ok((401, _)) => return Renewal::Dead(GITLAB_TOKEN_REFUSED.into()),
-            Ok((s, _)) => return Renewal::NotNow(format!("GitLab answered {s} when asked of its token; tried again in an hour")),
-            Err(e) => return Renewal::NotNow(format!("GitLab could not be reached ({e}); tried again in an hour")),
-        }
-        let last_day = date_of(now + GITLAB_TOKEN_DAYS * 86_400_000);
-        let mut answer = self.rotate_at(current, "/personal_access_tokens", &last_day).await;
-        // A group's or project's token (GitLab: not a personal one): renewed at its group or project, as its bot's
-        // name says.
-        if matches!(answer, Ok((405, _))) {
-            let at = gitlab::token_user(self.http, current).await.ok().filter(|(s, _)| *s == 200).and_then(|(_, u)| gitlab::bot_tokens_at(u["username"].as_str()?));
-            if let Some(at) = at { answer = self.rotate_at(current, &at, &last_day).await }
-        }
-        match answer {
-            Ok((200, v)) => match v["token"].as_str().filter(|t| !t.is_empty()) {
-                Some(token) => Renewal::Renewed { token: token.to_string(), ends_ms: token_ends_ms(&v) },
-                None => Renewal::Dead("GitLab renewed its token and gave no new one back: connect a new one".into()),
-            },
-            Ok((401, _)) => Renewal::Dead(GITLAB_TOKEN_REFUSED.into()),
-            Ok((403, _)) => Renewal::NotNow("GitLab does not let it renew itself: give it the api or self_rotate scope, or connect a new one before it ends".into()),
-            Ok((404, _)) => Renewal::NotNow("this GitLab cannot renew a token: connect a new one before it ends".into()),
-            Ok((405, _)) => Renewal::NotNow("GitLab did not say whose group's or project's token it is, to renew it there: connect a new one before it ends".into()),
-            Ok((s, _)) => Renewal::NotNow(format!("GitLab answered {s} to its renewal; tried again in an hour")),
-            // (It may have been renewed all the same: the next try asks GitLab first whether the token still works.)
-            Err(e) => Renewal::NotNow(format!("GitLab could not be reached ({e}); tried again in an hour")),
-        }
+        done
     }
 
     /// The sweep: each job still cared for, looked at once (see `alarm`). What it reads of the live jobs and the spend
@@ -6562,7 +6335,6 @@ impl<'a> ControlPlane<'a> {
         if self.store.put_if_absent(&format!("upkeep:{}", now / 3_600_000), now.to_string()).await.unwrap_or(false) {
             let _ = self.store.put_until(&format!("upkeep:{}", now / 3_600_000), now.to_string(), now + 2 * 3_600_000).await;
             let _ = self.store.expire(now).await;
-            let _ = self.forget_gitlab_tokens().await;
         }
         let plane_url = get_json::<String>(self.store, "plane_url").await?.unwrap_or_default();
         let (mut active, mut waiting) = (0, 0);

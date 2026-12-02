@@ -10132,8 +10132,11 @@ fn a_gitlab_token_short_of_scopes_or_gitlab_failing_is_refused_and_one_whose_sco
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A GitLab token's last day, as GitLab says it: on its connection's page and in `superci connections list`; within
+/// two weeks of it, a new one asked for there and on the Repositories page; one GitLab refuses (revoked, or ended),
+/// the same. (GitLab's answer is kept ten minutes: each change read after them.)
 #[test]
-fn a_gitlab_token_renews_itself_and_the_dashboard_and_cli_say_how_it_stands() {
+fn a_gitlab_tokens_end_is_said_and_a_new_one_asked_for_in_time() {
     let served = serve(|_| {});
     let home = signed_in(&served);
     let token = superci_testkit::gitlab::GitLab::connection()["token"].as_str().unwrap().to_string();
@@ -10146,43 +10149,24 @@ fn a_gitlab_token_renews_itself_and_the_dashboard_and_cli_say_how_it_stands() {
         (0..80).map(|_| read()).find(|p| !p.contains("Reading your control plane") || { std::thread::sleep(std::time::Duration::from_millis(250)); false }).unwrap_or_else(read)
     };
     let listed = || String::from_utf8(common::command(&home).args(["connections", "list"]).output().unwrap().stdout).unwrap();
+    let date = |ms: u64| { let (y, m, d) = superci_core::plane::civil((ms / 86_400_000) as i64); format!("{y:04}-{m:02}-{d:02}") };
     let day = 86_400_000u64;
-    let date = superci_core::plane::date_of;
-    // Made eighty days ago, its last day in two, on a GitLab that gives tokens two days at most. Looked at by the
-    // next sweep, then renewed by the one after: the sixty days asked for refused, GitLab's own taken.
-    let now = served.now_ms();
-    served.gitlab.token_most(&date(now + 2 * day));
-    served.gitlab.token_days(&date(now - 80 * day), &date(now + 2 * day));
-    served.upkeep();
-    assert_eq!(served.gitlab.renewals(), 0);
-    served.upkeep();
-    assert_eq!(served.gitlab.renewals(), 1);
-    let renewed = format!("Its token renews itself before it ends ({})", date(now + 2 * day));
-    // Its page says so, and lists the projects GitLab gives the new token (it refuses the old one now); the
-    // Repositories row has nothing to say of it; the CLI says it too.
-    let gitlab = page("/?p=gitlab&g=");
-    assert!(gitlab.contains(&renewed) && gitlab.contains("acme/app"), "{gitlab}");
+    // Years on: its end said on its page and by the CLI; nothing on the Repositories page.
+    let ends = "Its token ends 2099-10-01";
+    assert!(page("/?p=gitlab&g=").contains(ends) && listed().contains(ends), "{}", listed());
     let repos = page("/?p=repos");
     assert!(repos.contains("jobs from the projects you turn on") && repos.contains("Connected") && !repos.contains("Its token"), "{repos}");
-    assert!(listed().contains(&renewed), "{}", listed());
-    // Due again (two days at most is never more than two days off), and GitLab not letting it renew itself: said in
-    // its row, as needing a new token soon; tried again an hour on.
-    served.gitlab.fail("POST", "/personal_access_tokens/self/rotate", 403);
-    served.later(60_000);
-    served.upkeep();
-    let stuck = "has not renewed itself: GitLab does not let it renew itself: give it the api or self_rotate scope";
+    // Ten days to go: a new one asked for, on the Repositories page too.
+    let soon = date(served.now_ms() + 10 * day);
+    served.gitlab.token_ends(&soon);
+    served.later(600_001);
+    let asked = format!("Its token ends {soon}: connect a new one before then");
     let repos = page("/?p=repos");
-    assert!(repos.contains(stuck) && repos.contains("New token needed"), "{repos}");
-    assert!(listed().contains(stuck) && page("/?p=gitlab&g=").contains(stuck));
-    served.gitlab.fail_none();
-    served.later(3_600_000);
-    served.upkeep();
-    assert_eq!(served.gitlab.renewals(), 2);
-    // Revoked on GitLab: the next renewal finds it refused, renews nothing, and it is said everywhere.
-    served.gitlab.revoke(&superci_testkit::gitlab::GitLab::renewed_token(2));
-    served.later(60_000);
-    served.upkeep();
-    assert_eq!(served.gitlab.renewals(), 2);
+    assert!(repos.contains(&asked) && repos.contains("New token needed"), "{repos}");
+    assert!(listed().contains(&asked) && page("/?p=gitlab&g=").contains(&asked));
+    // Revoked on GitLab: said everywhere.
+    served.gitlab.revoke();
+    served.later(600_001);
     let refused = "GitLab refuses its token: connect a new one";
     let repos = page("/?p=repos");
     assert!(repos.contains(refused) && repos.contains("New token needed"), "{repos}");

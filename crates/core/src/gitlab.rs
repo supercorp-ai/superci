@@ -122,46 +122,11 @@ pub async fn create_runner(http: &dyn Http, gl: &GitLab, project_id: u64, tags: 
 }
 
 /// Removes a runner SuperCI made (stopping SuperCI).
-/// The scopes of the connection's token (GitLab: personal, project and group access tokens alike).
-pub async fn token_scopes(http: &dyn Http, gl: &GitLab) -> Result<Vec<String>> {
-    let v = api(http, gl, "GET", "/personal_access_tokens/self", None).await?;
-    Ok(v["scopes"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect())
-}
-
-/// What GitLab says of the connection's token (`GET /personal_access_tokens/self`) as status and body: 200, or 401 for
-/// a token that has ended or was revoked. Only a failure to reach GitLab is an error.
+/// What GitLab says of the connection's token (`GET /personal_access_tokens/self`; personal, project and group access
+/// tokens alike): 200 with its scopes and last day (`expires_at`), or 401 for one that has ended or was revoked, as
+/// status and body. Only a failure to reach GitLab is an error.
 pub async fn token_self(http: &dyn Http, gl: &GitLab) -> Result<(u16, serde_json::Value)> {
-    token_call(http, gl, "GET", "/personal_access_tokens/self", None).await
-}
-
-/// Renews the connection's token (`POST <at>/self/rotate`, scope api or self_rotate) where its kind is renewed: at
-/// `/personal_access_tokens`, a group's at `/groups/ID/access_tokens`, a project's at `/projects/ID/access_tokens`.
-/// 200 with the new token (`token`) and its last day (`expires_at`), the one asked for or GitLab's own; the old token
-/// stops working at once. Refused: 400 (not renewed, as a last day past what the GitLab allows), 401 (ended or
-/// revoked), 403 (it may not renew itself), 404 (a GitLab without it), 405 (not a personal access token).
-pub async fn rotate_token(http: &dyn Http, gl: &GitLab, at: &str, expires_at: Option<&str>) -> Result<(u16, serde_json::Value)> {
-    let form: Vec<(&str, &str)> = expires_at.map(|d| ("expires_at", d)).into_iter().collect();
-    token_call(http, gl, "POST", &format!("{at}/self/rotate"), Some(&form)).await
-}
-
-/// Who the connection's token is (`GET /user`), as status and body: a group's or project's token is its bot's.
-pub async fn token_user(http: &dyn Http, gl: &GitLab) -> Result<(u16, serde_json::Value)> { token_call(http, gl, "GET", "/user", None).await }
-
-/// Where a group's or project's token is renewed, from its bot's name (GitLab names it `group_<ID>_bot_…`,
-/// `project_<ID>_bot_…`): `/groups/ID/access_tokens`. None: no bot's name.
-pub fn bot_tokens_at(username: &str) -> Option<String> {
-    let (kind, rest) = username.split_once('_')?;
-    let (id, bot) = rest.split_once('_')?;
-    let kind = match kind { "group" => "groups", "project" => "projects", _ => return None };
-    (bot.starts_with("bot_") && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| format!("/{kind}/{id}/access_tokens"))
-}
-
-async fn token_call(http: &dyn Http, gl: &GitLab, method: &str, path: &str, form: Option<&[(&str, &str)]>) -> Result<(u16, serde_json::Value)> {
-    let mut r = Request::new(method, &format!("{}/api/v4{path}", gl.url.trim_end_matches('/'))).with_header("private-token", &gl.token).with_header("user-agent", "superci");
-    if let Some(form) = form {
-        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form.iter().copied()).finish();
-        r = r.with_header("content-type", "application/x-www-form-urlencoded").with_body(body);
-    }
+    let r = Request::new("GET", &format!("{}/api/v4/personal_access_tokens/self", gl.url.trim_end_matches('/'))).with_header("private-token", &gl.token).with_header("user-agent", "superci");
     let resp = http.send(r).await?;
     Ok((resp.status, serde_json::from_slice(&resp.body).unwrap_or_default()))
 }
