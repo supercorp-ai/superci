@@ -2462,7 +2462,7 @@ impl Dashboard {
                 if let Some(m) = machine { self.put_secret(&plane, "MACHINE", &m.to_string())? }
                 let shown = name.to_string();
                 self.shown(&plane, move |s| queue_shown(s, &shown, gone, &default))?;
-                Ok(Response::redirect(&if gone { "/?p=runners#queues".to_string() } else { format!("/?p=queue&name={name}") }))
+                Ok(Response::redirect(&if gone { "/?p=runners".to_string() } else { format!("/?p=queue&name={name}") }))
             }
         }
     }
@@ -5153,10 +5153,13 @@ mark();load()})();</script>"#;
             let signed_in: Vec<&str> = [("aws", self.aws.iter().chain(&self.aws_others).any(|a| Some(&a.account_id) == account.as_ref())), ("cloudflare", self.cf.is_some())]
                 .into_iter().filter(|(_, yes)| *yes).map(|(c, _)| c).chain(launchers.iter().filter(|a| self.modal_of_launcher(&a.url).is_some() || reached(&a.cloud)).map(|a| a.cloud.as_str()))
                 .chain(records.accounts.iter().filter(|a| a.provider == "aws" && self.aws.iter().chain(&self.aws_others).any(|s| Some(&s.account_id) == a.cloud_id.as_ref())).map(|a| a.name.as_str())).collect();
-            format!("{}{}{}{}", pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look()), queues_card(v), clouds_card(v, &signed_in), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
+            let pools = |as_queue| pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), as_queue);
+            format!("{}{}{}", queue_cards(v, pools), clouds_card(v, &signed_in), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
-        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1>{add}</div>{note}<div class="cards">{body}</div>"#)
+        // (A queue made: where a control plane keeps them, and has runners.)
+        let new_queue = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { NEW_QUEUE } else { "" };
+        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1><span class="pick-end">{new_queue}{add}</span></div>{note}<div class="cards">{body}</div>"#)
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
@@ -5167,7 +5170,7 @@ mark();load()})();</script>"#;
 /// A queue's page (see `Dashboard::queue_page`), as it is for a control plane's view, the queue named and a note to
 /// show.
 fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> String {
-        let back = r#"<a class="chip" href="/?p=runners#queues">‹ Runners</a>"#;
+        let back = r#"<a class="chip" href="/?p=runners">‹ Runners</a>"#;
         let name = name.to_string();
         let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Queue</h1>{back}</div>"#) };
         let (queues, default) = view_queues(v);
@@ -6678,12 +6681,13 @@ document.addEventListener('dragstart',function(e){var li=e.target.closest&&e.tar
 document.addEventListener('dragover',function(e){if(!dragged)return;var li=e.target.closest&&e.target.closest(dragged.classList.contains('rg')?'.rg':'.pool');e.preventDefault();if(!li||li===dragged||li.parentNode!==dragged.parentNode)return;var r=li.getBoundingClientRect();li.parentNode.insertBefore(dragged,e.clientY-r.top>r.height/2?li.nextSibling:li)});
 document.addEventListener('drop',function(e){if(dragged)e.preventDefault()});
 document.addEventListener('dragend',function(){if(!dragged)return;var li=dragged,list=li.parentNode;dragged=null;li.classList.remove('dragging');if(li.classList.contains('rg'))return;var order=[].map.call(list.querySelectorAll('.pool'),function(x){return x.dataset.cloud});if(order.join()===list.dataset.order)return;
-var before=list.dataset.order.split(','),note=document.getElementById('order-note'),body=new URLSearchParams();body.append('action','order');order.forEach(function(c,i){body.append('cloud_'+i,c)});
+var before=list.dataset.order.split(','),sec=list.closest('section'),note=sec&&sec.querySelector('.order-note'),queue=list.dataset.queue,body=new URLSearchParams();
+if(queue){body.append('action','update');body.append('name',queue);body.append('part','rows');body.append('rows',order.join(','))}else{body.append('action','order');order.forEach(function(c,i){body.append('cloud_'+i,c)})}
 function say(c,h){if(note){note.className='order-note '+c;note.innerHTML=h}}
-function keep(o){list.dataset.order=o;document.querySelectorAll('input[name=current]').forEach(function(i){i.value=o})}
+function keep(o){list.dataset.order=o;if(!queue)document.querySelectorAll('input[name=current]').forEach(function(i){i.value=o})}
 keep(order.join());li.classList.add('moved');say('saving','<span class="mini-spin"></span>Saving the order…');
 var qs=['w','c'].filter(function(n){return new URLSearchParams(location.search).get(n)}).map(function(n){return n+'='+encodeURIComponent(new URLSearchParams(location.search).get(n))}).join('&');
-fetch('/routing'+(qs?'?'+qs:''),{method:'POST',body:body,credentials:'same-origin'}).then(function(r){if(!r.ok)throw 0;li.classList.remove('moved');say('saved','<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Order saved');setTimeout(function(){if(note&&note.classList.contains('saved'))say('','')},2500)})
+fetch((queue?'/queue':'/routing')+(qs?'?'+qs:''),{method:'POST',body:body,credentials:'same-origin'}).then(function(r){if(!r.ok)throw 0;li.classList.remove('moved');say('saved','<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Order saved');setTimeout(function(){if(note&&note.classList.contains('saved'))say('','')},2500)})
 .catch(function(){before.forEach(function(c){var x=list.querySelector('.pool[data-cloud="'+c+'"]');if(x)list.appendChild(x)});keep(before.join());li.classList.remove('moved');say('bad','The order was not saved; it is back as it was.')})});})();
 </script>"#;
 
@@ -6870,7 +6874,7 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
 /// and has room. Every row is alike (AWS's spot machines, its on-demand ones, Cloudflare, Modal): dragged to reorder,
 /// with its settings in a dialog (jobs at once, a monthly budget, where it starts machines), and taken out of the order
 /// there; one taken out is listed below the order with a way to put it back.
-fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Option<(f64, f64)>, modal_months: &HashMap<String, modal::Month>, look: Option<&aws::Look>) -> String {
+fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Option<(f64, f64)>, modal_months: &HashMap<String, modal::Month>, look: Option<&aws::Look>, as_queue: Option<(String, String)>) -> String {
     let order = v.order();
     let jobs = v.jobs();
     let current = order.iter().map(|p| p.cloud.as_str()).collect::<Vec<_>>().join(",");
@@ -6949,7 +6953,10 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         format!(r#"{waiting}<div class="waiting">{} {} {} not added to this control plane yet · <a href="/?p=add-runners">Add {}</a></div>"#, pill("open", "Not added"),
             esc(&missing.iter().map(|c| cloud_name(c)).collect::<Vec<_>>().join(", ")), if missing.len() == 1 { "is" } else { "are" }, if missing.len() == 1 { "it" } else { "them" })
     };
-    format!(r#"<section class="card"><div class="card-head"><h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span></div><p class="note">Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.</p>{waiting}<ol class="pools" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown), if out.is_empty() { String::new() } else { format!(r#"<div class="limits out">{out}</div>"#) })
+    // (The default queue's card, when there are several: its name, what it takes and its page, in place of the title.)
+    let (head, note) = as_queue.unwrap_or_else(|| (r#"<h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span>"#.to_string(),
+        "Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.".to_string()));
+    format!(r#"<section class="card"><div class="card-head">{head}</div><p class="note">{note}</p>{waiting}<ol class="pools" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown), if out.is_empty() { String::new() } else { format!(r#"<div class="limits out">{out}</div>"#) })
 }
 
 /// The cloud accounts jobs run in, each with what belongs to the account rather than to a place in the order: AWS's
@@ -7105,23 +7112,56 @@ fn view_queues(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) { vie
 
 /// The Runners page's Queues: a line per queue (its runners in order, who may use it), the default marked, each opening
 /// its page; and a new one, named in a dialog. A control plane that does not know queues says so.
-fn queues_card(v: &PlaneView) -> String {
-    let head = r#"<section class="card" id="queues"><div class="card-head"><h2>Queues</h2><button type="button" class="chip" onclick="document.getElementById('new-queue').showModal()">+ New queue</button></div>"#;
+/// Who may use a queue, in a few words.
+fn queue_who(q: &superci_core::plane::Queue) -> &'static str {
+    let a = &q.allow;
+    let rules = [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|l| !l.is_empty());
+    match (rules, a.forks) { (false, true) => "any run", (false, false) => "any run but forks'", (true, _) => "runs its rules allow" }
+}
+
+/// Naming a new queue: a dialog, the rest set on its page.
+const NEW_QUEUE: &str = r#"<button type="button" class="chip" onclick="document.getElementById('new-queue').showModal()">+ New queue</button><dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="create"><div class="dlg-head bare"><span><strong>New queue</strong><small>Its runners, machine, limits and rules are set on its page</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Name</span><input type="text" name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}[a-z0-9]" title="2 to 32 lowercase letters, digits and dashes" autocomplete="off" spellcheck="false" autofocus placeholder="release"><small>What a label names it with: queue=release. Not default.</small></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Make it</button></div></form></dialog>"#;
+
+/// The Runners page's runners, by queue. One queue (every CI's until another is made), or a control plane that keeps
+/// none: the providers in the order, as ever. Several: a card for each, the default first: its runners the providers
+/// in the order, each other's its own; each list dragged to reorder alike, its rules and limits on its own page.
+/// `pools`: the providers' card, with the default queue's head and note in its title's place when there are several.
+fn queue_cards(v: &PlaneView, pools: impl Fn(Option<(String, String)>) -> String) -> String {
     let s = v.status.clone().unwrap_or_default();
-    if !s["queues"].is_array() { return r#"<section class="card" id="queues"><div class="card-head"><h2>Queues</h2></div><p class="note">Queues need a newer control plane: <a href="/?p=planes">update it on the Control plane page</a>.</p></section>"#.to_string() }
     let (queues, default) = view_queues(v);
+    if !s["queues"].is_array() || queues.len() < 2 { return pools(None) }
     let label = v.label();
-    let lines: String = queues.iter().map(|q| {
-        let rows = if q.order.is_empty() { "No runners yet".to_string() } else { q.order.iter().map(|w| cloud_name(w).to_string()).collect::<Vec<_>>().join(" → ") };
-        let a = &q.allow;
-        let rules = [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|l| !l.is_empty());
-        let who = match (rules, a.forks) { (false, true) => "any run", (false, false) => "any run but forks'", (true, _) => "runs its rules allow" };
+    queues.iter().map(|q| {
         let now = crate::commands::queue_now(&q.name, &s);
-        format!(r#"<li class="pool still bare"><span class="pool-main"><strong>{}</strong><small>{} · {who} · <code>{}/queue={}</code></small></span><span class="pool-now">{}{}</span><a class="button secondary sm" href="/?p=queue&name={}">Open</a></li>"#,
-            esc(&q.name), esc(&rows), esc(&label), esc(&q.name), if now.is_empty() { String::new() } else { format!(r#"<span class="lim">{}</span>"#, esc(&now)) }, if q.name == default { pill("good", "default") } else { String::new() }, esc(&q.name))
+        let head = format!(r#"<h2>{}</h2><span class="pick-end">{}{}<span class="order-note" aria-live="polite"></span><a class="button secondary sm" href="/?p=queue&name={}">Rules and limits</a></span>"#,
+            esc(&q.name), if now.is_empty() { String::new() } else { format!(r#"<span class="lim">{}</span>"#, esc(&now)) }, if q.name == default { pill("good", "default") } else { String::new() }, esc(&q.name));
+        if q.name == default {
+            return pools(Some((head, format!("Jobs whose label names no queue: <code>runs-on: {}</code> · {}. The first provider that can run a job and has room takes it. Drag to reorder.", esc(&label), queue_who(q)))))
+        }
+        queue_card(v, q, head, format!("Jobs labelled <code>runs-on: {}/queue={}</code> · {}. The first that can run a job and has room takes it. Drag to reorder.", esc(&label), esc(&q.name), queue_who(q)))
+    }).collect()
+}
+
+/// A queue other than the default, as its card: its runners in its order (a provider's settings open from its row, as
+/// they do in the default queue's), dragged to reorder; which runners it has, changed on its page.
+fn queue_card(v: &PlaneView, q: &superci_core::plane::Queue, head: String, note: String) -> String {
+    let order = v.order();
+    let settings: HashMap<&str, usize> = order.iter().enumerate().filter(|(_, p)| !p.off).map(|(i, p)| (p.cloud.as_str(), i)).collect();
+    let routing = v.routing();
+    let rows: String = q.order.iter().map(|w| {
+        let pool = routing.pool(w).cloned().unwrap_or_else(|| Pool::of(w));
+        let (logo_key, name, what) = pool_text(v, &pool);
+        // (One taken out of the default queue's order has its settings kept there, out of sight: none here.)
+        let gear = match settings.get(w.as_str()) {
+            Some(i) => format!(r#"<button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{i}').showModal()">{ICON_GEAR}</button>"#, esc(&name)),
+            None => "<span></span>".to_string(),
+        };
+        format!(r#"<li class="pool" draggable="true" data-cloud="{}"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span>{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now"></span>{gear}</li>"#,
+            esc(w), logo(&logo_key, 32), esc(&name), esc(&what))
     }).collect();
-    let dialog = r#"<dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="create"><div class="dlg-head bare"><span><strong>New queue</strong><small>Its runners, machine, limits and rules are set on its page</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Name</span><input type="text" name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}[a-z0-9]" title="2 to 32 lowercase letters, digits and dashes" autocomplete="off" spellcheck="false" autofocus placeholder="release"><small>What a label names it with: queue=release. Not default.</small></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Make it</button></div></form></dialog>"#;
-    format!(r#"{head}<p class="note">A job goes to the queue its label names, or to the default one. Each queue has its runners in order, its machine, its limits, and who may use it.</p><ul class="pools">{lines}</ul></section>{dialog}"#)
+    let list = if q.order.is_empty() { r#"<p class="note">No runners yet: its jobs fail until one is added.</p>"#.to_string() }
+        else { format!(r#"<ol class="pools" data-order="{}" data-queue="{}">{rows}</ol>"#, esc(&q.order.join(",")), esc(&q.name)) };
+    format!(r#"<section class="card" id="queue-{}"><div class="card-head">{head}</div><p class="note">{note}</p>{list}<p class="note"><a href="/?p=queue&name={}">Add or remove runners</a></p></section>"#, esc(&q.name), esc(&q.name))
 }
 
 fn spending_card(v: &PlaneView, lifted_ms: u64) -> String {
@@ -11798,11 +11838,11 @@ mod rest_tests {
     #[test]
     fn a_places_budget_and_a_repository_without_its_name_are_shown() {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws", "monthly_usd": 50.0, "max_jobs": 4 }] } })) };
-        let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None);
+        let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None);
         assert!(card.contains(r#"name="usd" min="1" step="1" placeholder="No limit" value="50""#) && card.contains("4 at once"), "{card}");
         // A provider with no number set says the 20 it runs at once, on its row and in its settings: never "No limit".
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }] } })) };
-        let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None);
+        let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None);
         assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("20 at once"), "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
@@ -11857,23 +11897,37 @@ mod rest_tests {
     fn a_further_accounts_on_demand_runner_is_said_as_on_demand() {
         let status = |connected: bool| serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two" }, { "cloud": "aws-two-on-demand" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }],
             "runners": [{ "name": "aws-two", "account": "aws-two" }, { "name": "aws-two-on-demand", "account": "aws-two", "on_demand": true }], "aws_further": [{ "name": "aws-two", "account_id": "222222222222", "connected": connected }] });
-        let card = |connected: bool| plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status(connected)), &HashMap::new(), None, &HashMap::new(), None));
+        let card = |connected: bool| plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status(connected)), &HashMap::new(), None, &HashMap::new(), None, None));
         let added = card(true);
         assert!(added.contains("On-demand machines of any size, never taken back") && !added.contains("Not added"), "{added}");
         // (Its account not connected: neither is added, said so.)
         assert!(card(false).contains("aws-two, aws-two-on-demand are not added") || card(false).contains("not added"), "{}", card(false));
     }
 
-    /// The Runners page's Queues: each queue's runners and who may use it (any run, any but forks', its rules'), the
-    /// default marked, what runs now; a control plane that does not know queues, said so.
+    /// The Runners page by queue: one queue (or a control plane that keeps none), the providers' card as ever;
+    /// several, a card for each, the default first as the providers' card under its name; each other's runners in its
+    /// own order, dragged to reorder as its runners, a provider's settings on its row where the default's order has
+    /// them (not one taken out), who may use it, what runs now; no runners, said.
     #[test]
-    fn the_queues_card_says_each_queue_in_a_line() {
-        let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard" }, "queue_jobs": { "release": { "running": 1 } }, "queues": [
-            { "name": "standard", "order": ["aws"], "allow": { "forks": true } }, { "name": "forkless" }, { "name": "release", "order": ["aws-on-demand"], "allow": { "branches": ["main"] } }] });
-        let card = plain(&queues_card(&seen_as(aws_plane("p0", NOWHERE), status)));
-        assert!(card.contains("standardAWS · any run · acmeci/queue=standardDefault") && card.contains("forklessNo runners yet · any run but forks' · acmeci/queue=forkless")
-            && card.contains("releaseAWS on-demand · runs its rules allow · acmeci/queue=release1 running"), "{card}");
-        assert!(plain(&queues_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": {} })))).contains("Queues need a newer control plane"));
+    fn the_runners_page_has_a_card_for_each_queue_once_there_are_several() {
+        let pools = |as_queue: Option<(String, String)>| match as_queue { Some((head, note)) => format!("<b>POOLS</b>{head}|{note}|"), None => "POOLS AS EVER".to_string() };
+        let cards = |status: serde_json::Value| queue_cards(&seen_as(aws_plane("p0", NOWHERE), status), pools);
+        assert_eq!(cards(serde_json::json!({ "routing": {} })), "POOLS AS EVER");
+        assert_eq!(cards(serde_json::json!({ "routing": {}, "queues": [{ "name": "standard" }] })), "POOLS AS EVER");
+        let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "modal", "off": true }, { "cloud": "aws-on-demand" }] },
+            "queue_jobs": { "release": { "running": 1 } }, "queues": [
+            { "name": "standard", "order": ["aws", "aws-on-demand"], "allow": { "forks": true } }, { "name": "forkless" },
+            { "name": "release", "order": ["aws-on-demand", "modal"], "allow": { "branches": ["main"] } }] });
+        let html = cards(status);
+        let page = plain(&html);
+        assert!(page.starts_with("POOLSstandardDefaultRules and limits|Jobs whose label names no queue: runs-on: acmeci · any run. The first provider"), "{page}");
+        assert!(page.contains("forklessRules and limitsJobs labelled runs-on: acmeci/queue=forkless · any run but forks'.") && page.contains("No runners yet: its jobs fail until one is added."), "{page}");
+        assert!(page.contains("release1 runningRules and limitsJobs labelled runs-on: acmeci/queue=release · runs its rules allow.") && page.contains("Add or remove runners"), "{page}");
+        // release's runners, in its order, dragged as its runners: on-demand's settings where the order has them (the
+        // second place), Modal's none (taken out of the order).
+        assert!(html.contains(r#"<ol class="pools" data-order="aws-on-demand,modal" data-queue="release">"#), "{html}");
+        assert!(html.contains(r#"onclick="document.getElementById('pool-2').showModal()""#) && !html.contains("pool-1'"), "{html}");
+        assert!(html.contains(r#"href="/?p=queue&name=release">Rules and limits"#) && html.contains(r#"id="queue-forkless""#), "{html}");
     }
 
     /// A queue's change, against each kind of control plane: what it writes, or why not.
@@ -12069,7 +12123,7 @@ mod rest_tests {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": {} })) };
         assert!(plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [], "images": { "layers": 3, "bytes": 2_000_000 } })))).contains("3 layers kept now (2.0 MB)."));
         let v = seen_as(cf_plane("p1", NOWHERE), serde_json::json!({ "cloudflare_location": null, "containers": true, "routing": { "order": [{ "cloud": "cloudflare" }] } }));
-        assert!(pools_card(&v, &HashMap::new(), None, &HashMap::new(), None).contains(r#"<option value="enam" selected>"#));
+        assert!(pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None).contains(r#"<option value="enam" selected>"#));
         // What GitHub's App asks for anew of a control plane from before versions were said.
         let first = PlaneView { version: Some("0.0.1".into()), ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } })) };
         assert!(new_needs(&first, &[]).iter().any(|(cloud, _)| *cloud == "gitlab"));
@@ -12256,7 +12310,7 @@ mod rest_tests {
         // Modal's Functions: their row says this month's preemptions; a word too long for a second row is refused only
         // where a runner has one; Cloudflare's has none.
         let v = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({ "preempted": { "month": 2, "rerun": 1 } })));
-        let card = plain(&pools_card(&v, &HashMap::new(), None, &HashMap::new(), None));
+        let card = plain(&pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None));
         assert!(card.contains("2 preempted · 1 run again"), "{card}");
         assert!(!plain(&machines_card(&v).1).contains("modal-two-functions"));
         let (long, none) = ("a-word-of-twenty-three-c", Records::default());

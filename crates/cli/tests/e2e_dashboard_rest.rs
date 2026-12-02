@@ -1281,10 +1281,13 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let page = |p: &str| common::words(&common::part(&link, &format!("/?p={p}&fragment=1")).1);
     let until = |what: &str, p: &str, f: &dyn Fn(&str) -> bool| { for _ in 0..80 { if f(&page(p)) { return } std::thread::sleep(std::time::Duration::from_millis(250)) } panic!("{what}: {}", page(p)) };
     let send = |fields: &[(&str, &str)]| { let (status, to, said) = common::post(&link, "/queue", fields); (status, to, common::words(&said)) };
-    until("standard, the default", "runners", &|w| w.contains("Queues") && w.contains("standard") && w.contains("Default") && w.contains("superci/queue=standard"));
+    // One queue: the providers as ever, a new one named from the top of the page.
+    until("the providers as ever", "runners", &|w| w.contains("Runner providers") && w.contains("New queue") && !w.contains("Rules and limits"));
     // Named in its dialog: on to its page.
     let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
+    // Two: a card for each, the default first.
+    until("a card for each", "runners", &|w| w.find("standard Default Rules and limits Jobs whose label names no queue").zip(w.find("release Rules and limits Jobs labelled runs-on: superci/queue=release")).is_some_and(|(s, r)| s < r));
     until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("None yet: its jobs fail until one is added") && w.contains("Latest jobs All its jobs None of its jobs among the latest"));
     assert!(common::part(&link, "/?p=queue&name=release&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Arelease""#));
     // Each part in its dialog.
@@ -1346,7 +1349,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     assert_eq!(send(&[("action", "default"), ("name", "standard")]).0, 303);
     until("standard the default again", "queue&name=release", &|w| w.contains("Make default"));
     let (status, to, _) = send(&[("action", "delete"), ("name", "release")]);
-    assert_eq!((status, to.as_str()), (303, "/?p=runners#queues"));
+    assert_eq!((status, to.as_str()), (303, "/?p=runners"));
     until("release gone", "runners", &|w| !w.contains("superci/queue=release"));
     assert!(page("queue&name=release").contains("No such queue"));
     // (A name with what no queue's name has: none such, never a page of another.)

@@ -3256,6 +3256,50 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Several queues: the Runners page has a card for each, the default first (its providers in the order, under its
+/// name); another's runners are dragged in its own card and saved as its runners, the default's order left as it was;
+/// a provider's settings open from its row there too. One queue: the providers as ever, with New queue beside them.
+#[test]
+fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| {
+        c.containers = true;
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    let routing = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or_default();
+    let listed = || String::from_utf8(common::command(&home).args(["queues", "list"]).output().unwrap().stdout).unwrap();
+    b.goto(&format!("{link}&p=runners"));
+    b.wait(r#"document.querySelector('ol.pools [data-cloud="cloudflare"]') !== null"#);
+    // One queue: the providers as ever, and New queue at the top.
+    assert_eq!(b.eval("[document.querySelectorAll('ol.pools').length, !!document.querySelector('#new-queue'), document.querySelector('main').innerText.includes('Rules and limits')]"), serde_json::json!([1, true, false]));
+    // A second queue: release, on on-demand machines then Cloudflare's.
+    let (status, _, _) = common::post(&link, "/queue", &[("action", "create"), ("name", "release")]);
+    assert_eq!(status, 303);
+    let (status, _, _) = common::post(&link, "/queue", &[("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "aws-on-demand, cloudflare")]);
+    assert_eq!(status, 303);
+    let before = routing();
+    b.goto(&format!("{link}&p=runners"));
+    b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') !== null"#);
+    let cards = b.eval("[...document.querySelectorAll('main section.card h2')].map(h => h.textContent)");
+    assert_eq!(cards.as_array().map(|c| c[..2].to_vec()), Some(vec![serde_json::json!("standard"), serde_json::json!("release")]), "{cards}");
+    assert!(b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("runs-on: superci/queue=release") && t.contains("Rules and limits")));
+    // Cloudflare dragged first in release's card: saved as release's runners; the default queue's order as it was.
+    b.eval(r#"(() => { const list = document.querySelector('ol.pools[data-queue="release"]'), moved = list.querySelector('[data-cloud="cloudflare"]'), first = list.querySelector('.pool'), dt = new DataTransfer();
+        moved.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+        first.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientY: first.getBoundingClientRect().top + 1 }));
+        moved.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt })); })()"#);
+    b.wait("document.querySelector('#queue-release .order-note').textContent.includes('Order saved')");
+    assert!(listed().lines().any(|l| l.starts_with("release") && l.contains("cloudflare → aws-on-demand")), "{}", listed());
+    assert_eq!(routing(), before, "the default queue's order as it was");
+    // On-demand's settings, from its row in release's card: the same dialog as in the default queue's.
+    b.click(r#"#queue-release button[aria-label="AWS on-demand settings"]"#, "");
+    b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Take out of the order'))");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_runner_provider_is_taken_out_of_the_order_and_put_back_and_awss_on_demand_machines_get_their_own_regions() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
