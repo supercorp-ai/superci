@@ -181,7 +181,7 @@ input[type=number]{height:32px;width:78px;padding:0 8px;border:1px solid var(--r
 .icon-btn{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;color:var(--muted);cursor:pointer}.icon-btn:hover{background:var(--card-2);color:var(--ink)}
 .icon-btn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .dlg{width:min(440px,calc(100vw - 32px));padding:0;border:1px solid var(--rule-soft);border-radius:16px;background:var(--card);color:var(--ink);box-shadow:0 24px 60px rgba(16,20,28,.25)}.dlg::backdrop{background:rgba(16,20,28,.35)}
-.dlg-body{display:grid;gap:16px;padding:20px}.dlg-head{display:grid;grid-template-columns:36px minmax(0,1fr) 32px;gap:12px;align-items:center}.dlg-head span{display:grid;gap:2px;min-width:0}.dlg-head strong{font-size:15px}.dlg-head small{color:var(--muted);font-size:12px}
+.dlg-body{display:grid;gap:16px;padding:20px}.dlg-head{display:grid;grid-template-columns:36px minmax(0,1fr) 32px;gap:12px;align-items:center}.dlg-head.bare{grid-template-columns:minmax(0,1fr) 32px}.dlg-head span{display:grid;gap:2px;min-width:0}.dlg-head strong{font-size:15px}.dlg-head small{color:var(--muted);font-size:12px}
 .dlg input[type=number]{width:140px;height:36px}.money{display:flex;align-items:center;gap:6px;color:var(--ink);font-size:13px}.dlg-foot{display:flex;justify-content:flex-end;gap:8px}
 .dlg-danger{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-top:1px solid var(--rule-soft);background:var(--card-2)}.dlg-danger span{display:grid;gap:2px}.dlg-danger strong{font-size:13px}.dlg-danger small{color:var(--muted);font-size:11.5px}
 /* supercov's prompt dialog (Workflows → Switch workflows), as it is there. */
@@ -400,6 +400,7 @@ max-height:calc(100dvh - 36px);overflow-y:auto;overscroll-behavior:contain;borde
 :root .dlg::backdrop{background:rgba(8,10,14,.5);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 :root .dlg .dlg-body{gap:18px;padding:20px}
 :root .dlg .dlg-head{grid-template-columns:36px minmax(0,1fr) 36px;gap:13px}
+:root .dlg .dlg-head.bare{grid-template-columns:minmax(0,1fr) 36px}
 :root .dlg .dlg-head strong{color:#fff;font-size:1rem;font-weight:610;letter-spacing:-.025em;line-height:1.2}
 :root .dlg .dlg-head small{color:rgba(235,235,241,.68);font-size:.78rem;line-height:1.4}
 :root .dlg .dlg-head>.logo{border-radius:50%}
