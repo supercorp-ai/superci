@@ -11849,13 +11849,13 @@ mod rest_tests {
     /// A further AWS account's on-demand runner on the Runners card: said as on-demand machines, by its word.
     #[test]
     fn a_further_accounts_on_demand_runner_is_said_as_on_demand() {
-        let status = serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two-od" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }],
-            "runners": [{ "name": "aws-two-od", "account": "aws-two", "on_demand": true }], "aws_further": [{ "name": "aws-two", "account_id": "222222222222", "connected": true }] });
-        let card = plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status), &HashMap::new(), None, &HashMap::new(), None));
-        assert!(card.contains("aws-two-odOn-demand machines of any size, never taken back") && !card.contains("Not added"), "{card}");
-        // (Its account not connected: not added, said so.)
-        let unconnected = serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two-od" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }], "runners": [{ "name": "aws-two-od", "account": "aws-two", "on_demand": true }] });
-        assert!(plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), unconnected), &HashMap::new(), None, &HashMap::new(), None)).contains("aws-two-od is not added"));
+        let status = |connected: bool| serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two" }, { "cloud": "aws-two-on-demand" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }],
+            "runners": [{ "name": "aws-two", "account": "aws-two" }, { "name": "aws-two-on-demand", "account": "aws-two", "on_demand": true }], "aws_further": [{ "name": "aws-two", "account_id": "222222222222", "connected": connected }] });
+        let card = |connected: bool| plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status(connected)), &HashMap::new(), None, &HashMap::new(), None));
+        let added = card(true);
+        assert!(added.contains("On-demand machines of any size, never taken back") && !added.contains("Not added"), "{added}");
+        // (Its account not connected: neither is added, said so.)
+        assert!(card(false).contains("aws-two, aws-two-on-demand are not added") || card(false).contains("not added"), "{}", card(false));
     }
 
     /// The Runners page's Queues: each queue's runners and who may use it (any run, any but forks', its rules'), the

@@ -6,7 +6,7 @@ Runners + Add provider Runner providers Each provider starts a fresh runner for 
 A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next.
 When all are full, it waits.
 Drag to reorder.
-Not added aws-acme-on-demand is not added to this control plane yet · Add it aws AWS spot Spot machines of any size · x64, arm64 · N.
+aws AWS spot Spot machines of any size · x64, arm64 · N.
 Virginia 20 at once $0.00 this month Ready aws aws-acme Spot machines of any size · x64, arm64 · Ireland, then London 4 at once $0.00 this month Ready modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 20 at once $0.00 of $50.00 Ready cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 20 at once Ready Modal Sandboxes · up to 64 CPU, x64 20 at once Ready AWS on-demand Taken out of the order: no job goes to it.
 Its settings are kept.
 Put back Modal Functions Taken out of the order: no job goes to it.
