@@ -10096,9 +10096,9 @@ fn a_gitlab_token_renews_itself_and_the_dashboard_and_cli_say_how_it_stands() {
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let (status, _, text) = common::post(&link, "/gitlab/connect", &[("url", "https://gitlab.com"), ("token", &token), ("which", "new")]);
     assert!(status < 400, "{status} {}", common::words(&text));
-    // (A page as it reads once the control plane has answered: a busy machine may take a while.)
+    // (A page's content, as the page asks for it, once the control plane has answered: a busy machine may take a while.)
     let page = |path: &str| {
-        let read = || common::words(&common::get(&link, path).2);
+        let read = || common::words(&common::get(&link, &format!("{path}&fragment=1")).2);
         (0..80).map(|_| read()).find(|p| !p.contains("Reading your control plane") || { std::thread::sleep(std::time::Duration::from_millis(250)); false }).unwrap_or_else(read)
     };
     let listed = || String::from_utf8(common::command(&home).args(["connections", "list"]).output().unwrap().stdout).unwrap();
