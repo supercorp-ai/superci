@@ -1028,6 +1028,27 @@ fn how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it() {
     assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 9)["state"].as_str()), (Some("done"), Some("done")));
 }
 
+#[test]
+fn a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let (eight, nine) = (format!("superci-{PLANE_ID}-8"), format!("superci-{PLANE_ID}-9"));
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+    // Job 9 runs on job 8's machine and is over (a refused job fails at once) while job 8 still waits...
+    block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&eight))));
+    assert_eq!(job(&store, 8)["ran"].as_u64(), Some(9));
+    block_on(plane.handle(concluded(9, &eight, "failure")));
+    // ...then job 8 begins on job 9's machine: that machine's row is job 8's own, no longer named by job 9.
+    block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&nine))));
+    assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 8).get("ran")), (Some("running"), None), "{}", job(&store, 8));
+    block_on(plane.handle(concluded(8, &nine, "success")));
+    assert_eq!((job(&store, 8)["conclusion"].as_str(), job(&store, 9)["conclusion"].as_str(), job(&store, 8).get("ran")), (Some("success"), Some("failure"), None));
+}
+
 /// The fake clouds, with the App renamed on GitHub since it was made: GitHub says its address as it is now.
 struct Renamed { clouds: FakeClouds }
 #[async_trait(?Send)]

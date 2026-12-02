@@ -2166,10 +2166,14 @@ mod tests {
         assert_eq!(queue_to_join(queues.clone(), "standard", "nope").unwrap_err(), "nope is no queue of this CI: make it first (`superci queues create nope`).");
         let joins = queue_to_join(queues, "standard", "release").unwrap().unwrap();
         assert_eq!((joined(joins.clone(), "cloudflare").order, joined(joins, "aws").order), (vec!["aws".to_string(), "modal".into(), "cloudflare".into()], vec!["aws".to_string(), "modal".into()]));
-        // A control plane that does not know queues: standard alone, the machine as its machine.
+        // A control plane that does not know queues: standard alone, as it runs every job: the order's runners (not
+        // those taken out), the machine as its machine, the CI's largest machine, any run.
         let machine = superci_core::spec::Spec { cpu: Some(8), ..Default::default() };
-        let (old, default) = crate::view::queues_in(&json!({ "routing": {} }), &machine);
+        let (old, default) = crate::view::queues_in(&json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "modal", "off": true }, { "cloud": "cloudflare" }], "max_cpu": 16 } }), &machine);
         assert_eq!((old.len(), old[0].name.as_str(), old[0].machine.cpu, default.as_str()), (1, "standard", Some(8), "standard"));
+        assert_eq!((old[0].order.clone(), old[0].max_cpu, old[0].allow.forks), (vec!["aws".to_string(), "cloudflare".into()], Some(16), true));
+        let (bare, _) = crate::view::queues_in(&json!({}), &machine);
+        assert_eq!((bare[0].order.len(), bare[0].allow.forks), (0, true));
         let (kept, default) = crate::view::queues_in(&json!({ "queues": [{ "name": "a" }, { "name": "b" }], "routing": { "default_queue": "b" } }), &machine);
         assert_eq!((kept.len(), default.as_str()), (2, "b"));
     }
