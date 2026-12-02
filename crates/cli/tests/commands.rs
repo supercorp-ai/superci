@@ -1548,7 +1548,8 @@ fn a_ci_whose_app_is_installed_nowhere_with_two_gitlabs_and_no_runner_provider_s
     served.aws.params.lock().unwrap().remove(&format!("/superci/{}/CONTAINERS", served.plane));
     let home = home(&served);
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)) };
-    assert_eq!(said(&["connections", "list"]), (Some(0), "github  acme  its App is not installed yet\ngitlab  https://gitlab.com\ngitlab  https://gitlab.example.com  (other)\n".to_string()));
+    // (Each GitLab's token as GitLab says it: gitlab.com's last day; the other, a GitLab the test has none of, not asked.)
+    assert_eq!(said(&["connections", "list"]), (Some(0), "github  acme  its App is not installed yet\ngitlab  https://gitlab.com  · Its token ends 2099-10-01\ngitlab  https://gitlab.example.com  (other)  · Its token was not looked at: GitLab answered 404 when asked of its token\n".to_string()));
     let (code, runners) = said(&["runners", "list"]);
     assert!(code == Some(0) && runners.starts_with("No runner provider yet: `superci runners create aws` (or cloudflare, or modal).\n"), "{runners}");
     let _ = std::fs::remove_dir_all(&home);
