@@ -232,6 +232,27 @@ mod tests {
     fn answer(status: u16, body: &str) -> Result<crate::io::Response> { Ok(crate::io::Response::new(status, "application/json", body.to_string())) }
     fn run<T>(f: impl std::future::Future<Output = T>) -> T { futures::executor::block_on(f) }
 
+    /// A job's facts from GitLab's record: a fork's merge request (its source branch), a push to a tag; a pipeline it
+    /// does not say, or a merge request without where it came from, said as that.
+    #[test]
+    fn a_jobs_facts_are_read_from_its_record_and_its_merge_request() {
+        let gl = GitLab { url: "https://gitlab.example".into(), token: "t".into(), hook_secret: "s".into(), id: String::new() };
+        let mr = |r: &Request| match r.url.as_str() {
+            u if u.ends_with("/jobs/1") => answer(200, r#"{"ref":"refs/merge-requests/7/head","tag":false,"pipeline":{"source":"merge_request_event","sha":"abc"}}"#),
+            u if u.ends_with("/merge_requests/7") => answer(200, r#"{"source_project_id":9,"target_project_id":380,"source_branch":"fix"}"#),
+            u if u.ends_with("/jobs/2") => answer(200, r#"{"ref":"v1.2","tag":true,"pipeline":{"source":"push","sha":"def"}}"#),
+            u if u.ends_with("/jobs/3") => answer(200, r#"{"ref":"main"}"#),
+            u if u.ends_with("/jobs/4") => answer(200, r#"{"ref":"refs/merge-requests/8/head","pipeline":{"source":"merge_request_event"}}"#),
+            _ => answer(200, "{}"),
+        };
+        let (f, tag) = run(job_facts(&Answers(mr), &gl, 380, 1)).unwrap();
+        assert_eq!((f.event.as_str(), f.branch.as_str(), f.fork, tag), ("merge_request_event", "fix", true, false));
+        let (f, tag) = run(job_facts(&Answers(mr), &gl, 380, 2)).unwrap();
+        assert_eq!((f.event.as_str(), f.branch.as_str(), f.sha.as_str(), f.fork, tag), ("push", "v1.2", "def", false, true));
+        assert_eq!(run(job_facts(&Answers(mr), &gl, 380, 3)).unwrap_err(), "GitLab did not say what the job's pipeline runs for");
+        assert_eq!(run(job_facts(&Answers(mr), &gl, 380, 4)).unwrap_err(), "GitLab did not say where the merge request came from");
+    }
+
     #[test]
     fn what_gitlab_answers_amiss_is_said_as_that() {
         let gl = GitLab { url: "https://gitlab.example".into(), token: "glpat-x".into(), hook_secret: "s".repeat(20), id: String::new() };
