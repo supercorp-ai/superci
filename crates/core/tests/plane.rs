@@ -53,6 +53,11 @@ impl Store for Mem {
         m.insert(k.into(), v);
         Ok(true)
     }
+    async fn swap_until(&self, k: &str, was: Option<&str>, v: String, until_ms: Option<u64>) -> io::Result<bool> {
+        let swapped = self.swap(k, was, v).await?;
+        if swapped { match until_ms { Some(t) => { self.3.borrow_mut().insert(k.into(), t); } None => { self.3.borrow_mut().remove(k); } } }
+        Ok(swapped)
+    }
     async fn delete(&self, k: &str) -> io::Result<()> { self.before("delete", k)?; self.0.borrow_mut().remove(k); Ok(()) }
     async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.before("list", p)?; Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
 }
@@ -2949,6 +2954,10 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     let j = job(&store, 2);
     assert!(j["state"] == "launched" && j["refused"].as_str().unwrap_or_default().contains("release takes no pull request from a fork") && j["check"].is_string(), "{j}");
     assert_eq!(launches(&clouds.0).len(), before + 1);
+    // (Counted by the hour, kept an hour past the next.)
+    let hour = FixedClock.now_ms() / 3_600_000;
+    let counted = format!("refused:acme/web:{hour}");
+    assert_eq!((store.0.borrow().get(&counted).cloned(), store.3.borrow().get(&counted).copied()), (Some("1".to_string()), Some((hour + 2) * 3_600_000)));
     // At most ten such an hour for a repository: past them, no machine, said so.
     for id in 20..29 { block_on(plane.handle(labelled("queued", id, "acme/web", None, "superci/queue=release"))); }
     assert_eq!(launches(&clouds.0).len(), before + 10);
@@ -2964,6 +2973,16 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     let e = job(&store, 30)["error"].as_str().unwrap_or_default().to_string();
     assert!(e.starts_with("could not read its run from GitHub (GitHub is not connected)") && e.ends_with("the most a runner is started for: GitHub drops it after a day"), "{e}");
     assert_eq!(launches(&clouds.0).len(), before + 10);
+    // A queue with rules that takes forks still holds its rules; one that refuses forks and has no rules has its runner
+    // check its job all the same.
+    let mut more = config.clone();
+    more.records.queues.push(Queue { name: "ours".into(), order: vec!["aws".into()], allow: Allow { repos: vec!["other/*".into()], forks: true, ..Default::default() }, ..Default::default() });
+    more.records.queues.push(Queue { name: "forkless".into(), order: vec!["aws".into()], ..Default::default() });
+    let plane2 = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
+    block_on(plane2.handle(labelled("queued", 40, "acme/app", None, "superci/queue=ours")));
+    assert!(job(&store, 40)["refused"].as_str().unwrap_or_default().contains("ours takes jobs of other/* only, and this is acme/app"), "{}", job(&store, 40));
+    block_on(plane2.handle(labelled("queued", 41, "acme/app", None, "superci/queue=forkless")));
+    assert!(job(&store, 41)["check"].is_string() && job(&store, 41)["refused"].is_null(), "{}", job(&store, 41));
     // The default queue here takes forks, as it did.
     block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
     assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
@@ -3301,6 +3320,13 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     let j: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:glgone-2030"]).unwrap();
     assert!(j["error"].as_str().unwrap_or_default().contains("could not read its job from GitLab (its GitLab is not connected any more)"), "{j}");
     // A queue with tags alone: protected refs too. And acme/app pinned to another queue: its jobs cancelled here.
+    // (Branches alone, too.)
+    let mut branched = config.clone();
+    branched.records.queues[1].allow.tags = vec![];
+    store.0.borrow_mut().remove("job:gl2001");
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &branched, cache: &cache, containers: Some(&own) }.handle(gitlab_event(2001, "pending", secret)));
+    let last = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).map(|c| c.2.clone()).last().unwrap_or_default();
+    assert!(job(2001)["state"] == "launched" && last.contains("access_level=ref_protected"), "{last}");
     let mut tagged = config.clone();
     tagged.records.queues[1].allow.branches = vec![];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &tagged, cache: &cache, containers: Some(&own) };
@@ -5730,6 +5756,9 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     // (The cache's part of its start is fetched from the machine's link: AWS takes 16 KB of start-up script.)
     let link = script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap().to_string();
     assert!(script.find("$c/cache|bash").unwrap() < script.find("cd /home/runner && ").unwrap(), "{script}");
+    // (Its link good for the longest a job may run, and half an hour more.)
+    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{link}")]).unwrap();
+    assert_eq!(kept["until"].as_u64(), Some(FixedClock.now_ms() + (360 + 30) * 60_000));
     let cache = String::from_utf8(run(get(&format!("/cache/{link}/cache"))).body).unwrap();
     assert!(cache.starts_with(&format!("c='{PLANE_URL}/cache/{link}'")) && cache.contains(r#"curl -fsSL --retry 2 -m 30 -o $f "$c/program""#) && cache.contains("$f wrap /home/runner/externals") && cache.contains("TURBO_API=%s") && cache.contains("/etc/bazel.bazelrc") && !cache.contains("# "), "{cache}");
     assert_eq!(run(get("/cache/someone-elses-link-here/cache")).status, 404);
@@ -5781,7 +5810,7 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     // text, and from when until when it is good, as numbers. (Without `nbf` it is refused.)
     let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(local.split('.').nth(1).unwrap()).unwrap()).unwrap();
     let secs = FixedClock.now_ms() / 1000;
-    assert!(claims["ac"].is_string() && claims["nbf"] == secs && claims["exp"].as_u64().is_some_and(|exp| exp > secs), "{claims}");
+    assert!(claims["ac"].is_string() && claims["nbf"] == secs && claims["exp"] == secs + (360 + 60) * 60, "{claims}");
     let (status, hit) = call("lookup", serde_json::json!({ "token": local, "key": "deps-1", "version": v }));
     assert_eq!((status, hit["hit"].as_bool(), hit["key"].as_str()), (200, Some(true), Some("deps-1")), "main's, found from the feature branch's run");
     assert_eq!(call("begin", serde_json::json!({ "token": local, "key": "deps-local", "version": v })).0, 200);
@@ -9285,6 +9314,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         settings_a_newer_superci_keeps_are_kept_through_this_ones_writes,
         queues_hold_through_an_upgrade_and_an_older_control_plane_put_back,
         a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days,
+        the_daily_guard_prices_each_provider_and_takes_a_start_that_fits_exactly,
         an_older_superci_s_order_taken_over_moves_the_default_queue_set_here,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
@@ -9764,7 +9794,8 @@ fn queues_hold_through_an_upgrade_and_an_older_control_plane_put_back() {
     let rows = |s: &serde_json::Value, name: &str| s["queues"].as_array().unwrap().iter().find(|q| q["name"] == name).map(|q| q["order"].clone()).unwrap_or_default();
     // As 0.21.1 wrote them: an order with a limit, on-demand taken out, a monthly limit.
     assert_eq!(p.write(serde_json::json!([set(&["routing", "order", "aws"], serde_json::json!({ "cloud": "aws", "max_jobs": 7 }), None),
-        set(&["routing", "order", "aws-on-demand"], serde_json::json!({ "cloud": "aws-on-demand", "off": true }), None), set(&["routing", "monthly_usd"], 100.into(), None)])).status, 200);
+        set(&["routing", "order", "aws-on-demand"], serde_json::json!({ "cloud": "aws-on-demand", "off": true }), None), set(&["routing", "monthly_usd"], 100.into(), None),
+        set(&["routing", "max_cpu"], 16.into(), None), set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
     let before = kept();
     let s = p.status();
     assert_eq!((s["queues_kept"].as_bool(), rows(&s, "standard"), s["queues"][0]["machine"]["cpu"].as_u64()), (Some(false), serde_json::json!(["aws"]), Some(8)), "{}", s["queues"]);
@@ -9775,6 +9806,8 @@ fn queues_hold_through_an_upgrade_and_an_older_control_plane_put_back() {
     let after = kept();
     assert_eq!((after["routing"]["order"].clone(), after["routing"]["monthly_usd"].clone()), (before["routing"]["order"].clone(), before["routing"]["monthly_usd"].clone()));
     assert_eq!((after["queues"][0]["name"].as_str(), after["queues"][0]["order"].clone(), after["queues"][0]["machine"]["cpu"].as_u64()), (Some("standard"), serde_json::json!(["aws"]), Some(8)), "{after}");
+    // (Its largest machine and longest job the settings' as written, not its cloud's copy's.)
+    assert_eq!((after["queues"][0]["max_cpu"].as_u64(), after["queues"][0]["max_minutes"].as_u64()), (Some(16), Some(90)), "{after}");
     // Put back to 0.21.1, which keeps what it does not know: it puts on-demand back in the order, nothing else.
     let mut older = kept();
     older["routing"]["order"][1]["off"] = false.into();
@@ -9814,6 +9847,10 @@ fn a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days() {
     let run = |r: Request| block_on(p.plane().handle(r));
     run(labelled("queued", 7, "acme/app", None, "superci/queue=release"));
     let runner = format!("superci-{PLANE_ID}-7");
+    // (A job ended as it began costs nothing: nothing counted by its queue.)
+    run(labelled("queued", 6, "acme/app", None, "superci/queue=release"));
+    run(labelled("completed", 6, "acme/app", Some(&format!("superci-{PLANE_ID}-6")), "superci/queue=release"));
+    assert!(!p.mem.0.borrow().keys().any(|k| k.starts_with("qday:")), "{:?}", p.mem.0.borrow().keys().collect::<Vec<_>>());
     run(labelled("in_progress", 7, "acme/app", Some(&runner), "superci/queue=release"));
     p.later(3_600_000);
     run(labelled("completed", 7, "acme/app", Some(&runner), "superci/queue=release"));
@@ -9823,12 +9860,72 @@ fn a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days() {
     let day = superci_core::plane::queue_day_key(j["at_ms"].as_u64().unwrap() / 86_400_000);
     let kept: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&day]).unwrap();
     assert!((kept["release"].as_f64().unwrap() - cost).abs() < 1e-9 && kept.get("standard").is_none(), "{kept}");
-    // The day's own record has no queues in it: an older control plane rewriting it loses nothing of them.
-    let days: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&superci_core::plane::day_key(j["at_ms"].as_u64().unwrap() / 86_400_000)]).unwrap();
+    // The day's own record has no queues in it: an older control plane rewriting it loses nothing of them. Both are
+    // kept 400 days past their day; GitHub's runner of its size would have cost its minutes at GitHub's price.
+    let n = j["at_ms"].as_u64().unwrap() / 86_400_000;
+    let days: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&superci_core::plane::day_key(n)]).unwrap();
     assert!(days.get("queues").is_none(), "{days}");
+    let end = (n + 1) * 86_400_000 + 400 * 86_400_000;
+    assert_eq!((p.mem.3.borrow().get(&day).copied(), p.mem.3.borrow().get(&superci_core::plane::day_key(n)).copied()), (Some(end), Some(end)));
+    let host: f64 = days["hours"].as_array().unwrap().iter().filter_map(|h| h["host_usd"].as_f64()).sum();
+    assert!((host - superci_core::plane::github_usd_per_minute(j["cpu"].as_u64().unwrap() as u32, false) * 60.0).abs() < 1e-9, "{days}");
     p.later(11_000);
     let s = p.status();
     assert!((s["queue_spend"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6 && (s["queue_spend_today"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6, "{}", s["queue_spend"]);
+}
+
+/// The daily guard at each provider's price (Cloudflare's container, AWS's machine with its GPU at Modal's list price),
+/// a start whose most fills what is left of the day to the cent taken; on-demand machines right after spot ones for a
+/// job that asks for no spot machine, before a provider connected later; a job still going from before the month not
+/// in its spend.
+#[test]
+fn the_daily_guard_prices_each_provider_and_takes_a_start_that_fits_exactly() {
+    use superci_core::spec::{Capacity, Spec};
+    let (clouds, wakes) = (FakeClouds::default(), Wakes::default());
+    let base = || { let mut c = Config::new(PLANE_ID.into()); c.app = Some(app()); c.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())]; c };
+    let queued = |config: &Config, store: &Mem, id: u64, label: &str| {
+        let cache = Cache::default();
+        block_on(ControlPlane { store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(labelled("queued", id, "acme/app", None, label)));
+        job(store, id)
+    };
+    // Cloudflare's container: its price an hour, over six hours.
+    let mut cf = base();
+    cf.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    (cf.routing.order, cf.routing.daily_usd) = (vec![Pool::of("cloudflare")], Some(0.01));
+    let size = Capacity::cloudflare().fit(&Spec::default()).unwrap();
+    let e = queued(&cf, &Mem::default(), 1, "superci")["error"].as_str().unwrap_or_default().to_string();
+    let per = superci_core::plane::cloudflare_usd_per_hour(size);
+    assert!(e.contains(&format!("Cloudflare's machine (${per:.2} an hour) could cost ${:.2} over", per * 6.0)), "{e}");
+    // AWS's with a GPU.
+    let mut aws = base();
+    (aws.aws_own, aws.aws_own_creds) = own_aws();
+    (aws.routing.order, aws.routing.daily_usd) = (vec![Pool::of("aws")], Some(0.01));
+    let gpu = Capacity::aws().fit(&Spec { gpu: Some("t4".into()), ..Default::default() }).unwrap();
+    let per = superci_core::aws::on_demand_usd_per_hour(gpu.cpu, gpu.ram_gb) + superci_core::plane::modal_gpu_usd_per_hour(Some("t4"));
+    let e = queued(&aws, &Mem::default(), 2, "superci/gpu=t4")["error"].as_str().unwrap_or_default().to_string();
+    assert!(e.contains(&format!("AWS's machine (${per:.2} an hour)")), "{e}");
+    // To the cent: an hour's longest job whose most is what is left of the day, started.
+    let plain = Capacity::aws().fit(&Spec::default()).unwrap();
+    let most = superci_core::aws::on_demand_usd_per_hour(plain.cpu, plain.ram_gb) * 60.0 / 60.0;
+    (aws.routing.daily_usd, aws.routing.max_minutes) = (Some(most), Some(60));
+    assert_eq!(queued(&aws, &Mem::default(), 3, "superci")["state"], "launched");
+    // No spot machine asked for: AWS's on-demand ones (connected, not in the order) right after its spot ones, before
+    // Cloudflare in the order.
+    let mut both = aws.clone();
+    both.launchers = cf.launchers.clone();
+    (both.routing.order, both.routing.daily_usd, both.routing.max_minutes) = (vec![Pool::of("aws"), Pool::of("cloudflare")], None, None);
+    let j = queued(&both, &Mem::default(), 4, "superci/spot=false");
+    assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool()), (Some("aws"), Some(true)), "{j}");
+    // A job still running from forty days ago, not counted yet: none of this month's spend.
+    let store = Mem::default();
+    let at = FixedClock.now_ms() - 40 * 86_400_000;
+    store.0.borrow_mut().insert("job:5".into(), serde_json::json!({ "job_id": 5, "run_id": 1, "repo": "acme/app", "state": "running", "at_ms": at, "launched_ms": at, "installation_id": 42, "cloud": "aws", "usd_per_hour": 1.0, "seen_in_progress": true }).to_string());
+    // (Indexed: the jobs still going read from their index.)
+    store.0.borrow_mut().insert("indexed".into(), "1".into());
+    store.0.borrow_mut().insert("live:5".into(), String::new());
+    let cache = Cache::default();
+    let status = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &aws, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert!(status["spend"]["aws"].as_f64().unwrap_or(0.0) == 0.0, "{}", status["spend"]);
 }
 
 /// A copy taken back a minute ago, to the millisecond, is taken again (59,999 ms on, not); a record from before the copy

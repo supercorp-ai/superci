@@ -129,8 +129,7 @@ impl Config {
             // (And its machine the control plane's, which an older SuperCI sets as it always has.)
             return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(); q.machine = self.machine.clone() } q }).collect()
         }
-        vec![Queue { name: STANDARD.into(), order: self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: self.machine.clone(),
-            max_cpu: self.routing.max_cpu, max_minutes: self.routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }]
+        vec![standard_queue(&self.routing, &self.machine)]
     }
 
     /// The queues, the default one first.
@@ -912,6 +911,13 @@ pub struct Records {
 
 /// The queue that stands for a CI's settings before it keeps any queue, and that they become.
 pub const STANDARD: &str = "standard";
+
+/// `standard` as settings make it: the order's runners, the machine, the CI's largest machine and longest job; every
+/// run taken, forks' too, as they always were.
+pub fn standard_queue(routing: &Routing, machine: &Spec) -> Queue {
+    Queue { name: STANDARD.into(), order: routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: machine.clone(),
+        max_cpu: routing.max_cpu, max_minutes: routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }
+}
 
 /// The most runners started in an hour for a repository's jobs its queue refuses (each fails the refused job at
 /// GitHub, or runs a job the queue takes).
@@ -1838,10 +1844,7 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// The queue today's settings are, before any queue is kept (see `Config::queues`).
-    fn standard_of(&self, stored: &Stored) -> Queue {
-        let config = Config { routing: stored.routing.clone(), records: Records::default(), ..self.config.clone() };
-        config.queues().remove(0)
-    }
+    fn standard_of(&self, stored: &Stored) -> Queue { standard_queue(&stored.routing, &self.config.machine) }
 
     /// Its cloud's own copy of the settings (as this instance read it): a fingerprint.
     fn cloud_copy(&self) -> String { crate::crypto::sha256_hex(crate::io::json(&(&self.config.routing, &self.config.launchers)).as_bytes()) }
@@ -7263,7 +7266,7 @@ mod price_tests {
         assert_eq!((open.refuses("q", "a/b", &run("pull_request_target", "x", "y", false), None), Allow { forks: true, ..Default::default() }.refuses("q", "a/b", &run("pull_request", "x", "y", true), None)), (None, None));
         assert!(open.refuses("q", "a/b", &run("pull_request", "x", "y", true), None).is_some());
         // Patterns.
-        for (p, n, held) in [("v*", "v1", true), ("v*", "x1", false), ("release/*", "release/2026", true), ("*", "", true), ("a*b*c", "aXbYc", true), ("a*b*c", "aXc", false), ("main", "main", true), ("main", "mainx", false), ("*-rc", "1-rc", true), ("a*a", "a", false), ("*-rc", "1-rx", false), ("ab*", "a", false)] {
+        for (p, n, held) in [("v*", "v1", true), ("v*", "x1", false), ("release/*", "release/2026", true), ("*", "", true), ("a*b*c", "aXbYc", true), ("a*b*c", "aXc", false), ("main", "main", true), ("main", "mainx", false), ("*-rc", "1-rc", true), ("a*a", "a", false), ("*-rc", "1-rx", false), ("ab*", "a", false), ("a*bc*bc*d", "abcbcd", true), ("a*bc*bc*d", "abcd", false), ("*x*y*", "-y-x-", false)] {
             assert_eq!(glob(p, n), held, "{p} {n}");
         }
         // Any one rule alone is rules.
@@ -7314,6 +7317,8 @@ mod price_tests {
         assert_eq!(check(sized(&["aws"], 16, Some(8))).as_deref(), Some("gpu: its machine has 16 CPUs, more than its largest machine (8)"));
         assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 8, None))), (None, None));
         assert_eq!(check(sized(&["cloudflare"], 8, None)).as_deref(), Some("gpu: none of its runners runs its machine (Cloudflare runs at most 4 CPU)"));
+        let at_most = Queue { allow: Allow { branches: vec!["x".repeat(200)], ..Default::default() }, ..q("gpu", &["aws"]) };
+        assert_eq!(refused(vec![q("standard", &["aws"]), at_most], vec![]), None);
         let long = Queue { allow: Allow { branches: vec!["x".repeat(201)], ..Default::default() }, ..q("gpu", &["aws"]) };
         assert!(refused(vec![q("standard", &["aws"]), long], vec![]).is_some_and(|w| w.starts_with("gpu: a rule is empty or longer than 200 characters")));
         // A queue kept by a newer SuperCI with what this one does not know: its jobs refused, said so.

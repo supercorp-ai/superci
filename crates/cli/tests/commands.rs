@@ -230,7 +230,7 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     for (args, said) in [
         (&["queues", "create", "default"][..], "default cannot name a queue"),
         (&["queues", "create", "standard"][..], "standard is a queue of this CI already"),
-        (&["queues", "update", "nowhere", "--cpu=2"][..], "nowhere is no queue of this CI"),
+        (&["queues", "update", "nowhere", "--cpu=2"][..], "nowhere is no queue of this CI (its queues: standard)"),
         (&["queues", "update", "standard"][..], "Say what to change"),
         (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
         (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),

@@ -11844,6 +11844,15 @@ mod rest_tests {
         assert!(words_list("").is_empty());
     }
 
+    /// A further AWS account's on-demand runner on the Runners card: said as on-demand machines, by its word.
+    #[test]
+    fn a_further_accounts_on_demand_runner_is_said_as_on_demand() {
+        let status = serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two-od" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }],
+            "runners": [{ "name": "aws-two-od", "account": "aws-two", "on_demand": true }] });
+        let card = plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status), &HashMap::new(), None, &HashMap::new(), None));
+        assert!(card.contains("aws-two-odOn-demand machines of any size, never taken back"), "{card}");
+    }
+
     /// The Runners page's Queues: each queue's runners and who may use it (any run, any but forks', its rules'), the
     /// default marked, what runs now; a control plane that does not know queues, said so.
     #[test]
