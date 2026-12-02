@@ -11918,15 +11918,19 @@ mod rest_tests {
             "queue_jobs": { "release": { "running": 1 } }, "queues": [
             { "name": "standard", "order": ["aws", "aws-on-demand"], "allow": { "forks": true } }, { "name": "forkless" },
             { "name": "release", "order": ["aws-on-demand", "modal"], "allow": { "branches": ["main"] } }] });
+        let v = seen_as(aws_plane("p0", NOWHERE), status.clone());
         let html = cards(status);
         let page = plain(&html);
         assert!(page.starts_with("POOLSstandardDefaultRules and limits|Jobs whose label names no queue: runs-on: acmeci · any run. The first provider"), "{page}");
         assert!(page.contains("forklessRules and limitsJobs labelled runs-on: acmeci/queue=forkless · any run but forks'.") && page.contains("No runners yet: its jobs fail until one is added."), "{page}");
         assert!(page.contains("release1 runningRules and limitsJobs labelled runs-on: acmeci/queue=release · runs its rules allow.") && page.contains("Add or remove runners"), "{page}");
-        // release's runners, in its order, dragged as its runners: on-demand's settings where the order has them (the
-        // second place), Modal's none (taken out of the order).
+        // release's runners, in its order, dragged as its runners: on-demand's settings where the default queue's order
+        // has them, Modal's none (not in that order on this control plane).
         assert!(html.contains(r#"<ol class="pools" data-order="aws-on-demand,modal" data-queue="release">"#), "{html}");
-        assert!(html.contains(r#"onclick="document.getElementById('pool-2').showModal()""#) && !html.contains("pool-1'"), "{html}");
+        let at = v.order().iter().position(|p| p.cloud == "aws-on-demand").expect("on-demand in the order");
+        let release = &html[html.find(r#"id="queue-release""#).unwrap()..];
+        assert_eq!(release.matches("showModal()").count(), 1, "{release}");
+        assert!(release.contains(&format!(r#"onclick="document.getElementById('pool-{at}').showModal()""#)), "{release}");
         assert!(html.contains(r#"href="/?p=queue&name=release">Rules and limits"#) && html.contains(r#"id="queue-forkless""#), "{html}");
     }
 
