@@ -9154,6 +9154,8 @@ struct TokenLab {
     family_revoked: std::cell::Cell<bool>,
     /// How many tokens renewals have made.
     made: std::cell::Cell<u32>,
+    /// A group's or project's token: its bot's name (`group_42_bot_…`), which says where it is renewed.
+    bot: RefCell<Option<String>>,
 }
 impl TokenLab {
     fn new(token: &str, created: &str, last_day: &str) -> TokenLab {
@@ -9172,7 +9174,7 @@ impl Http for TokenLab {
         let (_outer, failed) = faults::call(&r); if let Some(f) = failed { return f }
         let Some(path) = r.url.strip_prefix("https://gitlab.example/api/v4").map(str::to_string) else { return self.clouds.send(r).await };
         let token = r.header("private-token").unwrap_or_default().to_string();
-        let kind = if path.ends_with("/self/rotate") { "rotate" } else if path.ends_with("/personal_access_tokens/self") { "self" } else { "other" };
+        let kind = if path.ends_with("/self/rotate") { "rotate" } else if path.ends_with("/personal_access_tokens/self") { "self" } else if path == "/user" { "user" } else { "other" };
         self.asked.borrow_mut().push((r.method.clone(), path.clone(), token.clone(), String::from_utf8_lossy(&r.body).to_string()));
         let forced = { let mut n = self.next.borrow_mut(); n.iter().position(|(k, _)| *k == kind).map(|i| n.remove(i).1) };
         let answer = |status: u16, v: serde_json::Value| Ok(Response::new(status, "application/json", v.to_string()));
@@ -9187,7 +9189,11 @@ impl Http for TokenLab {
             if kind == "rotate" && known.is_some() { self.family_revoked.set(true); self.tokens.borrow_mut().values_mut().for_each(|t| t.1 = true) }
             return answer(401, serde_json::json!({ "message": "401 Unauthorized" }));
         };
+        // Where this token is renewed: a personal one at /personal_access_tokens, a group's or project's at its own.
+        let renewed_at = self.bot.borrow().as_deref().and_then(superci_core::gitlab::bot_tokens_at).unwrap_or_else(|| "/personal_access_tokens".into());
         match kind {
+            "user" => answer(200, serde_json::json!({ "id": 9, "username": self.bot.borrow().clone().unwrap_or_else(|| "mona".into()), "bot": self.bot.borrow().is_some() })),
+            "rotate" if path != format!("{renewed_at}/self/rotate") => answer(405, serde_json::json!({ "message": "405 Method Not Allowed" })),
             "self" => answer(200, serde_json::json!({ "id": 4, "name": "superci", "revoked": false, "created_at": self.created, "description": "", "scopes": ["api", "create_runner", "manage_runner"], "user_id": 1, "active": true, "expires_at": last_day })),
             "rotate" => {
                 let asked: Vec<(String, String)> = url::form_urlencoded::parse(&r.body).into_owned().collect();
@@ -9350,7 +9356,7 @@ fn a_gitlab_token_that_cannot_renew_itself_says_why_and_is_tried_again_an_hour_o
     sweep(3);
     assert_eq!(lab.renewals().len(), asked, "not again within the hour");
     says(4, "rotate", Some(404), "this GitLab cannot renew a token");
-    says(5, "rotate", Some(405), "a group's or project's token cannot renew itself");
+    says(5, "rotate", Some(405), "did not say whose group's or project's token it is");
     says(6, "rotate", Some(502), "GitLab answered 502 to its renewal");
     says(7, "self", Some(503), "GitLab answered 503 when asked of its token");
     says(8, "self", None, "GitLab could not be reached");
@@ -9380,6 +9386,40 @@ fn a_gitlab_token_that_cannot_renew_itself_says_why_and_is_tried_again_an_hour_o
     assert_eq!((chain.dead, chain.note.as_deref()), (true, Some(superci_core::plane::GITLAB_TOKEN_REFUSED)));
     // (A token GitLab says no day it was made of: its time counted from when it was first looked at.)
     assert_eq!(chain.since_ms, day_ms("2026-09-21"));
+}
+
+#[test]
+fn a_group_or_project_token_renews_itself_at_its_group_or_project() {
+    let clock = MovingClock(std::cell::Cell::new(day_ms("2026-09-21")));
+    let (wakes, config) = (Wakes::default(), { let mut c = Config::new(PLANE_ID.into()); c.gitlab = Some(gitlab_test("glpat-test")); c });
+    // Looked at, then due, with GitLab's token of this bot, and what GitLab answers who it is told first.
+    let renewed_by = |bot: Option<&str>, user: Option<Option<u16>>| {
+        let lab = TokenLab::new("glpat-test", "2026-09-01T10:00:00.000Z", "2026-11-30");
+        *lab.bot.borrow_mut() = bot.map(str::to_string);
+        if let Some(answer) = user { lab.fail("user", answer) }
+        let (store, cache) = (Mem::default(), Cache::default());
+        let plane = ControlPlane { store: &store, http: &lab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        clock.0.set(day_ms("2026-09-21"));
+        block_on(plane.alarm()).unwrap();
+        clock.0.set(day_ms("2026-11-01"));
+        block_on(plane.alarm()).unwrap();
+        let asked: Vec<String> = lab.asked.borrow().iter().filter(|a| a.1.ends_with("/self/rotate") || a.1 == "/user").map(|a| a.1.clone()).collect();
+        (token_chain(&store, "glpat-test"), asked)
+    };
+    // A group's and a project's: GitLab will not renew it as a personal one; its bot's name says where it is.
+    let (chain, asked) = renewed_by(Some("group_42_bot_5f2a"), None);
+    assert_eq!((chain.token.as_str(), asked), ("glpat-renewed-0", vec!["/personal_access_tokens/self/rotate".to_string(), "/user".into(), "/groups/42/access_tokens/self/rotate".into()]));
+    let (chain, asked) = renewed_by(Some("project_380_bot_9c"), None);
+    assert_eq!((chain.token.as_str(), asked.last().map(String::as_str)), ("glpat-renewed-0", Some("/projects/380/access_tokens/self/rotate")));
+    // GitLab not saying whose it is (not reached, an error of its own, no name at all): said, tried again an hour on.
+    for user in [None, Some(500), Some(200)] {
+        let (chain, asked) = renewed_by(Some("group_42_bot_5f2a"), Some(user));
+        assert!(chain.token == "glpat-test" && !chain.dead && chain.note.as_deref().is_some_and(|n| n.contains("did not say whose group's or project's token it is")), "{user:?}: {chain:?} {asked:?}");
+    }
+    // Bots' names as GitLab gives them, and others.
+    let at = superci_core::gitlab::bot_tokens_at;
+    assert_eq!([at("group_42_bot_x"), at("project_7_bot_x"), at("group_42_cat_x"), at("group__bot_x"), at("group_4a_bot_x"), at("user_1_bot_x"), at("mona"), at("group_42")],
+        [Some("/groups/42/access_tokens".to_string()), Some("/projects/7/access_tokens".into()), None, None, None, None, None, None]);
 }
 
 /// GitLab renewing a token and giving no token back.
@@ -9568,6 +9608,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_gitlab_token_renews_itself_once_a_third_of_its_time_is_left_and_every_call_after_uses_the_new_one,
         a_gitlab_token_is_renewed_by_one_instance_alone_and_never_once_gitlab_refuses_it,
         a_gitlab_token_that_cannot_renew_itself_says_why_and_is_tried_again_an_hour_on,
+        a_group_or_project_token_renews_itself_at_its_group_or_project,
         a_gitlab_token_is_renewed_once_for_every_connection_it_is_set_on_and_never_where_another_control_plane_holds_it,
         a_gitlab_token_renewed_is_kept_however_the_store_answers,
         an_app_renamed_on_github_is_known_by_its_new_address,

@@ -6510,6 +6510,14 @@ impl<'a> ControlPlane<'a> {
         kept.map_err(|e| format!("its token was renewed, and the new one could not be kept ({e}): connect a new one"))
     }
 
+    /// A renewal asked for at `at` (see `gitlab::rotate_token`) until `last_day`; refused and not renewed (a last
+    /// day past what this GitLab allows): asked again with none, for GitLab's own.
+    async fn rotate_at(&self, current: &GitLab, at: &str, last_day: &str) -> Result<(u16, serde_json::Value)> {
+        let answer = gitlab::rotate_token(self.http, current, at, Some(last_day)).await;
+        if matches!(answer, Ok((400, _))) { return gitlab::rotate_token(self.http, current, at, None).await }
+        answer
+    }
+
     /// Renews a token claimed: only one GitLab says works (renewing a revoked one makes GitLab revoke all renewed
     /// from it), for `GITLAB_TOKEN_DAYS`, or as long as the GitLab allows where it allows less.
     async fn renewal(&self, current: &GitLab, now: u64) -> Renewal {
@@ -6520,9 +6528,14 @@ impl<'a> ControlPlane<'a> {
             Ok((s, _)) => return Renewal::NotNow(format!("GitLab answered {s} when asked of its token; tried again in an hour")),
             Err(e) => return Renewal::NotNow(format!("GitLab could not be reached ({e}); tried again in an hour")),
         }
-        let mut answer = gitlab::rotate_token(self.http, current, Some(&date_of(now + GITLAB_TOKEN_DAYS * 86_400_000))).await;
-        // (Refused and not renewed: a last day past what this GitLab allows. Its own then.)
-        if matches!(answer, Ok((400, _))) { answer = gitlab::rotate_token(self.http, current, None).await }
+        let last_day = date_of(now + GITLAB_TOKEN_DAYS * 86_400_000);
+        let mut answer = self.rotate_at(current, "/personal_access_tokens", &last_day).await;
+        // A group's or project's token (GitLab: not a personal one): renewed at its group or project, as its bot's
+        // name says.
+        if matches!(answer, Ok((405, _))) {
+            let at = gitlab::token_user(self.http, current).await.ok().filter(|(s, _)| *s == 200).and_then(|(_, u)| gitlab::bot_tokens_at(u["username"].as_str()?));
+            if let Some(at) = at { answer = self.rotate_at(current, &at, &last_day).await }
+        }
         match answer {
             Ok((200, v)) => match v["token"].as_str().filter(|t| !t.is_empty()) {
                 Some(token) => Renewal::Renewed { token: token.to_string(), ends_ms: token_ends_ms(&v) },
@@ -6531,7 +6544,7 @@ impl<'a> ControlPlane<'a> {
             Ok((401, _)) => Renewal::Dead(GITLAB_TOKEN_REFUSED.into()),
             Ok((403, _)) => Renewal::NotNow("GitLab does not let it renew itself: give it the api or self_rotate scope, or connect a new one before it ends".into()),
             Ok((404, _)) => Renewal::NotNow("this GitLab cannot renew a token: connect a new one before it ends".into()),
-            Ok((405, _)) => Renewal::NotNow("a group's or project's token cannot renew itself: connect a personal access token, or a new one before it ends".into()),
+            Ok((405, _)) => Renewal::NotNow("GitLab did not say whose group's or project's token it is, to renew it there: connect a new one before it ends".into()),
             Ok((s, _)) => Renewal::NotNow(format!("GitLab answered {s} to its renewal; tried again in an hour")),
             // (It may have been renewed all the same: the next try asks GitLab first whether the token still works.)
             Err(e) => Renewal::NotNow(format!("GitLab could not be reached ({e}); tried again in an hour")),

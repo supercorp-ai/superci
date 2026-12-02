@@ -134,13 +134,26 @@ pub async fn token_self(http: &dyn Http, gl: &GitLab) -> Result<(u16, serde_json
     token_call(http, gl, "GET", "/personal_access_tokens/self", None).await
 }
 
-/// Renews the connection's token (`POST /personal_access_tokens/self/rotate`, scope api or self_rotate): 200 with the
-/// new token (`token`) and its last day (`expires_at`), the one asked for or GitLab's own; the old token stops
-/// working at once. Refused: 400 (not renewed, as a last day past what the GitLab allows), 401 (ended or revoked),
-/// 403 (it may not renew itself), 404 (a GitLab without it), 405 (not a personal access token).
-pub async fn rotate_token(http: &dyn Http, gl: &GitLab, expires_at: Option<&str>) -> Result<(u16, serde_json::Value)> {
+/// Renews the connection's token (`POST <at>/self/rotate`, scope api or self_rotate) where its kind is renewed: at
+/// `/personal_access_tokens`, a group's at `/groups/ID/access_tokens`, a project's at `/projects/ID/access_tokens`.
+/// 200 with the new token (`token`) and its last day (`expires_at`), the one asked for or GitLab's own; the old token
+/// stops working at once. Refused: 400 (not renewed, as a last day past what the GitLab allows), 401 (ended or
+/// revoked), 403 (it may not renew itself), 404 (a GitLab without it), 405 (not a personal access token).
+pub async fn rotate_token(http: &dyn Http, gl: &GitLab, at: &str, expires_at: Option<&str>) -> Result<(u16, serde_json::Value)> {
     let form: Vec<(&str, &str)> = expires_at.map(|d| ("expires_at", d)).into_iter().collect();
-    token_call(http, gl, "POST", "/personal_access_tokens/self/rotate", Some(&form)).await
+    token_call(http, gl, "POST", &format!("{at}/self/rotate"), Some(&form)).await
+}
+
+/// Who the connection's token is (`GET /user`), as status and body: a group's or project's token is its bot's.
+pub async fn token_user(http: &dyn Http, gl: &GitLab) -> Result<(u16, serde_json::Value)> { token_call(http, gl, "GET", "/user", None).await }
+
+/// Where a group's or project's token is renewed, from its bot's name (GitLab names it `group_<ID>_bot_…`,
+/// `project_<ID>_bot_…`): `/groups/ID/access_tokens`. None: no bot's name.
+pub fn bot_tokens_at(username: &str) -> Option<String> {
+    let (kind, rest) = username.split_once('_')?;
+    let (id, bot) = rest.split_once('_')?;
+    let kind = match kind { "group" => "groups", "project" => "projects", _ => return None };
+    (bot.starts_with("bot_") && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| format!("/{kind}/{id}/access_tokens"))
 }
 
 async fn token_call(http: &dyn Http, gl: &GitLab, method: &str, path: &str, form: Option<&[(&str, &str)]>) -> Result<(u16, serde_json::Value)> {
