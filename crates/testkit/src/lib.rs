@@ -48,6 +48,17 @@ pub(crate) fn skips() -> bool { std::env::var_os("SUPERCI_NO_SKIPS").is_none() }
 /// A port free now, for a program a test starts to listen on: below the ports the system gives out (from 32768 on
 /// Linux, 49152 on macOS), so that no other test's listener and no connection is given it meanwhile, and another each
 /// time in this program.
+/// The port a program started on one it chose (port 0) says it serves at, in the line of its stderr that begins with
+/// `said` and ends `:PORT`; its stderr is read on after it, so it never stops on a full pipe. (A port picked here and
+/// handed to it could be taken by another test before it binds it.)
+pub fn said_port(child: &mut std::process::Child, said: &str) -> u16 {
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(child.stderr.take().expect("its stderr, piped")).lines().map_while(Result::ok);
+    let line = lines.by_ref().find(|l| l.starts_with(said)).expect("the program says where it serves");
+    std::thread::spawn(move || lines.for_each(drop));
+    line[line.rfind(':').expect("HOST:PORT") + 1..].trim().parse().expect("a port")
+}
+
 pub fn free_port() -> u16 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     std::iter::repeat_with(|| 20_000 + (std::process::id().wrapping_mul(131).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) % 12_000) as u16)

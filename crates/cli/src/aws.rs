@@ -975,7 +975,11 @@ pub mod clouds {
 
     /// An address nobody answers at.
     pub fn closed() -> String {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // (Kept for the whole run, each connection dropped unanswered: a port let go could be another test's server
+        // a moment later, answering for a cloud that was to answer nothing.)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || listener.incoming().for_each(drop));
         format!("http://127.0.0.1:{port}")
     }
 
