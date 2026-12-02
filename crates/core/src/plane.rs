@@ -2806,7 +2806,8 @@ impl<'a> ControlPlane<'a> {
             "own_cloud": self.config.own_cloud,
             "gitlab": self.config.gitlab.as_ref().map(|g| serde_json::json!({ "url": g.url })),
             // Every GitLab connection (the first, then each further one, by its name), with its token's scopes.
-            "gitlabs": gitlabs,
+            // (The first's scopes are the permissions' below, as read here: GitLab asked once.)
+            "gitlabs": gitlabs.clone(),
             "routing": self.config.routing,
             "read_keys": if self.dashboard(req) { serde_json::json!(self.config.read_keys.iter().map(|(until, name, kept)| {
                 let mut k = serde_json::json!({ "name": name, "until_ms": until });
@@ -2851,7 +2852,7 @@ impl<'a> ControlPlane<'a> {
             // accepted permissions are in `installations`), the GitLab token's scopes, and permissions refused lately.
             "permissions": {
                 "github_app": match &self.config.app { Some(app) => self.app_permissions(app).await, None => None },
-                "gitlab_scopes": match &self.config.gitlab { Some(gl) => self.gitlab_scopes(gl).await, None => None },
+                "gitlab_scopes": if self.config.gitlab.is_some() { gitlabs[0]["scopes"].clone() } else { serde_json::Value::Null },
                 "denied": self.store.list("denied:").await?.into_iter().filter_map(|(k, v)| Some((k.strip_prefix("denied:")?.to_string(), serde_json::from_str::<serde_json::Value>(&v).ok()?))).collect::<serde_json::Map<_, _>>(),
             },
             "jobs": with_machines,
@@ -2905,8 +2906,6 @@ impl<'a> ControlPlane<'a> {
         self.cache.gitlab_tokens.borrow_mut().insert(gl.id.clone(), (scopes.clone(), said.clone(), now + 600_000));
         (scopes, said)
     }
-
-    async fn gitlab_scopes(&self, gl: &GitLab) -> Option<Vec<String>> { self.gitlab_token(gl).await.0 }
 
     /// A GitLab connection by its name (nothing: the first), and the one a job came through.
     fn gitlab_by(&self, id: &str) -> Option<&GitLab> { self.config.gitlabs().find(|g| g.id == id) }

@@ -9238,6 +9238,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machine,
         how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it,
         the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it,
+        a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself,
         an_app_renamed_on_github_is_known_by_its_new_address,
         jobs_boot_the_pinned_build_and_the_oldest_newer_one_once_it_is_gone,
         a_machine_type_the_region_does_not_have_is_not_asked_for_with_every_job,
