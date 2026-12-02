@@ -6432,11 +6432,12 @@ impl<'a> ControlPlane<'a> {
     /// standing by to take over. A token renewed on one would be dead on the other, and its renewing it there would
     /// make GitLab revoke them all.
     async fn renew_gitlab_tokens(&self) -> Result<()> {
-        if self.config.gitlabs().next().is_none() || self.renewals_held().await? { return Ok(()) }
         let now = self.clock.now_ms();
         let mut seen: Vec<&str> = vec![];
         let mut failed = Ok(());
-        for gl in self.config.gitlabs() {
+        for (n, gl) in self.config.gitlabs().enumerate() {
+            // (Asked once, and only with a GitLab to renew a token of.)
+            if n == 0 && self.renewals_held().await? { break }
             let set = self.config.gitlab_set_token(gl);
             if seen.contains(&set) { continue }
             seen.push(set);

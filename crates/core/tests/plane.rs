@@ -9491,6 +9491,8 @@ fn a_gitlab_token_is_renewed_once_for_every_connection_it_is_set_on_and_never_wh
     let mut empty = token_chain(&store, "glpat-test");
     empty.token = String::new();
     for chain in [stray.clone(), empty] { assert!(!config.clone().with_renewed_tokens(&std::collections::HashMap::from([(superci_core::plane::token_chain_key("glpat-test"), chain)]))) }
+    // (A control plane with no GitLab has no token to renew.)
+    assert!(!Config::new(PLANE_ID.into()).with_renewed_tokens(&chains));
     store.0.borrow_mut().insert(superci_core::plane::token_chain_key("glpat-never"), "{not a renewal".into());
     let unread = Cache::default();
     let reader = ControlPlane { cache: &unread, ..plane };
