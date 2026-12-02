@@ -1330,7 +1330,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     until("release's standard machine", "queue&name=release", &|w| w.contains("Machine each provider's standard machine"));
     // The machine dialog once queues are kept: one none of the default queue's runners runs, refused by the control
     // plane, saying why; one they run, the default queue's machine.
-    let (status, _, said) = common::post(&link, "/machine", &[("gpu", "t4")]);
+    let (status, _, said) = common::post(&link, "/machine", &[("os", "macos")]);
     assert!(status >= 400 && common::words(&said).contains("none of its runners runs its machine"), "{status} {said}");
     // The machine dialog once queues are kept: the default queue's machine.
     let (status, _, _) = common::post(&link, "/machine", &[("cpu", "2")]);

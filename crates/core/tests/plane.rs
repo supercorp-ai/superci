@@ -2956,6 +2956,13 @@ fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
     let j = job(&store, 29);
     assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().ends_with("; acme/web had 10 refused jobs this hour, the most a runner is started for: its run was cancelled at GitHub"), "{j}");
     assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1 == "https://api.github.com/repos/acme/web/actions/runs/3/cancel").count(), 1);
+    // With GitHub giving no token: not read, refused, past the cap; its run cannot be cancelled, said so.
+    let failing = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/app/installations/42/access_tokens").then(|| Response::new(500, "application/json", "{}")));
+    let cache2 = Cache::default();
+    let plane2 = ControlPlane { store: &store, http: &failing, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache2, containers: None };
+    block_on(plane2.handle(labelled("queued", 30, "acme/web", None, "superci/queue=release")));
+    let e = job(&store, 30)["error"].as_str().unwrap_or_default().to_string();
+    assert!(e.starts_with("could not read its run from GitHub (GitHub is not connected)") && e.ends_with("the most a runner is started for: GitHub drops it after a day"), "{e}");
     assert_eq!(launches(&clouds.0).len(), before + 10);
     // The default queue here takes forks, as it did.
     block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
@@ -3285,6 +3292,12 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     let asked = clouds.0.calls.borrow().len();
     block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(56))));
     assert!(cancelled(2004) == 1 && clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/projects/380/jobs/2004")));
+    // A job waiting for room whose GitLab connection was taken away meanwhile: tried again by the sweep, refused.
+    store.0.borrow_mut().insert("job:glgone-2030".into(), serde_json::json!({ "job_id": 2030, "run_id": 2366, "provider": "gitlab", "gitlab": "gone", "project_id": 380, "repo": "acme/app",
+        "label": "superci/queue=release", "tags": ["superci/queue=release"], "state": "waiting", "at_ms": 1_790_000_000_000u64 }).to_string());
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) }.alarm()).unwrap();
+    let j: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:glgone-2030"]).unwrap();
+    assert!(j["error"].as_str().unwrap_or_default().contains("could not read its job from GitLab (its GitLab is not connected any more)"), "{j}");
     // A queue with tags alone: protected refs too. And acme/app pinned to another queue: its jobs cancelled here.
     let mut tagged = config.clone();
     tagged.records.queues[1].allow.branches = vec![];

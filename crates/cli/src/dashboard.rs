@@ -11205,6 +11205,7 @@ mod rest_tests {
             "/runners/modal", "/runners/cloudflare", "/labels", "/name", "/machine", "/routing", "/run/cancel", "/caches/delete", "/plane/update", "/queue", "/queues"] {
             assert_eq!(send(&mut d, path, &[]).err().as_deref(), Some("no control plane yet"), "{path}");
         }
+        assert_eq!(send(&mut d, "/queue", &[("action", "update"), ("name", "standard"), ("part", "rows")]).err().as_deref(), Some("no control plane yet"));
         assert_eq!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).err().as_deref(), Some("no control plane yet"));
         assert_eq!(send(&mut d, "/plane/leave", &[("confirm", "superci"), ("plane", "nope")]).err().as_deref(), Some("That control plane is not known here"));
         assert_eq!(d.create_key("agent", 30, false).unwrap_err(), "no control plane yet");
@@ -11841,6 +11842,18 @@ mod rest_tests {
     fn a_dialogs_list_is_split_by_commas_and_lines() {
         assert_eq!(words_list(" main, release/*\nv*\n\n ,"), ["main", "release/*", "v*"]);
         assert!(words_list("").is_empty());
+    }
+
+    /// The Runners page's Queues: each queue's runners and who may use it (any run, any but forks', its rules'), the
+    /// default marked, what runs now; a control plane that does not know queues, said so.
+    #[test]
+    fn the_queues_card_says_each_queue_in_a_line() {
+        let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard" }, "queue_jobs": { "release": { "running": 1 } }, "queues": [
+            { "name": "standard", "order": ["aws"], "allow": { "forks": true } }, { "name": "forkless" }, { "name": "release", "order": ["aws-on-demand"], "allow": { "branches": ["main"] } }] });
+        let card = plain(&queues_card(&seen_as(aws_plane("p0", NOWHERE), status)));
+        assert!(card.contains("standardAWS · any run · acmeci/queue=standardDefault") && card.contains("forklessNo runners yet · any run but forks' · acmeci/queue=forkless")
+            && card.contains("releaseAWS on-demand · runs its rules allow · acmeci/queue=release1 running"), "{card}");
+        assert!(plain(&queues_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": {} })))).contains("Queues need a newer control plane"));
     }
 
     /// A queue's change, against each kind of control plane: what it writes, or why not.
