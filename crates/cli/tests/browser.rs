@@ -10096,7 +10096,11 @@ fn a_gitlab_token_renews_itself_and_the_dashboard_and_cli_say_how_it_stands() {
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let (status, _, text) = common::post(&link, "/gitlab/connect", &[("url", "https://gitlab.com"), ("token", &token), ("which", "new")]);
     assert!(status < 400, "{status} {}", common::words(&text));
-    let page = |path: &str| common::words(&common::get(&link, path).2);
+    // (A page as it reads once the control plane has answered: a busy machine may take a while.)
+    let page = |path: &str| {
+        let read = || common::words(&common::get(&link, path).2);
+        (0..80).map(|_| read()).find(|p| !p.contains("Reading your control plane") || { std::thread::sleep(std::time::Duration::from_millis(250)); false }).unwrap_or_else(read)
+    };
     let listed = || String::from_utf8(common::command(&home).args(["connections", "list"]).output().unwrap().stdout).unwrap();
     let day = 86_400_000u64;
     let date = superci_core::plane::date_of;
