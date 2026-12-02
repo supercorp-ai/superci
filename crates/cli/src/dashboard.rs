@@ -11911,14 +11911,16 @@ mod rest_tests {
     #[test]
     fn the_runners_page_has_a_card_for_each_queue_once_there_are_several() {
         let pools = |as_queue: Option<(String, String)>| match as_queue { Some((head, note)) => format!("<b>POOLS</b>{head}|{note}|"), None => "POOLS AS EVER".to_string() };
-        let cards = |status: serde_json::Value| queue_cards(&seen_as(aws_plane("p0", NOWHERE), status), pools);
+        // (AWS connected: its spot and on-demand machines in the order.)
+        let seen = |status: serde_json::Value| { let mut v = seen_as(aws_plane("p0", NOWHERE), status); v.aws = true; v };
+        let cards = |status: serde_json::Value| queue_cards(&seen(status), pools);
         assert_eq!(cards(serde_json::json!({ "routing": {} })), "POOLS AS EVER");
         assert_eq!(cards(serde_json::json!({ "routing": {}, "queues": [{ "name": "standard" }] })), "POOLS AS EVER");
         let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "modal", "off": true }, { "cloud": "aws-on-demand" }] },
             "queue_jobs": { "release": { "running": 1 } }, "queues": [
             { "name": "standard", "order": ["aws", "aws-on-demand"], "allow": { "forks": true } }, { "name": "forkless" },
             { "name": "release", "order": ["aws-on-demand", "modal"], "allow": { "branches": ["main"] } }] });
-        let v = seen_as(aws_plane("p0", NOWHERE), status.clone());
+        let v = seen(status.clone());
         let html = cards(status);
         let page = plain(&html);
         assert!(page.starts_with("POOLSstandardDefaultRules and limits|Jobs whose label names no queue: runs-on: acmeci · any run. The first provider"), "{page}");
