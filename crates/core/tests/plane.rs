@@ -3293,8 +3293,10 @@ fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuse
     block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(56))));
     assert!(cancelled(2004) == 1 && clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/projects/380/jobs/2004")));
     // A job waiting for room whose GitLab connection was taken away meanwhile: tried again by the sweep, refused.
-    store.0.borrow_mut().insert("job:glgone-2030".into(), serde_json::json!({ "job_id": 2030, "run_id": 2366, "provider": "gitlab", "gitlab": "gone", "project_id": 380, "repo": "acme/app",
-        "label": "superci/queue=release", "tags": ["superci/queue=release"], "state": "waiting", "at_ms": 1_790_000_000_000u64 }).to_string());
+    // (As a real one is kept: 2001's record, another job's of a connection now gone, waiting.)
+    let mut waiting = job(2001);
+    (waiting["job_id"], waiting["gitlab"], waiting["state"], waiting["runner_id"], waiting["machine_id"]) = (2030.into(), "gone".into(), "waiting".into(), serde_json::Value::Null, serde_json::Value::Null);
+    store.0.borrow_mut().insert("job:glgone-2030".into(), waiting.to_string());
     block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) }.alarm()).unwrap();
     let j: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:glgone-2030"]).unwrap();
     assert!(j["error"].as_str().unwrap_or_default().contains("could not read its job from GitLab (its GitLab is not connected any more)"), "{j}");
