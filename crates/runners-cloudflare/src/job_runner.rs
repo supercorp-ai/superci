@@ -36,11 +36,8 @@ impl DurableObject for JobRunner {
 
     /// The time bound: whatever still runs ends.
     async fn alarm(&self) -> Result<Response> {
-        if let Some(c) = self.state.container() {
-            if c.running() {
-                c.destroy(Some("time bound")).await?
-            }
-        }
+        // (Its container while it runs: supercov 4.30.2 loses the outcome of an `if` nested in an `if let` here.)
+        if let Some(c) = self.state.container().filter(|c| c.running()) { c.destroy(Some("time bound")).await? }
         Response::ok("ended")
     }
 }
