@@ -3273,7 +3273,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.goto(&format!("{link}&p=runners"));
     b.wait(r#"document.querySelector('ol.pools [data-cloud="cloudflare"]') !== null"#);
     // One queue: the providers as ever, and New queue at the top.
-    assert_eq!(b.eval("[document.querySelectorAll('ol.pools').length, !!document.querySelector('#new-queue'), document.querySelector('main').innerText.includes('Rules and limits')]"), serde_json::json!([1, true, false]));
+    assert_eq!(b.eval("[document.querySelectorAll('ol.pools[data-order]').length, !!document.querySelector('#new-queue'), document.querySelector('main').innerText.includes('Rules and limits')]"), serde_json::json!([1, true, false]));
     // A second queue: release, on on-demand machines then Cloudflare's.
     let (status, _, _) = common::post(&link, "/queue", &[("action", "create"), ("name", "release")]);
     assert_eq!(status, 303);
