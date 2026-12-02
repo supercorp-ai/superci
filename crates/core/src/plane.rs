@@ -630,7 +630,12 @@ pub fn image_address(s: &str) -> Option<String> {
     (s.starts_with("https://") && s.len() <= 300 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b))).then(|| s.to_string())
 }
 
-pub fn job_key(j: &Job) -> String { if j.provider == "gitlab" { format!("job:gl{}", gitlab::local(&j.gitlab, j.job_id)) } else { format!("job:{}", j.job_id) } }
+impl Job {
+    /// Whether it is a GitLab job (else GitHub's, or a run from a computer's).
+    pub fn on_gitlab(&self) -> bool { self.provider == "gitlab" }
+}
+
+pub fn job_key(j: &Job) -> String { if j.on_gitlab() { format!("job:gl{}", gitlab::local(&j.gitlab, j.job_id)) } else { format!("job:{}", j.job_id) } }
 
 /// How long a job's record is kept once it is over (the dashboard's history; spend and usage are kept by the day).
 pub const JOB_KEPT_MS: u64 = 90 * 86_400_000;
@@ -2688,11 +2693,11 @@ impl<'a> ControlPlane<'a> {
             match self.github_for(&j).await { Some((app, token)) => github::job_steps(self.http, &app.api(), &token, &j.repo, j.job_id).await.map(serde_json::Value::Array).unwrap_or_default(), _ => serde_json::Value::Null }
         } else { serde_json::Value::Null };
         // A run from a computer: each step's whole log as its runner sent it here, else the lines it sent as it went.
-        let mut source = if j.provider == "gitlab" { "GitLab's" } else { "its runner's" };
+        let mut source = if j.on_gitlab() { "GitLab's" } else { "its runner's" };
         let fetched = if j.provider == "local" {
             let token = j.local.clone().unwrap_or_default();
             self.local_log(&token, &local).await
-        } else if j.provider == "gitlab" {
+        } else if j.on_gitlab() {
             match (self.gitlab_of(&j), j.project_id) { (Some(gl), Some(project)) => gitlab::job_trace(self.http, gl, project, j.job_id).await, _ => Err("its GitLab is no longer connected".into()) }
         } else {
             let from_github = match self.github_for(&j).await { Some((app, token)) => github::job_log(self.http, &app.api(), &token, &j.repo, j.job_id).await, _ => Err("GitHub gave no token for its repository (is the App still installed there?)".into()) };
@@ -2859,7 +2864,7 @@ impl<'a> ControlPlane<'a> {
     fn host_price(&self, j: &Job) -> f64 {
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
         let cpu = j.cpu.or(spec.cpu).unwrap_or(2);
-        if j.provider == "gitlab" { return gitlab_usd_per_minute(cpu) }
+        if j.on_gitlab() { return gitlab_usd_per_minute(cpu) }
         if spec.gpu.is_some() { return 0.052 }
         if spec.os() == "windows" { return github_windows_usd_per_minute(cpu) }
         github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"))
@@ -3035,7 +3040,7 @@ impl<'a> ControlPlane<'a> {
         };
         match facts {
             Ok((f, tag)) => queue.allow.refuses(&queue.name, &job.repo, &f, tag),
-            Err(e) => Some(format!("could not read its {} ({e}), so {} cannot tell whether it may take it", if job.provider == "gitlab" { "job from GitLab" } else { "run from GitHub" }, queue.name)),
+            Err(e) => Some(format!("could not read its {} ({e}), so {} cannot tell whether it may take it", if job.on_gitlab() { "job from GitLab" } else { "run from GitHub" }, queue.name)),
         }
     }
 
@@ -3293,7 +3298,7 @@ impl<'a> ControlPlane<'a> {
     /// Withdraws a job's runner registration, on GitHub or GitLab.
     async fn withdraw_runner(&self, j: &Job) {
         let Some(rid) = j.runner_id else { return };
-        if j.provider == "gitlab" {
+        if j.on_gitlab() {
             if let Some(gl) = self.gitlab_of(j) { if gitlab::delete_runner(self.http, gl, rid).await.is_ok() { let _ = self.store.delete(&format!("glrunner:{}", gitlab::local(&gl.id, rid))).await; } }
         } else if let Some(app) = self.app_of(j) {
             if let Ok(t) = self.installation_token(app, j.installation_id).await { let _ = github::delete_runner(self.http, &app.api(), &t, &Self::owner_of(app), &j.repo, rid).await; }
@@ -3530,7 +3535,7 @@ impl<'a> ControlPlane<'a> {
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
-        match self.place(&queue, &spec, j.provider == "gitlab", true, &SpotOut::default(), false, &[]).await {
+        match self.place(&queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[]).await {
             Ok(Placement::Run(places)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -4059,7 +4064,8 @@ impl<'a> ControlPlane<'a> {
         }
         (today - days..=today).zip(by_queue).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, f64>>(&v).ok()).map(|q| (day, q)))
             .flat_map(|(day, q)| q.into_iter().map(move |(queue, usd)| (day, queue, usd))).for_each(|(day, queue, usd)| *queues.entry(day).or_default().entry(queue).or_insert(0.0) += usd);
-        for (_, j) in live { if j.counted_usd.is_none() && j.at_ms >= (today - days) * 86_400_000 { add(j, &mut hours, &mut spend, &mut queues) } }
+        // (Those not counted yet, whenever queued: what reads these keeps to its own days, the month's or a period's.)
+        for (_, j) in live.iter().filter(|(_, j)| j.counted_usd.is_none()) { add(j, &mut hours, &mut spend, &mut queues) }
         Ok((hours, spend, queues))
     }
 
@@ -4359,7 +4365,7 @@ impl<'a> ControlPlane<'a> {
     /// the job's tags.
     async fn start(&self, plane_url: &str, job: &mut Job) -> Result<()> {
         let key = job_key(job);
-        let gitlab = job.provider == "gitlab";
+        let gitlab = job.on_gitlab();
         let label = if job.label.is_empty() { self.config.label.clone() } else { job.label.clone() };
         let spec = match self.config.parse(&label) {
             Some(Ok(s)) => Ok(self.config.machine_for(&s)),
@@ -4953,7 +4959,7 @@ impl<'a> ControlPlane<'a> {
     /// fails here alike. It runs where it costs least and starts soonest (Cloudflare, Modal, AWS), for ten minutes at
     /// most. A GitLab job is cancelled instead (GitLab can cancel one job).
     async fn fail_fast(&self, plane_url: &str, job: &mut Job, why: &str) {
-        if job.provider == "gitlab" {
+        if job.on_gitlab() {
             if let (Some(gl), Some(project)) = (self.gitlab_of(job), job.project_id) { let _ = gitlab::cancel_job(self.http, gl, project, job.job_id).await; }
             return;
         }
@@ -6372,7 +6378,7 @@ impl<'a> ControlPlane<'a> {
                 continue;
             }
             // A failed job GitHub still has queued, its failing runner not started yet: tried again, for half an hour.
-            if let (Some(why), false) = (j.fail_pending.clone(), j.provider == "gitlab") {
+            if let (Some(why), false) = (j.fail_pending.clone(), j.on_gitlab()) {
                 if now.saturating_sub(j.ended_ms.unwrap_or(j.at_ms)) > 30 * 60_000 { j.fail_pending = None; self.keep(&key, &j).await?; continue }
                 let queued = match self.github_for(&j).await {
                     Some((app, t)) => github::job_status(self.http, &app.api(), &t, &j.repo, j.job_id).await.map(|s| s == "queued").unwrap_or(true),
@@ -6419,7 +6425,7 @@ impl<'a> ControlPlane<'a> {
                     let mut waits_there = false;
                     // (A GitHub job's App and token, asked for once.)
                     let github = if j.provider.is_empty() { self.github_for(&j).await } else { None };
-                    if !gone && j.provider == "gitlab" {
+                    if !gone && j.on_gitlab() {
                         // GitLab has it on this machine's runner (the events that said so never came): as if told.
                         if self.gitlab_settle(&key, &mut j, now).await { if j.state == "running" { active += 1 } continue }
                         let status = match (self.gitlab_of(&j), j.project_id) { (Some(gl), Some(p)) => gitlab::job(self.http, gl, p, wanted).await.ok().map(|(_, s)| s), _ => None };
