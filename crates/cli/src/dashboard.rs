@@ -5347,7 +5347,13 @@ impl Dashboard {
         } else {
             let rows = gls.iter().enumerate().map(|(n, (id, url, _))| format!(r#"<div class="pick act"{}>{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{}<a class="button secondary sm" href="/?p=gitlab&g={}">Settings</a></span></div>"#,
                 if n == 0 { r#" id="gitlab""# } else { "" }, logo("gitlab", 36), if gls.len() > 1 { format!("GitLab · {}", esc(&host(url))) } else { "GitLab".to_string() },
-                if gls.len() > 1 { "Jobs from the projects you turn on".to_string() } else { format!("{} · jobs from the projects you turn on", esc(&host(url))) }, pill("good", "connected"), esc(id))).collect::<String>();
+                // (Its token, when it needs a look: what of it, in place of the projects line.)
+                match view::gitlab_token_words(&v.gitlab_token(id), now_ms()).filter(|(kind, _)| *kind != "good") {
+                    Some((_, words)) => esc(&words),
+                    None if gls.len() > 1 => "Jobs from the projects you turn on".to_string(),
+                    None => format!("{} · jobs from the projects you turn on", esc(&host(url))),
+                },
+                match view::gitlab_token_words(&v.gitlab_token(id), now_ms()) { Some(("bad", _)) => pill("bad", "new token needed"), _ => pill("good", "connected") }, esc(id))).collect::<String>();
             let old = view::older(v.version.as_deref(), "0.9.37");
             let add = format!(r#"<div class="pick act">{}<span><strong>Another GitLab</strong><small>{}</small></span><span class="pick-end">{}</span></div>"#, logo("gitlab", 36),
                 if old { "Update the control plane first: several GitLabs need 0.9.37 or newer" } else { "Another server, or another account's token: its jobs run on the same runners" }, if old { String::new() } else { opens("gl-add", "Add", false) });
@@ -5627,8 +5633,8 @@ impl Dashboard {
         };
         let heard = match last_event { Some(t) => format!("Last event from GitLab {}", ago(t)), None => "No events from GitLab yet: they come once a turned-on project runs a pipeline".to_string() };
         let projects = format!(r#"<section class="card"><div class="card-head"><h2>Projects</h2><form method="post" action="/gitlab/project">{hidden}<input type="hidden" name="all" value="on"><button class="chip">Turn on all</button></form></div><p class="note">Turning a project on adds a webhook for its job events; nothing else in it changes. GitHub's App covers the repositories picked when it was installed; GitLab sends job events per project (group webhooks are a paid GitLab feature), so each is turned on here.</p>{body}<div class="card-foot"><span class="note">{on} on · {heard}</span></div></section>"#);
-        let connection = format!(r#"<section class="card"><div class="card-head"><h2>Connection</h2></div><div class="picks"><div class="pick act">{}<span><strong>{}</strong><small>A token in your control plane's secrets (scopes api, create_runner, manage_runner). Disconnecting removes the webhooks here, then the token.</small></span><span class="pick-end"><button type="button" class="button secondary sm" onclick="document.getElementById('gl-token').showModal()">New token</button><form method="post" action="/gitlab/disconnect">{hidden}<button class="button danger sm">Disconnect</button></form></span></div></div>{}</section>"#,
-            logo("gitlab", 36), esc(&host), gitlab_token_dialog(&which, &url));
+        let connection = format!(r#"<section class="card"><div class="card-head"><h2>Connection</h2></div><div class="picks"><div class="pick act">{}<span><strong>{}</strong><small>{}A token in your control plane's secrets (scopes api, create_runner, manage_runner). Disconnecting removes the webhooks here, then the token.</small></span><span class="pick-end"><button type="button" class="button secondary sm" onclick="document.getElementById('gl-token').showModal()">New token</button><form method="post" action="/gitlab/disconnect">{hidden}<button class="button danger sm">Disconnect</button></form></span></div></div>{}</section>"#,
+            logo("gitlab", 36), esc(&host), view::gitlab_token_words(&v.gitlab_token(&which), now_ms()).map(|(_, w)| format!("{}. ", esc(&w))).unwrap_or_default(), gitlab_token_dialog(&which, &url));
         format!(r#"{bar}<div class="cards">{projects}{connection}</div>"#)
     }
 
@@ -6255,7 +6261,7 @@ fn gitlab_dialog(another: bool) -> String {
     let scopes = superci_core::permissions::GITLAB.iter().map(|n| n.id).collect::<Vec<_>>();
     let body = format!(r#"<form method="post" action="/gitlab/connect" data-gitlab><input type="hidden" name="which" value="new"><input type="hidden" name="url" value="https://gitlab.com">
 <section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Where is your GitLab?</h2></div>{wher}</section>
-<section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>2</span><h2>Make a token</h2></div><p class="prompt-modal-instruction">An access token with the scopes {}. The link has them ticked.</p><div class="perm-action"><a class="prompt-modal-copy is-quiet" data-make data-path="/-/user_settings/personal_access_tokens?name=superci&amp;scopes={}" href="https://gitlab.com/-/user_settings/personal_access_tokens?name=superci&amp;scopes={}" target="_blank" rel="noopener">Tokens on GitLab ↗</a></div></section>
+<section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>2</span><h2>Make a token</h2></div><p class="prompt-modal-instruction">An access token with the scopes {}. The link has them ticked. It renews itself before it ends: use it for this CI alone.</p><div class="perm-action"><a class="prompt-modal-copy is-quiet" data-make data-path="/-/user_settings/personal_access_tokens?name=superci&amp;scopes={}" href="https://gitlab.com/-/user_settings/personal_access_tokens?name=superci&amp;scopes={}" target="_blank" rel="noopener">Tokens on GitLab ↗</a></div></section>
 <section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>3</span><h2>Paste it here</h2></div><div class="perm-field"><input type="password" name="token" required placeholder="glpat-…" autocomplete="off" aria-label="GitLab token"><small>Kept in your control plane's secrets. Nothing changes in GitLab until you turn projects on.</small></div><div class="perm-action"><button class="prompt-modal-copy">Connect GitLab</button></div></section>
 </form>"#, scopes.join(", "), scopes.join(","), scopes.join(","));
     step_dialog("gl-add", if another { "Add a GitLab" } else { "Connect GitLab" }, &body)
@@ -6265,7 +6271,7 @@ fn gitlab_dialog(another: bool) -> String {
 fn gitlab_token_dialog(which: &str, url: &str) -> String {
     let scopes = superci_core::permissions::GITLAB.iter().map(|n| n.id).collect::<Vec<_>>();
     let body = format!(r#"<form method="post" action="/gitlab/connect"><input type="hidden" name="which" value="{}"><input type="hidden" name="url" value="{}">
-<section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Make a token</h2></div><p class="prompt-modal-instruction">An access token with the scopes {}. The link has them ticked.</p><div class="perm-action"><a class="prompt-modal-copy is-quiet" href="{}/-/user_settings/personal_access_tokens?name=superci&amp;scopes={}" target="_blank" rel="noopener">Tokens on GitLab ↗</a></div></section>
+<section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Make a token</h2></div><p class="prompt-modal-instruction">An access token with the scopes {}. The link has them ticked. It renews itself before it ends: use it for this CI alone.</p><div class="perm-action"><a class="prompt-modal-copy is-quiet" href="{}/-/user_settings/personal_access_tokens?name=superci&amp;scopes={}" target="_blank" rel="noopener">Tokens on GitLab ↗</a></div></section>
 <section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>2</span><h2>Paste it here</h2></div><div class="perm-field"><input type="password" name="token" required placeholder="glpat-…" autocomplete="off" aria-label="GitLab token"><small>It replaces the one kept in your control plane's secrets; the projects turned on stay on.</small></div><div class="perm-action"><button class="prompt-modal-copy">Save token</button></div></section>
 </form>"#, esc(which), esc(url), scopes.join(", "), esc(url.trim_end_matches('/')), scopes.join(","));
     step_dialog("gl-token", "A new GitLab token", &body)

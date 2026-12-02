@@ -33,6 +33,12 @@ struct Lab {
     maintains_none: bool,
     /// What each runner's token ends with (`runner_tokens_end_with`).
     token_end: String,
+    /// Tokens revoked (by hand, `revoke`, or as they were renewed), and how many renewals made a token.
+    revoked: Vec<String>,
+    renewed: u32,
+    /// When the token was made and its last day, as GitLab says them (`token_days`); none set: made 1 October 2026,
+    /// and a last day years on (a renewal never due in a test that does not ask for one).
+    days: Option<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +58,18 @@ impl GitLab {
     pub fn fail(&self, method: &str, part: &str, status: u16) { self.lab.lock().unwrap().failing.push((method.into(), part.into(), status)) }
 
     pub fn fail_none(&self) { self.lab.lock().unwrap().failing.clear() }
+
+    /// When the connection's token was made and its last day (`YYYY-MM-DD`), as GitLab says them from now on.
+    pub fn token_days(&self, made: &str, last_day: &str) { self.lab.lock().unwrap().days = Some((made.into(), last_day.into())) }
+
+    /// A token revoked: GitLab refuses it from now on.
+    pub fn revoke(&self, token: &str) { self.lab.lock().unwrap().revoked.push(token.into()) }
+
+    /// The token a renewal made (the first: 1), as GitLab gave it.
+    pub fn renewed_token(n: u32) -> String { format!("{TOKEN}-renewed-{n}") }
+
+    /// How many renewals made a token.
+    pub fn renewals(&self) -> u32 { self.lab.lock().unwrap().renewed }
 
     /// The token's scopes as GitLab says them from now on (a token made with fewer than SuperCI asks for).
     pub fn scopes(&self, scopes: &[&str]) { self.lab.lock().unwrap().scopes = Some(scopes.iter().map(|s| s.to_string()).collect()) }
@@ -132,7 +150,10 @@ impl GitLab {
         let url = url::Url::parse(&r.url).ok()?;
         if url.host_str() != Some("gitlab.com") { return None }
         self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
-        if r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("private-token")).map(|(_, v)| v.as_str()) != Some(TOKEN) {
+        // The connection's token, or one a renewal made from it, while not revoked.
+        let token = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("private-token")).map(|(_, v)| v.clone()).unwrap_or_default();
+        let made = { let lab = self.lab.lock().unwrap(); token == TOKEN || (1..=lab.renewed).any(|n| token == Self::renewed_token(n)) };
+        if !made || self.lab.lock().unwrap().revoked.contains(&token) {
             return Some(Response::new(401, "application/json", json!({ "message": "401 Unauthorized" }).to_string()))
         }
         let ok = |status: u16, v: Value| Some(Response::new(status, "application/json", v.to_string()));
@@ -148,8 +169,22 @@ impl GitLab {
             // Who the token is, and what it may do (docs.gitlab.com/api/users, /api/personal_access_tokens).
             ("GET", ["user"]) => ok(200, json!({ "id": 1, "username": "mona", "name": "Mona Lisa", "state": "active", "locked": false, "avatar_url": "https://www.gravatar.com/avatar/00000000000000000000000000000000?s=80&d=identicon",
                 "web_url": format!("{URL}/mona"), "created_at": "2026-01-01T00:00:00.000Z", "bot": false, "public_email": null, "email": "mona@example.com", "is_admin": false })),
-            ("GET", ["personal_access_tokens", "self"]) => ok(200, json!({ "id": 4, "name": "SuperCI", "revoked": false, "created_at": "2026-10-01T10:00:00.000Z", "description": "",
-                "scopes": lab.scopes.clone().unwrap_or_else(|| vec!["api".into(), "create_runner".into(), "manage_runner".into()]), "user_id": 1, "last_used_at": "2026-10-15T10:00:00.000Z", "active": true, "expires_at": "2027-10-01" })),
+            ("GET", ["personal_access_tokens", "self"]) => {
+                let (made, last_day) = lab.days.clone().unwrap_or_else(|| ("2026-10-01".into(), "2099-10-01".into()));
+                ok(200, json!({ "id": 4, "name": "SuperCI", "revoked": false, "created_at": format!("{made}T10:00:00.000Z"), "description": "",
+                    "scopes": lab.scopes.clone().unwrap_or_else(|| vec!["api".into(), "create_runner".into(), "manage_runner".into()]), "user_id": 1, "last_used_at": "2026-10-15T10:00:00.000Z", "active": true, "expires_at": last_day }))
+            }
+            // A renewal (docs.gitlab.com/api/personal_access_tokens: rotate): the token asked with revoked, and a new
+            // one with the last day asked for.
+            ("POST", ["personal_access_tokens", "self", "rotate"]) => {
+                lab.renewed += 1;
+                let new = Self::renewed_token(lab.renewed);
+                lab.revoked.push(token.clone());
+                let last_day = form.get("expires_at").cloned().unwrap_or_default();
+                lab.days = Some(("2026-10-01".into(), last_day.clone()));
+                ok(200, json!({ "id": 4 + lab.renewed, "name": "SuperCI", "revoked": false, "created_at": "2026-10-01T10:00:00.000Z", "description": "",
+                    "scopes": ["api", "create_runner", "manage_runner"], "user_id": 1, "active": true, "expires_at": last_day, "token": new }))
+            }
             ("GET", ["projects"]) if lab.no_project => ok(200, json!([])),
             ("GET", ["projects"]) if lab.maintains_none => ok(200, json!([])),
             ("GET", ["projects"]) => {

@@ -10089,6 +10089,59 @@ fn a_gitlab_token_short_of_scopes_or_gitlab_failing_is_refused_and_one_whose_sco
 }
 
 #[test]
+fn a_gitlab_token_renews_itself_and_the_dashboard_and_cli_say_how_it_stands() {
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let token = superci_testkit::gitlab::GitLab::connection()["token"].as_str().unwrap().to_string();
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let (status, _, text) = common::post(&link, "/gitlab/connect", &[("url", "https://gitlab.com"), ("token", &token), ("which", "new")]);
+    assert!(status < 400, "{status} {}", common::words(&text));
+    let page = |path: &str| common::words(&common::get(&link, path).2);
+    let listed = || String::from_utf8(common::command(&home).args(["connections", "list"]).output().unwrap().stdout).unwrap();
+    let day = 86_400_000u64;
+    let date = superci_core::plane::date_of;
+    // Made eighty days ago, its last day in ten: two thirds of its time gone. Looked at by the next sweep, then
+    // renewed by the one after (for sixty days).
+    let now = served.now_ms();
+    served.gitlab.token_days(&date(now - 80 * day), &date(now + 10 * day));
+    served.upkeep();
+    assert_eq!(served.gitlab.renewals(), 0);
+    served.upkeep();
+    assert_eq!(served.gitlab.renewals(), 1);
+    let renewed = format!("Its token renews itself before it ends ({})", date(served.now_ms() + 60 * day));
+    // Its page says so, and lists the projects GitLab gives the new token (it refuses the old one now); the
+    // Repositories row has nothing to say of it; the CLI says it too.
+    let gitlab = page("/?p=gitlab&g=");
+    assert!(gitlab.contains(&renewed) && gitlab.contains("acme/app"), "{gitlab}");
+    let repos = page("/?p=repos");
+    assert!(repos.contains("jobs from the projects you turn on") && repos.contains("Connected") && !repos.contains("Its token"), "{repos}");
+    assert!(listed().contains(&renewed), "{}", listed());
+    // Due again, and GitLab not letting it renew itself: said in its row, tried again an hour on.
+    served.gitlab.fail("POST", "/personal_access_tokens/self/rotate", 403);
+    served.later(41 * day);
+    served.upkeep();
+    let stuck = "has not renewed itself: GitLab does not let it renew itself: give it the api or self_rotate scope";
+    let repos = page("/?p=repos");
+    assert!(repos.contains(stuck) && repos.contains("Connected"), "{repos}");
+    assert!(listed().contains(stuck) && page("/?p=gitlab&g=").contains(stuck));
+    served.gitlab.fail_none();
+    served.later(3_600_000);
+    served.upkeep();
+    assert_eq!(served.gitlab.renewals(), 2);
+    // Revoked on GitLab: the next renewal finds it refused, renews nothing, and it is said everywhere.
+    served.gitlab.revoke(&superci_testkit::gitlab::GitLab::renewed_token(2));
+    served.later(41 * day);
+    served.upkeep();
+    assert_eq!(served.gitlab.renewals(), 2);
+    let refused = "GitLab refuses its token: connect a new one";
+    let repos = page("/?p=repos");
+    assert!(repos.contains(refused) && repos.contains("New token needed"), "{repos}");
+    assert!(listed().contains(refused) && page("/?p=gitlab&g=").contains(refused));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn another_control_plane_behind_is_offered_its_update_beside_moving_and_restarts_while_the_one_in_use_stays_behind() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     // The one in use and another in the account, both from before 0.19.13 (their keys under the old name).
