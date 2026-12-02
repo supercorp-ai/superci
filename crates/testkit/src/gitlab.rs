@@ -39,6 +39,8 @@ struct Lab {
     /// When the token was made and its last day, as GitLab says them (`token_days`); none set: made 1 October 2026,
     /// and a last day years on (a renewal never due in a test that does not ask for one).
     days: Option<(String, String)>,
+    /// The latest last day a token may have (`token_most`), as a GitLab whose administrator set a shorter lifetime.
+    most: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -61,6 +63,10 @@ impl GitLab {
 
     /// When the connection's token was made and its last day (`YYYY-MM-DD`), as GitLab says them from now on.
     pub fn token_days(&self, made: &str, last_day: &str) { self.lab.lock().unwrap().days = Some((made.into(), last_day.into())) }
+
+    /// The latest last day this GitLab gives a token: a renewal asking for a later one is refused (400), one asking
+    /// for none gets this one.
+    pub fn token_most(&self, last_day: &str) { self.lab.lock().unwrap().most = Some(last_day.into()) }
 
     /// A token revoked: GitLab refuses it from now on.
     pub fn revoke(&self, token: &str) { self.lab.lock().unwrap().revoked.push(token.into()) }
@@ -176,11 +182,13 @@ impl GitLab {
             }
             // A renewal (docs.gitlab.com/api/personal_access_tokens: rotate): the token asked with revoked, and a new
             // one with the last day asked for.
+            ("POST", ["personal_access_tokens", "self", "rotate"]) if lab.most.as_ref().is_some_and(|m| form.get("expires_at").is_some_and(|d| d > m)) =>
+                ok(400, json!({ "message": "400 Bad request - Expiration date is past the maximum allowable lifetime" })),
             ("POST", ["personal_access_tokens", "self", "rotate"]) => {
                 lab.renewed += 1;
                 let new = Self::renewed_token(lab.renewed);
                 lab.revoked.push(token.clone());
-                let last_day = form.get("expires_at").cloned().unwrap_or_default();
+                let last_day = form.get("expires_at").cloned().or_else(|| lab.most.clone()).unwrap_or_default();
                 lab.days = Some(("2026-10-01".into(), last_day.clone()));
                 ok(200, json!({ "id": 4 + lab.renewed, "name": "SuperCI", "revoked": false, "created_at": "2026-10-01T10:00:00.000Z", "description": "",
                     "scopes": ["api", "create_runner", "manage_runner"], "user_id": 1, "active": true, "expires_at": last_day, "token": new }))
