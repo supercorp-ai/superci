@@ -41,9 +41,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let id = if path == "/launch" { body["name"].as_str() } else { body["id"].as_str() }.ok_or("no runner name")?.to_string();
     // Where its container starts, as the control plane says (Cloudflare chooses for "auto"); the hint counts when made.
     let location = body["location"].as_str().unwrap_or("enam").to_string();
-    if !CLOUDFLARE_LOCATIONS.iter().any(|(l, _)| *l == location) {
-        return Response::error(format!("Cloudflare has no location {location}"), 400)
-    }
+    if !CLOUDFLARE_LOCATIONS.iter().any(|(l, _)| *l == location) { return Response::error(format!("Cloudflare has no location {location}"), 400) }
     let namespace = env.durable_object("RUNNER")?;
     // A runner is named at its start; then known by its Durable Object's id, which Cloudflare's usage analytics count
     // its container by (`instanceId`), so its cost can be read as billed.
