@@ -1324,7 +1324,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let joins = match args.get("queue") {
                 None => None,
                 Some(q) => {
-                    let (queues, default) = queues_of(&view(&mut d)?);
+                    // (Its view, read a moment ago by `ready`, as it stands.)
+                    let (queues, default) = view(&mut d).ok().map(|v| queues_of(&v)).unwrap_or_default();
                     match queue_to_join(queues, &default, q) { Ok(x) => x, Err(e) => return usage(e) }
                 }
             };

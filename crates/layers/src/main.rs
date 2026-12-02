@@ -142,8 +142,9 @@ fn main() {
                 }
             }
         });
-        eprintln!("superci-layers: answering on {}", a.socket.display());
+        // (systemd told first: what reads this line knows the service said it is ready.)
         notify_ready();
+        eprintln!("superci-layers: answering on {}", a.socket.display());
         layers.fetch_ahead();
         let failed = server.await.as_ref().err().map(ToString::to_string).or_else(|| superci_layers::faults::said(()).err());
         if let Some(e) = failed { eprintln!("superci-layers: {e}"); std::process::exit(1) }
