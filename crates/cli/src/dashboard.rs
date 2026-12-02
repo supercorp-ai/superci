@@ -6936,7 +6936,9 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
     };
     // Providers in the order that this control plane has not added (after a move: they belong to the one before).
     let clouds = v.clouds();
-    let missing: Vec<String> = v.routing().order.iter().map(|p| p.cloud.clone()).filter(|c| !c.starts_with("machine:") && !clouds.contains(c) && !(c == AWS_ON_DEMAND && clouds.iter().any(|c| c == "aws")) && !v.records().modal_function(c)).collect();
+    // (An AWS account's on-demand machines come with it: added once its account is, a further one's as the first's.)
+    let records = v.records();
+    let missing: Vec<String> = v.routing().order.iter().map(|p| p.cloud.clone()).filter(|c| !c.starts_with("machine:") && !clouds.contains(c) && !(records.aws_on_demand(c) && clouds.iter().any(|a| a == records.account_of(c))) && !records.modal_function(c)).collect();
     let waiting = if missing.is_empty() { waiting } else {
         format!(r#"{waiting}<div class="waiting">{} {} {} not added to this control plane yet · <a href="/?p=add-runners">Add {}</a></div>"#, pill("open", "Not added"),
             esc(&missing.iter().map(|c| cloud_name(c)).collect::<Vec<_>>().join(", ")), if missing.len() == 1 { "is" } else { "are" }, if missing.len() == 1 { "it" } else { "them" })
@@ -11848,9 +11850,12 @@ mod rest_tests {
     #[test]
     fn a_further_accounts_on_demand_runner_is_said_as_on_demand() {
         let status = serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two-od" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }],
-            "runners": [{ "name": "aws-two-od", "account": "aws-two", "on_demand": true }] });
+            "runners": [{ "name": "aws-two-od", "account": "aws-two", "on_demand": true }], "aws_further": [{ "name": "aws-two", "account_id": "222222222222", "connected": true }] });
         let card = plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status), &HashMap::new(), None, &HashMap::new(), None));
-        assert!(card.contains("aws-two-odOn-demand machines of any size, never taken back"), "{card}");
+        assert!(card.contains("aws-two-odOn-demand machines of any size, never taken back") && !card.contains("Not added"), "{card}");
+        // (Its account not connected: not added, said so.)
+        let unconnected = serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two-od" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }], "runners": [{ "name": "aws-two-od", "account": "aws-two", "on_demand": true }] });
+        assert!(plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), unconnected), &HashMap::new(), None, &HashMap::new(), None)).contains("aws-two-od is not added"));
     }
 
     /// The Runners page's Queues: each queue's runners and who may use it (any run, any but forks', its rules'), the

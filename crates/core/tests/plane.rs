@@ -9847,9 +9847,9 @@ fn a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days() {
     let run = |r: Request| block_on(p.plane().handle(r));
     run(labelled("queued", 7, "acme/app", None, "superci/queue=release"));
     let runner = format!("superci-{PLANE_ID}-7");
-    // (A job ended as it began costs nothing: nothing counted by its queue.)
-    run(labelled("queued", 6, "acme/app", None, "superci/queue=release"));
-    run(labelled("completed", 6, "acme/app", Some(&format!("superci-{PLANE_ID}-6")), "superci/queue=release"));
+    // (A job of the queue that never got a machine costs nothing: nothing counted by its queue.)
+    run(labelled("queued", 6, "acme/app", None, "superci/queue=release/os=macos"));
+    assert_eq!((job(&p.mem, 6)["state"].as_str(), job(&p.mem, 6)["queue"].as_str()), (Some("failed"), Some("release")));
     assert!(!p.mem.0.borrow().keys().any(|k| k.starts_with("qday:")), "{:?}", p.mem.0.borrow().keys().collect::<Vec<_>>());
     run(labelled("in_progress", 7, "acme/app", Some(&runner), "superci/queue=release"));
     p.later(3_600_000);
