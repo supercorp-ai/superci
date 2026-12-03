@@ -9485,6 +9485,10 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert_eq!(given.status, 200, "{}", given.body_text());
     assert!(json(&given)["jit"].as_str().is_some_and(|j| !j.is_empty()));
     assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/superci"), &nonce).status, 404, "given once");
+    // Groundbox out of room (its jobs waiting without starting): SuperCI's own runners.
+    store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
+    assert_eq!(start(&config, "superci/cpu=4", serde_json::json!({}))["cloud"], "cloudflare");
+    store.0.borrow_mut().remove("vendor-live:acme:groundbox:900");
     // --runners=api: on SuperCI's own runners. And a `--var` named SUPERCI never changes its machine.
     let j = start(&config, "superci/cpu=4", serde_json::json!({ "runners": "api" }));
     assert_eq!(j["cloud"], "cloudflare", "{j}");
