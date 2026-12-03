@@ -6983,6 +6983,22 @@ fn pool_chips(v: &PlaneView, p: &Pool, what: String, cf_month: Option<(f64, f64)
     (what, limits, state)
 }
 
+const ICON_PLUS: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>"#;
+
+/// A runner offered for a queue, as a tile of its Add dialog: its logo, name and what it is, and a + that adds it
+/// (`form`: the hidden fields of what adding it posts, to `action`).
+fn add_tile(action: &str, form: &str, logo_html: &str, name: &str, what: &str) -> String {
+    format!(r#"<form method="post" action="{action}">{form}<button class="add-tile" aria-label="Add {0}">{logo_html}<span class="add-main"><strong>{0}</strong><small>{1}</small></span><span class="add-plus">{ICON_PLUS}</span></button></form>"#, esc(name), esc(what))
+}
+
+/// A queue's way to add runners: one row under its list, opening a dialog of the runners it can take (`tiles`), and
+/// a new provider to connect, last.
+fn add_runner(id: &str, queue: &str, tiles: &str) -> String {
+    let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
+    let none = if tiles.is_empty() { r#"<p class="note">Every runner you have is in it.</p>"# } else { "" };
+    format!(r#"<button type="button" class="pool-add" onclick="document.getElementById('{id}').showModal()"><span class="add-plus">{ICON_PLUS}</span>Add a runner</button><dialog class="dlg wide" id="{id}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a runner to {}</strong><small>It goes last in the order; drag it where you want it</small></span>{close}</div>{none}<div class="add-grid">{tiles}<a class="add-tile new" href="/?p=add-runners"><span class="add-new">{ICON_PLUS}</span><span class="add-main"><strong>Connect a provider</strong><small>AWS, Cloudflare, Modal and more</small></span></a></div></div></dialog>"#, esc(queue))
+}
+
 /// What another queue's card is given: its head and note, and the queue (none: the default's, whose rows are the order).
 pub(crate) struct AsQueue { head: String, note: String, own: Option<superci_core::plane::Queue> }
 
@@ -7007,9 +7023,9 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         let (logo_key, name, what) = pool_text(v, p);
         // Taken out: a line below the order, with the way back in.
         if p.off {
-            // (Taken out: added back from the list under the order, as any queue's runners are, its settings kept.)
-            out.push_str(&format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>Taken out: no job goes to it. Its settings are kept.</small></span><form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="put_back"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="button secondary sm">Add</button></form></li>"#,
-                logo(&logo_key, 32), esc(&name), esc(&p.cloud), esc(&current)));
+            // (Taken out: added back from its card's Add dialog, as any queue's runners are, its settings kept.)
+            let fields = format!(r#"<input type="hidden" name="action" value="put_back"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">"#, esc(&p.cloud), esc(&current));
+            out.push_str(&add_tile("/routing", &fields, &logo(&logo_key, 36), &name, "Taken out: its settings are kept"));
             return
         }
         let (what, limits, state) = pool_chips(v, p, what, cf_month, modal_months, look);
@@ -7053,8 +7069,8 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
     let (head, note) = as_queue.unwrap_or_else(|| (r#"<h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span>"#.to_string(),
         "Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.".to_string()));
     format!(r#"<section class="card"><div class="card-head">{head}</div><p class="note">{note}</p>{waiting}<ol class="pools" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown),
-        // (Runners taken out, added back from a list that opens in place, as another queue's are.)
-        if out.is_empty() { r#"<p class="note add-runner"><a href="/?p=add-runners">+ Add a provider</a></p>"#.to_string() } else { format!(r#"<details class="add-runner"><summary>+ Add a runner</summary><ul class="pools">{out}</ul><p class="note"><a href="/?p=add-runners">Add another provider</a></p></details>"#) })
+        // (Runners taken out, added back from its Add dialog, as another queue's are.)
+        add_runner("add-default", &v.routing().default_queue.clone().unwrap_or_else(|| superci_core::plane::STANDARD.into()), &out))
 }
 
 /// The cloud accounts jobs run in, each with what belongs to the account rather than to a place in the order: AWS's
@@ -7285,10 +7301,11 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
     // The order's runners it does not have, each added at its end with a click.
     let more: String = order.iter().filter(|p| !p.off && !q.order.contains(&p.cloud)).map(|p| {
         let (logo_key, name, what) = pool_text(v, p);
-        format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>{}</small></span>{}</li>"#, logo(&logo_key, 32), esc(&name), esc(&what), form("add", &p.cloud, r#"<button class="button secondary sm">Add</button>"#, "row-do"))
+        let fields = format!(r#"<input type="hidden" name="action" value="update"><input type="hidden" name="name" value="{name_q}"><input type="hidden" name="part" value="add"><input type="hidden" name="runner" value="{}">{}"#,
+            esc(&p.cloud), if to_runners { r#"<input type="hidden" name="to" value="runners">"# } else { "" });
+        add_tile("/queue", &fields, &logo(&logo_key, 36), &name, &what)
     }).collect();
-    let add = if more.is_empty() { r#"<p class="note add-runner"><a href="/?p=add-runners">+ Add a provider</a></p>"#.to_string() }
-        else { format!(r#"<details class="add-runner"><summary>+ Add a runner</summary><ul class="pools">{more}</ul><p class="note"><a href="/?p=add-runners">Add another provider</a></p></details>"#) };
+    let add = add_runner(&format!("add-{name_q}"), &q.name, &more);
     format!(r#"<section class="card" id="{}"><div class="card-head">{head}</div><p class="note">{note}</p>{list}{add}</section>"#, if to_runners { format!("queue-{name_q}") } else { "queue-runners".to_string() })
 }
 
