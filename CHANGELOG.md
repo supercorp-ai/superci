@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.22.0
+## 0.23.0
 - Free minutes first: GitHub's own machines and runner vendors (Blacksmith, Namespace, Groundbox, Monk CI, Celesto, Avrea) are rows in your order, like AWS or Modal: `superci runners create blacksmith`. Jobs reach them through one variable, `SUPERCI`, that each job's `runs-on` reads and SuperCI keeps up to date (the organization's on paid plans, each private repository's on GitHub Free): `runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=4'] || 'superci/cpu=4' }}`. `superci workflows update` writes those lines for you (only those lines; GitHub's own labels become SuperCI's of the same size) and `superci workflows list` says how each job stands. See superci.dev/docs/free-minutes.
 - Each vendor's free minutes are counted as it counts them, per organization, from GitHub's record of every job on its labels, and GitHub's own also from its billing: a vendor gets jobs only while what is left covers its running ones, and one whose jobs wait without starting is passed over. Runners → Free minutes and `superci runners list` say what is left, and whether a vendor's App is installed.
 - Runs from a computer run on vendors' machines too, through a repository's carrier: `superci repositories update` pushes the branch `superci` with SuperCI's `superci.yml` (nothing else), with your own git login. `superci runs create --runners=api` keeps a run on your own clouds.
