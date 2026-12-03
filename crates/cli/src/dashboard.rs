@@ -4893,7 +4893,7 @@ mark();load()})();</script>"#;
             "runners" => (self.runners_page(current), false),
             "queue" => (self.queue_page(current), false),
             // (With what the AWS account in hand allows, when that is not everything.)
-            "add-runners" => (format!("{}{}", self.add_runners_page(current), self.aws_account_section()), self.modal_pending.is_some()),
+            "add-runners" => (self.providers_page(current), self.modal_pending.is_some()),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
             "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Jobs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), self.listed_card("jobs", current)), false),
             "job" => (self.job_page(current), false),
@@ -4926,10 +4926,10 @@ mark();load()})();</script>"#;
     }
 
     fn sidebar(section: &str) -> String {
-        let current = match section { "plane" => "planes", "add-runners" | "queue" => "runners", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" => "planes", "queue" => "runners", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
         let link = |id: &str, label: &str, icon: &str| format!(r#"<a href="/?p={id}" aria-current="{}">{icon}<span>{label}</span></a>"#, current == id);
-        let nav = format!(r#"<nav class="nav">{}{}{}{}{}</nav>"#, link("overview", "Overview", ICON_OVERVIEW), link("repos", "Repositories", ICON_REPOS), link("runners", "Runners", ICON_RUNNERS),
-            link("workflows", "Workflows", ICON_WORKFLOWS), link("runs", "Runs", ICON_JOBS));
+        let nav = format!(r#"<nav class="nav">{}{}{}{}{}{}</nav>"#, link("overview", "Overview", ICON_OVERVIEW), link("repos", "Repositories", ICON_REPOS), link("runners", "Routing", ICON_RUNNERS),
+            link("add-runners", "Providers", ICON_PROVIDERS), link("workflows", "Workflows", ICON_WORKFLOWS), link("runs", "Runs", ICON_JOBS));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
         // control plane itself, its settings (and signing SuperCI out on this computer), and what is new.
         let foot = format!(r#"<div class="side-foot"><div id="side-update">{}</div><nav class="nav">{}{}{}</nav></div>"#, lock(side()), link("planes", "Control plane", ICON_PLANE), link("settings", "Settings", ICON_SETTINGS), link("changes", "Changelog", ICON_NEWS));
@@ -5171,22 +5171,13 @@ mark();load()})();</script>"#;
             format!(r#"<section class="card">{}</section>"#, empty_state(&icon("runners"), "No runners yet", "Add containers in Cloudflare, spot machines in AWS or sandboxes in Modal. The control plane picks where each job runs.",
                 &format!(r#"<span class="logos">{}{}{}</span><a class="button primary" href="/?p=add-runners">Add runners</a>"#, logo("cloudflare", 30), logo("aws", 30), logo("modal", 30))))
         } else {
-            // Signed in where each provider's part is (removing it deletes that part).
-            let account = aws_account(v);
-            // (A Modal runner's part is in its own workspace.)
-            let launchers = v.launchers();
-            let records = v.records();
-            let reached = |word: &str| self.cf.is_some() && records.accounts.iter().find(|a| a.name == records.account_of(word)).and_then(|a| a.cloud_id.as_ref()).is_some_and(|id| self.cf_accounts.iter().any(|c| c.0 == *id));
-            let signed_in: Vec<&str> = [("aws", self.aws.iter().chain(&self.aws_others).any(|a| Some(&a.account_id) == account.as_ref())), ("cloudflare", self.cf.is_some())]
-                .into_iter().filter(|(_, yes)| *yes).map(|(c, _)| c).chain(launchers.iter().filter(|a| self.modal_of_launcher(&a.url).is_some() || reached(&a.cloud)).map(|a| a.cloud.as_str()))
-                .chain(records.accounts.iter().filter(|a| a.provider == "aws" && self.aws.iter().chain(&self.aws_others).any(|s| Some(&s.account_id) == a.cloud_id.as_ref())).map(|a| a.name.as_str())).collect();
             let pools = |as_queue| pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), as_queue);
-            format!("{}{}{}", queue_cards(v, pools), clouds_card(v, &signed_in), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
+            format!("{}{}", queue_cards(v, pools), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
         let (new_queue, its_dialog) = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { (NEW_QUEUE, NEW_QUEUE_DIALOG) } else { ("", "") };
-        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1><span class="pick-end">{new_queue}</span></div>{note}<div class="cards">{body}</div>{its_dialog}"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{new_queue}</span></div>{note}<div class="cards">{body}</div>{its_dialog}"#)
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
@@ -5310,6 +5301,31 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
 
 impl Dashboard {
     /// The providers runners can come from: the connect screen's list, a row each with its state or its one step.
+    /// The clouds this computer is signed in to where a provider's part is (removing it deletes that part).
+    fn signed_in_words(&self, v: &PlaneView) -> Vec<String> {
+        let account = aws_account(v);
+        // (A Modal runner's part is in its own workspace.)
+        let launchers = v.launchers();
+        let records = v.records();
+        let reached = |word: &str| self.cf.is_some() && records.accounts.iter().find(|a| a.name == records.account_of(word)).and_then(|a| a.cloud_id.as_ref()).is_some_and(|id| self.cf_accounts.iter().any(|c| c.0 == *id));
+        [("aws", self.aws.iter().chain(&self.aws_others).any(|a| Some(&a.account_id) == account.as_ref())), ("cloudflare", self.cf.is_some())]
+            .into_iter().filter(|(_, yes)| *yes).map(|(c, _)| c.to_string()).chain(launchers.iter().filter(|a| self.modal_of_launcher(&a.url).is_some() || reached(&a.cloud)).map(|a| a.cloud.clone()))
+            .chain(records.accounts.iter().filter(|a| a.provider == "aws" && self.aws.iter().chain(&self.aws_others).any(|s| Some(&s.account_id) == a.cloud_id.as_ref())).map(|a| a.name.clone())).collect()
+    }
+
+    /// Providers: every account runners come from, once each (what it allows, its regions, images and network), and
+    /// a new one connected.
+    fn providers_page(&self, v: Option<&PlaneView>) -> String {
+        let connect = self.add_runners_page(v);
+        let Some(v) = v.filter(|v| !v.order().is_empty()) else { return connect };
+        let words = self.signed_in_words(v);
+        let signed_in: Vec<&str> = words.iter().map(String::as_str).collect();
+        let accounts = clouds_card(v, &signed_in).replace("<h2>Clouds</h2>", "<h2>Your accounts</h2>");
+        let connect = connect.replacen(r#"<div class="picks page">"#, r#"<h2 class="section-title">Connect a provider</h2><div class="picks page">"#, 1);
+        let (bar, rest) = connect.split_once("</p>").unwrap_or((&connect, ""));
+        format!(r#"{bar}</p><div class="cards">{accounts}</div>{}{rest}"#, self.aws_account_section_for(Some(v)))
+    }
+
     fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
         let Some(v) = v else {
             return format!(r#"<div class="bar"><h1 class="page-title">Add runners</h1></div><div class="cards"><section class="card">{}</section></div>"#,
@@ -5367,7 +5383,7 @@ impl Dashboard {
         };
         let rows = format!("{}{further_cf}{}{further_aws}{}{further}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
             provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&RUNNERS_SOON));
-        format!(r#"<div class="bar"><h1 class="page-title">Add a provider</h1><a class="chip" href="/?p=runners">Back to runners</a></div><p class="note" style="margin-bottom:22px">Where runners come from: each provider starts a fresh one for every job. Add one or more.</p><div class="picks page">{rows}</div>"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><p class="note" style="margin-bottom:22px">Where runners come from: each account here starts a fresh one for every job. Which jobs go where is Routing.</p><div class="picks page">{rows}</div>"#)
     }
 
     /// Where jobs come from: a row per code host (GitHub, GitLab; the rest folded as coming), each with its state and
@@ -6214,7 +6230,7 @@ impl Dashboard {
         let (perms, perm_dialogs) = if v.online { self.permissions_card(v) } else { (String::new(), String::new()) };
         let dialogs = format!("{dialogs}{perm_dialogs}");
         format!(r#"{}{bar}{ended}<p class="note" style="margin:-4px 0 18px">GitHub and GitLab send their jobs to the control plane in use. To move it, set one up in another cloud and Move here: everything comes along.</p><div class="picks page">{rows}</div>{}{perms}{}{dialogs}"#,
-            if moving || self.deploy_running() { r#"<div data-refresh="2"></div>"# } else { "" }, self.aws_account_section_for(Some(v)), self.found_card())
+            if moving || self.deploy_running() { r#"<div data-refresh="2"></div>"# } else { "" }, r#"<p class="note">What each account allows (regions, machines, the runner image) is on <a href="/?p=add-runners">Providers</a>.</p>"#, self.found_card())
     }
 
     /// Move here's confirmation: what comes along, what needs a sign-in first, what stays; then Move.
@@ -6661,7 +6677,7 @@ fn last_good_ms() -> u64 {
 /// Each section's title (any other: the overview).
 const SECTION_TITLES: [(&str, &str); 15] = [
     ("queue", "Queue"),
-    ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("add-runners", "Add a provider"), ("runners", "Runners"),
+    ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("add-runners", "Providers"), ("runners", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Jobs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
 
@@ -7969,6 +7985,7 @@ fn runs_card(v: Option<&PlaneView>, form: &str) -> String {
 }
 
 const ICON_OVERVIEW: &str = r#"<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>"#;
+const ICON_PROVIDERS: &str = r#"<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.2 9.1 4.5 4.5 0 0 0 7 18Z"/></svg>"#;
 const ICON_RUNNERS: &str = r#"<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/><path d="M7 7.25h.01M7 16.75h.01"/></svg>"#;
 const ICON_REPOS: &str = r#"<svg viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"/><path d="M5 4.5v15"/><path d="M9 7h6"/></svg>"#;
 /// The control plane: the always-on core, its runners in orbit.
