@@ -124,12 +124,13 @@ pub fn pinned(s: &Spec) -> Option<&'static str> {
 impl Vendor {
     /// The machine of this vendor's for a machine as asked (its unset parts taken from the default already): the same
     /// system, architecture and Ubuntu (when it names one), at least the memory it names, and its CPUs, or with
-    /// `bigger` the fewest above them. None: no such machine here, or it is pinned to SuperCI's own clouds.
+    /// `bigger` the fewest above them (none named: the smallest). None: no such machine here, or it is pinned to SuperCI's own clouds.
     pub fn machine(&self, s: &Spec, bigger: bool) -> Option<&'static Machine> {
         if pinned(s).is_some() { return None }
-        let cpu = s.cpu.unwrap_or(2);
         let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r);
-        let mut found: Vec<&'static Machine> = self.machines.iter().filter(fits).filter(|m| m.cpu == cpu || (bigger && m.cpu > cpu)).collect();
+        // (No CPUs named: its smallest of the kind.)
+        let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
+        let mut found: Vec<&'static Machine> = self.machines.iter().filter(fits).filter(size).collect();
         found.sort_by_key(|m| m.cpu);
         found.first().copied()
     }
@@ -137,6 +138,48 @@ impl Vendor {
     /// The vendor's free minutes a job used: whole minutes, rounded up, times the machine's factor.
     pub fn minutes(&self, m: &Machine, seconds: u64) -> f64 { seconds.div_ceil(60) as f64 * m.factor }
 }
+
+/// A vendor's free minutes left this month, by its rule: `used` as counted (its free amount's own unit), `plan` the
+/// organization's (GitHub's amount follows it). None: not counted by minutes (a trial by days, credit in dollars):
+/// such a vendor stops by itself, and is moved past when its jobs wait.
+pub fn minutes_left(v: &Vendor, plan: &str, used: f64) -> Option<f64> {
+    match v.free {
+        Free::Monthly(n) => Some(n as f64 - used),
+        Free::Plan => Some(github_free_minutes(plan) as f64 - used),
+        Free::Trial { minutes, .. } if minutes > 0 => Some(minutes as f64 - used),
+        Free::Trial { .. } | Free::Credit { .. } => None,
+    }
+}
+
+/// Which vendor label each of SuperCI's labels stands for now: the first row of `order` (runner words, those taken
+/// out left out) that runs its machine, if that row is a vendor's with room. A label whose first such row is
+/// SuperCI's own (AWS, Modal, …), or none, gets no key: its job keeps its `superci/…` label and SuperCI runs it.
+/// `labels`: each label noticed, with its machine (unset parts from the default); `bigger`: a vendor's next size up
+/// may run a machine it has no size for.
+pub fn decide(order: &[&str], labels: &[(String, Spec)], bigger: bool, room: &dyn Fn(&Vendor) -> bool) -> std::collections::BTreeMap<String, String> {
+    labels.iter().filter_map(|(label, s)| {
+        let first = order.iter().find_map(|w| match vendor(w) {
+            Some(v) => v.machine(s, bigger).filter(|_| room(v)).map(|m| Some(m.label)),
+            // (Machines SuperCI starts itself take what they can; their own limits are theirs to say.)
+            None => Some(None),
+        });
+        first.flatten().map(|m| (label.clone(), m.to_string()))
+    }).collect()
+}
+
+/// The `SUPERCI` variable's value: each label to the label its job runs on (`{"superci/cpu=8":"blacksmith-8vcpu-…"}`).
+/// GitHub keeps a variable up to 48 KB: past that, the labels last in order are left to SuperCI.
+pub fn map_value(map: &std::collections::BTreeMap<String, String>) -> String {
+    let mut kept = serde_json::Map::new();
+    for (label, to) in map {
+        kept.insert(label.clone(), to.clone().into());
+        if serde_json::Value::Object(kept.clone()).to_string().len() > MAP_MOST { kept.remove(label); break }
+    }
+    serde_json::Value::Object(kept).to_string()
+}
+
+/// The most a variable's value may be at GitHub (48 KB).
+pub const MAP_MOST: usize = 48 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -149,7 +192,7 @@ mod tests {
         let bs = vendor("blacksmith").unwrap();
         assert_eq!(bs.machine(&spec("superci/cpu=4"), false).map(|m| m.label), Some("blacksmith-4vcpu-ubuntu-2404"));
         assert_eq!(bs.machine(&spec("superci/cpu=2/arch=arm64"), false).map(|m| m.label), Some("blacksmith-2vcpu-ubuntu-2404-arm"));
-        // No CPUs named: two, as SuperCI's default.
+        // No CPUs named: the smallest of the kind.
         assert_eq!(bs.machine(&spec("superci"), false).map(|m| m.label), Some("blacksmith-2vcpu-ubuntu-2404"));
         // No 6-CPU machine: none, or the next size up when a bigger one is allowed.
         assert_eq!(bs.machine(&spec("superci/cpu=6"), false), None);
@@ -189,6 +232,39 @@ mod tests {
         assert_eq!(gh.minutes(mac, 90), 20.0);
         assert_eq!(of_label("ubuntu-latest"), None);
         assert_eq!([github_free_minutes("free"), github_free_minutes("team"), github_free_minutes("pro"), github_free_minutes("enterprise"), github_free_minutes("other")], [2000, 3000, 3000, 50_000, 0]);
+    }
+
+    #[test]
+    fn each_label_goes_to_the_first_row_that_runs_it_with_room() {
+        let labels: Vec<(String, Spec)> = ["superci", "superci/cpu=8", "superci/cpu=6", "superci/os=macos", "superci/gpu=any"].iter().map(|l| (l.to_string(), spec(l))).collect();
+        let all = |_: &Vendor| true;
+        let map = decide(&["blacksmith", "github", "aws"], &labels, false, &all);
+        assert_eq!(map.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>(), [("superci", "blacksmith-2vcpu-ubuntu-2404"), ("superci/cpu=8", "blacksmith-8vcpu-ubuntu-2404"), ("superci/os=macos", "macos-15")]);
+        // A bigger machine allowed: 6 CPUs on 8. A vendor out of room: the next row; SuperCI's own first: no key.
+        assert_eq!(decide(&["blacksmith"], &labels, true, &all).get("superci/cpu=6").map(String::as_str), Some("blacksmith-8vcpu-ubuntu-2404"));
+        let no_blacksmith = |v: &Vendor| v.word != "blacksmith";
+        assert_eq!(decide(&["blacksmith", "groundbox", "aws"], &labels, false, &no_blacksmith).get("superci").map(String::as_str), Some("groundbox-2vcpu-ubuntu-2404"));
+        assert!(decide(&["aws", "blacksmith"], &labels, false, &all).is_empty());
+        assert!(decide(&[], &labels, false, &all).is_empty());
+    }
+
+    #[test]
+    fn minutes_left_by_each_vendors_rule() {
+        assert_eq!(minutes_left(vendor("blacksmith").unwrap(), "free", 2999.5), Some(0.5));
+        assert_eq!(minutes_left(vendor("github").unwrap(), "team", 100.0), Some(2900.0));
+        assert_eq!(minutes_left(vendor("monkci").unwrap(), "free", 1.0), Some(4999.0));
+        assert_eq!((minutes_left(vendor("namespace").unwrap(), "free", 9.0), minutes_left(vendor("avrea").unwrap(), "free", 9.0)), (None, None));
+    }
+
+    #[test]
+    fn the_map_is_json_within_githubs_size() {
+        let mut map = std::collections::BTreeMap::new();
+        assert_eq!(map_value(&map), "{}");
+        map.insert("superci/cpu=8".to_string(), "blacksmith-8vcpu-ubuntu-2404".to_string());
+        assert_eq!(map_value(&map), r#"{"superci/cpu=8":"blacksmith-8vcpu-ubuntu-2404"}"#);
+        for i in 0..2000 { map.insert(format!("superci/cpu=8/disk={i}"), "blacksmith-8vcpu-ubuntu-2404".to_string()); }
+        let v = map_value(&map);
+        assert!(v.len() <= MAP_MOST && v.len() > MAP_MOST - 100 && serde_json::from_str::<serde_json::Value>(&v).is_ok());
     }
 
     #[test]
