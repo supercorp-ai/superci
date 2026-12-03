@@ -1327,7 +1327,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     // What cannot be: said, nothing changed.
     for (fields, said) in [
         (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("cpu", "lots")], "cpu is a number of CPUs from 1 to 192"),
-        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("os", "windows"), ("arch", "arm64")], "Windows machines are x64"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("nospot", "on"), ("os", "windows"), ("arch", "arm64")], "Windows machines are x64"),
         (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("family", "m8g"), ("arch", "x64")], "That machine does not go together"),
         (vec![("action", "update"), ("name", "release"), ("part", "add"), ("runner", "nowhere")], "release: no runner called nowhere"),
         (vec![("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "Not_A_Name")], "That cannot name a queue"),

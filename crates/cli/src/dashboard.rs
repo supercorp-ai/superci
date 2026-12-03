@@ -11974,7 +11974,8 @@ mod rest_tests {
     /// so; no control plane, its title alone.
     #[test]
     fn a_queues_page_says_each_part_of_it() {
-        let status = serde_json::json!({ "labels": ["superci"], "aws_regions": ["us-east-1", "eu-north-1", "xx-nowhere-9"], "routing": { "default_queue": "standard" }, "queues": [
+        // (AWS's on-demand machines taken out of the order: none to add to a queue.)
+        let status = serde_json::json!({ "labels": ["superci"], "aws_regions": ["us-east-1", "eu-north-1", "xx-nowhere-9"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand", "off": true }] }, "queues": [
             { "name": "standard", "order": ["aws"] },
             { "name": "release", "order": ["aws-on-demand"], "machine": { "cpu": 8, "arch": "arm64", "os": "linux", "spot": false, "families": ["m8g"], "region": "eu-north-1" }, "max_cpu": 16, "max_jobs": 2, "max_minutes": 30, "daily_usd": 20.5, "monthly_usd": 200.0, "pins": ["acme/eu-*"],
               "allow": { "events": ["push", "merge_group", "deployment"], "branches": ["main"], "forks": true } },
@@ -12005,6 +12006,7 @@ mod rest_tests {
         assert!(raw.contains(r#"<div class="chips-in" data-list="branches"><span class="chip-x" data-v="main">main<button type="button" aria-label="Remove main">×</button></span>"#)
             && raw.contains(r#"<div class="chips-in" data-list="tags" hidden>"#) && raw.contains(r#"<input type="radio" name="tags-any" value="any" checked>"#) && raw.contains(r#"<div class="chips-in" data-list="pins"><span class="chip-x" data-v="acme/eu-*">"#), "{raw}");
         // Its runners: its own list, × and Add back to its page; renamed in a dialog naming where it was named lately.
+        assert!(html("deploy", None).matches(r#"name="part" value="add""#).count() == 1 && !html("deploy", None).contains(r#"name="runner" value="aws-on-demand""#), "{}", html("deploy", None));
         assert!(raw.contains(r#"<section class="card" id="queue-runners">"#) && raw.contains(r#"data-order="aws-on-demand" data-queue="release""#) && !raw.contains(r#"name="to" value="runners""#) && raw.contains("<summary>+ Add a runner</summary>"), "{raw}");
         assert!(raw.contains(r#"id="q-rename""#) && raw.contains(r#"<input type="hidden" name="part" value="rename">"#) && raw.contains("<ul class=\"seen-in\"><li>acme/app · Release</li></ul>") && !release.contains("still come here"), "{raw}");
         // Renamed: by a name it had too, those said; its jobs under them its own; a job of no workflow said so.
