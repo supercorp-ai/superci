@@ -113,6 +113,8 @@ pub struct Dashboard {
     job_shown: (String, String),
     /// The queue whose page is shown (`?p=queue&name=…`).
     queue_shown: String,
+    /// The provider account whose page is shown (its word: aws, cloudflare, modal-two).
+    provider_shown: String,
     /// The run its page shows (`?p=run&repo=…&id=…&attempt=…`).
     run_shown: (String, String, String),
     /// The Runs and Jobs pages' filter and the id to go on after, as their address says them.
@@ -1206,7 +1208,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -1952,7 +1954,10 @@ impl Dashboard {
     /// As `aws_account_section`, beside a control plane whose machines start in this account: each region it may use
     /// on a line of its own, with how the control plane's jobs use it (spot, on-demand, in which order), what AWS
     /// lets it run there at once, and whether the image jobs run on is there.
-    fn aws_account_section_for(&self, v: Option<&PlaneView>) -> String {
+    fn aws_account_section_for(&self, v: Option<&PlaneView>) -> String { self.aws_account_said(v, false) }
+
+    /// (`folded`: as an account's page shows it: each fact a line, what more there is to it opened in place.)
+    fn aws_account_said(&self, v: Option<&PlaneView>, folded: bool) -> String {
         let (Some(account), Some(look)) = (self.aws.as_ref().map(|a| a.account_id.clone()), self.aws_look()) else { return String::new() };
         let names = |regions: &[&str]| regions.iter().map(|r| region_short(r)).collect::<Vec<_>>().join(", ");
         let whose = |r: &superci_core::aws::Refusal| match r.by {
@@ -1960,7 +1965,7 @@ impl Dashboard {
             superci_core::aws::By::Unsaid => "AWS did not say by whose rule.".to_string(),
             _ => "By the permissions of the role or user signed in as.".to_string(),
         };
-        let row = |what: &str, value: String, more: String, end: String| format!(r#"<div><dt>{what}</dt><dd>{value}{}</dd>{end}</div>"#, if more.is_empty() { String::new() } else { format!("<small>{more}</small>") });
+        let row = |what: &str, value: String, more: String, end: String| if folded { folded_fact(what, &value, &more, &end) } else { format!(r#"<div><dt>{what}</dt><dd>{value}{}</dd>{end}</div>"#, if more.is_empty() { String::new() } else { format!("<small>{more}</small>") }) };
         let (allowed, spot_refused) = (look.allowed_regions(), matches!(look.spot, Some(aws::Answer::Refused(_))));
         // What kind of account it is, in a line.
         let (kind, tone, says) = match look.kind() {
@@ -2025,7 +2030,7 @@ impl Dashboard {
             format!(r#"<ul class="acct-regions">{lines}</ul>"#)
         } else if allowed.is_empty() { "None of those SuperCI works in".to_string() } else if refused.is_empty() { format!("All {} SuperCI works in", allowed.len()) } else { esc(&names(&allowed)) };
         let mut more = match refused.first() { Some((_, aws::Answer::Refused(r))) => format!("The other {} are refused. {}", refused.len(), whose(r)),
-            None if value.starts_with("<ul") && unsaid.is_empty() => format!("All {} SuperCI works in are allowed: add more on Runners.", allowed.len()), _ => String::new() };
+            None if value.starts_with("<ul") && unsaid.is_empty() => format!("All {} SuperCI works in are allowed: a runner starts machines in those its settings list.", allowed.len()), _ => String::new() };
         if !unsaid.is_empty() { more = format!("{more} AWS did not say for {}: Refresh asks again.", names(&unsaid)).trim().to_string() }
         // (Nothing has to be allowed for SuperCI to work: the guide is for whoever wants another region. Beside the
         // regions' lines, a link under them, which leaves the lines the whole width.)
@@ -2134,6 +2139,7 @@ impl Dashboard {
         let looking = self.aws_looking.contains(&account);
         let again = if looking { r#"<span class="waiting-for"><span class="mini-spin"></span>Asking AWS…</span>"#.to_string() }
             else { r#"<form method="post" action="/aws/look"><input type="hidden" name="next"><button class="button secondary sm" title="Asks AWS again what this account allows">Refresh</button></form>"#.to_string() };
+        if folded { return format!(r#"{}<div class="fold-top"><span>{}</span><span class="acct-do">{}{again}</span></div><div class="qsecs">{}</div>"#, if looking { r#"<div data-refresh="2"></div>"# } else { "" }, esc(&says), pill(tone, kind), rows.concat()) }
         format!(r#"{}<h2 class="list-title" id="aws-account">AWS account</h2><div class="picks page"><div class="acct"><div class="acct-head">{}<span><strong>{}</strong><small>{}</small></span><span class="acct-do">{}{again}</span></div><dl class="acct-facts">{}</dl></div></div>"#,
             if looking { r#"<div data-refresh="2"></div>"# } else { "" }, logo("aws", 32), esc(&account), esc(&says), pill(tone, kind), rows.concat())
     }
@@ -4894,6 +4900,7 @@ mark();load()})();</script>"#;
             "queue" => (self.queue_page(current), false),
             // (With what the AWS account in hand allows, when that is not everything.)
             "add-runners" => (self.providers_page(current), self.modal_pending.is_some()),
+            "provider" => (self.provider_page(current), false),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
             "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Jobs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), self.listed_card("jobs", current)), false),
             "job" => (self.job_page(current), false),
@@ -4926,7 +4933,7 @@ mark();load()})();</script>"#;
     }
 
     fn sidebar(section: &str) -> String {
-        let current = match section { "plane" => "planes", "queue" => "runners", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" => "planes", "queue" => "runners", "provider" => "add-runners", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
         let link = |id: &str, label: &str, icon: &str| format!(r#"<a href="/?p={id}" aria-current="{}">{icon}<span>{label}</span></a>"#, current == id);
         let nav = format!(r#"<nav class="nav">{}{}{}{}{}{}</nav>"#, link("overview", "Overview", ICON_OVERVIEW), link("repos", "Repositories", ICON_REPOS), link("runners", "Routing", ICON_RUNNERS),
             link("add-runners", "Providers", ICON_PROVIDERS), link("workflows", "Workflows", ICON_WORKFLOWS), link("runs", "Runs", ICON_JOBS));
@@ -5313,17 +5320,80 @@ impl Dashboard {
             .chain(records.accounts.iter().filter(|a| a.provider == "aws" && self.aws.iter().chain(&self.aws_others).any(|s| Some(&s.account_id) == a.cloud_id.as_ref())).map(|a| a.name.clone())).collect()
     }
 
-    /// Providers: every account runners come from, once each (what it allows, its regions, images and network), and
-    /// a new one connected.
+    /// Providers: every account runners come from, a card each (its runners, whether it holds the control plane),
+    /// opening its own page; a new one connected from a dialog.
     fn providers_page(&self, v: Option<&PlaneView>) -> String {
         let connect = self.add_runners_page(v);
-        let Some(v) = v.filter(|v| !v.order().is_empty()) else { return connect };
+        let Some(v) = v.filter(|v| !v.clouds().is_empty()) else { return connect };
+        let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
+        let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
+        let dialog = format!(r#"<dialog class="dlg wide" id="connect-provider" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job, in your own account</small></span>{close}</div>{picks}</div></dialog>"#);
+        let cards: String = v.clouds().iter().map(|word| self.provider_card(v, word)).collect();
+        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{ICON_PLUS} Connect a provider</button></span></div><p class="note" style="margin:-4px 0 18px">The accounts your runners start machines in. Which jobs go to which runner is <a href="/?p=runners">Routing</a>.</p><div class="prov-list">{cards}</div>{dialog}"#)
+    }
+
+    /// An account's title and what it is, as its card and page say it.
+    fn provider_said(&self, v: &PlaneView, word: &str) -> (String, String) {
+        let records = v.records();
+        match records.provider_of(word) {
+            "aws" => {
+                let id = if word == "aws" { aws_account(v) } else { records.accounts.iter().find(|a| a.name == word).and_then(|a| a.cloud_id.clone()) };
+                (if word == "aws" { "AWS".to_string() } else { format!("AWS · {word}") }, format!("Account {} · {}", id.unwrap_or_default(), regions_text(&v.pool_regions(&Pool::of(word))).replace(", then", ",")))
+            }
+            "cloudflare" => ("Cloudflare".to_string(), "Containers, through a small launcher in your Cloudflare".to_string()),
+            _ => (if word == "modal" { "Modal".to_string() } else { format!("Modal · {word}") }, "Sandboxes, through a small launcher in your Modal workspace".to_string()),
+        }
+    }
+
+    /// The runners an account gives, in the order: each with its state, the queues it is in.
+    fn provider_runners(&self, v: &PlaneView, word: &str) -> Vec<(usize, Pool)> {
+        v.order().into_iter().enumerate().filter(|(_, p)| v.records().account_of(&p.cloud) == word).collect()
+    }
+
+    fn provider_card(&self, v: &PlaneView, word: &str) -> String {
+        let (title, sub) = self.provider_said(v, word);
+        let here = v.plane.cloud() == v.records().provider_of(word) && (word == v.records().provider_of(word));
+        let state = if v.records().provider_of(word) == "aws" && word == "aws" { self.aws_look().map(|l| match l.kind() { aws::Kind::Open => pill("good", "Nothing refused"), aws::Kind::Unanswered => pill("open", "Not known"), _ => pill("open", "Restricted") }).unwrap_or_default() } else { pill("good", "Connected") };
+        let chips: String = self.provider_runners(v, word).iter().map(|(_, p)| {
+            let (_, name, _) = pool_text(v, p);
+            format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if p.off { " off" } else { "" }, esc(&name), if p.off { " · taken out" } else { "" })
+        }).collect();
+        format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{}{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#,
+            esc(word), logo(v.records().provider_of(word), 40), esc(&title), esc(&sub), if here { pill("accent", "Control plane") } else { String::new() })
+    }
+
+    /// An account's own page: what it is, its runners (their settings, the queues they are in), what it allows and
+    /// its settings, each a line opened in place; removing it, last.
+    fn provider_page(&self, v: Option<&PlaneView>) -> String {
+        let back = r#"<a class="chip" href="/?p=add-runners">‹ Providers</a>"#;
+        let word = self.provider_shown.clone();
+        let Some(v) = v.filter(|v| v.clouds().contains(&word)) else { return format!(r#"<div class="bar"><h1 class="page-title">Provider</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such provider", "It is not one of this CI's accounts.", "")) };
+        let provider = v.records().provider_of(&word).to_string();
+        let (title, sub) = self.provider_said(v, &word);
+        let (queues, _) = view_queues(v);
+        // Its runners: as their rows in Routing show them, with the queues each is in; their settings in the same dialogs.
+        let pools = pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), None);
+        let rows: String = self.provider_runners(v, &word).iter().map(|(i, p)| {
+            let (logo_key, name, what) = pool_text(v, p);
+            let (what, limits, state) = if p.off { (what, String::new(), pill("open", "taken out")) } else { pool_chips(v, p, what, self.cf_month, &self.modal_months, self.aws_look()) };
+            let inq: Vec<&str> = queues.iter().filter(|q| q.order.contains(&p.cloud)).map(|q| q.name.as_str()).collect();
+            let inq = if inq.is_empty() { "In no queue".to_string() } else { format!("In {}", inq.join(", ")) };
+            let gear = if p.off { String::new() } else { format!(r#"<button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{i}').showModal()">{ICON_GEAR}</button>"#, esc(&name)) };
+            format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>{} · {}</small></span><span class="pool-now">{limits}{state}</span>{gear}</li>"#, logo(&logo_key, 32), esc(&name), esc(&inq), esc(&what))
+        }).collect();
+        let dialogs = dialogs_in(&pools, r#"id="pool-"#);
+        // Its settings and removing it: the Clouds dialogs, by the account's place among them.
         let words = self.signed_in_words(v);
         let signed_in: Vec<&str> = words.iter().map(String::as_str).collect();
-        let accounts = clouds_card(v, &signed_in).replace("<h2>Clouds</h2>", "<h2>Your accounts</h2>");
-        let connect = connect.replacen(r#"<div class="picks page">"#, r#"<h2 class="section-title">Connect a provider</h2><div class="picks page">"#, 1);
-        let (bar, rest) = connect.split_once("</p>").unwrap_or((&connect, ""));
-        format!(r#"{bar}</p><div class="cards">{accounts}</div>{}{rest}"#, self.aws_account_section_for(Some(v)))
+        let n = 100 + v.clouds().iter().position(|c| *c == word).unwrap_or(0);
+        let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), r#"id="pool-"#);
+        let facts = if provider == "aws" && word == "aws" { self.aws_account_said(Some(v), true) } else { String::new() };
+        let here = v.plane.cloud() == provider && word == provider;
+        let plane_note = if here { format!(r#"<div class="prov-plane">{}<span>SuperCI's control plane runs in this account: GitHub and GitLab send their jobs to it.</span><a class="button secondary sm" href="/?p=planes">Control plane</a></div>"#, pill("accent", "Control plane")) } else { String::new() };
+        format!(r#"<div class="bar">{back}</div><section class="card prov-hero"><div class="prov-top">{}<span class="prov-main"><strong class="prov-title">{}</strong><small>{}</small></span><span class="prov-end"><button type="button" class="button secondary sm" onclick="document.getElementById('pool-{n}').showModal()">{ICON_GEAR} Settings</button></span></div>{plane_note}</section>
+<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=runners">Routing ›</a></div><p class="note">What this account gives jobs. Which queues use each is set in Routing.</p><ol class="pools">{rows}</ol></section>{}</div>{dialogs}{account_dialogs}"#,
+            logo(&provider, 48), esc(&title), esc(&sub),
+            if facts.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>What AWS allows it</h2></div>{facts}</section>"#) })
     }
 
     fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
@@ -6647,7 +6717,7 @@ fn empty_state(icon_svg: &str, title: &str, text: &str, action: &str) -> String 
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "all", "changes", "runners", "add-runners", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "all", "changes", "runners", "add-runners", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "repos", "gitlab"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -6675,9 +6745,9 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 15] = [
+const SECTION_TITLES: [(&str, &str); 16] = [
     ("queue", "Queue"),
-    ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("add-runners", "Providers"), ("runners", "Routing"),
+    ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("add-runners", "Providers"), ("provider", "Provider"), ("runners", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Jobs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
 
@@ -7017,6 +7087,31 @@ fn add_runner(id: &str, queue: &str, tiles: &str) -> String {
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
     let none = if tiles.is_empty() { r#"<p class="note">Every runner you have is in it.</p>"# } else { "" };
     format!(r#"<button type="button" class="pool-add" onclick="document.getElementById('{id}').showModal()"><span class="add-plus">{ICON_PLUS}</span>Add a runner</button><dialog class="dlg wide" id="{id}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a runner to {}</strong><small>It goes last in the order; drag it where you want it</small></span>{close}</div>{none}<div class="add-grid">{tiles}<a class="add-tile new" href="/?p=add-runners"><span class="add-new">{ICON_PLUS}</span><span class="add-main"><strong>Connect a provider</strong><small>AWS, Cloudflare, Modal and more</small></span></a></div></div></dialog>"#, esc(queue))
+}
+
+/// The `<dialog>`s in a piece of a page whose tag has `marker` (none nested in another).
+fn dialogs_in(html: &str, marker: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("<dialog") {
+        let Some(end) = rest[at..].find("</dialog>").map(|e| at + e + "</dialog>".len()) else { break };
+        let tag_end = rest[at..].find('>').map_or(at, |e| at + e);
+        if rest[at..tag_end].contains(marker) { out.push_str(&rest[at..end]) }
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// A fact about an account as a line of its page: what and its value; what more there is (a region's list, why,
+/// what to do), opened in place.
+fn folded_fact(what: &str, value: &str, more: &str, end: &str) -> String {
+    let rich = value.starts_with('<');
+    let summary = if rich { more.split(". ").next().unwrap_or_default().to_string() } else { value.to_string() };
+    let body = format!("{}{}{}", if rich { value.to_string() } else { String::new() }, if more.is_empty() || (rich && !more.contains(". ")) { String::new() } else { format!(r#"<p class="note">{more}</p>"#) }, end);
+    if body.trim().is_empty() || (!rich && more.is_empty() && end.is_empty()) {
+        return format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>{what}</strong></span><span class="qsec-val">{summary}</span></div>"#)
+    }
+    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{what}</strong><small>{summary}</small></span><span class="qsec-open">Details</span></summary><div class="qsec-body">{body}</div></details>"#)
 }
 
 /// What another queue's card is given: its head and note, and the queue (none: the default's, whose rows are the order).
@@ -8410,6 +8505,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
             if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
             if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
+            if q("p") == "provider" { lock(&shared).provider_shown = q("id").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect() }
             if q("p") == "queue" { lock(&shared).queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
             if q("p") == "job" { lock(&shared).job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref()))
