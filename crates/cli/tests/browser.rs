@@ -4771,9 +4771,12 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
 fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     for (case, said) in [("older app", "1 permission to add in its App"), ("other account", "Signed in to account 222222222222; its role is in 111111111111"), ("key only", "Sign in to check its role"),
-        ("two apps", "acme: 1 permission to add in its App")] {
+        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "3 permissions to add in its App"), ("label row off", "App superci-acme")] {
         let served = serve(|_| {});
         served.connect_github();
+        // (A vendor's label row in the order: the App is asked for what label rows add; one taken out asks nothing.)
+        if case == "label rows" { served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"blacksmith"}]}"#) }
+        if case == "label row off" { served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"blacksmith","off":true}]}"#) }
         // (An App made before it asked for Actions; a sign-in to another account than its role's; no sign-in; and
         // two such Apps, the second a person's own.)
         if case == "older app" || case == "two apps" { served.github.set_older_app(true) }
@@ -4797,6 +4800,11 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
             // Its review: what to add, and why.
             b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
             b.wait("document.querySelector('dialog[open]') && document.querySelector('dialog[open]').innerText.includes('Actions (write)')");
+        }
+        if case == "label rows" {
+            // Where each is in the App's settings.
+            b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
+            b.wait("document.querySelector('dialog[open]') && ['Variables (write)', 'Repository permissions → Variables → Read and write', 'Organization permissions → Variables → Read and write', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t))");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);

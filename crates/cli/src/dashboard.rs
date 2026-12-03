@@ -6192,12 +6192,14 @@ impl Dashboard {
                     format!(r#"{}<form method="post" action="/modal/signin"><input type="hidden" name="next"><button class="button secondary sm">Open again</button></form>"#, pill("open", "Waiting"))) }
                 else { row("modal", "Optional: its runners work without it", signin("modal")) });
         }
-        // GitHub: each organization's App (one each), what it asks for and what its installations accepted.
+        // GitHub: each organization's App (one each), what it asks for and what its installations accepted; with a
+        // label row in the order (a vendor's machines, or GitHub's own), what those add.
         let apps = status_apps(&st);
+        let label_rows = st["routing"]["order"].as_array().is_some_and(|o| o.iter().any(|p| p["off"] != true && p["cloud"].as_str().and_then(superci_core::vendors::vendor).is_some()));
         for app in &apps {
             let org = app["org"] != false;
             let (slug, owner, host) = (app["slug"].as_str().unwrap_or_default(), app["owner"].as_str().unwrap_or_default(), app["host"].as_str());
-            let asks = github_missing(&app["permissions"], org);
+            let asks = github_missing(&app["permissions"], org, label_rows);
             let whose = if apps.len() > 1 { format!("{owner}: ") } else { String::new() };
             let id = format!("perm-gh-{}", app["id"].as_u64().unwrap_or_default());
             let web = github::web_base(host);
@@ -6207,7 +6209,8 @@ impl Dashboard {
             let (sub, end) = if app["permissions"].is_object() && !asks.is_empty() {
                 // Where each is in the App's settings.
                 let place = asks.iter().map(|n| match n.id { "actions" => "Repository permissions → Actions → Read and write", "administration" => "Repository permissions → Administration → Read and write",
-                    "organization_self_hosted_runners" => "Organization permissions → Self-hosted runners → Read and write", _ => n.what }).collect::<Vec<_>>().join("; ");
+                    "organization_self_hosted_runners" => "Organization permissions → Self-hosted runners → Read and write", "actions_variables" => "Repository permissions → Variables → Read and write",
+                    "organization_actions_variables" => "Organization permissions → Variables → Read and write", "organization_administration" => "Organization permissions → Administration → Read-only", _ => n.what }).collect::<Vec<_>>().join("; ");
                 let accept = installs.iter().map(|i| open(&install_link(i), &format!("Open {}", i["account"].as_str().unwrap_or("the installation")), true)).collect::<String>();
                 dialogs.push_str(&perm_modal(&id, "Add in GitHub", &[
                     ("What to add", needs_card(&asks)),
@@ -6215,7 +6218,7 @@ impl Dashboard {
                     ("Accept it where it is installed", format!(r#"<p class="prompt-modal-instruction">GitHub asks the owners to accept it: open the installation and choose Review request.</p><div class="perm-action">{accept}</div>"#)),
                 ]));
                 (format!("{whose}{} to add in its App", count(asks.len(), "permission")), review(&id))
-            } else if let Some((i, missing)) = installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org))).find(|(_, m)| !m.is_empty()) {
+            } else if let Some((i, missing)) = installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org, label_rows))).find(|(_, m)| !m.is_empty()) {
                 let account = i["account"].as_str().unwrap_or_default();
                 dialogs.push_str(&perm_modal(&id, "Accept in GitHub", &[
                     (&format!("What {account} has not accepted"), needs_card(&missing)),

@@ -22,3 +22,4 @@ pub mod records;
 pub mod runner_service;
 pub mod secrets;
 pub mod settings;
+pub mod vendors;
