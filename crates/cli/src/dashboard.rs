@@ -10128,7 +10128,7 @@ mod tests {
         let vendor = |word: &str, left: serde_json::Value, running: f64, stalled: bool, installed: serde_json::Value| serde_json::json!({ "vendor": word, "name": word, "left": left, "running": running, "stalled": stalled, "installed": installed, "app": format!("https://github.com/apps/{word}-app"), "free": "3000 minutes a month" });
         let status = serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [
             vendor("blacksmith", 2900.0.into(), 60.0, false, true.into()), vendor("groundbox", 3000.0.into(), 0.0, false, false.into()), vendor("namespace", serde_json::Value::Null, 0.0, true, true.into()),
-            vendor("github", 20.0.into(), 60.0, false, serde_json::Value::Null), vendor("monkci", (-5.0).into(), 0.0, false, true.into())] }] } });
+            vendor("github", 20.0.into(), 60.0, false, serde_json::Value::Null), vendor("monkci", (-5.0).into(), 0.0, false, true.into())] }, { "owner": "beta", "vendors": [] }] } });
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         let card = free_minutes_card(&view);
         for said in ["<h2>Free minutes</h2>", "acme · 2900 minutes left of 3000 minutes a month", "Taking jobs", r#"href="https://github.com/apps/groundbox-app""#, "Install its App ↗", "acme · 3000 minutes a month, stops by itself", "Jobs wait", "Used up", "acme · 0 minutes left"] {

@@ -9258,15 +9258,18 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     // GitHub as it answered (2026-12-03): an organization's plan, the installation's repositories, a variable not
     // there yet (404, then made), one the App may not write (403), and the month's billing summary.
     let (plan, made, refuse, billed) = (Cel::new("free"), Cell::new(false), Cell::new(false), Cell::new(0.0));
+    let (none_installed, public_only) = (Cell::new(false), Cell::new(false));
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
+        ("GET", "https://api.github.com/app/installations") if none_installed.get() => Some(Response::new(200, "application/json", "[]")),
+        ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") && public_only.get() => answer(200, serde_json::json!({ "total_count": 1, "repositories": [{ "full_name": "acme/site", "private": false }] })),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "private": true }, { "full_name": "acme/site", "private": false }] })),
         ("GET", u) if u.starts_with("https://api.github.com/organizations/acme/settings/billing/usage/summary?year=") => answer(200, serde_json::json!({ "usageItems": [
             { "product": "Actions", "sku": "actions_linux", "grossQuantity": billed.get() }, { "product": "Actions", "sku": "actions_macos", "grossQuantity": 1.0 },
-            { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
+            { "product": "Actions", "sku": "actions_windows", "grossQuantity": 0.0 }, { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
         (_, u) if u.contains("/actions/variables") && refuse.get() => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI") if !made.get() => answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })),
         ("PATCH", _) => Some(Response::new(204, "application/json", "")),
@@ -9323,6 +9326,9 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         run(vendor_job("completed", 507, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
         assert_eq!(store.0.borrow().keys().filter(|k| k.contains(":github:")).count(), 1);
         assert!(!store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":507")));
+        // (Waiting, as GitHub says of a job held for an environment's approval: nothing to count yet.)
+        run(vendor_job("waiting", 508, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
+        assert!(!store.0.borrow().keys().any(|k| k.ends_with(":508")));
         // Groundbox's job waits over ten minutes without beginning: passed over too (nothing left: an empty map).
         store.0.borrow_mut().insert("vendor-live:acme:groundbox:504".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
         let _ = block_on(plane.alarm());
@@ -9384,6 +9390,19 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let written = variables(&clouds.0);
     assert_eq!((written.len(), written.last().map(|w| w.1.as_str())), (before + 1, Some("https://api.github.com/repos/acme/app/actions/variables/SUPERCI")));
     assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count(), plans);
+    // An installation with no private repositories: nowhere to write it. One with no installations, a CI with no
+    // App: nothing asked.
+    public_only.set(true);
+    run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 20, "acme/app", None, "superci/cpu=8"));
+    assert_eq!(variables(&clouds.0).len(), before + 1);
+    public_only.set(false);
+    none_installed.set(true);
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
+    none_installed.set(false);
+    let mut bare = personal.clone();
+    (bare.app, bare.more_apps) = (None, vec![]);
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &bare, cache: &cache, containers: None }.alarm());
+    assert_eq!(variables(&clouds.0).len(), before + 1);
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &personal, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["variable"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].clone()), (Some("repositories"), serde_json::Value::Null));
     // Queues with rules or pinned repositories keep their jobs from vendors; a queue with only vendors' rows fails a
@@ -9495,6 +9514,30 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let line = "${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=2'] || 'superci/cpu=2' }}";
     let j = start(&config, line, serde_json::json!({ "vars": [["SUPERCI", r#"{"superci/cpu=2":"elsewhere"}"#]] }));
     assert_eq!((j["label"].as_str(), j["cloud"].as_str()), (Some("superci/cpu=2"), Some("groundbox")), "{j}");
+    // A repository of an owner with no App here, or whose App is not installed: said.
+    let mut more = config.clone();
+    more.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
+    more.routing.carriers = vec!["acme/app".into(), "nobody/app".into(), "beta/app".into()];
+    for (repo, said) in [("nobody/app", "no GitHub App of nobody's here"), ("beta/app", "the App is not installed on beta")] {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
+        let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
+            .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": repo }).to_string())));
+        let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
+        let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["run_id"].as_u64() == run_id).unwrap_or_default();
+        assert!(j["error"].as_str().unwrap_or_default().contains(said), "{repo}: {j}");
+    }
+    // Only Groundbox in the order, and out of room: SuperCI's own runners connected since. A queue with no rows: its
+    // job fails there, saying so.
+    let mut alone = config.clone();
+    alone.routing.order = vec![Pool::of("groundbox")];
+    store.0.borrow_mut().insert("vendor-live:acme:groundbox:901".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
+    assert_eq!(start(&alone, "superci/cpu=4", serde_json::json!({}))["cloud"], "cloudflare");
+    store.0.borrow_mut().remove("vendor-live:acme:groundbox:901");
+    let mut empty = config.clone();
+    empty.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["groundbox".into(), "cloudflare".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() },
+        superci_core::plane::Queue { name: "empty".into(), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let j = start(&empty, "superci/queue=empty", serde_json::json!({}));
+    assert!(j["error"].as_str().unwrap_or_default().contains("the queue empty has no runners yet"), "{j}");
     // The carrier gone from GitHub: said with how to put it back.
     let gone = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/dispatches").then(|| Response::new(404, "application/json", r#"{"message":"Not Found"}"#.to_string())));
     let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };

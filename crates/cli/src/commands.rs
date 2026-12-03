@@ -1329,14 +1329,10 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         // A vendor's machines (Blacksmith, GitHub's own, …), reached by their labels: a row in the order, nothing to
         // connect here (its App is installed on GitHub from the vendor's own page).
         ("repositories", "update") => {
-            let here = std::env::current_dir().map_err(|e| e.to_string())?;
-            let out = std::process::Command::new("git").current_dir(&here).args(["rev-parse", "--show-toplevel"]).output().map_err(|e| format!("git: {e}"))?;
-            if !out.status.success() { return usage("Run it in a git checkout of the repository: it pushes the carrier to its origin.") }
-            let root = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            let root = crate::local_run::checkout_root("it pushes the carrier to the repository's origin")?;
             let repo = crate::local_run::repository(&root, args.get("repo"));
             if repo.starts_with("local/") { return usage("Say which GitHub repository: --repo=OWNER/NAME (its origin is not GitHub's).") }
             let mut d = signed_in();
-            in_use(&d)?;
             to_set(&mut d)?;
             let would = format!("push the branch {} with SuperCI's carrier to {repo} and let its runs from a computer run on vendors' machines", superci_core::plane::CARRIER_BRANCH);
             let fields = [field("action", "carrier_add"), field("repo", repo.clone())];
@@ -1346,54 +1342,41 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             Ok(Done { said: vec![format!("{repo} has its carrier (branch {}). Runs from a computer go to a vendor's machines when one is first in the order with free minutes.", superci_core::plane::CARRIER_BRANCH)], data: json!({ "ok": true, "repo": repo, "commit": commit }) })
         }
         ("workflows", "list" | "update") => {
-            let here = std::env::current_dir().map_err(|e| e.to_string())?;
-            let out = std::process::Command::new("git").current_dir(&here).args(["rev-parse", "--show-toplevel"]).output().map_err(|e| format!("git: {e}"))?;
-            if !out.status.success() { return usage("Run it in a git checkout: it reads .github/workflows there.") }
-            let dir = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join(".github/workflows");
+            let dir = crate::local_run::checkout_root("it reads .github/workflows there")?.join(".github/workflows");
             let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect()).unwrap_or_default();
             files.sort();
             if files.is_empty() { return usage("No workflows here: .github/workflows has no .yml files.") }
+            let name = |p: &std::path::Path| format!(".github/workflows/{}", p.file_name().and_then(|n| n.to_str()).unwrap_or_default());
+            let texts: Vec<(std::path::PathBuf, String)> = files.iter().map(|f| std::fs::read_to_string(f).map(|t| (f.clone(), t)).map_err(|e| format!("{}: {e}", name(f)))).collect::<std::result::Result<_, String>>()?;
             let mut d = signed_in();
             let v = view(&mut d)?;
             let base = v.label();
             // (Runners of its own: a row in the order that is not a vendor's.)
             let own_runners = v.order().iter().any(|p| !p.off && superci_core::vendors::vendor(&p.cloud).is_none());
             let ci = superci_core::route_lines::Ci { base: &base, own_runners, deploy_jobs: args.has("deploy-jobs") };
-            let name = |p: &std::path::Path| format!(".github/workflows/{}", p.file_name().and_then(|n| n.to_str()).unwrap_or_default());
             if w(1) == "list" {
-                let (mut said, mut data) = (vec![], vec![]);
-                for f in &files {
-                    let text = std::fs::read_to_string(f).map_err(|e| e.to_string())?;
-                    for j in superci_core::route_lines::jobs(&text, &ci) {
-                        use superci_core::route_lines::Route::*;
-                        let state = match &j.route {
-                            Routed { label, .. } => format!("routed ({label})"),
-                            Routable { label, .. } => format!("not routed: `superci workflows update` routes it as {label}"),
-                            Pinned { label, why } => format!("stays on SuperCI's runners: {label} ({why})"),
-                            Deploy { label } => format!("a deploy job ({label}): `superci workflows update --deploy-jobs` routes it"),
-                            Other { runs_on } => format!("left as it is: runs-on {runs_on}"),
-                        };
-                        said.push(format!("{}  {}  {state}", name(f), j.id));
-                        data.push(json!({ "file": name(f), "job": j.id, "line": j.line + 1, "route": j.route }));
-                    }
-                }
+                use superci_core::route_lines::Route::*;
+                let jobs: Vec<(String, superci_core::route_lines::Job)> = texts.iter().flat_map(|(f, t)| superci_core::route_lines::jobs(t, &ci).into_iter().map(move |j| (name(f), j))).collect();
+                let said = jobs.iter().map(|(f, j)| format!("{f}  {}  {}", j.id, match &j.route {
+                    Routed { label, .. } => format!("routed ({label})"),
+                    Routable { label, .. } => format!("not routed: `superci workflows update` routes it as {label}"),
+                    Pinned { label, why } => format!("stays on SuperCI's runners: {label} ({why})"),
+                    Deploy { label } => format!("a deploy job ({label}): `superci workflows update --deploy-jobs` routes it"),
+                    Other { runs_on } => format!("left as it is: runs-on {runs_on}"),
+                })).collect();
+                let data: Vec<Value> = jobs.iter().map(|(f, j)| json!({ "file": f, "job": j.id, "line": j.line + 1, "route": j.route })).collect();
                 return Ok(Done { said, data: json!({ "jobs": data }) })
             }
-            let mut changed: Vec<(std::path::PathBuf, String)> = vec![];
-            let mut labels: Vec<String> = vec![];
-            for f in &files {
-                let text = std::fs::read_to_string(f).map_err(|e| e.to_string())?;
-                let (new, routed) = superci_core::route_lines::update(&text, &ci);
-                labels.extend(routed);
-                if new != text { changed.push((f.clone(), new)) }
-            }
+            let updated: Vec<(std::path::PathBuf, String, String, Vec<String>)> = texts.into_iter().map(|(f, t)| { let (new, routed) = superci_core::route_lines::update(&t, &ci); (f, t, new, routed) }).collect();
+            let mut labels: Vec<String> = updated.iter().flat_map(|u| u.3.clone()).collect();
+            let changed: Vec<(std::path::PathBuf, String)> = updated.into_iter().filter(|u| u.2 != u.1).map(|u| (u.0, u.2)).collect();
             labels.sort();
             labels.dedup();
             // The labels first: the control plane has them before the files are pushed.
             to_set(&mut d)?;
             apply!(d, args, format!("route {} label{} through the SUPERCI variable and rewrite {} workflow file{}", labels.len(), if labels.len() == 1 { "" } else { "s" }, changed.len(), if changed.len() == 1 { "" } else { "s" }), "/routing",
                 &[field("action", "route_labels"), field("labels", serde_json::to_string(&labels).unwrap_or_default())]);
-            for (f, text) in &changed { std::fs::write(f, text).map_err(|e| format!("{}: {e}", name(f)))? }
+            changed.iter().try_for_each(|(f, text)| std::fs::write(f, text).map_err(|e| format!("{}: {e}", name(f))))?;
             let files: Vec<String> = changed.iter().map(|(f, _)| name(f)).collect();
             let said = if files.is_empty() { vec!["Every job that can be routed is.".to_string()] } else { vec![format!("Rewrote {}. Commit and push them: the SUPERCI variable is written within minutes, and a job before that runs on its fallback.", files.join(", "))] };
             Ok(Done { said, data: json!({ "ok": true, "files": files, "labels": labels }) })
@@ -1401,9 +1384,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("runners", "create") if superci_core::vendors::vendor(w(2)).is_some() => {
             let v = superci_core::vendors::vendor(w(2)).unwrap_or(&superci_core::vendors::VENDORS[0]);
             let mut d = signed_in();
-            let plane = in_use(&d)?;
             to_set(&mut d)?;
-            apply!(d, args, format!("add {} to the order of the control plane in use ({})", v.name, plane.place()), "/routing", &[field("action", "vendor_add"), field("cloud", v.word)]);
+            apply!(d, args, format!("add {} to the order of the control plane in use", v.name), "/routing", &[field("action", "vendor_add"), field("cloud", v.word)]);
             let app = v.app.map(|(slug, _)| format!(" Its GitHub App must be installed for your repositories: github.com/apps/{slug}.")).unwrap_or_default();
             Ok(Done { said: vec![format!("{} is in the order now, after the runners there.{app} Jobs reach it through the SUPERCI variable: `superci workflows update` routes your workflows' jobs.", v.name)], data: json!({ "ok": true, "runner": v.word }) })
         }
@@ -1411,7 +1393,6 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let word = w(2).to_string();
             confirmed(args, &format!("take {word} out of the order"))?;
             let mut d = signed_in();
-            in_use(&d)?;
             to_set(&mut d)?;
             Ok(Done::said(apply!(d, args, format!("take {word} out of the order"), "/routing", &[field("action", "vendor_remove"), field("cloud", word.clone())])))
         }

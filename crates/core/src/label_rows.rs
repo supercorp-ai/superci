@@ -157,8 +157,9 @@ impl<'a> ControlPlane<'a> {
         let labels: Vec<&str> = job["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
         let Some((v, m)) = labels.iter().find_map(|l| vendors::of_label(l)) else { return };
         if v.word == "github" && payload["repository"]["private"] != true { return }
-        let (Some(id), Some(owner)) = (job["id"].as_u64(), payload["repository"]["full_name"].as_str().and_then(|r| r.split('/').next())) else { return };
-        let owner = owner.to_ascii_lowercase();
+        // (GitHub says both of every job.)
+        let id = job["id"].as_u64().unwrap_or_default();
+        let owner = payload["repository"]["full_name"].as_str().unwrap_or_default().split('/').next().unwrap_or_default().to_ascii_lowercase();
         let now = self.clock.now_ms();
         let live = format!("{VENDOR_LIVE}{owner}:{}:{id}", v.word);
         let at = |k: &str| job[k].as_str().and_then(crate::aws::parse_iso_ms);
@@ -221,28 +222,21 @@ impl<'a> ControlPlane<'a> {
     /// A run from a computer's job carried to a vendor's machine: its runner's configuration kept for the carrier, and
     /// the carrier started at GitHub on the vendor's label (the repository's `superci.yml`, on its own branch).
     pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, v: &Vendor, m: &Machine) -> Result<()> {
-        let key = job_key(job);
-        let token = job.local.clone().ok_or("a run from a computer without its address")?;
-        let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else { return Err("its run from a computer is gone: what a run keeps is kept a day".into()) };
         let owner = job.repo.split('/').next().unwrap_or_default().to_string();
-        let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(&owner)).ok_or_else(|| format!("no GitHub App of {owner}'s here to start its carrier with"))?;
+        let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(&owner)).ok_or(format!("no GitHub App of {owner}'s here to start its carrier with"))?;
         let now = self.clock.now_ms();
-        let installation = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or_else(|| format!("the App is not installed on {owner}"))?;
+        let installation = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or(format!("the App is not installed on {owner}"))?;
         let gh = self.installation_token(app, installation.id).await?;
         let name = format!("{}-{}{}", runner_prefix(self.config.name(), &self.config.plane_id), job.job_id, job.runner_suffix);
+        let jit = self.hand_local(plane_url, job, &name).await?;
         let nonce = crate::crypto::random_token(24);
-        let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), &name);
         self.store.put_until(&format!("{CARRIER}{nonce}"), serde_json::json!({ "jit": jit, "repo": job.repo, "job": job.job_id }).to_string(), now + CARRIER_KEPT_MS).await?;
         let workflow = get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.and_then(|r| r["path"].as_str().map(str::to_string)).unwrap_or_default();
         let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": workflow, "job": job.name });
         github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, CARRIER_BRANCH, inputs).await
             .map_err(|e| if e.contains(": 404 ") { format!("{}'s carrier is not there (its branch {CARRIER_BRANCH}): `superci repositories update` in its checkout puts it back", job.repo) } else { e })?;
-        job.runner = Some(name.clone());
         (job.cloud, job.state, job.error, job.launched_ms) = (v.word.to_string(), "launched".into(), None, Some(now));
-        self.keep(&key, &*job).await?;
-        self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), now + RUNNER_KEPT_MS).await?;
-        handed.runner = name;
-        put_json(self.store, &format!("rjob:{token}"), &handed).await
+        self.keep(&job_key(job), &*job).await
     }
 
     /// `POST /carrier`: a carrier's job asks for the runner configuration kept for it, with GitHub's token for itself.
@@ -345,14 +339,14 @@ impl<'a> ControlPlane<'a> {
             let owner = app.owner.to_ascii_lowercase();
             let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
             let apps: Option<Vec<String>> = get_json(self.store, &format!("{VENDOR_APPS}{owner}")).await.ok().flatten();
-            let mut each = vec![];
-            for v in vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word))) {
+            let rows = vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)));
+            let each = futures::future::join_all(rows.map(|v| async {
                 let u = self.vendor_usage(&owner, v).await.unwrap_or_default();
                 let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used);
                 let installed = match v.app { None => Some(true), Some((slug, _)) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
-                each.push(serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
-                    "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words() }));
-            }
+                serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
+                    "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words() })
+            })).await;
             owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "variable": if plan.as_deref().is_some_and(|p| p != "free") { "organization" } else { "repositories" },
                 "map": self.store.get(&format!("{LABEL_MAP}{}", app.owner)).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()), "vendors": each, "month": month_of(self.clock.now_ms()) }));
         }

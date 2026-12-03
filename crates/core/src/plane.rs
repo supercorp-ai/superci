@@ -853,7 +853,7 @@ const SPOT_NOT_ALLOWED_KEY: &str = "spot-not-allowed";
 /// How a job fails when AWS lets the account run no GPU machines (followed by the quota to raise).
 const NO_GPU_QUOTA: &str = "AWS lets this account run no GPU machines yet: ask AWS for more in Service Quotas, ";
 
-pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map(|(_, name)| *name).or_else(|| crate::vendors::vendor(cloud).map(|v| v.name)).unwrap_or(cloud) }
+pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map_or(cloud, |(_, name)| *name) }
 
 /// Each cloud a job's machine can be in, as people read it.
 pub const CLOUD_NAMES: [(&str, &str); 5] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions")];
@@ -4401,6 +4401,25 @@ impl<'a> ControlPlane<'a> {
     /// A job just claimed gets its machine once the event that brought it is answered, where the runtime can do
     /// that (see `Timer::later`): GitHub and GitLab wait ten seconds for the answer and count the event as failed
     /// after, and AWS can take longer to give a machine. Where it cannot, here and now, as before.
+    /// A run from a computer's job handed to a runner named `name`: the configuration its runner starts with (it takes
+    /// the job from this control plane, at its own address), on a machine of SuperCI's or a vendor's (`carry`).
+    async fn hand_local(&self, plane_url: &str, job: &mut Job, name: &str) -> Result<String> {
+        let token = job.local.clone().ok_or("a run from a computer without its address")?;
+        // (What its run kept goes after a day: a job still waiting then has nothing for a runner to take, and gets no
+        // machine. Not tried again.)
+        let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else {
+            job.cloud = String::new();
+            return Err("its run from a computer is gone: what a run keeps is kept a day".into())
+        };
+        let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), name);
+        job.runner = Some(name.to_string());
+        self.keep(&job_key(job), &*job).await?;
+        self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
+        handed.runner = name.to_string();
+        put_json(self.store, &format!("rjob:{token}"), &handed).await?;
+        Ok(jit)
+    }
+
     async fn start_soon(&self, plane_url: &str, job: &mut Job) -> Result<()> {
         let key = job_key(job);
         self.keep(&key, &*job).await?;
@@ -4520,20 +4539,7 @@ impl<'a> ControlPlane<'a> {
             let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else { job.job_id.to_string() }, job.runner_suffix);
             let work = if job.provider == "local" {
                 // A run from a computer: its runner takes the job from this control plane, at its own address.
-                let token = job.local.clone().ok_or("a run from a computer without its address")?;
-                // (What its run kept goes after a day: a job still waiting then has nothing for a runner to take, and
-                // gets no machine. Not tried again.)
-                let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else {
-                    job.cloud = String::new();
-                    return Err("its run from a computer is gone: what a run keeps is kept a day".into())
-                };
-                let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), &name);
-                job.runner = Some(name.clone());
-                self.keep(&key, &*job).await?;
-                self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
-                handed.runner = name.clone();
-                put_json(self.store, &format!("rjob:{token}"), &handed).await?;
-                Work::GitHub { jit, check: None }
+                Work::GitHub { jit: self.hand_local(plane_url, job, &name).await?, check: None }
             } else if gitlab {
                 let gl = self.gitlab_of(job).ok_or("its GitLab is not connected any more")?;
                 let token = self.gitlab_runner(gl, job).await?;

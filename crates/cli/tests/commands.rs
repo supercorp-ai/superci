@@ -310,6 +310,16 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     assert_eq!(states, [("tests", "routable"), ("gpu", "pinned"), ("deploy", "deploy"), ("ship", "other")], "{listed}");
     let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
     assert!(said.contains(".github/workflows/ci.yml  tests  not routed: `superci workflows update` routes it as superci/cpu=8") && said.contains("stays on SuperCI's runners") && said.contains("--deploy-jobs"), "{said}");
+    // A workflow that cannot be read, and one that cannot be written: said, by name.
+    std::fs::create_dir_all(dir.join(".github/workflows/broken.yml")).unwrap();
+    let o = in_dir(&["workflows", "list"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(".github/workflows/broken.yml"), "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::remove_dir(dir.join(".github/workflows/broken.yml")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join(".github/workflows/ci.yml"), std::fs::Permissions::from_mode(0o444)).unwrap();
+    let o = in_dir(&["workflows", "update"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(".github/workflows/ci.yml: "), "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::set_permissions(dir.join(".github/workflows/ci.yml"), std::fs::Permissions::from_mode(0o644)).unwrap();
     // A dry run writes nothing; the update tells the control plane the labels, then rewrites the lines.
     let o = in_dir(&["workflows", "update", "--dry-run", "--json"]);
     let would: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -363,6 +373,20 @@ fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
     assert_eq!(git(&remote, &["show", "superci:.github/workflows/superci.yml"]), superci_core::plane::CARRIER_YML.trim_end());
     assert!(std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).all(|e| e.file_name() == ".git"));
     let first = git(&remote, &["rev-parse", "superci"]);
+    // Each step git refuses, and no folder for the carrier's file: said, the branch as it was.
+    let real = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+    let bin = home.join("fake-git");
+    std::fs::create_dir_all(&bin).unwrap();
+    for step in ["hash-object", "update-index", "write-tree", "commit-tree", "push"] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(bin.join("git"), format!("#!/bin/sh\n[ \"$1\" = {step} ] && {{ echo \"refused {step}\" >&2; exit 1; }}\nexec {} \"$@\"\n", real.trim())).unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let o = common::command(&home).current_dir(&dir).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).args(["repositories", "update", "--repo=acme/app"]).output().unwrap();
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(&format!("refused {step}")), "{step}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    let o = common::command(&home).current_dir(&dir).env("TMPDIR", home.join("no-such-folder")).args(["repositories", "update", "--repo=acme/app"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no-such-folder"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(git(&remote, &["rev-parse", "superci"]), first);
     // Again: the same commit.
     assert!(in_dir(&["repositories", "update", "--repo=acme/app"]).status.success());
     assert_eq!(git(&remote, &["rev-parse", "superci"]), first);
