@@ -11976,7 +11976,7 @@ mod rest_tests {
     fn a_queues_page_says_each_part_of_it() {
         let status = serde_json::json!({ "labels": ["superci"], "aws_regions": ["us-east-1", "eu-north-1", "xx-nowhere-9"], "routing": { "default_queue": "standard" }, "queues": [
             { "name": "standard", "order": ["aws"] },
-            { "name": "release", "order": ["aws-on-demand"], "machine": { "cpu": 8, "arch": "arm64", "os": "linux", "spot": false, "family": "m8g", "region": "eu-north-1" }, "max_cpu": 16, "max_jobs": 2, "max_minutes": 30, "daily_usd": 20.5, "monthly_usd": 200.0, "pins": ["acme/eu-*"],
+            { "name": "release", "order": ["aws-on-demand"], "machine": { "cpu": 8, "arch": "arm64", "os": "linux", "spot": false, "families": ["m8g"], "region": "eu-north-1" }, "max_cpu": 16, "max_jobs": 2, "max_minutes": 30, "daily_usd": 20.5, "monthly_usd": 200.0, "pins": ["acme/eu-*"],
               "allow": { "events": ["push", "merge_group", "deployment"], "branches": ["main"], "forks": true } },
             { "name": "deploy", "was": ["ship", "out"], "machine": { "os": "windows", "arch": "x64" }, "allow": { "repos": ["acme/app"] } }],
             "queue_spend": { "release": 12.25 }, "jobs": [
