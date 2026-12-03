@@ -6011,7 +6011,7 @@ impl<'a> ControlPlane<'a> {
         // (Read without the SUPERCI variable, which says where a job at GitHub goes: a run from a computer goes by its
         // own label, its row decided here, and a `--var` given with it never changes its machine.)
         let mut own = values.clone();
-        if let Some(vars) = own.get_mut("vars").and_then(|v| v.as_object_mut()) { vars.retain(|k, _| !k.to_ascii_uppercase().starts_with("SUPERCI")) }
+        own.get_mut("vars").and_then(|v| v.as_object_mut()).into_iter().for_each(|vars| vars.retain(|k, _| !k.to_ascii_uppercase().starts_with("SUPERCI")));
         let runs_on = job.and_then(|j| j.get("runs-on")).and_then(|n| n.text()).map(|t| crate::expression::interpolate(t, &crate::expression::Contexts { values: &own, status: crate::expression::Status::Success })).transpose()?.unwrap_or_default();
         let label = if self.config.parse(&runs_on).is_some() { runs_on } else { self.config.label.clone() };
         let now = self.clock.now_ms();

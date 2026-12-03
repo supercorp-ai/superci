@@ -164,6 +164,7 @@ mod tests {
         let l = line("superci/cpu=8", "superci/cpu=8");
         assert_eq!(l, "${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }}");
         assert_eq!(routed(&l), Some(("superci/cpu=8".into(), "superci/cpu=8".into())));
+        assert_eq!(routed("${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c'd' }}"), None);
         for not in ["superci", "${{ vars.X }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'] }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'b'] || 'c' }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c' }} x"] { assert_eq!(routed(not), None, "{not}") }
     }
 
@@ -193,6 +194,10 @@ mod tests {
         assert!(jobs(FILE.replace("jobs:", "steps:").as_str(), &CI).is_empty());
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ''\n", &CI)[0].route, Route::Other { runs_on: String::new() });
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n", &CI)[0].route, Route::Other { runs_on: "${{ matrix.os }}".into() });
+        // Blank lines and comments between a job's keys; a key deeper in (a matrix's) is not the job's; a job whose
+        // key is no key, and its lines, are none.
+        let odd = "jobs:\n\n  a:\n    # c\n\n    strategy:\n      runs-on: nested\n    runs-on: real\n  b c:\n    runs-on: x\n";
+        assert_eq!(jobs(odd, &CI), [Job { id: "a".into(), line: 7, route: Route::Other { runs_on: "real".into() } }]);
         // What is no key of a job: an empty one, a list item, text with spaces before its colon; a quoted key is one.
         assert_eq!([key(": x"), key("-a: b"), key("a b: c"), key("#a: b")], [None, None, None, None]);
         assert_eq!(key("  \"runs-on\": x"), Some(("runs-on".to_string(), " x")));

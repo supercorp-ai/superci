@@ -297,6 +297,7 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     let ci = "on: push\njobs:\n  tests:\n    runs-on: superci/cpu=8 # fast\n    steps:\n      - run: make test\n  gpu:\n    runs-on: superci/gpu=any\n  deploy:\n    environment: prod\n    runs-on: ubuntu-latest\n";
     std::fs::write(dir.join(".github/workflows/ci.yml"), ci).unwrap();
     std::fs::write(dir.join(".github/workflows/notes.txt"), "not a workflow").unwrap();
+    std::fs::write(dir.join(".github/workflows/release.yaml"), "on: push\njobs:\n  ship:\n    runs-on: [self-hosted, linux]\n").unwrap();
     let in_dir = |args: &[&str]| common::command(&home).current_dir(&dir).args(args).output().unwrap();
     // Not a checkout yet: said.
     let o = in_dir(&["workflows", "list"]);
@@ -306,7 +307,7 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     let o = in_dir(&["workflows", "list", "--json"]);
     let listed: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     let states: Vec<(&str, &str)> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["job"].as_str().unwrap(), j["route"]["state"].as_str().unwrap())).collect();
-    assert_eq!(states, [("tests", "routable"), ("gpu", "pinned"), ("deploy", "deploy")], "{listed}");
+    assert_eq!(states, [("tests", "routable"), ("gpu", "pinned"), ("deploy", "deploy"), ("ship", "other")], "{listed}");
     let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
     assert!(said.contains(".github/workflows/ci.yml  tests  not routed: `superci workflows update` routes it as superci/cpu=8") && said.contains("stays on SuperCI's runners") && said.contains("--deploy-jobs"), "{said}");
     // A dry run writes nothing; the update tells the control plane the labels, then rewrites the lines.
@@ -322,8 +323,13 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     assert_eq!(routing["route_labels"], serde_json::json!(["superci/cpu=2", "superci/cpu=8"]), "{routing}");
     // Again: nothing left to route.
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update", "--deploy-jobs"]).stdout).contains("Every job that can be routed is."));
+    // With a vendor first and SuperCI's own runners taken out: read without runners of its own.
+    assert!(common::command(&home).args(["runners", "create", "groundbox"]).output().unwrap().status.success());
+    assert!(common::command(&home).args(["runners", "order", "groundbox"]).output().unwrap().status.success());
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains("routed (superci/cpu=8)"));
     // No workflows: said.
     std::fs::remove_file(dir.join(".github/workflows/ci.yml")).unwrap();
+    std::fs::remove_file(dir.join(".github/workflows/release.yaml")).unwrap();
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stderr).contains("No workflows here"));
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -337,8 +343,11 @@ fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
     let git = |at: &std::path::Path, args: &[&str]| { let o = std::process::Command::new("git").current_dir(at).args(args).output().unwrap(); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).trim().to_string() };
     git(&home, &["init", "-q", "--bare", remote.to_str().unwrap()]);
     git(&dir, &["init", "-q"]);
-    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
     let in_dir = |args: &[&str]| common::command(&home).current_dir(&dir).args(args).output().unwrap();
+    // No origin to push to: git's refusal said, nothing told to the control plane.
+    let o = in_dir(&["repositories", "update", "--repo=acme/app"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("git push"), "{}", String::from_utf8_lossy(&o.stderr));
+    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
     // Its origin is not GitHub's: which repository is asked.
     let o = in_dir(&["repositories", "update"]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--repo=OWNER/NAME"), "{}", String::from_utf8_lossy(&o.stderr));

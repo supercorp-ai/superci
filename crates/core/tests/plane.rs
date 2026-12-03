@@ -9260,6 +9260,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let (plan, made, refuse, billed) = (Cel::new("free"), Cell::new(false), Cell::new(false), Cell::new(0.0));
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
+        (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "private": true }, { "full_name": "acme/site", "private": false }] })),
@@ -9317,6 +9318,11 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         run(vendor_job("completed", 502, "acme/site-public", "ubuntu-24.04", 30));
         run(vendor_job("completed", 503, "acme/app", "windows-latest", 30));
         assert!(!store.0.borrow().keys().any(|k| k.contains(":github:")));
+        // A private repository's job on GitHub's own machine is counted; a job that took no time uses nothing.
+        run(vendor_job("completed", 506, "acme/app", "ubuntu-24.04", 30));
+        run(vendor_job("completed", 507, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
+        assert_eq!(store.0.borrow().keys().filter(|k| k.contains(":github:")).count(), 1);
+        assert!(!store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":507")));
         // Groundbox's job waits over ten minutes without beginning: passed over too (nothing left: an empty map).
         store.0.borrow_mut().insert("vendor-live:acme:groundbox:504".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
         let _ = block_on(plane.alarm());
@@ -9354,12 +9360,50 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     }
     assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
+    // (Within the hour: GitHub's billing is not read again.)
+    let asked = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/settings/billing/")).count();
+    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 19, "acme/app", None, "superci/os=windows"));
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/settings/billing/")).count(), asked);
     // Refused: noted for the dashboard.
     refuse.set(true);
     billed.set(0.0);
-    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed"));
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed") && !k.starts_with("vendor-apps-read:"));
     run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 12, "acme/app", None, "superci/cpu=2"));
-    assert!(store.0.borrow().contains_key("denied:github:actions_variables"));
+    assert!(store.0.borrow().contains_key("denied:github:actions_variables") && store.0.borrow().contains_key("denied:github:organization_administration"));
+    refuse.set(false);
+    // A personal account's App: no plan read, no organization variable; each private repository's. A first label no
+    // vendor runs writes nothing.
+    let store = Mem::default();
+    let mut personal = config.clone();
+    personal.app = Some(App { owner_is_org: false, ..app() });
+    personal.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
+    let (before, plans) = (variables(&clouds.0).len(), clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count());
+    run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 14, "acme/app", None, "superci/cpu=6"));
+    assert_eq!(variables(&clouds.0).len(), before);
+    run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 15, "acme/app", None, "superci/cpu=2"));
+    let written = variables(&clouds.0);
+    assert_eq!((written.len(), written.last().map(|w| w.1.as_str())), (before + 1, Some("https://api.github.com/repos/acme/app/actions/variables/SUPERCI")));
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count(), plans);
+    let status = json(&run_label(&store, &clouds, &wakes, &cache, &personal, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!((status["label_rows"]["owners"][0]["variable"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].clone()), (Some("repositories"), serde_json::Value::Null));
+    // Queues with rules or pinned repositories keep their jobs from vendors; a queue with only vendors' rows fails a
+    // job that still came with SuperCI's label.
+    {
+        use superci_core::plane::{Allow, Queue};
+        let store = Mem::default();
+        let mut queued = config.clone();
+        queued.routing.order = vec![Pool::of("cloudflare")];
+        let forks = Allow { forks: true, ..Default::default() };
+        queued.records.queues = vec![Queue { name: "standard".into(), order: vec!["cloudflare".into()], allow: forks.clone(), ..Default::default() },
+            Queue { name: "release".into(), order: vec!["groundbox".into(), "cloudflare".into()], allow: Allow { branches: vec!["main".into()], ..forks.clone() }, ..Default::default() },
+            Queue { name: "eu".into(), order: vec!["groundbox".into(), "cloudflare".into()], pins: vec!["acme/eu".into()], allow: forks.clone(), ..Default::default() },
+            Queue { name: "vendors".into(), order: vec!["groundbox".into()], allow: forks, ..Default::default() }];
+        let before = variables(&clouds.0).len();
+        for (job, label) in [(16, "superci/queue=release"), (17, "superci/queue=eu"), (18, "superci/queue=vendors")] { run_label(&store, &clouds, &wakes, &cache, &queued, labelled("queued", job, "acme/app", None, label)); }
+        assert_eq!((variables(&clouds.0).len(), value(&clouds.0).as_deref()), (before + 1, Some(r#"{"superci/queue=vendors":"groundbox-2vcpu-ubuntu-2404"}"#)));
+        let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:18"]).unwrap();
+        assert!(job["error"].as_str().unwrap_or_default().contains("the queue vendors has only vendors' runners"), "{job}");
+    }
     // No label row in any queue: nothing noticed, nothing counted, nothing asked of GitHub.
     let (store, quiet) = (Mem::default(), FakeClouds::default());
     config.routing.order = vec![Pool::of("cloudflare")];
@@ -9369,6 +9413,14 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let _ = block_on(plane.alarm());
     assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
     assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
+}
+
+/// A queue may list a vendor's row beside SuperCI's own runners, whether or not the order has it; only SuperCI's own
+/// runners have to run its machine.
+#[test]
+fn a_queue_may_list_a_vendors_row_beside_superci_s_own_runners() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.routing.order = vec![Pool::of("aws")]; });
+    assert_eq!(p.write(serde_json::json!([set(&["queues", "vend"], serde_json::json!({ "name": "vend", "order": ["groundbox", "aws"], "machine": { "cpu": 64 }, "allow": { "forks": true } }), None)])).status, 200);
 }
 
 /// One request to a control plane of these settings.
@@ -9463,6 +9515,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         online_only_public_documents_and_a_yes_no_health,
         a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_variable,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
+        a_queue_may_list_a_vendors_row_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,
         a_provider_in_the_order_that_is_not_connected_is_said,
         bills_are_kept_as_a_computer_read_them_and_said_for_this_month,
