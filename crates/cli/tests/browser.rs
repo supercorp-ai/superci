@@ -3322,7 +3322,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false]));
     // Who may use it: a branch typed as a chip, the push event ticked; saved, and said on its line.
     b.click("#q-allow summary", "Who may use it");
-    b.click("#q-allow .seg-any label", "Only these");
+    b.click(r#"#q-allow .seg-any label:has(input[name="branches-any"][value="only"])"#, "Only these");
     b.wait(r#"!document.querySelector('[data-list="branches"]').hidden"#);
     b.fill(r#"[data-list="branches"] .chip-add"#, "main");
     for kind in ["keyDown", "keyUp"] { b.call("Input.dispatchKeyEvent", serde_json::json!({ "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 })).unwrap(); }

@@ -1309,7 +1309,9 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         for _ in 0..80 { if html("queue&name=release").contains(&want) { break } std::thread::sleep(std::time::Duration::from_millis(250)) }
         assert!(html("queue&name=release").contains(&want), "{fields:?}: {}", html("queue&name=release"));
     }
-    assert!(html("queue&name=release").contains(r#"<summary>+ Add a runner</summary>"#) && html("runners").contains(r#"aria-label="Remove Cloudflare from release""#));
+    // (Its card on the Runners page alike; every runner of this control plane's order in it, none left to add.)
+    let (own, runners) = (html("queue&name=release"), html("runners"));
+    assert!(own.contains(r#"aria-label="Remove Cloudflare from release""#) && runners.contains(r#"aria-label="Remove Cloudflare from release""#) && runners.contains(r#"<input type="hidden" name="to" value="runners">"#), "{own}\n{runners}");
     // Its machine, limits, and who may use it, each by itself.
     for (fields, shown) in [
         (vec![("part", "machine"), ("cpu", "2"), ("ram", "8")], "2 CPU"),
