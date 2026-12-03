@@ -318,7 +318,7 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
     assert!(now.contains("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }} # fast") && now.contains("['superci/cpu=2'] || 'superci/cpu=2'") && now.contains("runs-on: superci/gpu=any"), "{now}");
-    let routing = json(&home, &["status"]).1["control_plane"]["status"]["routing"].clone();
+    let routing = json(&home, &["status"]).1["status"]["routing"].clone();
     assert_eq!(routing["route_labels"], serde_json::json!(["superci/cpu=2", "superci/cpu=8"]), "{routing}");
     // Again: nothing left to route.
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update", "--deploy-jobs"]).stdout).contains("Every job that can be routed is."));
@@ -357,7 +357,7 @@ fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
     // Again: the same commit.
     assert!(in_dir(&["repositories", "update", "--repo=acme/app"]).status.success());
     assert_eq!(git(&remote, &["rev-parse", "superci"]), first);
-    let routing = json(&home, &["status"]).1["control_plane"]["status"]["routing"].clone();
+    let routing = json(&home, &["status"]).1["status"]["routing"].clone();
     assert_eq!(routing["carriers"], serde_json::json!(["acme/app"]), "{routing}");
     // Not a checkout: said. --runners takes api alone.
     let o = common::command(&home).current_dir(&home).args(["repositories", "update"]).output().unwrap();
@@ -372,7 +372,7 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
     let text = |args: &[&str]| { let o = superci(&home, args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned() };
-    let order = || json(&home, &["status"]).1["control_plane"]["status"]["routing"]["order"].as_array().cloned().unwrap_or_default().iter().map(|p| (p["cloud"].as_str().unwrap_or_default().to_string(), p["off"] == true)).collect::<Vec<_>>();
+    let order = || json(&home, &["status"]).1["status"]["routing"]["order"].as_array().cloned().unwrap_or_default().iter().map(|p| (p["cloud"].as_str().unwrap_or_default().to_string(), p["off"] == true)).collect::<Vec<_>>();
     // Added after the rows there, said with its App and how jobs reach it.
     let said = text(&["runners", "create", "groundbox"]);
     assert!(said.contains("Groundbox is in the order now") && said.contains("github.com/apps/groundbox-dev") && said.contains("superci workflows update"), "{said}");
