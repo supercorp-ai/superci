@@ -3314,8 +3314,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.click(r#"#queue-release button[aria-label="Remove Cloudflare from release"]"#, "");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand'"#);
     b.click("#queue-release details.add-runner summary", "Add a runner");
-    b.click("#queue-release details.add-runner li", "Cloudflare");
-    b.click("#queue-release details.add-runner li button", "Add");
+    b.click(r#"#queue-release details.add-runner li:has(input[name="runner"][value="cloudflare"]) button"#, "Add");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
     // Its page: each part a line, none open.
     b.goto(&format!("{link}&p=queue&name=release"));
