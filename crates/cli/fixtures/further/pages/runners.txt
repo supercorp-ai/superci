@@ -2,9 +2,7 @@ Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no 
 What is there is not shown; it is asked again on the next page.
 Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
 What is there is not shown; it is asked again on the next page.
-Runners + New queue New queue Its runners, machine, limits and rules are set on its page Name What a label names it with: queue=release.
-Not default.
-Cancel Make it + Add provider Runner providers Each provider starts a fresh runner for every job.
+Runners + New queue + Add provider Runner providers Each provider starts a fresh runner for every job.
 A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next.
 When all are full, it waits.
 Drag to reorder.
@@ -132,4 +130,6 @@ Limits count the machines jobs ran on, as estimated here.
 A cloud's bill also has storage and small fees, and jobs already running finish.
 Daily limit $ $0.00 today (UTC).
 A day that runs away stops that day.
-Cancel Save D default AWS · 111111111111 · us-east-1 New workspace…
+Cancel Save New queue Its runners, machine, limits and rules are set on its page Name What a label names it with: queue=release.
+Not default.
+Cancel Make it D default AWS · 111111111111 · us-east-1 New workspace…
