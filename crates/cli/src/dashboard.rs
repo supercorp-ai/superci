@@ -150,6 +150,8 @@ pub struct Dashboard {
     /// What each AWS account signed in to allows (see `aws::Look`), and when it was asked: looked at where a control
     /// plane or runners are set up, again after ten minutes.
     aws_looks: HashMap<String, (u64, aws::Look)>,
+    /// When the look kept for each account was begun: one begun before it, ending after, is not kept over it.
+    aws_look_begun: HashMap<String, u64>,
     /// The regions AWS is copying the image jobs run on into, by account (asked with the look).
     aws_copying: HashMap<String, Vec<String>>,
     /// The AWS accounts being looked at again beside the pages just now (see `look_all`).
@@ -1205,7 +1207,7 @@ impl Dashboard {
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
             status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
-            manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
+            manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
     /// A dashboard that remembers: with SuperCI's own sign-ins from its folder, kept there again as they change. A
@@ -2575,13 +2577,17 @@ impl Dashboard {
     /// A look at an AWS account is kept for its pages. Not one AWS did not answer: with the credentials over, the
     /// sign-in is seen to (above); otherwise the look before it stands, and AWS is asked again in a moment. Only
     /// with none before is it kept, to say that AWS did not answer.
-    fn take_look(&mut self, account: String, look: aws::Look, copying: Vec<String>, behind: Vec<(String, String, String, bool)>) {
+    /// (`begun`: when it was asked for. Two may be asked at once, beside a page and in its drawing: the one begun
+    /// first, ending last, would put back what AWS said before.)
+    fn take_look(&mut self, account: String, begun: u64, look: aws::Look, copying: Vec<String>, behind: Vec<(String, String, String, bool)>) {
+        if self.aws_look_begun.get(&account).is_some_and(|kept| begun < *kept) { return }
         if let Some(said) = look.unanswered().map(str::to_string) {
             if aws::expired(&said) { self.aws_looks.remove(&account); return self.aws_cut_short() }
             if let Some((at, _)) = self.aws_looks.get_mut(&account) { *at = now_ms(); return }
         }
         self.aws_copying.insert(account.clone(), copying);
         self.aws_behind.insert(account.clone(), behind);
+        self.aws_look_begun.insert(account.clone(), begun);
         self.aws_looks.insert(account, (now_ms(), look));
     }
 
@@ -4600,14 +4606,15 @@ mark();load()})();</script>"#;
                     d.aws_looking.insert(a.clone());
                     let (shared, account) = (shared.clone(), a.clone());
                     std::thread::spawn(move || {
+                        let begun = now_ms();
                         let (look, copying, behind) = look_all(&creds);
                         let mut d = lock(&shared);
                         d.aws_looking.remove(&account);
-                        d.take_look(account, look, copying, behind);
+                        d.take_look(account, begun, look, copying, behind);
                     });
                 }
             }
-            let look_creds = if unlooked && on_page { d.aws_creds().ok().zip(account) } else { None };
+            let look_creds = if unlooked && on_page { d.aws_creds().ok().zip(account.map(|a| (a, now_ms()))) } else { None };
             (d.planes.iter().map(|p| (p.clone(), d.keyed.contains(p.plane_id()))).collect::<Vec<_>>(), d.status_key.clone(), d.modal_pending.clone(), quota_creds, quota_regions, look_creds)
         };
         // Read a moment ago, and nothing changed since: shown at once, read again in the background. A page shown from
@@ -4700,7 +4707,7 @@ mark();load()})();</script>"#;
         // The page shows, and changes, the control plane in use.
         if let Some(i) = views.get(view::in_use(&views)).and_then(|v| d.planes.iter().position(|p| p.plane_id() == v.plane.plane_id())) { d.select(i) }
         if let Some((_, account)) = quota_creds { d.quotas = quotas; d.quotas_for = Some((account, now_ms())); }
-        if let (Some((_, account)), Some((look, copying, behind))) = (look_creds, looked) { d.take_look(account, look, copying, behind) }
+        if let (Some((_, (account, begun))), Some((look, copying, behind))) = (look_creds, looked) { d.take_look(account, begun, look, copying, behind) }
         if let Some(Ok(Some(session))) = modal { d.came_modal(session) }
         // The App is installed (or the wait is over): nothing more to wait for.
         if d.github_expected.is_some_and(|until| now_ms() >= until) || views.get(view::in_use(&views)).is_some_and(|v| v.github && v.installed) { d.github_expected = None }
@@ -9070,10 +9077,16 @@ mod tests {
         // known stands, and AWS is asked again in a moment. With none before, the section says that AWS did not
         // answer, and never "nothing refused".
         let silent = || aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Unknown("AWS did not answer in time".into()))).collect(), ..looked("") };
-        d.take_look("111111111111".into(), silent(), vec![], vec![]);
+        d.take_look("111111111111".into(), now_ms(), silent(), vec![], vec![]);
         assert!(d.aws_account_section().contains("it works in Stockholm only"), "the look before stands");
+        // A look begun before the one kept, ending after it (two asked at once), is not kept over it.
+        let project = || looked(include_str!("../fixtures/aws/project-activated/look.jsonl"));
+        d.take_look("111111111111".into(), now_ms() + 60_000, project(), vec![], vec![]);
+        d.take_look("111111111111".into(), now_ms(), looked(include_str!("../fixtures/aws/classic/look.jsonl")), vec![], vec![]);
+        assert!(d.aws_account_section().contains("it works in Stockholm only"), "the newer look stands");
         d.aws_looks.clear();
-        d.take_look("111111111111".into(), silent(), vec![], vec![]);
+        d.aws_look_begun.clear();
+        d.take_look("111111111111".into(), now_ms(), silent(), vec![], vec![]);
         let unknown = d.aws_account_section();
         assert!(unknown.contains(r#"<small>AWS did not answer when asked what this account allows (AWS did not answer in time). Refresh asks again.</small></span><span class="acct-do"><span class="pill open"><i></i>Not known</span>"#) && !unknown.contains("Nothing refused"), "{unknown}");
         d.aws_looks.insert("111111111111".into(), (now_ms(), looked(include_str!("../fixtures/aws/project-activated/look.jsonl"))));
