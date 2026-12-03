@@ -389,7 +389,7 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     // Again: still once. Moved first by the order, as any row.
     text(&["runners", "create", "groundbox"]);
     assert_eq!(order().iter().filter(|(c, _)| c == "groundbox").count(), 1);
-    assert_eq!(json(&home, &["runners", "order", "groundbox", "aws"]).1["order"], serde_json::json!(["groundbox", "aws"]));
+    assert_eq!(json(&home, &["runners", "order", "groundbox", "cloudflare"]).1["order"], serde_json::json!(["groundbox", "cloudflare"]));
     // GitHub's own: no App to install.
     assert!(!text(&["runners", "create", "github"]).contains("github.com/apps/"));
     // A word that is no vendor's nor a cloud's: the vendors listed.
