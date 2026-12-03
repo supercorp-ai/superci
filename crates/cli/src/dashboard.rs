@@ -4748,7 +4748,7 @@ mark();load()})();</script>"#;
     fn aws_ended_notice(&self) -> String {
         // (Beside another account still signed in to, it is said by its account: see `others_ended_notice`.)
         if !self.aws_ended || self.aws.is_some() || !self.aws_others.is_empty() || self.planes.is_empty() { return String::new() }
-        format!(r#"<div class="notice warn"><span>Your AWS sign-in has ended (AWS ends one after 12 hours). You can look around; sign in again to change things in AWS.</span>{}</div>"#, signin_button("aws", "Sign in with AWS", false))
+        format!(r#"<div class="notice warn thin"><span>Your AWS sign-in has ended (AWS ends one after 12 hours): sign in again to change things in AWS.</span><form method="post" action="/aws/signin"><input type="hidden" name="next"><button class="button secondary sm">Sign in</button></form></div>"#)
     }
 
     /// The same of Cloudflare's and Modal's sign-ins: the pages go on with what the other sign-ins reach.
@@ -5179,12 +5179,18 @@ mark();load()})();</script>"#;
                 &format!(r#"<span class="logos">{}{}{}</span><a class="button primary" href="/?p=add-runners">Add runners</a>"#, logo("cloudflare", 30), logo("aws", 30), logo("modal", 30))))
         } else {
             let pools = |as_queue| pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), as_queue);
-            format!("{}{}", queue_cards(v, pools), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0), true))
+            queue_cards(v, pools)
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
-        let (new_queue, its_dialog) = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { (NEW_QUEUE, NEW_QUEUE_DIALOG) } else { ("", "") };
-        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{new_queue}</span></div><p class="note" style="margin:-4px 0 18px">Where jobs go. Each job takes the first step that can run it.</p>{note}<div class="cards">{body}</div>{its_dialog}"#)
+        let (new_queue, its_dialog) = match (v.order().is_empty(), v.status.as_ref().is_some_and(|s| s["queues"].is_array())) {
+            (true, _) => ("", ""),
+            (false, true) => (NEW_QUEUE, NEW_QUEUE_DIALOG),
+            (false, false) => (NEW_QUEUE, NEW_QUEUE_UPDATE),
+        };
+        // What everything may spend: a chip in the bar, its limits in the dialog behind it.
+        let (spend, spend_dialog) = if v.order().is_empty() { (String::new(), String::new()) } else { spend_chip(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)) };
+        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{spend}{new_queue}</span></div><p class="note" style="margin:-4px 0 18px">Where jobs go. A job goes to its queue, which tries its runners in order: the first with room takes it.</p>{note}<div class="cards">{body}</div>{its_dialog}{spend_dialog}"#)
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
@@ -5308,8 +5314,8 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let jobs: Vec<serde_json::Value> = v.jobs().iter().filter(|j| j["queue"].as_str().is_some_and(|n| names.contains(&n))).take(10).map(|j| with_hosts(v, j)).collect();
     let latest = if jobs.is_empty() { format!(r#"<p class="note">None of its jobs among the latest. A label names it with {named}.</p>"#) } else { job_table(&jobs) };
     let all = format!(r#"<a class="chip" href="/?p=jobs&filter=queue%3A{}">All its jobs</a>"#, esc(&names.join(",")));
-    let mark = format!(r#"<span class="logo" style="width:48px;height:48px;background:var(--accent-soft);color:var(--accent)">{ICON_RUNNERS}</span>"#);
-    format!(r#"<div class="bar">{}</div>{note}<section class="card prov-hero"><div class="prov-top">{mark}<span class="prov-main"><span class="q-title"><strong class="prov-title">{qn}</strong>{pencil}{}</span><small>{whom}{was}</small></span><span class="prov-end">{make_default}</span></div><div class="q-note" style="margin:14px 0 0">{copy}</div></section><div class="cards">{runners}<section class="card" id="queue"><div class="card-head"><h2>Rules and limits</h2></div><div class="qsecs">{who}{limits}{machine}{delete}</div></section><section class="card" id="queue-jobs"><div class="card-head"><h2>Latest jobs</h2>{all}</div>{latest}</section></div>{rename}"#,
+    // Its name as the page's title (renamed from the pencil beside it), what it takes and its label under it.
+    format!(r#"<div class="crumb">{}</div><div class="bar q-bar"><h1 class="page-title">{qn}</h1>{pencil}{}<span class="pick-end">{make_default}</span></div><div class="q-sub"><span class="note">{whom}{was}</span>{copy}</div>{note}<div class="cards">{runners}<section class="card" id="queue"><div class="card-head"><h2>Rules and limits</h2></div><div class="qsecs">{who}{limits}{machine}{delete}</div></section><section class="card" id="queue-jobs"><div class="card-head"><h2>Latest jobs</h2>{all}</div>{latest}</section></div>{rename}"#,
         back.replace("‹ Runners", "‹ Routing"), if is_default { pill("good", "default") } else { String::new() })
 }
 
@@ -5360,13 +5366,15 @@ impl Dashboard {
     fn provider_card(&self, v: &PlaneView, word: &str) -> String {
         let (title, sub) = self.provider_said(v, word);
         let here = v.plane.cloud() == v.records().provider_of(word) && (word == v.records().provider_of(word));
-        let state = if v.records().provider_of(word) == "aws" && word == "aws" { self.aws_look().map(|l| match l.kind() { aws::Kind::Open => pill("good", "Nothing refused"), aws::Kind::Unanswered => pill("open", "Not known"), _ => pill("open", "Restricted") }).unwrap_or_default() } else { pill("good", "Connected") };
+        let state = if v.records().provider_of(word) == "aws" && word == "aws" { self.aws_look().map(|l| match l.kind() { aws::Kind::Open => pill("good", "Nothing refused"), aws::Kind::Unanswered => pill("open", "Not known"), _ => pill("open", "Restricted") }).unwrap_or_else(|| pill("good", "Connected")) } else { pill("good", "Connected") };
+        // (The one the control plane runs with says so in its line, not in a second pill.)
+        let sub = if here { format!("{sub} · runs the control plane") } else { sub };
         let chips: String = self.provider_runners(v, word).iter().map(|(_, p)| {
             let (_, name, _) = pool_text(v, p);
             format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if p.off { " off" } else { "" }, esc(&name), if p.off { " · taken out" } else { "" })
         }).collect();
         format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{}{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#,
-            esc(word), logo(v.records().provider_of(word), 40), esc(&title), esc(&sub), if here { pill("accent", "Control plane") } else { String::new() })
+            esc(word), logo(v.records().provider_of(word), 40), esc(&title), esc(&sub), "")
     }
 
     /// An account's own page: what it is, its runners (their settings, the queues they are in), what it allows and
@@ -7446,6 +7454,8 @@ fn view_queues(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) { vie
 
 /// Naming a new queue: a dialog, the rest set on its page.
 const NEW_QUEUE: &str = r#"<button type="button" class="chip" onclick="document.getElementById('new-queue').showModal()">+ New queue</button>"#;
+/// A control plane from before queues: the button says what it takes.
+const NEW_QUEUE_UPDATE: &str = r#"<dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>New queue</strong><small>Queues need control plane 0.21.1 or newer</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><p class="note">Update your control plane, then add queues here.</p><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><a class="button primary sm" href="/?p=planes">Update the control plane</a></div></div></dialog>"#;
 /// Its dialog: outside the bar the button is in (whose row would lay the dialog out as one too).
 const NEW_QUEUE_DIALOG: &str = r#"<dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="create"><div class="dlg-head bare"><span><strong>New queue</strong><small>Its runners, machine, limits and rules are set on its page</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Name</span><input type="text" name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}[a-z0-9]" title="2 to 32 lowercase letters, digits and dashes" autocomplete="off" spellcheck="false" autofocus placeholder="release"><small>What a label names it with: queue=release. Not default.</small></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Make it</button></div></form></dialog>"#;
 
@@ -7456,13 +7466,12 @@ const NEW_QUEUE_DIALOG: &str = r#"<dialog class="dlg" id="new-queue" onclick="if
 fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> String {
     let s = v.status.clone().unwrap_or_default();
     let (queues, default) = view_queues(v);
-    if !s["queues"].is_array() || queues.len() < 2 { return pools(None) }
     let label = v.label();
     queues.iter().map(|q| {
         let head = queue_head(q, q.name == default, &s);
         let runs_on = if q.name == default { format!("runs-on: {label}") } else { format!("runs-on: {label}/queue={}", q.name) };
-        let note = format!(r#"<span class="q-label"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></span><span class="q-how">{}Tried in this order: the first with room takes the job.</span>"#,
-            esc(&runs_on), if q.name == default { "Jobs whose label names no queue. " } else { "" });
+        let note = format!(r#"<span class="q-label"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></span>{}"#,
+            esc(&runs_on), if q.name == default { r#"<span class="q-how">Jobs whose label names no queue.</span>"# } else { "" });
         pools(Some(AsQueue { head, note, own: (q.name != default).then(|| q.clone()) }))
     }).collect()
 }
@@ -7526,6 +7535,16 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
 }
 
 /// (`only_all`: the CI's own limits alone, as Routing shows them; each account's are on its own page.)
+/// What the CI spent this month against its limit for everything, as a chip in the Routing bar that opens that
+/// limit's dialog (a control plane from before these limits: the spend alone).
+/// (Its dialog apart: outside the bar the chip is in, whose row would lay the dialog out as one too.)
+fn spend_chip(v: &PlaneView, lifted_ms: u64) -> (String, String) {
+    let routing = v.routing();
+    let said = match routing.monthly_usd { Some(c) => format!("{} of {} this month", usd(v.spend_total()), usd(c)), None => format!("{} this month · no limit", usd(v.spend_total())) };
+    if !v.account_limits() { return (format!(r#"<span class="cap">{}</span>"#, esc(&said)), String::new()) }
+    (format!(r#"<button type="button" class="cap" title="What everything may spend" onclick="document.getElementById('limit-all').showModal()">{}{ICON_GEAR}</button>"#, esc(&said)), dialogs_in(&spending_card(v, lifted_ms, true), r#"id="limit-all""#))
+}
+
 fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     let head = r#"<section class="card" id="limits"><div class="card-head"><h2>Limits</h2></div>"#;
     // A control plane from before these limits would drop them unsaid: said, in their place.
