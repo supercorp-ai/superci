@@ -276,6 +276,8 @@ fn event_payload(root: &Path, text: &str, e: &Event, reference: &str, sha: &str,
 
 pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: &Event, secrets: &[(String, String)], vars: &[(String, String)], how: Follow, say: &mut dyn FnMut(&str)) -> Result<Done> {
     let root = checkout_root("the run takes its working tree")?;
+    // (Where it is run from: a workflow named from here. Read already by `checkout_root`.)
+    let here = std::env::current_dir().unwrap_or_default();
     let file = here.join(workflow);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{workflow}: {e}"))?;
     let path = file.canonicalize().ok().and_then(|f| f.strip_prefix(root.canonicalize().ok()?).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).unwrap_or_else(|| workflow.to_string());
