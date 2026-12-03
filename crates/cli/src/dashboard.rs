@@ -7108,7 +7108,7 @@ fn pool_chips(v: &PlaneView, p: &Pool, what: String, cf_month: Option<(f64, f64)
     let state = if no_spot.is_some() { pill("open", "not allowed") } else { pill("good", "ready") };
     let spent = v.spend(&p.cloud);
     let mut limits = vec![];
-    limits.push(format!("{} at once", p.max_jobs.unwrap_or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)))));
+    if let Some(n) = p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud))) { limits.push(format!("{n} at once")) }
     if let Some(cap) = p.monthly_usd { limits.push(format!("{} of {}", usd(spent), usd(cap))) }
     // Modal's Functions: their preemptions this month (all of Modal's together).
     let preempted = v.status.as_ref().and_then(|s| s["preempted"]["month"].as_u64()).unwrap_or(0);
@@ -7127,6 +7127,12 @@ fn pool_chips(v: &PlaneView, p: &Pool, what: String, cf_month: Option<(f64, f64)
     (what, limits, state)
 }
 
+/// What a provider with no number of jobs at once set runs, in words: as many as its own account allows (AWS's CPUs at
+/// once, Modal's limits), SuperCI setting none. (Cloudflare always has a number.)
+fn as_many_as_allowed(provider: &str) -> String {
+    if provider == "modal" { "as many as your Modal workspace allows".into() } else { "as many as your AWS account allows".into() }
+}
+
 const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
 
 /// A step of a queue's route: its place, what it is, and how it is doing when not ready; what holds it (its monthly
@@ -7136,8 +7142,9 @@ const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/
 fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, name: &str, what: &str, state: String, remove: String) -> String {
     let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
     let spent = v.spend(&p.cloud);
-    let at_once = p.max_jobs.unwrap_or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)));
-    let cap = match p.monthly_usd { Some(c) => format!("While under {}/mo", superci_core::plane::dollars(c)), None => format!("Up to {at_once} at once") };
+    let at_once = p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)));
+    let allows = as_many_as_allowed(v.records().provider_of(&p.cloud));
+    let cap = match (p.monthly_usd, at_once) { (Some(c), _) => format!("While under {}/mo", superci_core::plane::dollars(c)), (None, Some(n)) => format!("Up to {n} at once"), (None, None) => capitalized(&allows) };
     let chev = r#"<svg viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></svg>"#;
     let cap = match dialog { Some(i) => format!(r#"<button type="button" class="cap" title="Its budget and jobs at once" onclick="document.getElementById('pool-{i}').showModal()">{}{chev}</button>"#, esc(&cap)), None => format!(r#"<span class="cap">{}</span>"#, esc(&cap)) };
     let (bar, sub, then) = match p.monthly_usd {
@@ -7145,9 +7152,9 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
             let pct = (spent / c * 100.0).clamp(0.0, 100.0);
             (format!(r#"<div class="step-bar{}"><i style="width:{pct:.1}%"></i></div>"#, if pct >= 90.0 { " near" } else { "" }),
                 format!("{} of {} this month · {} left · resets on the 1st", usd(spent), usd(c), usd((c - spent).max(0.0))),
-                format!("Once {} is spent this month, or all {at_once} are busy", superci_core::plane::dollars(c)))
+                match at_once { Some(n) => format!("Once {} is spent this month, or all {n} are busy", superci_core::plane::dollars(c)), None => format!("Once {} is spent this month, or it cannot start a machine", superci_core::plane::dollars(c)) })
         }
-        None => (String::new(), format!("{} this month · no budget", usd(spent)), format!("When all {at_once} are busy, or it cannot start a machine")),
+        None => (String::new(), format!("{} this month · no budget", usd(spent)), match at_once { Some(n) => format!("When all {n} are busy, or it cannot start a machine"), None => "When it cannot start a machine".to_string() }),
     };
     format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{cap}{remove}</div>{bar}<small class="step-sub">{}</small><div class="step-then"><span></span>{}</div></li>"#,
         esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what), esc(&sub), esc(&then))
@@ -7232,7 +7239,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="icon-btn" aria-label="Take {} out of the order" title="Take out (its settings are kept)">{ICON_X}</button></form>"#, esc(&p.cloud), esc(&current), esc(&name));
         rows.push_str(&route_step(v, p, Some(i), &logo_key, &name, &what, state, remove));
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
-        let default_jobs = superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud));
+        let default_jobs = superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
         let budget = format!(r#"<label class="field"><span>Monthly budget</span><span class="money">$<input type="number" name="usd" min="1" step="1" placeholder="No limit"{}></span><small>{} this month. At the budget, jobs go to the next provider.</small></label>"#,
             value(p.monthly_usd.map(|n| format!("{n:.0}"))), usd(spent));
@@ -7247,7 +7254,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         // (Taking it out keeps its settings; nothing is deleted anywhere.)
         let take_out = r#"<button type="button" class="button secondary sm" style="margin-right:auto" onclick="var f=this.form;f.elements.action.value='take_out';f.requestSubmit()">Take out of the order</button>"#;
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
-            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), default_jobs, value(p.max_jobs.map(|n| n.to_string())), default_jobs));
+            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
     });
     let waiting: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["state"] == "waiting").collect();
     let waiting = match waiting.as_slice() {
@@ -12215,10 +12222,13 @@ mod rest_tests {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws", "monthly_usd": 50.0, "max_jobs": 4 }] } })) };
         let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None);
         assert!(card.contains(r#"name="usd" min="1" step="1" placeholder="No limit" value="50""#) && card.contains("4 at once"), "{card}");
-        // A provider with no number set says the 20 it runs at once, on its row and in its settings: never "No limit".
-        let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }] } })) };
+        // A provider with no number set says what it runs at once, on its row and in its settings: Cloudflare the 20 of
+        // SuperCI's, AWS and Modal as many as their account allows.
+        let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }] } })) };
         let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None);
-        assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("20 at once"), "{card}");
+        assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("Up to 20 at once"), "{card}");
+        assert!(card.contains(r#"placeholder="No limit">"#) && card.contains("Left empty: as many as your AWS account allows.") && card.contains(">As many as your AWS account allows<"), "{card}");
+        assert!(card.contains("Left empty: as many as your Modal workspace allows.") && card.contains("When it cannot start a machine"), "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
     }

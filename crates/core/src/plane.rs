@@ -756,7 +756,8 @@ pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_sec
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
 pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
 
-/// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own).
+/// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
+/// so this one is SuperCI's).
 pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 
 /// A Modal sandbox of this size, per hour (sandbox rates).
@@ -1305,12 +1306,11 @@ pub fn dollars(usd: f64) -> String { if usd.fract() == 0.0 { format!("${usd:.0}"
 pub const MAX_JOB_MINUTES: u32 = 360;
 /// The largest machine a label may ask for unless the dashboard sets another: 32 CPUs.
 pub const MAX_CPU: u32 = 32;
-/// Jobs at once in a cloud unless the dashboard sets another.
-pub const JOBS_AT_ONCE: u32 = 20;
-
 /// How many jobs a provider's runners run at once when the order sets no number for them: what the dashboard and the
-/// CLI show for one left empty, so it is never taken for no limit.
-pub fn jobs_at_once(provider: &str) -> u32 { if provider == "cloudflare" { CLOUDFLARE_JOBS_AT_ONCE } else { JOBS_AT_ONCE } }
+/// CLI show for one left empty. None: as many as the account itself allows (AWS's CPUs at once, Modal's own limits);
+/// when AWS refuses a machine, the job goes to the next runner in the order. Only Cloudflare, whose containers have no
+/// limit of their own, has one of SuperCI's.
+pub fn jobs_at_once(provider: &str) -> Option<u32> { (provider == "cloudflare").then_some(CLOUDFLARE_JOBS_AT_ONCE) }
 
 fn matches_repo(pattern: &str, repo: &str) -> bool {
     pattern == "*" || pattern.eq_ignore_ascii_case(repo)
@@ -3786,8 +3786,8 @@ impl<'a> ControlPlane<'a> {
             if let Some(cap) = pool.and_then(|p| p.monthly_usd) {
                 if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
             }
-            let max = pool.and_then(|p| p.max_jobs).unwrap_or(jobs_at_once(self.config.records.provider_of(cloud)));
-            if jobs.iter().filter(|j| place_of(j) == cloud && active(j)).count() as u32 >= max {
+            let max = pool.and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(cloud)));
+            if let Some(max) = max.filter(|&max| jobs.iter().filter(|j| place_of(j) == cloud && active(j)).count() as u32 >= max) {
                 // (Shared by the queues it is in: said so, when more than this one.)
                 let sharing: Vec<String> = self.config.queues().into_iter().filter(|q| q.order.contains(cloud)).map(|q| q.name).collect();
                 later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });

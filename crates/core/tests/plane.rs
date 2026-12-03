@@ -1516,10 +1516,11 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     assert_eq!(launches(&clouds).len(), 3);
 }
 
-/// With no number set, a provider runs 20 jobs at once (what the dashboard and the CLI show for it); a number set
-/// above that is taken as it is: the 21st job starts.
+/// With no number set, Cloudflare runs 20 jobs at once (what the dashboard and the CLI show for it); a number set
+/// above that is taken as it is: the 21st job starts. AWS and Modal have no number of SuperCI's: as many as the account
+/// allows (AWS refusing a machine sends the job on down the order).
 #[test]
-fn jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken() {
+fn jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_allows_elsewhere() {
     for (max_jobs, last) in [(None, "waiting"), (Some(25), "launched")] {
         let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
         let mut config = Config::new(PLANE_ID.into());
@@ -1532,7 +1533,16 @@ fn jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken() {
         assert_eq!(job(&store, 21)["state"], last, "{max_jobs:?}");
         if max_jobs.is_none() { assert_eq!(job(&store, 21)["error"], "waiting: Cloudflare runs 20 at once") }
     }
-    assert_eq!((superci_core::plane::jobs_at_once("cloudflare"), superci_core::plane::jobs_at_once("aws"), superci_core::plane::jobs_at_once("modal")), (20, 20, 20));
+    assert_eq!((superci_core::plane::jobs_at_once("cloudflare"), superci_core::plane::jobs_at_once("aws"), superci_core::plane::jobs_at_once("modal")), (Some(20), None, None));
+    // AWS with no number set: the 21st and the 30th start too.
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for id in 1..=30 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
+    assert!((1..=30).all(|id| job(&store, id)["state"] == "launched"), "{:?}", (1..=30).map(|id| job(&store, id)["error"].clone()).collect::<Vec<_>>());
 }
 
 /// A sweep with many jobs waiting for room reads the live jobs and the spend once, not again for each job it tries
@@ -9464,7 +9474,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_image_a_region_has_is_asked_for_again_after_six_hours,
         spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_spot_only_with_no_region_left,
         a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_spot_and_is_in_another_pool,
-        jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
+        jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_allows_elsewhere,
         jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps,
         runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more,
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
