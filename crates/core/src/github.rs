@@ -185,6 +185,13 @@ pub async fn billing_minutes(http: &dyn Http, api: &str, token: &str, org: &str,
     }).sum())
 }
 
+/// The Apps installed on an organization, by slug (a vendor's is how its machines take the organization's jobs):
+/// needs organization administration (read).
+pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<String>> {
+    let v = gh(http, api, "GET", &format!("/orgs/{org}/installations?per_page=100"), token, None).await?;
+    Ok(v["installations"].as_array().into_iter().flatten().filter_map(|i| i["app_slug"].as_str().map(str::to_string)).collect())
+}
+
 /// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
 /// organization's is visible to its private repositories alone (public ones never run on label rows).
 pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {

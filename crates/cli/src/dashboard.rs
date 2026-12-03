@@ -5180,7 +5180,7 @@ mark();load()})();</script>"#;
                 &format!(r#"<span class="logos">{}{}{}</span><a class="button primary" href="/?p=providers">Add runners</a>"#, logo("cloudflare", 30), logo("aws", 30), logo("modal", 30))))
         } else {
             let pools = |as_queue| pools_card(v, &self.quotas, self.aws_look(), as_queue);
-            queue_cards(v, pools)
+            format!("{}{}", queue_cards(v, pools), free_minutes_card(v))
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
@@ -6712,6 +6712,26 @@ fn named<'a>(table: &[(&str, &'static str)], id: &'a str) -> &'a str { table.ite
 
 fn provider_name(provider: &str) -> &str { superci_core::vendors::vendor(provider).map_or_else(|| named(&PROVIDER_NAMES, provider), |v| v.name) }
 
+
+/// Vendors' free minutes (label rows): each with what is left, and what keeps it from jobs, as `superci runners list`
+/// says them. Nothing without a label row.
+fn free_minutes_card(v: &PlaneView) -> String {
+    let st = v.status.clone().unwrap_or_default();
+    let mut rows = String::new();
+    for o in st["label_rows"]["owners"].as_array().into_iter().flatten() {
+        for x in o["vendors"].as_array().into_iter().flatten() {
+            let word = x["vendor"].as_str().unwrap_or_default();
+            let what = match x["left"].as_f64() { Some(l) => format!("{} · {:.0} minutes left of {}", o["owner"].as_str().unwrap_or_default(), l.max(0.0), x["free"].as_str().unwrap_or_default()), None => format!("{} · {}, stops by itself", o["owner"].as_str().unwrap_or_default(), x["free"].as_str().unwrap_or_default()) };
+            let end = if x["installed"] == false { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(x["app"].as_str().unwrap_or_default())) }
+                else if x["stalled"] == true { pill("bad", "Jobs wait") }
+                else if x["left"].as_f64().is_some_and(|l| l - x["running"].as_f64().unwrap_or(0.0) <= 0.0) { pill("open", "Used up") }
+                else { pill("good", "Taking jobs") };
+            rows.push_str(&provider_row(word, &what, &end));
+        }
+    }
+    if rows.is_empty() { return String::new() }
+    format!(r#"<section class="card"><div class="card-head"><h2>Free minutes</h2></div>{rows}</section>"#)
+}
 
 /// One provider in a list (the connect screen's look): logo, name, what it is, and on the right its state or its action.
 fn provider_row(provider: &str, what: &str, end: &str) -> String { provider_row_html(provider, &esc(what), end) }
@@ -10092,6 +10112,26 @@ mod tests {
         // Commands say the same in a job's line: how it ended, else how far SuperCI got with it.
         assert_eq!(job_words(&job("done", Some("failure")))["status"], "failed");
         assert_eq!((job_words(&job("done", None))["status"].as_str(), job_words(&job("failed", None))["status"].as_str()), (Some("done"), Some("failed")));
+    }
+
+    #[test]
+    fn vendors_free_minutes_are_said_with_what_keeps_each_from_jobs() {
+        let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
+        let vendor = |word: &str, left: serde_json::Value, running: f64, stalled: bool, installed: serde_json::Value| serde_json::json!({ "vendor": word, "name": word, "left": left, "running": running, "stalled": stalled, "installed": installed, "app": format!("https://github.com/apps/{word}-app"), "free": "3000 minutes a month" });
+        let status = serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [
+            vendor("blacksmith", 2900.0.into(), 60.0, false, true.into()), vendor("groundbox", 3000.0.into(), 0.0, false, false.into()), vendor("namespace", serde_json::Value::Null, 0.0, true, true.into()),
+            vendor("github", 20.0.into(), 60.0, false, serde_json::Value::Null), vendor("monkci", (-5.0).into(), 0.0, false, true.into())] }] } });
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
+        let card = free_minutes_card(&view);
+        for said in ["<h2>Free minutes</h2>", "acme · 2900 minutes left of 3000 minutes a month", "Taking jobs", r#"href="https://github.com/apps/groundbox-app""#, "Install its App ↗", "acme · 3000 minutes a month, stops by itself", "Jobs wait", "Used up", "acme · 0 minutes left"] {
+            assert!(card.contains(said), "{said}\n\n{card}");
+        }
+        let words = crate::commands::free_minutes_words(&status);
+        assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month");
+        assert!(words[1].ends_with("its App is not installed: https://github.com/apps/groundbox-app") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
+        // No label row: nothing.
+        let none = PlaneView { status: Some(serde_json::json!({})), ..view };
+        assert!(free_minutes_card(&none).is_empty() && crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
     }
 
     #[test]

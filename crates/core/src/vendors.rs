@@ -135,6 +135,18 @@ impl Vendor {
         found.first().copied()
     }
 
+    /// Its free amount in a few words ("3000 minutes a month", "a 30-day trial").
+    pub fn free_words(&self) -> String {
+        match self.free {
+            Free::Monthly(n) => format!("{n} minutes a month"),
+            Free::Plan => "the plan's included minutes".into(),
+            Free::Trial { minutes: 0, days } => format!("a {days}-day trial"),
+            Free::Trial { minutes, days } => format!("{minutes} minutes over a {days}-day trial"),
+            Free::Credit { usd, monthly: true } => format!("${usd} a month"),
+            Free::Credit { usd, .. } => format!("${usd} once"),
+        }
+    }
+
     /// The vendor's free minutes a job used: whole minutes, rounded up, times the machine's factor.
     pub fn minutes(&self, m: &Machine, seconds: u64) -> f64 { seconds.div_ceil(60) as f64 * m.factor }
 }
@@ -287,5 +299,6 @@ mod tests {
         assert_eq!(VENDORS.iter().filter(|v| v.free == Free::Plan).count(), 1);
         assert!(matches!(vendor("monkci").unwrap().free, Free::Trial { minutes: 5000, days: 14 }) && vendor("avrea").unwrap().free == Free::Credit { usd: 12, monthly: true });
         assert_eq!(VENDORS.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
+        assert_eq!(VENDORS.iter().map(|v| v.free_words()).collect::<Vec<_>>(), ["the plan's included minutes", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }
 }

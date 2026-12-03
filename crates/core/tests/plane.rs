@@ -9261,6 +9261,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
+        ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "private": true }, { "full_name": "acme/site", "private": false }] })),
         ("GET", u) if u.starts_with("https://api.github.com/organizations/acme/settings/billing/usage/summary?year=") => answer(200, serde_json::json!({ "usageItems": [
             { "product": "Actions", "sku": "actions_linux", "grossQuantity": billed.get() }, { "product": "Actions", "sku": "actions_macos", "grossQuantity": 1.0 },
@@ -9283,6 +9284,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("groundbox"), Pool::of("cloudflare")];
     let variables = |clouds: &FakeClouds| clouds.calls.borrow().iter().filter(|c| c.1.contains("/actions/variables")).map(|c| (c.0.clone(), c.1.clone(), c.2.clone())).collect::<Vec<_>>();
@@ -9319,6 +9321,13 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         store.0.borrow_mut().insert("vendor-live:acme:groundbox:504".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
         let _ = block_on(plane.alarm());
         assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+        // As the dashboard and `superci runners list` read it: each vendor's minutes, its App, its stall.
+        let status = json(&run(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+        let owner = &status["label_rows"]["owners"][0];
+        assert_eq!((owner["owner"].as_str(), owner["plan"].as_str(), owner["variable"].as_str(), owner["map"].clone()), (Some("acme"), Some("free"), Some("repositories"), serde_json::json!({})), "{owner}");
+        let vendors: Vec<(&str, Option<f64>, f64, bool, Option<bool>)> = owner["vendors"].as_array().unwrap().iter().map(|v| (v["vendor"].as_str().unwrap(), v["left"].as_f64(), v["running"].as_f64().unwrap(), v["stalled"] == true, v["installed"].as_bool())).collect();
+        assert_eq!(vendors, [("blacksmith", Some(20.0), 60.0, false, Some(true)), ("groundbox", Some(3000.0), 60.0, true, Some(false))]);
+        assert_eq!(owner["vendors"][1]["app"], "https://github.com/apps/groundbox-dev");
         let n = variables(&clouds.0).len();
         let _ = block_on(plane.alarm());
         assert_eq!(variables(&clouds.0).len(), n, "written only when it changes");
@@ -9359,6 +9368,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     block_on(plane.handle(vendor_job("completed", 505, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 10)));
     let _ = block_on(plane.alarm());
     assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
+    assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
 }
 
 /// One request to a control plane of these settings.

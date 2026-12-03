@@ -2239,6 +2239,7 @@ fn runners_said(view: &PlaneView) -> Done {
     if !out.is_empty() { said.push(format!("Not in the default queue, {default}: {} (`superci runners order` with one named puts it there).", out.join(", "))) }
     if said.is_empty() { said.push("No runner provider yet: `superci runners create aws` (or cloudflare, or modal).".into()) }
     if let Some(line) = preempted_words(&st) { said.push(format!("Preempted: {line}.")) }
+    said.extend(free_minutes_words(&st));
     let machine = serde_json::to_value(view.machine()).unwrap_or_default();
     // (By the label workflows name here: the first of the control plane's.)
     said.push(format!("`runs-on: {}` gets: {}.", view.label(), machine_words(&machine)));
@@ -2288,6 +2289,22 @@ fn taken_out(now: &[superci_core::plane::Pool], word: &str) -> (Option<(Vec<Stri
     let alone = !now.iter().any(|p| !p.off && p.cloud != word);
     if alone || !now.iter().any(|p| p.cloud == word && !p.off) { return (None, alone) }
     (Some((now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect())), false)
+}
+
+/// Each vendor's free minutes for each owner, and what keeps it from taking jobs (its App not installed, its jobs
+/// stalling): the setup check's words.
+pub fn free_minutes_words(st: &Value) -> Vec<String> {
+    let mut said = vec![];
+    for o in st["label_rows"]["owners"].as_array().into_iter().flatten() {
+        for v in o["vendors"].as_array().into_iter().flatten() {
+            let left = match v["left"].as_f64() { Some(l) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()), None => format!("{} (it stops by itself)", v["free"].as_str().unwrap_or_default()) };
+            let mut line = format!("{} for {}: {left}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default());
+            if v["installed"] == false { line.push_str(&format!("; its App is not installed: {}", v["app"].as_str().unwrap_or_default())) }
+            if v["stalled"] == true { line.push_str("; its jobs wait without starting, so it is passed over") }
+            said.push(line);
+        }
+    }
+    said
 }
 
 /// Where jobs come from: the GitHub accounts connected (with where each one's App is installed) and the GitLabs.

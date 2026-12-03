@@ -29,6 +29,10 @@ pub const MARGIN_MIN: f64 = 60.0;
 /// A vendor whose job waited this long without beginning is out of room (its trial or credit ended, a waitlist): it
 /// is passed over until its jobs begin again.
 pub const STALL_MS: u64 = 10 * 60_000;
+/// An owner's plan as GitHub last said it (`vendor-plan:<owner>`).
+const VENDOR_PLAN: &str = "vendor-plan:";
+/// The Apps installed on an organization as GitHub last said (`vendor-apps:<owner>`), read at most hourly.
+const VENDOR_APPS: &str = "vendor-apps:";
 /// How long a live record is kept without news (a job GitHub never told the end of).
 const LIVE_KEPT_MS: u64 = 2 * 86_400_000;
 
@@ -125,7 +129,8 @@ impl<'a> ControlPlane<'a> {
             self.note_permission("github", "organization_administration", &plan).await;
             plan.ok().flatten()
         } else { None };
-        if app.owner_is_org { let _ = self.read_github_billing(&api, &token, &app.owner).await; }
+        if app.owner_is_org { let _ = self.read_github_billing(&api, &token, &app.owner).await; let _ = self.read_vendor_apps(&api, &token, &app.owner).await; }
+        if let Some(p) = &plan { let _ = self.store.put(&format!("{VENDOR_PLAN}{}", app.owner.to_ascii_lowercase()), p.clone()).await; }
         let value = vendors::map_value(&self.label_map(&app.owner, plan.as_deref().unwrap_or("free")).await?);
         let key = format!("{LABEL_MAP}{}", app.owner);
         // (Nothing to say, and nothing said before: no variable is made.)
@@ -158,6 +163,40 @@ impl<'a> ControlPlane<'a> {
         let usage = github::billing_minutes(self.http, api, token, owner, y, m).await;
         self.note_permission("github", "organization_administration", &usage).await;
         put_json(self.store, &format!("{VENDOR_BILLED}{}:{}", owner.to_ascii_lowercase(), month_of(now)), &usage?).await
+    }
+
+    /// Which vendors' Apps the organization has installed, kept for the setup check: read at most once an hour.
+    async fn read_vendor_apps(&self, api: &str, token: &str, owner: &str) -> Result<()> {
+        let now = self.clock.now_ms();
+        let owner = owner.to_ascii_lowercase();
+        if !self.store.put_if_absent(&format!("vendor-apps-read:{owner}:{}", now / 3_600_000), now.to_string()).await? { return Ok(()) }
+        let apps = github::org_apps(self.http, api, token, &owner).await;
+        self.note_permission("github", "organization_administration", &apps).await;
+        put_json(self.store, &format!("{VENDOR_APPS}{owner}"), &apps?).await
+    }
+
+    /// How label rows stand, for the dashboard and `superci runners list`: per owner, its plan, where the variable is
+    /// and what it says, and each vendor in an order with its minutes (used, left, running), whether its App is
+    /// installed (None: not known, a personal account or no permission) and whether its jobs stall. None: no label row.
+    pub(super) async fn label_rows_status(&self) -> serde_json::Value {
+        if !self.label_rows_on() { return serde_json::Value::Null }
+        let mut owners = vec![];
+        for app in self.config.apps() {
+            let owner = app.owner.to_ascii_lowercase();
+            let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
+            let apps: Option<Vec<String>> = get_json(self.store, &format!("{VENDOR_APPS}{owner}")).await.ok().flatten();
+            let mut each = vec![];
+            for v in vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word))) {
+                let u = self.vendor_usage(&owner, v).await.unwrap_or_default();
+                let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used);
+                let installed = match v.app { None => Some(true), Some((slug, _)) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
+                each.push(serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
+                    "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words() }));
+            }
+            owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "variable": if plan.as_deref().is_some_and(|p| p != "free") { "organization" } else { "repositories" },
+                "map": self.store.get(&format!("{LABEL_MAP}{}", app.owner)).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()), "vendors": each, "month": month_of(self.clock.now_ms()) }));
+        }
+        serde_json::json!({ "owners": owners })
     }
 
     /// Each label noticed to the vendor label it stands for now for an owner (see `vendors::decide`): its queue's
