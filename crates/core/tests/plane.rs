@@ -9407,7 +9407,9 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
         body.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
         let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(body.to_string())));
         assert_eq!(made.status, 200, "{}", made.body_text());
-        store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).filter(|j| j["provider"] == "local").max_by_key(|j| j["job_id"].as_u64()).unwrap_or_default()
+        // (Its run's job: a run from a computer's ids are random.)
+        let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
+        store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["provider"] == "local" && j["run_id"].as_u64() == run_id).unwrap_or_default()
     };
     // No carrier yet: refused, saying how to set it up, or to keep to SuperCI's own runners.
     let j = start(&config, "superci/cpu=4", serde_json::json!({}));
@@ -9440,9 +9442,10 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     // The carrier gone from GitHub: said with how to put it back.
     let gone = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/dispatches").then(|| Response::new(404, "application/json", r#"{"message":"Not Found"}"#.to_string())));
     let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
+    let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
         .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
-    let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).max_by_key(|j| j["job_id"].as_u64()).unwrap();
+    let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
+    let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["run_id"].as_u64() == run_id).unwrap_or_default();
     assert!(j["error"].as_str().unwrap_or_default().contains("acme/app's carrier is not there"), "{j}");
 }
 

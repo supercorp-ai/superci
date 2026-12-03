@@ -378,7 +378,7 @@ impl<'a> ControlPlane<'a> {
         for label in seen {
             let Some(Ok(spec)) = self.config.parse(&label) else { continue };
             let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { continue };
-            if queue.allow != Allow::default() || !queue.pins.is_empty() { continue }
+            if queue.allow.has_rules() || !queue.pins.is_empty() { continue }
             let order: Vec<&str> = queue.order.iter().map(String::as_str).collect();
             map.extend(vendors::decide(&order, &[(label, self.config.machine_for(&spec))], false, &has));
         }
