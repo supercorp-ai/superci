@@ -4610,7 +4610,7 @@ mark();load()})();</script>"#;
             // Looked at more than twenty seconds ago: looked at again beside the page, each time such a page is
             // opened. The page shows what it has and looks again in a moment, so a change made in AWS shows within
             // seconds, and no page waits the three seconds a look takes.
-            let on_page = ["plane", "planes", "add-runners", "runners"].contains(&section_name(section));
+            let on_page = ["plane", "planes", "add-runners", "provider", "runners"].contains(&section_name(section));
             let unlooked = account.as_ref().is_some_and(|a| !d.aws_looks.contains_key(a));
             if let Some(a) = account.as_ref().filter(|a| on_page && !d.aws_looking.contains(*a) && d.aws_looks.get(*a).is_some_and(|(at, _)| now_ms() > at + 20_000)) {
                 if let Ok(creds) = d.aws_creds() {
