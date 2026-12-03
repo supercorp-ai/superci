@@ -164,7 +164,8 @@ impl PlaneView {
             let sandboxes: Vec<String> = places.iter().filter(|c| records.provider_of(c) == "modal").cloned().collect();
             for word in sandboxes { let at = places.iter().position(|c| *c == word).map_or(places.len(), |at| at + 1); places.insert(at, format!("{word}-functions")) }
         }
-        let mut order: Vec<_> = routing.order.into_iter().filter(|p| places.contains(&p.cloud)).collect();
+        // (A vendor's row is in the order without being connected: its machines are reached by their labels.)
+        let mut order: Vec<_> = routing.order.into_iter().filter(|p| places.contains(&p.cloud) || superci_core::vendors::vendor(&p.cloud).is_some()).collect();
         for c in places {
             if order.iter().any(|p| p.cloud == c) { continue }
             let new = Pool { regions: vec![], off: records.modal_function(&c), cloud: c.clone(), max_jobs: None, monthly_usd: None };
