@@ -1028,6 +1028,37 @@ fn how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it() {
     assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 9)["state"].as_str()), (Some("done"), Some("done")));
 }
 
+/// GitHub sends a job's events in no set order: a job that ends at once may be told of as ended before it is told of
+/// as begun. Its start is then when GitHub says it began (its time on the job's page and in the lists), and the
+/// beginning told late changes nothing. One told in order keeps the moment it was told.
+#[test]
+fn a_job_whose_end_is_told_before_its_beginning_has_the_time_github_says_it_began() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let signed = |payload: serde_json::Value| {
+        let payload = payload.to_string();
+        let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+        Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
+    };
+    let ended = |job: u64, runner: &str| signed(serde_json::json!({ "action": "completed", "workflow_job": { "id": job, "run_id": 3, "labels": ["superci"], "runner_name": runner, "conclusion": "success",
+        "started_at": "2026-09-21T12:00:00Z" }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }));
+    let began_at = 1_789_992_000_000u64;
+    let (seven, eight) = (format!("superci-{PLANE_ID}-7"), format!("superci-{PLANE_ID}-8"));
+    block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+    block_on(plane.handle(ended(7, &seven)));
+    assert_eq!((job(&store, 7)["started_ms"].as_u64(), job(&store, 7)["conclusion"].as_str(), job(&store, 7)["state"].as_str()), (Some(began_at), Some("success"), Some("done")), "{}", job(&store, 7));
+    block_on(plane.handle(job_event("in_progress", 7, "acme/app", Some(&seven))));
+    assert_eq!((job(&store, 7)["started_ms"].as_u64(), job(&store, 7)["state"].as_str()), (Some(began_at), Some("done")));
+    // Told in order: begun when told, whatever the end says.
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&eight))));
+    block_on(plane.handle(ended(8, &eight)));
+    assert_eq!(job(&store, 8)["started_ms"].as_u64(), Some(FixedClock.now_ms()));
+}
+
 #[test]
 fn a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself() {
     let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
@@ -9239,6 +9270,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it,
         the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it,
         a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself,
+        a_job_whose_end_is_told_before_its_beginning_has_the_time_github_says_it_began,
         an_app_renamed_on_github_is_known_by_its_new_address,
         jobs_boot_the_pinned_build_and_the_oldest_newer_one_once_it_is_gone,
         a_machine_type_the_region_does_not_have_is_not_asked_for_with_every_job,

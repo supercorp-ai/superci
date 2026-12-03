@@ -6207,7 +6207,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(result) = &after.result {
                 let conclusion = match result.as_str() { "succeeded" => "success", "failed" => "failure", "canceled" | "cancelled" => "cancelled", other => other }.to_string();
                 if let Some(job) = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await? {
-                    let ev = github::JobEvent { action: "completed".into(), job_id: job.job_id, run_id: job.run_id, attempt: 1, created_ms: job.queued_ms, repo: job.repo.clone(), installation_id: 0,
+                    let ev = github::JobEvent { action: "completed".into(), job_id: job.job_id, run_id: job.run_id, attempt: 1, created_ms: job.queued_ms, started_ms: None, repo: job.repo.clone(), installation_id: 0,
                         runner_name: Some(after.runner.clone()), conclusion: Some(conclusion), name: job.name.clone(), workflow: job.workflow.clone(), label: job.label.clone(), spec: Ok(Spec::default()), public: false, repo_id: None, branch: None, default_branch: None };
                     self.completed(plane_url, &ev).await?;
                     // (The run it is a job of moves on: the jobs that needed it may start.)
@@ -6239,7 +6239,11 @@ impl<'a> ControlPlane<'a> {
                 self.timer.wake_in(KEEPING_MS).await?;
             } else { self.stop_machine(plane_url, &j).await; }
             j.state = "done".into();
-            if j.job_id == job_id { j.began = true; j.conclusion = ev.conclusion.clone() }
+            if j.job_id == job_id {
+                (j.began, j.conclusion) = (true, ev.conclusion.clone());
+                // (Its beginning not told yet, as GitHub sends its events in no set order: when GitHub says it began.)
+                if j.started_ms.is_none() { j.started_ms = ev.started_ms }
+            }
             j.ended_ms.get_or_insert(self.clock.now_ms());
             // AWS took its spot machine back: the job it was running is run again once its run has finished (GitHub
             // runs nothing again before), on an on-demand machine. Not one that passed anyway (the notice came as

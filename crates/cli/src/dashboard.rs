@@ -5158,8 +5158,8 @@ mark();load()})();</script>"#;
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
-        let new_queue = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { NEW_QUEUE } else { "" };
-        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1><span class="pick-end">{new_queue}{add}</span></div>{note}<div class="cards">{body}</div>"#)
+        let (new_queue, its_dialog) = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { (NEW_QUEUE, NEW_QUEUE_DIALOG) } else { ("", "") };
+        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1><span class="pick-end">{new_queue}{add}</span></div>{note}<div class="cards">{body}</div>{its_dialog}"#)
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
@@ -7120,7 +7120,9 @@ fn queue_who(q: &superci_core::plane::Queue) -> &'static str {
 }
 
 /// Naming a new queue: a dialog, the rest set on its page.
-const NEW_QUEUE: &str = r#"<button type="button" class="chip" onclick="document.getElementById('new-queue').showModal()">+ New queue</button><dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="create"><div class="dlg-head bare"><span><strong>New queue</strong><small>Its runners, machine, limits and rules are set on its page</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Name</span><input type="text" name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}[a-z0-9]" title="2 to 32 lowercase letters, digits and dashes" autocomplete="off" spellcheck="false" autofocus placeholder="release"><small>What a label names it with: queue=release. Not default.</small></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Make it</button></div></form></dialog>"#;
+const NEW_QUEUE: &str = r#"<button type="button" class="chip" onclick="document.getElementById('new-queue').showModal()">+ New queue</button>"#;
+/// Its dialog: outside the bar the button is in (whose row would lay the dialog out as one too).
+const NEW_QUEUE_DIALOG: &str = r#"<dialog class="dlg" id="new-queue" onclick="if(event.target===this)this.close()"><form method="post" action="/queue" class="dlg-body"><input type="hidden" name="action" value="create"><div class="dlg-head bare"><span><strong>New queue</strong><small>Its runners, machine, limits and rules are set on its page</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Name</span><input type="text" name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}[a-z0-9]" title="2 to 32 lowercase letters, digits and dashes" autocomplete="off" spellcheck="false" autofocus placeholder="release"><small>What a label names it with: queue=release. Not default.</small></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Make it</button></div></form></dialog>"#;
 
 /// The Runners page's runners, by queue. One queue (every CI's until another is made), or a control plane that keeps
 /// none: the providers in the order, as ever. Several: a card for each, the default first: its runners the providers

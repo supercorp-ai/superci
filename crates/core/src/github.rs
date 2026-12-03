@@ -388,6 +388,9 @@ pub struct JobEvent {
     pub attempt: u32,
     /// When GitHub made the job (ms), as it says: how long it took to tell of it is seen by this.
     pub created_ms: Option<u64>,
+    /// When it began (ms), as GitHub says once it has: a job's start when its own event of beginning comes after its
+    /// end (GitHub sends its events in no set order), or not at all.
+    pub started_ms: Option<u64>,
     pub repo: String,
     pub installation_id: u64,
     pub runner_name: Option<String>,
@@ -431,6 +434,7 @@ pub fn our_job_among(payload: &serde_json::Value, bases: &[String], owner_login:
         run_id: job["run_id"].as_u64().unwrap_or_default(),
         attempt: job["run_attempt"].as_u64().unwrap_or_default() as u32,
         created_ms: job["created_at"].as_str().and_then(crate::aws::parse_iso_ms),
+        started_ms: job["started_at"].as_str().and_then(crate::aws::parse_iso_ms),
         repo: repo.to_string(),
         installation_id,
         runner_name: job["runner_name"].as_str().map(str::to_string),
