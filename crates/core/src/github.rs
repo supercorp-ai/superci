@@ -153,15 +153,35 @@ pub async fn installations(http: &dyn Http, app: &App, now_ms: u64) -> Result<Ve
 }
 
 /// The public repositories an installation can see (its jobs come only from repositories it is installed on).
-pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Result<Vec<String>> {
+pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Result<Vec<String>> { repositories(http, api, token, false).await }
+
+/// The public, or private, repositories an installation can see.
+pub async fn repositories(http: &dyn Http, api: &str, token: &str, private: bool) -> Result<Vec<String>> {
     // (Ten pages at most: a thousand repositories.)
     let (mut out, mut page) = (vec![], 0);
     loop {
         page += 1;
         let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
         let repos = r["repositories"].as_array().cloned().unwrap_or_default();
-        out.extend(repos.iter().filter(|x| x["private"] == false).filter_map(|x| x["full_name"].as_str().map(str::to_string)));
+        out.extend(repos.iter().filter(|x| x["private"] == private).filter_map(|x| x["full_name"].as_str().map(str::to_string)));
         if repos.len() < 100 || page == 10 { return Ok(out) }
+    }
+}
+
+/// An organization's plan as GitHub names it ("free", "team", "enterprise"): told to an App with organization
+/// administration (read); None when GitHub does not say.
+pub async fn org_plan(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Option<String>> {
+    Ok(gh(http, api, "GET", &format!("/orgs/{org}"), token, None).await?["plan"]["name"].as_str().map(str::to_string))
+}
+
+/// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
+/// organization's is visible to its private repositories alone (public ones never run on label rows).
+pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {
+    let mut body = serde_json::json!({ "name": name, "value": value });
+    if scope.starts_with("orgs/") { body["visibility"] = "private".into() }
+    match gh(http, api, "PATCH", &format!("/{scope}/actions/variables/{name}"), token, Some(body.clone())).await {
+        Err(e) if e.contains(": 404 ") => gh(http, api, "POST", &format!("/{scope}/actions/variables"), token, Some(body)).await.map(|_| ()),
+        r => r.map(|_| ()),
     }
 }
 

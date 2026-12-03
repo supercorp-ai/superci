@@ -119,6 +119,9 @@ pub struct Config {
 /// This control plane's version (SuperCI's): the dashboard offers an update when it is older than the dashboard.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[path = "label_rows.rs"]
+mod label_rows;
+
 impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
     /// order and not taken out, in order).
@@ -2964,7 +2967,7 @@ impl<'a> ControlPlane<'a> {
             // (A refusal by the account's organization is no permission this control plane's role lacks: giving the
             // role more would change nothing.)
             Err(e) if aws::refusal(e).is_some_and(|r| matches!(r.by, aws::By::Organization | aws::By::OrganizationResources)) => {}
-            Err(e) if ["AccessDenied", "UnauthorizedOperation", "not authorized"].iter().any(|d| e.contains(d)) => {
+            Err(e) if ["AccessDenied", "UnauthorizedOperation", "not authorized", "Resource not accessible by integration"].iter().any(|d| e.contains(d)) => {
                 let _ = put_json(self.store, &key, &serde_json::json!({ "at_ms": self.clock.now_ms(), "error": e.chars().take(300).collect::<String>() })).await;
             }
             Ok(_) => { if self.store.get(&key).await.ok().flatten().is_some() { let _ = self.store.delete(&key).await; } }
@@ -3187,7 +3190,7 @@ impl<'a> ControlPlane<'a> {
         self.timer.wake_in(300_000).await?;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
         match ev.action.as_str() {
-            "queued" => self.launch(plane_url, &ev, app).await?,
+            "queued" => { self.notice_label(&ev, app).await; self.launch(plane_url, &ev, app).await? }
             "in_progress" => self.started(plane_url, ev.job_id, ev.runner_name.as_deref()).await?,
             "completed" => self.completed(plane_url, &ev).await?,
             _ => {}
@@ -6387,6 +6390,8 @@ impl<'a> ControlPlane<'a> {
             let _ = self.recount_runs(150).await;
             if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
         }
+        // The labels' map, as the order and vendors' room now say.
+        let _ = self.refresh_label_maps().await;
         let kept = self.live_jobs().await?;
         *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs
