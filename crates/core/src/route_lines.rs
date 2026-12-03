@@ -1,0 +1,214 @@
+//! Each job's `runs-on` line routed through the `SUPERCI` variable: the label it runs on is the variable's for its
+//! machine when there is one (a vendor's, or GitHub's own), else the line's own (SuperCI's label, or a GitHub label
+//! when the CI has no runners of its own):
+//!
+//! `runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }}`
+//!
+//! Only the line itself is changed in a workflow file: its comments, quoting elsewhere and layout stay as written.
+
+use crate::spec::Spec;
+
+/// The line's value for a label, with the label used when the variable has none for it.
+pub fn line(label: &str, fallback: &str) -> String { format!("${{{{ fromJSON(vars.SUPERCI || '{{}}')['{label}'] || '{fallback}' }}}}") }
+
+/// A routed line's label and fallback, if it is one.
+pub fn routed(value: &str) -> Option<(String, String)> {
+    let rest = value.trim().strip_prefix("${{ fromJSON(vars.SUPERCI || '{}')['")?;
+    let (label, rest) = rest.split_once("'] || '")?;
+    let fallback = rest.strip_suffix("' }}")?;
+    (!label.contains('\'') && !fallback.contains('\'')).then(|| (label.to_string(), fallback.to_string()))
+}
+
+/// GitHub's own label closest to a machine: what a job falls back to when the CI has no runners of its own.
+pub fn github_label(s: &Spec) -> &'static str {
+    match (s.os(), s.arch()) { ("windows", _) => "windows-latest", ("macos", _) => "macos-latest", (_, "arm64") => "ubuntu-24.04-arm", _ => "ubuntu-latest" }
+}
+
+/// The SuperCI label for one of GitHub's standard labels (`ubuntu-latest` is `base/cpu=2`), if it is one.
+pub fn from_github(label: &str, base: &str) -> Option<String> {
+    let l = label.to_ascii_lowercase();
+    let keys = if l == "ubuntu-latest" || l == "ubuntu-24.04" || l == "ubuntu-22.04" { "cpu=2" }
+        else if l == "ubuntu-24.04-arm" || l == "ubuntu-22.04-arm" { "cpu=2/arch=arm64" }
+        else if l.starts_with("windows-") { "cpu=2/os=windows" }
+        else if l.starts_with("macos-") { "os=macos" }
+        else { return None };
+    Some(format!("{base}/{keys}"))
+}
+
+/// What a job's `runs-on` is to routing.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Route {
+    /// Already the line: its label and fallback.
+    Routed { label: String, fallback: String },
+    /// Can be routed: the label it would read the variable for, and the fallback.
+    Routable { label: String, fallback: String },
+    /// Its machine is one only SuperCI's own runners have (`provider=`, a GPU, …): left as it is.
+    Pinned { label: String, why: String },
+    /// A deploy job (`environment:`): left unless asked (`--deploy-jobs`).
+    Deploy { label: String },
+    /// Something else (a list of labels, an expression, a self-hosted runner of the team's own): left.
+    Other { runs_on: String },
+}
+
+/// One job of a workflow file: its id, the line its `runs-on` is on (0-based), and what it is to routing.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Job { pub id: String, pub line: usize, pub route: Route }
+
+/// How a CI's labels are read for routing: its base label, and whether it has runners of its own (a fallback is then
+/// its own label, else GitHub's closest).
+pub struct Ci<'a> { pub base: &'a str, pub own_runners: bool, pub deploy_jobs: bool }
+
+/// A scalar as YAML writes it: quotes taken off.
+fn unquote(v: &str) -> &str {
+    let v = v.trim();
+    for q in ['"', '\''] { if let Some(inner) = v.strip_prefix(q).and_then(|r| r.strip_suffix(q)) { return inner } }
+    v
+}
+
+/// The jobs of a workflow file, each with its `runs-on` line, found as the file is written (a job's key under
+/// `jobs:`, its `runs-on:` one level in). Jobs without a `runs-on` (calling another workflow) are none.
+pub fn jobs(yaml: &str, ci: &Ci) -> Vec<Job> {
+    let lines: Vec<&str> = yaml.lines().collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let key = |l: &str| { let t = l.trim_start(); let (k, rest) = t.split_once(':')?; (!k.is_empty() && !k.starts_with('#') && !k.starts_with('-') && !k.contains(' ')).then(|| (k.trim_matches(['"', '\'']).to_string(), rest)) };
+    let Some(at) = lines.iter().position(|l| indent(l) == 0 && key(l).is_some_and(|(k, _)| k == "jobs")) else { return vec![] };
+    let mut out = vec![];
+    let (mut job_indent, mut current): (Option<usize>, Option<(String, Option<(usize, String)>, bool)>) = (None, None);
+    let mut finish = |current: Option<(String, Option<(usize, String)>, bool)>, out: &mut Vec<Job>| {
+        if let Some((id, Some((line, value)), environment)) = current { out.push(Job { id, line, route: route(&value, environment, ci) }) }
+    };
+    for (i, l) in lines.iter().enumerate().skip(at + 1) {
+        if l.trim().is_empty() || l.trim_start().starts_with('#') { continue }
+        let n = indent(l);
+        if n == 0 { break }
+        let ji = *job_indent.get_or_insert(n);
+        if n == ji {
+            finish(current.take(), &mut out);
+            current = key(l).map(|(k, _)| (k, None, false));
+        } else if let Some((_, runs_on, environment)) = current.as_mut() {
+            let Some((k, rest)) = key(l) else { continue };
+            // (The job's own keys, one level in: a step's `runs-on` is no such thing.)
+            let own = lines[at + 1..i].iter().rev().find(|p| !p.trim().is_empty() && !p.trim_start().starts_with('#') && indent(p) < n).is_some_and(|p| indent(p) == ji);
+            if !own { continue }
+            match k.as_str() {
+                "runs-on" => *runs_on = Some((i, rest.split(" #").next().unwrap_or_default().trim().to_string())),
+                "environment" => *environment = true,
+                _ => {}
+            }
+        }
+    }
+    finish(current, &mut out);
+    out
+}
+
+/// What a `runs-on` value is to routing.
+fn route(value: &str, environment: bool, ci: &Ci) -> Route {
+    if let Some((label, fallback)) = routed(value) { return Route::Routed { label, fallback } }
+    let v = unquote(value);
+    if v.is_empty() || v.contains("${{") || v.starts_with('[') { return Route::Other { runs_on: v.to_string() } }
+    let label = match Spec::parse(v, ci.base) {
+        Some(Ok(s)) => {
+            if let Some(why) = crate::vendors::pinned(&s) { return Route::Pinned { label: v.to_string(), why: why.to_string() } }
+            v.to_string()
+        }
+        _ => match from_github(v, ci.base) { Some(l) => l, None => return Route::Other { runs_on: v.to_string() } },
+    };
+    if environment && !ci.deploy_jobs { return Route::Deploy { label } }
+    let spec = Spec::parse(&label, ci.base).and_then(Result::ok).unwrap_or_default();
+    let fallback = if ci.own_runners { label.clone() } else if from_github(v, ci.base).is_some() { v.to_string() } else { github_label(&spec).to_string() };
+    Route::Routable { label, fallback }
+}
+
+/// The file with each routable job's `runs-on` line routed (and a routed one's fallback brought up to date): only those
+/// lines changed. The labels routed, for the variable.
+pub fn update(yaml: &str, ci: &Ci) -> (String, Vec<String>) {
+    let jobs = jobs(yaml, ci);
+    let mut labels = vec![];
+    let lines: Vec<String> = yaml.split('\n').enumerate().map(|(i, l)| {
+        let Some(job) = jobs.iter().find(|j| j.line == i) else { return l.to_string() };
+        let (label, fallback) = match &job.route {
+            Route::Routable { label, fallback } => (label, fallback.clone()),
+            // (A routed line's fallback follows whether the CI has runners of its own.)
+            Route::Routed { label, fallback } => {
+                let spec = Spec::parse(label, ci.base).and_then(Result::ok).unwrap_or_default();
+                (label, if ci.own_runners { label.clone() } else if fallback == label { github_label(&spec).to_string() } else { fallback.clone() })
+            }
+            _ => return l.to_string(),
+        };
+        labels.push(label.clone());
+        let (head, rest) = l.split_once("runs-on:").unwrap_or((l, ""));
+        let comment = rest.split_once(" #").map(|(_, c)| format!(" #{c}")).unwrap_or_default();
+        format!("{head}runs-on: {}{comment}", line(label, &fallback))
+    }).collect();
+    labels.sort();
+    labels.dedup();
+    (lines.join("\n"), labels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CI: Ci = Ci { base: "superci", own_runners: true, deploy_jobs: false };
+
+    #[test]
+    fn a_line_says_its_label_and_fallback_and_is_read_back() {
+        let l = line("superci/cpu=8", "superci/cpu=8");
+        assert_eq!(l, "${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }}");
+        assert_eq!(routed(&l), Some(("superci/cpu=8".into(), "superci/cpu=8".into())));
+        for not in ["superci", "${{ vars.X }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'] }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'b'] || 'c' }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c' }} x"] { assert_eq!(routed(not), None, "{not}") }
+    }
+
+    #[test]
+    fn githubs_labels_and_superci_ones_map_both_ways() {
+        let s = |l: &str| Spec::parse(l, "superci").unwrap().unwrap();
+        assert_eq!([github_label(&s("superci/os=windows")), github_label(&s("superci/os=macos")), github_label(&s("superci/arch=arm64")), github_label(&s("superci/cpu=8"))], ["windows-latest", "macos-latest", "ubuntu-24.04-arm", "ubuntu-latest"]);
+        let from = |l: &str| from_github(l, "superci");
+        assert_eq!([from("ubuntu-latest"), from("Ubuntu-24.04"), from("ubuntu-22.04"), from("ubuntu-24.04-arm"), from("ubuntu-22.04-arm"), from("windows-2025"), from("macos-15"), from("self-hosted")],
+            [Some("superci/cpu=2".into()), Some("superci/cpu=2".into()), Some("superci/cpu=2".into()), Some("superci/cpu=2/arch=arm64".into()), Some("superci/cpu=2/arch=arm64".into()), Some("superci/cpu=2/os=windows".into()), Some("superci/os=macos".into()), None]);
+    }
+
+    const FILE: &str = "name: CI\non: push\njobs:\n  test:\n    runs-on: superci/cpu=8 # fast\n    steps:\n      - run: echo runs-on: x\n  # a comment\n  lint:\n    name: lint\n    runs-on: \"ubuntu-latest\"\n    steps: []\n  gpu:\n    runs-on: superci/gpu=any\n  deploy:\n    environment: prod\n    runs-on: superci\n  many:\n    runs-on: [self-hosted, linux]\n  call:\n    uses: ./.github/workflows/x.yml\n  done:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci'] || 'ubuntu-latest' }}\nenv:\n  A: b\n";
+
+    #[test]
+    fn each_jobs_runs_on_is_found_and_said_as_routing_reads_it() {
+        let jobs = jobs(FILE, &CI);
+        let got: Vec<(&str, usize, &Route)> = jobs.iter().map(|j| (j.id.as_str(), j.line, &j.route)).collect();
+        assert_eq!(got, [
+            ("test", 4, &Route::Routable { label: "superci/cpu=8".into(), fallback: "superci/cpu=8".into() }),
+            ("lint", 10, &Route::Routable { label: "superci/cpu=2".into(), fallback: "superci/cpu=2".into() }),
+            ("gpu", 13, &Route::Pinned { label: "superci/gpu=any".into(), why: "it asks for a GPU".into() }),
+            ("deploy", 16, &Route::Deploy { label: "superci".into() }),
+            ("many", 18, &Route::Other { runs_on: "[self-hosted, linux]".into() }),
+            ("done", 22, &Route::Routed { label: "superci".into(), fallback: "ubuntu-latest".into() }),
+        ]);
+        assert!(jobs(FILE.replace("jobs:", "steps:").as_str(), &CI).is_empty());
+        assert_eq!(jobs("jobs:\n  a:\n    runs-on: ''\n", &CI)[0].route, Route::Other { runs_on: String::new() });
+        assert_eq!(jobs("jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n", &CI)[0].route, Route::Other { runs_on: "${{ matrix.os }}".into() });
+    }
+
+    #[test]
+    fn only_the_lines_routed_change_and_the_fallback_follows_the_ci() {
+        let (out, labels) = update(FILE, &CI);
+        let changed: Vec<(&str, &str)> = FILE.split('\n').zip(out.split('\n')).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed, [
+            ("    runs-on: superci/cpu=8 # fast", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }} # fast"),
+            ("    runs-on: \"ubuntu-latest\"", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=2'] || 'superci/cpu=2' }}"),
+            ("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci'] || 'ubuntu-latest' }}", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci'] || 'superci' }}"),
+        ]);
+        assert_eq!(labels, ["superci", "superci/cpu=2", "superci/cpu=8"]);
+        // Again: nothing more changes.
+        assert_eq!(update(&out, &CI).0, out);
+        // No runners of its own: GitHub's labels to fall back to (a GitHub label its own; a routed line's back to GitHub's).
+        let none = Ci { base: "superci", own_runners: false, deploy_jobs: true };
+        let (bare, labels) = update(&out, &none);
+        assert!(bare.contains("['superci/cpu=8'] || 'ubuntu-latest'") && bare.contains("['superci'] || 'ubuntu-latest'") && bare.contains("['superci/cpu=2'] || 'ubuntu-latest'"), "{bare}");
+        assert_eq!(update(FILE, &none).0.lines().nth(10), Some("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=2'] || 'ubuntu-latest' }}"));
+        // Deploy jobs too when asked.
+        assert!(labels.contains(&"superci".to_string()) && bare.lines().nth(16).is_some_and(|l| l.contains("['superci']")));
+        // A routed line whose fallback is GitHub's stays so without runners of its own.
+        let kept = "jobs:\n  a:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/os=macos'] || 'macos-15' }}\n";
+        assert_eq!(update(kept, &none).0, kept);
+    }
+}

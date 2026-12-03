@@ -164,7 +164,10 @@ impl<'a> ControlPlane<'a> {
     /// rows, in order, each vendor while it has room. A queue with rules (who may use it, pinned repositories) keeps
     /// its jobs: a vendor's machine would run any job with the label.
     async fn label_map(&self, owner: &str, plan: &str) -> Result<BTreeMap<String, String>> {
-        let seen = self.store.list(LABEL_SEEN).await?;
+        let mut seen: Vec<String> = self.store.list(LABEL_SEEN).await?.into_iter().map(|(k, _)| k.trim_start_matches(LABEL_SEEN).to_string()).collect();
+        seen.extend(self.config.routing.route_labels.iter().cloned());
+        seen.sort();
+        seen.dedup();
         let mut room: HashMap<&str, bool> = HashMap::new();
         for v in vendors::VENDORS {
             if self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)) { room.insert(v.word, self.has_room(owner, plan, v).await?); }
@@ -173,8 +176,7 @@ impl<'a> ControlPlane<'a> {
         // by themselves, or once their jobs stall.)
         let has = |v: &Vendor| room.get(v.word).copied().unwrap_or(false);
         let mut map = BTreeMap::new();
-        for (k, _) in seen {
-            let label = k.trim_start_matches(LABEL_SEEN).to_string();
+        for label in seen {
             let Some(Ok(spec)) = self.config.parse(&label) else { continue };
             let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { continue };
             if queue.allow != Allow::default() || !queue.pins.is_empty() { continue }

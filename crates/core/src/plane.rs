@@ -1208,6 +1208,10 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
+    /// Labels routed through the `SUPERCI` variable from a computer (`superci workflows update`): in the map before
+    /// their first job comes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_labels: Vec<String>,
     /// The queue a job whose label names none goes to (none set: `standard`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_queue: Option<String>,

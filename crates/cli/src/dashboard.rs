@@ -4326,6 +4326,14 @@ impl Dashboard {
                         for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
                         routing.order = order;
                     }
+                    // Labels routed through the SUPERCI variable from a computer: in the map before their first job.
+                    "route_labels" => {
+                        let Ok(labels) = serde_json::from_str::<Vec<String>>(&field("labels")) else { return Ok(message(400, "Labels are a list", "")) };
+                        if labels.iter().any(|l| l.is_empty() || l.len() > 200) || routing.route_labels.len() + labels.len() > 1000 { return Ok(message(400, "Too many labels, or one too long", "")) }
+                        routing.route_labels.extend(labels);
+                        routing.route_labels.sort();
+                        routing.route_labels.dedup();
+                    }
                     // A vendor's row (its machines reached by their labels): added at the end of the rows in the
                     // order, or taken out of it whole (nothing of it is anywhere else).
                     "vendor_add" | "vendor_remove" => {

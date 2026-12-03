@@ -289,6 +289,46 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
 }
 
 #[test]
+fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let dir = home.join("checkout");
+    std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+    let ci = "on: push\njobs:\n  tests:\n    runs-on: superci/cpu=8 # fast\n    steps:\n      - run: make test\n  gpu:\n    runs-on: superci/gpu=any\n  deploy:\n    environment: prod\n    runs-on: ubuntu-latest\n";
+    std::fs::write(dir.join(".github/workflows/ci.yml"), ci).unwrap();
+    std::fs::write(dir.join(".github/workflows/notes.txt"), "not a workflow").unwrap();
+    let in_dir = |args: &[&str]| common::command(&home).current_dir(&dir).args(args).output().unwrap();
+    // Not a checkout yet: said.
+    let o = in_dir(&["workflows", "list"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Run it in a git checkout"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::process::Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
+    // Each job, as routing reads it.
+    let o = in_dir(&["workflows", "list", "--json"]);
+    let listed: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let states: Vec<(&str, &str)> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["job"].as_str().unwrap(), j["route"]["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("tests", "routable"), ("gpu", "pinned"), ("deploy", "deploy")], "{listed}");
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
+    assert!(said.contains(".github/workflows/ci.yml  tests  not routed: `superci workflows update` routes it as superci/cpu=8") && said.contains("stays on SuperCI's runners") && said.contains("--deploy-jobs"), "{said}");
+    // A dry run writes nothing; the update tells the control plane the labels, then rewrites the lines.
+    let o = in_dir(&["workflows", "update", "--dry-run", "--json"]);
+    let would: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(would["form"]["fields"]["action"], "route_labels", "{would}");
+    assert_eq!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap(), ci);
+    let o = in_dir(&["workflows", "update", "--deploy-jobs"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(now.contains("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }} # fast") && now.contains("['superci/cpu=2'] || 'superci/cpu=2'") && now.contains("runs-on: superci/gpu=any"), "{now}");
+    let routing = json(&home, &["status"]).1["control_plane"]["status"]["routing"].clone();
+    assert_eq!(routing["route_labels"], serde_json::json!(["superci/cpu=2", "superci/cpu=8"]), "{routing}");
+    // Again: nothing left to route.
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update", "--deploy-jobs"]).stdout).contains("Every job that can be routed is."));
+    // No workflows: said.
+    std::fs::remove_file(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stderr).contains("No workflows here"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_vendors_runners_go_into_the_order_and_out_whole() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
