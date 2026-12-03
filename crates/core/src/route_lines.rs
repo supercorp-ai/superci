@@ -180,8 +180,8 @@ mod tests {
 
     #[test]
     fn each_jobs_runs_on_is_found_and_said_as_routing_reads_it() {
-        let jobs = jobs(FILE, &CI);
-        let got: Vec<(&str, usize, &Route)> = jobs.iter().map(|j| (j.id.as_str(), j.line, &j.route)).collect();
+        let found = jobs(FILE, &CI);
+        let got: Vec<(&str, usize, &Route)> = found.iter().map(|j| (j.id.as_str(), j.line, &j.route)).collect();
         assert_eq!(got, [
             ("test", 4, &Route::Routable { label: "superci/cpu=8".into(), fallback: "superci/cpu=8".into() }),
             ("lint", 10, &Route::Routable { label: "superci/cpu=2".into(), fallback: "superci/cpu=2".into() }),

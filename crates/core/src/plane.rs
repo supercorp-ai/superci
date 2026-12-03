@@ -6007,7 +6007,6 @@ impl<'a> ControlPlane<'a> {
             }
         }
         let secrets = &secrets[..];
-        let c = crate::expression::Contexts { values: &values, status: crate::expression::Status::Success };
         // Its machine: the one its label says when it is this control plane's, else the default machine.
         // (Read without the SUPERCI variable, which says where a job at GitHub goes: a run from a computer goes by its
         // own label, its row decided here, and a `--var` given with it never changes its machine.)
