@@ -172,7 +172,13 @@ fn the_control_plane_answers_its_url_sweeps_and_wakes_itself_as_lambda_runs_it()
 
 /// A stand-in for mkfs.erofs: the tar it is given, written where it is told (its last argument); a tar that says
 /// "refuse" refused.
+/// (Written once: a test writing it again while another runs it is refused, "text file busy".)
 fn mkfs_dir() -> std::path::PathBuf {
+    static MADE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    MADE.get_or_init(made_mkfs).clone()
+}
+
+fn made_mkfs() -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("superci-lambda-converter-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let p = d.join("mkfs.erofs");
