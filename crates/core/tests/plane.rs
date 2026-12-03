@@ -9357,6 +9357,9 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     assert_eq!((last.0.as_str(), last.1.as_str()), ("PATCH", "https://api.github.com/orgs/acme/actions/variables/SUPERCI"));
     let sent: serde_json::Value = serde_json::from_str(&last.2).unwrap();
     assert_eq!((sent["visibility"].as_str(), sent["value"].as_str()), (Some("private"), Some(r#"{"superci":"ubuntu-24.04"}"#)));
+    // GitHub's own row has no App of its own to install.
+    let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
     billed.set(2990.0);
     // (Read once an hour: the next hour's sweep reads it.)
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed-read:"));
@@ -9383,6 +9386,9 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let mut personal = config.clone();
     personal.app = Some(App { owner_is_org: false, ..app() });
     personal.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
+    // (Nothing noticed yet: nothing to write. Labels told from a computer that are not this CI's, or name no queue it has: left out.)
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
+    personal.routing.route_labels = vec!["other".into(), "superci/cpu=lots".into(), "superci/queue=nosuch".into()];
     let (before, plans) = (variables(&clouds.0).len(), clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count());
     run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 14, "acme/app", None, "superci/cpu=6"));
     assert_eq!(variables(&clouds.0).len(), before);
@@ -9442,6 +9448,13 @@ fn a_queue_may_list_a_vendors_row_beside_superci_s_own_runners() {
     assert_eq!(p.write(serde_json::json!([set(&["queues", "vend"], serde_json::json!({ "name": "vend", "order": ["groundbox", "aws"], "machine": { "cpu": 64 }, "allow": { "forks": true } }), None)])).status, 200);
 }
 
+/// The App a request's token is of (its JWT's issuer), when it is an App's own.
+fn app_of(r: &Request) -> Option<u64> {
+    let jwt = r.header("authorization")?.strip_prefix("Bearer ")?;
+    let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?).ok()?;
+    claims["iss"].as_u64().or_else(|| claims["iss"].as_str()?.parse().ok())
+}
+
 /// One request to a control plane of these settings.
 fn run_label(store: &Mem, http: &dyn Http, wakes: &Wakes, cache: &Cache, config: &Config, r: Request) -> Response {
     block_on(ControlPlane { store, http, clock: &FixedClock, timer: wakes, config, cache, containers: None }.handle(r))
@@ -9464,6 +9477,8 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         ("GET", "https://token.actions.githubusercontent.com/.well-known/jwks") => Some(Response::new(200, "application/json", jwks.to_string())),
         ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => Some(Response::new(204, "application/json", "")),
+        // (Gamma's App, by the App id in its token: installed on gamma, whose token GitHub refuses.)
+        ("GET", "https://api.github.com/app/installations") if app_of(r) == Some(101) => Some(Response::new(200, "application/json", serde_json::json!([{ "id": 77, "account": { "login": "gamma" } }]).to_string())),
         _ => None,
     });
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -9514,11 +9529,17 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let line = "${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=2'] || 'superci/cpu=2' }}";
     let j = start(&config, line, serde_json::json!({ "vars": [["SUPERCI", r#"{"superci/cpu=2":"elsewhere"}"#]] }));
     assert_eq!((j["label"].as_str(), j["cloud"].as_str()), (Some("superci/cpu=2"), Some("groundbox")), "{j}");
+    // Avrea first (it refuses carried jobs): passed over for Groundbox.
+    let mut avrea = config.clone();
+    avrea.routing.order = vec![Pool::of("avrea"), Pool::of("groundbox"), Pool::of("cloudflare")];
+    assert_eq!(start(&avrea, "superci/cpu=4", serde_json::json!({}))["cloud"], "groundbox");
     // A repository of an owner with no App here, or whose App is not installed: said.
     let mut more = config.clone();
     more.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
     more.routing.carriers = vec!["acme/app".into(), "nobody/app".into(), "beta/app".into()];
-    for (repo, said) in [("nobody/app", "no GitHub App of nobody's here"), ("beta/app", "the App is not installed on beta")] {
+    more.more_apps.push(App { id: 101, owner: "gamma".into(), ..app() });
+    more.routing.carriers.push("gamma/app".into());
+    for (repo, said) in [("nobody/app", "no GitHub App of nobody's here"), ("beta/app", "the App is not installed on beta"), ("gamma/app", "access_tokens")] {
         let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
         let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
             .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": repo }).to_string())));

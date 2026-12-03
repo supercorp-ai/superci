@@ -368,10 +368,8 @@ impl<'a> ControlPlane<'a> {
         seen.extend(self.config.routing.route_labels.iter().cloned());
         seen.sort();
         seen.dedup();
-        let mut room: HashMap<&str, bool> = HashMap::new();
-        for v in vendors::VENDORS {
-            if self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)) { room.insert(v.word, self.has_room(owner, plan, v).await?); }
-        }
+        let rows = vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)));
+        let room: HashMap<&str, bool> = in_turn(rows.map(|v| async move { self.has_room(owner, plan, v).await.map(|r| (v.word, r)) })).await.into_iter().collect::<Result<_>>()?;
         // (Blacksmith and GitHub bill past their free amount and are kept to it by the count above; the others stop
         // by themselves, or once their jobs stall.)
         let has = |v: &Vendor| room.get(v.word).copied().unwrap_or(false);

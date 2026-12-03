@@ -401,6 +401,27 @@ fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
 }
 
 #[test]
+fn label_rows_changes_need_a_sign_in_and_reading_needs_a_control_plane() {
+    let served = serve(|_| {});
+    let bare = common::temp("label-rows-bare");
+    let dir = bare.join("checkout");
+    std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+    std::fs::write(dir.join(".github/workflows/ci.yml"), "jobs:\n  a:\n    runs-on: superci\n").unwrap();
+    assert!(std::process::Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
+    let with = |envs: &[(&str, &str)], args: &[&str]| { let o = std::process::Command::new(env!("CARGO_BIN_EXE_superci")).current_dir(&dir).args(args).env("SUPERCI_HOME", bare.join(".superci")).env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY").envs(envs.iter().copied()).output().unwrap(); (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned()) };
+    // A key that only reads changes nothing.
+    let key = [("SUPERCI_PLANE", served.url.as_str()), ("SUPERCI_KEY", "a-key-that-only-reads")];
+    for args in [&["runners", "create", "groundbox"][..], &["runners", "delete", "groundbox", "--confirm"], &["workflows", "update"], &["repositories", "update", "--repo=acme/app"]] {
+        let (ok, said) = with(&key, args);
+        assert!(!ok && said.contains("SUPERCI_KEY only reads"), "{args:?}: {said}");
+    }
+    // Nothing signed in, no key: the workflows are read against nothing.
+    let (ok, said) = with(&[], &["workflows", "list"]);
+    assert!(!ok && !said.is_empty(), "{said}");
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+#[test]
 fn a_vendors_runners_go_into_the_order_and_out_whole() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);

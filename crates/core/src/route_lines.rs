@@ -196,8 +196,9 @@ mod tests {
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n", &CI)[0].route, Route::Other { runs_on: "${{ matrix.os }}".into() });
         // Blank lines and comments between a job's keys; a key deeper in (a matrix's) is not the job's; a job whose
         // key is no key, and its lines, are none.
-        let odd = "jobs:\n\n  a:\n    # c\n\n    strategy:\n      runs-on: nested\n    runs-on: real\n  b c:\n    runs-on: x\n";
+        let odd = "jobs:\n\n  a:\n    # c\n\n    strategy:\n      runs-on: nested\n    runs-on: real\n    steps:\n      - plain\n  b c:\n    runs-on: x\n";
         assert_eq!(jobs(odd, &CI), [Job { id: "a".into(), line: 7, route: Route::Other { runs_on: "real".into() } }]);
+        assert!(jobs("jobs:\n", &CI).is_empty());
         // What is no key of a job: an empty one, a list item, text with spaces before its colon; a quoted key is one.
         assert_eq!([key(": x"), key("-a: b"), key("a b: c"), key("#a: b")], [None, None, None, None]);
         assert_eq!(key("  \"runs-on\": x"), Some(("runs-on".to_string(), " x")));
