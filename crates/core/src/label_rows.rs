@@ -130,6 +130,13 @@ pub fn carrier_claims(c: &serde_json::Value, repo: &str) -> bool {
     c["iss"] == "https://token.actions.githubusercontent.com" && c["aud"] == AUDIENCE && c["workflow_ref"].as_str().is_some_and(|w| w.to_ascii_lowercase() == workflow)
 }
 
+/// Each of these awaited in turn, their outputs in order.
+async fn in_turn<T, F: std::future::Future<Output = T>>(each: impl IntoIterator<Item = F>) -> Vec<T> {
+    let mut out = vec![];
+    for f in each { out.push(f.await) }
+    out
+}
+
 /// The month a time is in (UTC), as `YYYY-MM`.
 pub fn month_of(ms: u64) -> String { let (y, m, _) = civil((ms / 86_400_000) as i64); format!("{y}-{m:02}") }
 
@@ -340,7 +347,7 @@ impl<'a> ControlPlane<'a> {
             let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
             let apps: Option<Vec<String>> = get_json(self.store, &format!("{VENDOR_APPS}{owner}")).await.ok().flatten();
             let rows = vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)));
-            let each = futures::future::join_all(rows.map(|v| async {
+            let each = in_turn(rows.map(|v| async {
                 let u = self.vendor_usage(&owner, v).await.unwrap_or_default();
                 let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used);
                 let installed = match v.app { None => Some(true), Some((slug, _)) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
@@ -395,6 +402,8 @@ mod tests {
         assert!(!carrier_claims(&c(gh, "superci", ours), "acme/other"));
         assert!(!carrier_claims(&serde_json::json!({ "iss": gh, "aud": "superci" }), "acme/app"));
         assert_eq!(month_of(1_790_000_000_000), "2026-09");
+        assert_eq!(futures::executor::block_on(in_turn(Vec::<std::future::Ready<u8>>::new())), Vec::<u8>::new());
+        assert_eq!(futures::executor::block_on(in_turn([1, 2].map(std::future::ready))), [1, 2]);
     }
 
     #[test]
