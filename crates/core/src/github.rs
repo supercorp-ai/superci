@@ -174,6 +174,17 @@ pub async fn org_plan(http: &dyn Http, api: &str, token: &str, org: &str) -> Res
     Ok(gh(http, api, "GET", &format!("/orgs/{org}"), token, None).await?["plan"]["name"].as_str().map(str::to_string))
 }
 
+/// GitHub's own Actions minutes an organization used in a month, as its included minutes count them (a Linux minute
+/// one, Windows two, macOS ten; larger machines are never included and not counted): from its billing summary, which
+/// needs organization administration (read).
+pub async fn billing_minutes(http: &dyn Http, api: &str, token: &str, org: &str, year: i64, month: u32) -> Result<f64> {
+    let v = gh(http, api, "GET", &format!("/organizations/{org}/settings/billing/usage/summary?year={year}&month={month}"), token, None).await?;
+    Ok(v["usageItems"].as_array().into_iter().flatten().map(|i| {
+        let factor = match i["sku"].as_str().unwrap_or_default() { "actions_linux" => 1.0, "actions_windows" => 2.0, "actions_macos" => 10.0, _ => 0.0 };
+        i["grossQuantity"].as_f64().unwrap_or(0.0) * factor
+    }).sum())
+}
+
 /// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
 /// organization's is visible to its private repositories alone (public ones never run on label rows).
 pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {

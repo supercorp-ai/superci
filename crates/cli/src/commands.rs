@@ -1320,9 +1320,28 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             Ok(Done::said(apply!(d, args, would, "/plane/leave", &fields)))
         }
 
+        // A vendor's machines (Blacksmith, GitHub's own, …), reached by their labels: a row in the order, nothing to
+        // connect here (its App is installed on GitHub from the vendor's own page).
+        ("runners", "create") if superci_core::vendors::vendor(w(2)).is_some() => {
+            let v = superci_core::vendors::vendor(w(2)).unwrap_or(&superci_core::vendors::VENDORS[0]);
+            let mut d = signed_in();
+            let plane = in_use(&d)?;
+            to_set(&mut d)?;
+            apply!(d, args, format!("add {} to the order of the control plane in use ({})", v.name, plane.place()), "/routing", &[field("action", "vendor_add"), field("cloud", v.word)]);
+            let app = v.app.map(|(slug, _)| format!(" Its GitHub App must be installed for your repositories: github.com/apps/{slug}.")).unwrap_or_default();
+            Ok(Done { said: vec![format!("{} is in the order now, after the runners there.{app} Jobs reach it through the SUPERCI variable: `superci workflows update` routes your workflows' jobs.", v.name)], data: json!({ "ok": true, "runner": v.word }) })
+        }
+        ("runners", "delete") if superci_core::vendors::vendor(w(2)).is_some() => {
+            let word = w(2).to_string();
+            confirmed(args, &format!("take {word} out of the order"))?;
+            let mut d = signed_in();
+            in_use(&d)?;
+            to_set(&mut d)?;
+            Ok(Done::said(apply!(d, args, format!("take {word} out of the order"), "/routing", &[field("action", "vendor_remove"), field("cloud", word.clone())])))
+        }
         ("runners", "create") => {
             let cloud = w(2);
-            if !CLOUDS.contains(&cloud) { return usage("Say which: `superci runners create aws`, `cloudflare` or `modal`.") }
+            if !CLOUDS.contains(&cloud) { return usage(format!("Say which: `superci runners create aws`, `cloudflare` or `modal`, or a vendor's ({}).", superci_core::vendors::VENDORS.iter().map(|v| v.word).collect::<Vec<_>>().join(", "))) }
             let mut d = ready()?;
             let plane = in_use(&d)?;
             // (`--queue`: the queue it joins, at its end, and no other; without it, the default queue.)

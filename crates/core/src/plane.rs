@@ -121,6 +121,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[path = "label_rows.rs"]
 mod label_rows;
+pub use label_rows::{month_of, Usage, MARGIN_MIN, STALL_MS, VARIABLE};
 
 impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
@@ -849,7 +850,7 @@ const SPOT_NOT_ALLOWED_KEY: &str = "spot-not-allowed";
 /// How a job fails when AWS lets the account run no GPU machines (followed by the quota to raise).
 const NO_GPU_QUOTA: &str = "AWS lets this account run no GPU machines yet: ask AWS for more in Service Quotas, ";
 
-pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map_or(cloud, |(_, name)| *name) }
+pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map(|(_, name)| *name).or_else(|| crate::vendors::vendor(cloud).map(|v| v.name)).unwrap_or(cloud) }
 
 /// Each cloud a job's machine can be in, as people read it.
 pub const CLOUD_NAMES: [(&str, &str); 5] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions")];
@@ -1084,7 +1085,7 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
     if before.1.queues.is_empty() && !records.queues.iter().any(|q| q.name == STANDARD) && routing.default_queue.is_none() { records.queues.insert(0, standard) }
     // A runner there is: in the order, one of every CI's, or a further one not deleted. One a queue had whose runner
     // was deleted since is taken out of it (never a reason to refuse every later change); one new must be there.
-    let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone);
+    let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone) || crate::vendors::vendor(w).is_some();
     // (The queue as it was: by its name, or one it had, renamed.)
     let had = |queue: &Queue, w: &str| before.1.queues.iter().any(|q| (q.name == queue.name || queue.was.contains(&q.name)) && q.order.iter().any(|o| o == w));
     // (The words of runners there are: a word kept in a queue and not among them is a deleted runner's, see below.)
@@ -1110,12 +1111,14 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         if !a.workflows.is_empty() && a.branches.is_empty() && a.tags.is_empty() { return Some(format!("{}: workflows hold only with branches or tags (a pull request can change a workflow's file)", q.name)) }
         // Its machine: within its largest, and one at least of its runners can run it (else every job of it would fail).
         if let (Some(max), Some(cpu)) = (q.max_cpu, q.machine.cpu) { if cpu > max { return Some(format!("{}: its machine has {cpu} CPUs, more than its largest machine ({max})", q.name)) } }
-        let cannot: Vec<String> = q.order.iter().filter(|w| known(w)).filter_map(|w| {
+        // (A vendor's row runs what it has a machine for: never its whole queue's reason to refuse.)
+        let ours = |w: &&String| known(w) && crate::vendors::vendor(w).is_none();
+        let cannot: Vec<String> = q.order.iter().filter(ours).filter_map(|w| {
             let provider = records.provider_of(w);
             let capacity = if provider == "aws" { Capacity::aws() } else { capacity_of(provider) };
             capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
         }).collect();
-        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(|w| known(w)).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
+        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
         None
     }) { return Some(why) }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
@@ -3188,6 +3191,8 @@ impl<'a> ControlPlane<'a> {
         let payload: serde_json::Value = serde_json::from_slice(&req.body).map_err(|e| e.to_string())?;
         // The sweep keeps running after the first webhook (it asks for failed deliveries again).
         self.timer.wake_in(300_000).await?;
+        // (A vendor's job: counted toward its free minutes.)
+        self.count_vendor_job(&payload).await;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
         match ev.action.as_str() {
             "queued" => { self.notice_label(&ev, app).await; self.launch(plane_url, &ev, app).await? }
@@ -3721,6 +3726,11 @@ impl<'a> ControlPlane<'a> {
                 match order.iter().position(|o| o == "aws") { Some(at) if c == AWS_ON_DEMAND => order.insert(at + 1, c.clone()), _ => order.push(c.clone()) }
             }
         }
+        // (A vendor's row is reached by its label, through the SUPERCI variable: a job here kept SuperCI's label, and
+        // goes on to the rows SuperCI starts machines on.)
+        let vendor_rows = order.iter().any(|o| crate::vendors::vendor(o).is_some());
+        order.retain(|o| crate::vendors::vendor(o).is_none());
+        if kept && order.is_empty() && vendor_rows { return Ok(Placement::Fail(format!("the queue {} has only vendors' runners, and this job came with SuperCI's label (its first, before the SUPERCI variable said where it goes; or the variable is not read: see `superci workflows list`): add a runner of SuperCI's own to the queue", queue.name))) }
         if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it (`superci runners order aws --queue={}`, or its page in the dashboard)", queue.name, queue.name))) }
         // A label naming a provider means all of its runners, as the order has them.
         let candidates: Vec<String> = match &spec.cloud {

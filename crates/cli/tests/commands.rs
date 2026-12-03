@@ -289,6 +289,34 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
 }
 
 #[test]
+fn a_vendors_runners_go_into_the_order_and_out_whole() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let text = |args: &[&str]| { let o = superci(&home, args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned() };
+    let order = || json(&home, &["status"]).1["control_plane"]["status"]["routing"]["order"].as_array().cloned().unwrap_or_default().iter().map(|p| (p["cloud"].as_str().unwrap_or_default().to_string(), p["off"] == true)).collect::<Vec<_>>();
+    // Added after the rows there, said with its App and how jobs reach it.
+    let said = text(&["runners", "create", "groundbox"]);
+    assert!(said.contains("Groundbox is in the order now") && said.contains("github.com/apps/groundbox-dev") && said.contains("superci workflows update"), "{said}");
+    assert_eq!(order().last().cloned(), Some(("groundbox".to_string(), false)));
+    // Again: still once. Moved first by the order, as any row.
+    text(&["runners", "create", "groundbox"]);
+    assert_eq!(order().iter().filter(|(c, _)| c == "groundbox").count(), 1);
+    assert_eq!(json(&home, &["runners", "order", "groundbox", "aws"]).1["order"], serde_json::json!(["groundbox", "aws"]));
+    // GitHub's own: no App to install.
+    assert!(!text(&["runners", "create", "github"]).contains("github.com/apps/"));
+    // A word that is no vendor's nor a cloud's: the vendors listed.
+    let o = superci(&home, &["runners", "create", "nobody"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("blacksmith, namespace"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Out whole, asked first; a dry run writes nothing.
+    assert!(!superci(&home, &["runners", "delete", "groundbox"]).status.success());
+    let (code, would) = json(&home, &["runners", "delete", "groundbox", "--confirm", "--dry-run"]);
+    assert_eq!((code, would["form"]["fields"]["action"].as_str()), (0, Some("vendor_remove")), "{would}");
+    text(&["runners", "delete", "groundbox", "--confirm"]);
+    assert!(!order().iter().any(|(c, _)| c == "groundbox"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);

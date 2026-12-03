@@ -4326,6 +4326,16 @@ impl Dashboard {
                         for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
                         routing.order = order;
                     }
+                    // A vendor's row (its machines reached by their labels): added at the end of the rows in the
+                    // order, or taken out of it whole (nothing of it is anywhere else).
+                    "vendor_add" | "vendor_remove" => {
+                        let word = field("cloud");
+                        if superci_core::vendors::vendor(&word).is_none() { return Ok(message(400, "Unknown vendor", &esc(&format!("Vendors: {}.", superci_core::vendors::VENDORS.iter().map(|v| v.word).collect::<Vec<_>>().join(", "))))) }
+                        let mut order = routing.order.clone();
+                        order.retain(|p| p.cloud != word);
+                        if field("action") == "vendor_add" { let end = order.iter().position(|o| o.off).unwrap_or(order.len()); order.insert(end, Pool::of(&word)) }
+                        routing.order = order;
+                    }
                     // A place taken out of the order (its settings kept, nothing deleted anywhere), or put back, at its end.
                     "take_out" | "put_back" => {
                         let cloud = field("cloud");
@@ -6692,7 +6702,7 @@ const PROVIDER_NAMES: [(&str, &str); 24] = [
 /// A name from a table of (id, name), or the id itself when the table has none for it.
 fn named<'a>(table: &[(&str, &'static str)], id: &'a str) -> &'a str { table.iter().find(|(k, _)| *k == id).map_or(id, |(_, name)| *name) }
 
-fn provider_name(provider: &str) -> &str { named(&PROVIDER_NAMES, provider) }
+fn provider_name(provider: &str) -> &str { superci_core::vendors::vendor(provider).map_or_else(|| named(&PROVIDER_NAMES, provider), |v| v.name) }
 
 
 /// One provider in a list (the connect screen's look): logo, name, what it is, and on the right its state or its action.
@@ -6953,7 +6963,7 @@ function superciQueueSave(f){f.querySelectorAll('.chip-add').forEach(superciChip
 
 /// A pool's name in the order: a cloud.
 fn pool_name_ok(name: &str, records: &Records) -> bool {
-    ["aws", AWS_ON_DEMAND, "cloudflare", "modal", MODAL_FUNCTIONS].contains(&name) || records.runners.iter().any(|r| r.name == name && !r.gone)
+    ["aws", AWS_ON_DEMAND, "cloudflare", "modal", MODAL_FUNCTIONS].contains(&name) || records.runners.iter().any(|r| r.name == name && !r.gone) || superci_core::vendors::vendor(name).is_some()
 }
 
 /// The workspace a Modal launcher's address is in.
