@@ -5179,7 +5179,7 @@ mark();load()})();</script>"#;
                 &format!(r#"<span class="logos">{}{}{}</span><a class="button primary" href="/?p=add-runners">Add runners</a>"#, logo("cloudflare", 30), logo("aws", 30), logo("modal", 30))))
         } else {
             let pools = |as_queue| pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), as_queue);
-            format!("{}{}", queue_cards(v, pools), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)))
+            format!("{}{}", queue_cards(v, pools), spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0), true))
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
@@ -5386,14 +5386,55 @@ impl Dashboard {
         let words = self.signed_in_words(v);
         let signed_in: Vec<&str> = words.iter().map(String::as_str).collect();
         let n = 100 + v.clouds().iter().position(|c| *c == word).unwrap_or(0);
-        let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), r#"id="pool-"#);
-        let facts = if provider == "aws" && word == "aws" { self.aws_account_said(Some(v), true) } else { String::new() };
+        let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), r#"id="pool-remove-"#);
+        // Its one setting (AWS's own network, Cloudflare's runner image), a line opened in place; removing it, last.
+        let (_, what, field) = account_parts(v, &word);
+        let setting = if field.is_empty() { String::new() } else {
+            let (label, said) = if provider == "aws" { ("Network", what.rsplit(" · ").next().unwrap_or_default().to_string()) } else { ("Runner image", what.clone()) };
+            let said = { let mut c = said.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
+            format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{label}</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="action" value="account"><input type="hidden" name="cloud" value="{}">{field}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#, esc(&said), esc(&word))
+        };
+        let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this account</strong><small>Deletes what SuperCI made there. Its runners leave every queue.</small></span><button type="button" class="button danger sm" onclick="document.getElementById('pool-remove-{n}').showModal()">Remove…</button></div>"#);
+        // What it may spend: its limits, as Routing's card set them, a line opened in place.
+        let limits = dialogs_in(&spending_card(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0), false), &format!(r#"id="limit-{word}""#));
+        let limit = limits.find("<form").zip(limits.rfind("</form>")).map(|(a, b)| {
+            let form = &limits[a..b + "</form>".len()];
+            let head = form.find(r#"<div class="dlg-head">"#).and_then(|h| form[h..].find("</div>").map(|e| (h, h + e + "</div>".len())));
+            let form = head.map_or(form.to_string(), |(h, e)| format!("{}{}", &form[..h], &form[e..]));
+            let form = form.replace(r#"class="dlg-body""#, r#"class="qsec-body""#).replace("dlg-foot", "qsec-foot").replace("this.closest('dialog').close()", "this.closest('details').open=false").replace(" autofocus", "");
+            let routing = v.routing();
+            let said = match (routing.account_usd.get(&word), routing.account_daily_usd.get(&word)) {
+                (None, None) => format!("{} this month · no limit", usd(v.spend_account(&word))),
+                (m, d) => [m.map(|m| format!("{} of {} this month", usd(v.spend_account(&word)), usd(*m))), d.map(|d| format!("{} of {} today", usd(v.spend_today_account(&word)), usd(*d)))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+            };
+            format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Spending limit</strong><small>{}</small></span><span class="qsec-open">Change</span></summary>{form}</details>"#, esc(&said))
+        }).unwrap_or_default();
+        let settings = format!(r#"<section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{limit}{setting}{remove}</div></section>"#);
+        // What there is to know of it: what AWS allows; where Cloudflare's containers start and what it billed;
+        // Modal's workspace, its month, its Functions taken back.
+        let st = v.status.clone().unwrap_or_default();
+        let facts = match provider.as_str() {
+            "aws" if word == "aws" => self.aws_account_said(Some(v), true),
+            "cloudflare" => {
+                let at = st["cloudflare_location"].as_str().unwrap_or("enam");
+                let place = CF_LOCATIONS.iter().find(|(k, _)| *k == at).map_or(at.to_string(), |(_, n)| n.to_string());
+                let month = match self.cf_month { Some((_, billed)) => format!("{} on machines · {} billed by Cloudflare", usd(v.spend_account(&word)), usd(billed)), None => format!("{} on machines", usd(v.spend_account(&word))) };
+                format!(r#"<div class="qsecs">{}{}</div>"#, folded_fact("Containers start in", &esc(&place), "", ""), folded_fact("This month", &esc(&month), "", ""))
+            }
+            _ => {
+                let workspace = v.launchers().into_iter().find(|a| a.cloud == word).map(|a| launcher_workspace(&a.url).to_string()).unwrap_or_default();
+                let month = match self.modal_months.get(&workspace) { Some(m) => format!("{} on sandboxes · {} billed by Modal", usd(v.spend_account(&word)), usd(m.billed)), None => format!("{} on sandboxes", usd(v.spend_account(&word))) };
+                let preempted = st["preempted"]["month"].as_u64().unwrap_or(0);
+                format!(r#"<div class="qsecs">{}{}{}</div>"#, folded_fact("Workspace", &esc(&workspace), "", ""), folded_fact("This month", &esc(&month), "", ""),
+                    folded_fact("Functions taken back", &format!("{preempted} this month"), &if preempted > 0 { esc(&format!("Modal took back {preempted} Functions' machines this month; their jobs ran again.")) } else { String::new() }, ""))
+            }
+        };
         let here = v.plane.cloud() == provider && word == provider;
         let plane_note = if here { format!(r#"<div class="prov-plane">{}<span>SuperCI's control plane runs in this account: GitHub and GitLab send their jobs to it.</span><a class="button secondary sm" href="/?p=planes">Control plane</a></div>"#, pill("accent", "Control plane")) } else { String::new() };
-        format!(r#"<div class="bar">{back}</div><section class="card prov-hero"><div class="prov-top">{}<span class="prov-main"><strong class="prov-title">{}</strong><small>{}</small></span><span class="prov-end"><button type="button" class="button secondary sm" onclick="document.getElementById('pool-{n}').showModal()">{ICON_GEAR} Settings</button></span></div>{plane_note}</section>
-<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=runners">Routing ›</a></div><p class="note">What this account gives jobs. Which queues use each is set in Routing.</p><ol class="pools">{rows}</ol></section>{}</div>{dialogs}{account_dialogs}"#,
+        format!(r#"<div class="bar">{back}</div><section class="card prov-hero"><div class="prov-top">{}<span class="prov-main"><strong class="prov-title">{}</strong><small>{}</small></span></div>{plane_note}</section>
+<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=runners">Routing ›</a></div><p class="note">What this account gives jobs. Which queues use each is set in Routing.</p><ol class="pools">{rows}</ol></section>{}{settings}</div>{dialogs}{account_dialogs}"#,
             logo(&provider, 48), esc(&title), esc(&sub),
-            if facts.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>What AWS allows it</h2></div>{facts}</section>"#) })
+            if facts.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>{}</h2></div>{facts}</section>"#, if provider == "aws" { "What AWS allows it" } else { "About it" }) })
     }
 
     fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
@@ -6274,14 +6315,18 @@ impl Dashboard {
         let listed: Vec<Plane> = views.iter().map(|v| v.plane.clone()).collect();
         // (Not signed in, and a control plane there is listed already (with its own sign-in): no second row.)
         let signed = |cloud: &str| match cloud { "cloudflare" => self.cf.is_some(), "aws" => self.aws.is_some(), _ => self.modal.is_some() };
+        // (Folded under one line: the page is the one in use, unless one means to move it.)
+        let mut setup = String::new();
+        let setting_up = deploying.is_some();
         for (cloud, what, action) in self.setup_actions(&listed).into_iter().filter(|(cloud, ..)| signed(cloud) || !listed.iter().any(|p| p.cloud() == *cloud)) {
             match (&deploying, action) {
-                (Some((c, html)), _) if *c == cloud => rows.push_str(html),
-                (_, Some(action)) => rows.push_str(&format!(r#"<div class="pick act idle">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{action}</span></div>"#, logo(cloud, 36), provider_name(cloud), esc(&what))),
+                (Some((c, html)), _) if *c == cloud => setup.push_str(html),
+                (_, Some(action)) => setup.push_str(&format!(r#"<div class="pick act idle">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{action}</span></div>"#, logo(cloud, 36), provider_name(cloud), esc(&what))),
                 _ => {}
             }
         }
-        rows.push_str(&more_clouds(&PLANE_SOON));
+        setup.push_str(&more_clouds(&PLANE_SOON));
+        let setup = format!(r#"<div class="picks page" style="margin-top:16px"><div class="qsecs"><details class="qsec"{}><summary><span class="qsec-main"><strong>Move it to another cloud</strong><small>Set one up there, then Move here: everything comes along</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><div class="picks page">{setup}</div></div></details></div></div>"#, if setting_up { " open" } else { "" });
 
         // How the last move ended, when something stayed behind; what the last delete did.
         // (Its state read once: locked again while held, it would wait for itself.)
@@ -6299,8 +6344,8 @@ impl Dashboard {
         let ended = match &self.flash { Some(f) => format!(r#"{ended}<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => ended };
         let (perms, perm_dialogs) = if v.online { self.permissions_card(v) } else { (String::new(), String::new()) };
         let dialogs = format!("{dialogs}{perm_dialogs}");
-        format!(r#"{}{bar}{ended}<p class="note" style="margin:-4px 0 18px">GitHub and GitLab send their jobs to the control plane in use. To move it, set one up in another cloud and Move here: everything comes along.</p><div class="picks page">{rows}</div>{}{perms}{}{dialogs}"#,
-            if moving || self.deploy_running() { r#"<div data-refresh="2"></div>"# } else { "" }, r#"<p class="note">What each account allows (regions, machines, the runner image) is on <a href="/?p=add-runners">Providers</a>.</p>"#, self.found_card())
+        format!(r#"{}{bar}{ended}<p class="note" style="margin:-4px 0 18px">GitHub and GitLab send their jobs to the control plane in use. It runs in one of your accounts.</p><div class="picks page">{rows}</div>{setup}{}{perms}{}{dialogs}"#,
+            if moving || self.deploy_running() { r#"<div data-refresh="2"></div>"# } else { "" }, "", self.found_card())
     }
 
     /// Move here's confirmation: what comes along, what needs a sign-in first, what stays; then Move.
@@ -7188,34 +7233,39 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         add_runner("add-default", &v.routing().default_queue.clone().unwrap_or_else(|| superci_core::plane::STANDARD.into()), &out))
 }
 
+/// An account's title, what it is in a line, and the field of its one setting (none: it has none).
+fn account_parts(v: &PlaneView, cloud: &str) -> (String, String, String) {
+let st = v.status.clone().unwrap_or_default();
+let name = cloud_name(cloud).to_string();
+match cloud {
+        "aws" => {
+            let account = aws_account(v).map(|a| format!("AWS account {a}")).unwrap_or_else(|| name.clone());
+            let own: Vec<String> = st["aws_networks"].as_object().map(|n| n.keys().map(|r| region_short(r).to_string()).collect()).unwrap_or_default();
+            let what = format!("Set up in {} · {}", regions_text(&v.aws_regions()).replace(", then", ","), if own.is_empty() { "networks SuperCI made".to_string() } else { format!("your own network in {}", own.join(", ")) });
+            let field = if st.get("aws_networks").is_some() {
+                let text = given_networks_text(&st);
+                format!(r#"<label class="field"><span>Your own network</span><textarea name="networks" rows="3" spellcheck="false" placeholder="us-east-1 subnet-0abc… subnet-0def… sg-0123… private">{}</textarea><small>One line a region: its subnets and security groups. Machines there start in your network, so jobs reach what it reaches. Add <code>private</code> for subnets with no public addresses (they need a NAT to reach GitHub). Regions not listed use the network SuperCI made.</small></label>"#, esc(&text))
+            } else { String::new() };
+            (account, what, field)
+        }
+        "cloudflare" => {
+            let image = st["cloudflare_image"].as_str().unwrap_or_default().to_string();
+            let field = if st.get("cloudflare_location").is_some() { format!(r#"<label class="field"><span>GitHub's full image (experimental)</span><input type="url" name="image" value="{}" placeholder="https://… (empty: the small image)"><small>Jobs then run inside GitHub's own runner image, with everything it has, loaded from this address as it is read and checked piece by piece (an address as <code>image-reader pack</code> names it). Empty: GitHub's small runner image, with few tools.</small></label>"#, esc(&image)) } else { String::new() };
+            (name.clone(), if image.is_empty() { "GitHub's small runner image".into() } else { "GitHub's full image (experimental)".to_string() }, field)
+        }
+        c if v.records().provider_of(c) == "aws" => (format!("{c}: AWS account {}", v.records().accounts.iter().find(|a| a.name == *c).and_then(|a| a.cloud_id.clone()).unwrap_or_default()), format!("Set up in {}", regions_text(&v.pool_regions(&Pool::of(c))).replace(", then", ",")), String::new()),
+        c if v.records().provider_of(c) == "cloudflare" => (name.clone(), "Its launcher starts the containers".to_string(), String::new()),
+        _ => (name.clone(), "Its launcher starts the sandboxes".to_string(), String::new()),
+    }
+}
+
 /// The cloud accounts jobs run in, each with what belongs to the account rather than to a place in the order: AWS's
 /// own network by region, Cloudflare's runner image, and removing it (which deletes what SuperCI made there).
 fn clouds_card(v: &PlaneView, signed_in: &[&str]) -> String {
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-    let st = v.status.clone().unwrap_or_default();
     let (mut rows, mut dialogs) = (String::new(), String::new());
     for (i, cloud) in v.clouds().iter().enumerate() {
-        let name = cloud_name(cloud).to_string();
-        let (title, what, field) = match cloud.as_str() {
-            "aws" => {
-                let account = aws_account(v).map(|a| format!("AWS account {a}")).unwrap_or_else(|| name.clone());
-                let own: Vec<String> = st["aws_networks"].as_object().map(|n| n.keys().map(|r| region_short(r).to_string()).collect()).unwrap_or_default();
-                let what = format!("Set up in {} · {}", regions_text(&v.aws_regions()).replace(", then", ","), if own.is_empty() { "networks SuperCI made".to_string() } else { format!("your own network in {}", own.join(", ")) });
-                let field = if st.get("aws_networks").is_some() {
-                    let text = given_networks_text(&st);
-                    format!(r#"<label class="field"><span>Your own network</span><textarea name="networks" rows="3" spellcheck="false" placeholder="us-east-1 subnet-0abc… subnet-0def… sg-0123… private">{}</textarea><small>One line a region: its subnets and security groups. Machines there start in your network, so jobs reach what it reaches. Add <code>private</code> for subnets with no public addresses (they need a NAT to reach GitHub). Regions not listed use the network SuperCI made.</small></label>"#, esc(&text))
-                } else { String::new() };
-                (account, what, field)
-            }
-            "cloudflare" => {
-                let image = st["cloudflare_image"].as_str().unwrap_or_default().to_string();
-                let field = if st.get("cloudflare_location").is_some() { format!(r#"<label class="field"><span>GitHub's full image (experimental)</span><input type="url" name="image" value="{}" placeholder="https://… (empty: the small image)"><small>Jobs then run inside GitHub's own runner image, with everything it has, loaded from this address as it is read and checked piece by piece (an address as <code>image-reader pack</code> names it). Empty: GitHub's small runner image, with few tools.</small></label>"#, esc(&image)) } else { String::new() };
-                (name.clone(), if image.is_empty() { "GitHub's small runner image".into() } else { "GitHub's full image (experimental)".to_string() }, field)
-            }
-            c if v.records().provider_of(c) == "aws" => (format!("{c}: AWS account {}", v.records().accounts.iter().find(|a| a.name == *c).and_then(|a| a.cloud_id.clone()).unwrap_or_default()), format!("Set up in {}", regions_text(&v.pool_regions(&Pool::of(c))).replace(", then", ",")), String::new()),
-            c if v.records().provider_of(c) == "cloudflare" => (name.clone(), "Its launcher starts the containers".to_string(), String::new()),
-            _ => (name.clone(), "Its launcher starts the sandboxes".to_string(), String::new()),
-        };
+        let (title, what, field) = account_parts(v, cloud);
         let n = 100 + i;
         rows.push_str(&format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now"></span><button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{n}').showModal()">{ICON_GEAR}</button></li>"#,
             logo(v.records().provider_of(cloud), 32), esc(&title), esc(&what), esc(&if title.contains("account") { title.clone() } else { format!("{title} account") })));
@@ -7424,7 +7474,8 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
     format!(r#"<section class="card" id="{}"><div class="card-head">{head}</div><p class="note">{note}</p>{list}{add}</section>"#, if to_runners { format!("queue-{name_q}") } else { "queue-runners".to_string() })
 }
 
-fn spending_card(v: &PlaneView, lifted_ms: u64) -> String {
+/// (`only_all`: the CI's own limits alone, as Routing shows them; each account's are on its own page.)
+fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     let head = r#"<section class="card" id="limits"><div class="card-head"><h2>Limits</h2></div>"#;
     // A control plane from before these limits would drop them unsaid: said, in their place.
     if !v.account_limits() { return format!(r#"{head}<p class="note">A limit for everything, and for a cloud account, needs a newer control plane: <a href="/?p=planes">update it on the Control plane page</a>. A provider's own budget is in its settings above.</p></section>"#) }
@@ -7450,6 +7501,7 @@ fn spending_card(v: &PlaneView, lifted_ms: u64) -> String {
             month: (v.spend_account(&account), routing.account_usd.get(&account).copied()), day: (v.spend_today_account(&account), routing.account_daily_usd.get(&account).copied()),
             at_limit: "At a limit, jobs go to the providers of other accounts in the order; with none, they fail saying so." });
     }
+    let rows: Vec<_> = rows.into_iter().filter(|r| !only_all || r.id == "all").collect();
     // AWS's own budget for the account (see `aws_budget`), and whether its rule is on the control plane's role now:
     // the control plane noted a machine refused by it, later than it was last lifted here, within the day.
     let budget = routing.aws_budget.clone();
@@ -7485,7 +7537,7 @@ fn spending_card(v: &PlaneView, lifted_ms: u64) -> String {
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="limit-{}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="{}"><input type="hidden" name="account" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Monthly limit</span><span class="money">$<input type="number" name="usd" min="0.01" step="any" placeholder="No limit"{} autofocus></span><small>{} this month. {} {estimate}</small></label>{day_field}{in_aws}<div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
             r.id, r.action, r.account, r.mark, esc(&r.name), esc(r.what), value(r.month.1), usd(r.month.0), r.at_limit));
     });
-    format!(r#"{head}<p class="note">The most {} may spend on machines in a month and in a day. A provider's own budget is in its settings above.</p><ol class="pools">{list}</ol>{dialogs}</section>"#, esc(&v.name()))
+    format!(r#"{head}<p class="note">The most {} may spend on machines in a month and in a day, all providers together. Each account's own limit is on its page in <a href="/?p=add-runners">Providers</a>.</p><ol class="pools">{list}</ol>{dialogs}</section>"#, esc(&v.name()))
 }
 
 /// Machines: the default machine (what plain `runs-on: superci` gets, and anything a label leaves out), changed in
@@ -12649,7 +12701,7 @@ mod rest_tests {
         let r = send(&mut d, "/runners/aws", &[("account", "222222222222"), ("region", "eu-west-1")]).unwrap();
         assert!(r.status == 503 && words_of(&r).contains("The control plane did not answer yet"), "{}", words_of(&r));
         // Limits with AWS alone: no other account's row.
-        let card = plain(&spending_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "account_limits": true, "aws": { "account_id": "123456789012" }, "routing": { "order": [{ "cloud": "aws" }] } })), 0));
+        let card = plain(&spending_card(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "account_limits": true, "aws": { "account_id": "123456789012" }, "routing": { "order": [{ "cloud": "aws" }] } })), 0, false));
         assert!(card.contains("All providers together") && !card.contains("Modal account") && !card.contains("Cloudflare account"), "{card}");
         // Spend a control plane says that is not a number: none.
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "spend": { "aws": "a lot", "modal": 1.0 }, "spend_today": { "aws": null, "modal": 2.0 } }));
