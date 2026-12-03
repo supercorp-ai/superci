@@ -50,8 +50,12 @@ const CARRIER_KEPT_MS: u64 = 30 * 60_000;
 pub const CARRIER_YML: &str = r#"# SuperCI's carrier (superci.dev/docs/runs-from-a-computer): runs a job started from a computer on the machine
 # a vendor gives this job. Written by `superci repositories update`; this branch holds nothing else.
 name: SuperCI
-run-name: ${{ inputs.workflow }}
+run-name: ${{ inputs.workflow || 'SuperCI carrier' }}
+# (Its push runs nothing: GitHub starts a workflow by hand only once it knows it, and it knows one that lives on a
+# branch of its own from that branch's first push.)
 on:
+  push:
+    branches: [superci]
   workflow_dispatch:
     inputs:
       runner: { required: true }
@@ -63,6 +67,7 @@ permissions:
   id-token: write
 jobs:
   carry:
+    if: github.event_name == 'workflow_dispatch'
     name: ${{ inputs.job }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
@@ -409,6 +414,8 @@ mod tests {
         let ask = CARRIER_YML.find("/carrier").unwrap();
         let drop = CARRIER_YML.find("-u ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap();
         assert!(ask < drop && CARRIER_YML.contains("audience=superci") && CARRIER_YML.contains("id-token: write") && CARRIER_YML.contains("runs-on: ${{ inputs.runner }}"));
+        // (Known to GitHub from its branch's first push, which runs nothing: it can be started by hand from then on.)
+        assert!(CARRIER_YML.contains("push:\n    branches: [superci]") && CARRIER_YML.contains("if: github.event_name == 'workflow_dispatch'"));
         assert!(crate::workflow::parse(CARRIER_YML).is_ok());
     }
 }
