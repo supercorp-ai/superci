@@ -3323,11 +3323,11 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     // Who may use it: a branch typed as a chip, the push event ticked; saved, and said on its line.
     b.click("#q-allow summary", "Who may use it");
     b.click(r#"#q-allow .seg-any label:has(input[name="branches-any"][value="only"])"#, "Only these");
-    b.wait(r#"!document.querySelector('[data-list="branches"]').hidden"#);
-    b.fill(r#"[data-list="branches"] .chip-add"#, "main");
+    b.wait(r#"!document.querySelector('[data-chips="branches"]').hidden"#);
+    b.fill(r#"[data-chips="branches"] .chip-add"#, "main");
     for kind in ["keyDown", "keyUp"] { b.call("Input.dispatchKeyEvent", serde_json::json!({ "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 })).unwrap(); }
-    b.wait(r#"document.querySelector('[data-list="branches"] .chip-x[data-v="main"]') !== null"#);
-    b.fill(r#"[data-list="branches"] .chip-add"#, "release/*");
+    b.wait(r#"document.querySelector('[data-chips="branches"] .chip-x[data-v="main"]') !== null"#);
+    b.fill(r#"[data-chips="branches"] .chip-add"#, "release/*");
     b.eval(r#"document.querySelector('input[name="events-any"][value="only"]').click()"#);
     b.click(r#"#q-allow .checks label"#, "push");
     b.click("#q-allow .qsec-foot button.primary", "Save");

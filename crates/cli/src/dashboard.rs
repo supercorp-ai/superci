@@ -5226,7 +5226,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
         let chips = values.iter().map(|w| format!(r#"<span class="chip-x" data-v="{0}">{0}<button type="button" aria-label="Remove {0}">×</button></span>"#, esc(w))).collect::<String>();
         let only = values.is_empty() && any.is_some();
         let seg = any.map(|any| format!(r#"<span class="seg-any"><label><input type="radio" name="{name}-any" value="any"{}> {any}</label><label><input type="radio" name="{name}-any" value="only"{}> Only these</label></span>"#, if only { " checked" } else { "" }, if only { "" } else { " checked" })).unwrap_or_default();
-        format!(r#"<div class="field"><span>{label}</span>{seg}<div class="chips-in" data-list="{name}"{}>{chips}<input type="text" class="chip-add" placeholder="{add}" autocomplete="off" spellcheck="false"></div><input type="hidden" name="{name}" value="{}"><small>{hint}</small></div>"#, if only { " hidden" } else { "" }, esc(&values.join(", ")))
+        format!(r#"<div class="field"><span>{label}</span>{seg}<div class="chips-in" data-chips="{name}"{}>{chips}<input type="text" class="chip-add" placeholder="{add}" autocomplete="off" spellcheck="false"></div><input type="hidden" name="{name}" value="{}"><small>{hint}</small></div>"#, if only { " hidden" } else { "" }, esc(&values.join(", ")))
     };
     // Its name: changed in a dialog that says what a new one means for the labels that name it.
     let pencil = r#"<button type="button" class="icon-btn" aria-label="Rename" title="Rename" onclick="document.getElementById('q-rename').showModal()"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg></button>"#;
@@ -5284,7 +5284,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     const EVENTS: [&str; 7] = ["push", "pull_request", "merge_group", "workflow_dispatch", "schedule", "release", "repository_dispatch"];
     let events_all: Vec<&str> = EVENTS.iter().copied().chain(a.events.iter().map(String::as_str).filter(|e| !EVENTS.contains(e))).collect();
     let events_only = !a.events.is_empty();
-    let events = format!(r#"<div class="field"><span>Events</span><span class="seg-any"><label><input type="radio" name="events-any" value="any"{}> Any event</label><label><input type="radio" name="events-any" value="only"{}> Only these</label></span><div class="checks" data-list="events"{}>{}</div><input type="hidden" name="events" value="{}"><small>With any, pull_request_target, workflow_run and issue_comment runs are refused.{}</small></div>"#,
+    let events = format!(r#"<div class="field"><span>Events</span><span class="seg-any"><label><input type="radio" name="events-any" value="any"{}> Any event</label><label><input type="radio" name="events-any" value="only"{}> Only these</label></span><div class="checks" data-chips="events"{}>{}</div><input type="hidden" name="events" value="{}"><small>With any, pull_request_target, workflow_run and issue_comment runs are refused.{}</small></div>"#,
         if events_only { "" } else { " checked" }, if events_only { " checked" } else { "" }, if events_only { "" } else { " hidden" },
         events_all.iter().map(|e| format!(r#"<label class="check"><input type="checkbox" value="{0}"{1}> <code>{0}</code></label>"#, esc(e), if a.events.iter().any(|x| x == e) { " checked" } else { "" })).collect::<String>(),
         esc(&a.events.join(", ")), if a.events.iter().any(|e| e == "merge_group") { " merge_group runs test code not merged yet." } else { "" });
@@ -5334,7 +5334,7 @@ impl Dashboard {
         let Some(v) = v.filter(|v| !v.clouds().is_empty()) else { return connect };
         let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-        let dialog = format!(r#"<dialog class="dlg wide" id="connect-provider" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job, in your own account</small></span>{close}</div>{picks}</div></dialog>"#);
+        let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job, in your own account</small></span>{close}</div>{picks}</div></dialog>"#);
         let cards: String = v.clouds().iter().map(|word| self.provider_card(v, word)).collect();
         format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{ICON_PLUS} Connect a provider</button></span></div><p class="note" style="margin:-4px 0 18px">Where your runners come from: each starts a fresh machine for every job. Which jobs go to which runner is <a href="/?p=runners">Routing</a>.</p><div class="prov-list">{cards}</div>{dialog}"#)
     }
@@ -5454,7 +5454,9 @@ impl Dashboard {
         let cloudflare = if launcher("cloudflare") || (matches!(v.plane, Plane::Cloudflare { .. }) && v.own_containers()) { added.clone() }
             else if self.cf.is_some() { row_form("/runners/cloudflare", "", "Add") } else { connect_action("cloudflare") };
         // AWS: a region picked for you (with why), what the account may run there, and one click; another region if needed.
-        let aws = if v.aws { added.clone() }
+        // (Added: another account of the same provider signed in to from here; it is then a row of its own below.)
+        let another = |action: &str, label: &str| format!(r#"<form method="post" action="{action}"><input type="hidden" name="next" value="?p=add-runners"><button class="button secondary sm">{label}</button></form>"#);
+        let aws = if v.aws { format!("{added}{}", another("/aws/signin", "Another account")) }
             // A control plane in AWS whose AWS runners were removed: back in its own account.
             else if matches!(v.plane, Plane::Aws { .. }) { if self.aws.is_some() { row_form("/runners/aws-own", "", "Add") } else { connect_action("aws") } }
             else if self.aws.is_some() {
@@ -5470,7 +5472,7 @@ impl Dashboard {
         // (Its launcher's workspace once added, else the one its Add goes into.)
         let modal_where = modal_runs_in(v).or_else(|| self.modal.as_ref().map(|m| m.workspace.clone())).filter(|_| several_modal);
         let in_workspace = |m: &modal::Session| if several_modal { format!(r#"<input type="hidden" name="account" value="{}">"#, esc(&m.workspace)) } else { String::new() };
-        let modal = if launcher("modal") || (own_modal && v.own_containers()) { added } else if own_modal { row_form("/runners/modal-own", "", "Add") } else if let Some(m) = self.modal.as_ref() { row_form("/runners/modal", &in_workspace(m), "Add") }
+        let modal = if launcher("modal") || (own_modal && v.own_containers()) { format!("{added}{}", another("/modal/signin", "Another workspace")) } else if own_modal { row_form("/runners/modal-own", "", "Add") } else if let Some(m) = self.modal.as_ref() { row_form("/runners/modal", &in_workspace(m), "Add") }
             else if self.modal_pending.is_some() { format!(r#"{}<form method="post" action="/modal/signin"><input type="hidden" name="next"><button class="button secondary sm">Open again</button></form>"#, pill("open", "Waiting for Modal")) }
             else { connect_action("modal") };
         // Each further Modal workspace signed in to: its own runner, with its own limits.
@@ -6907,11 +6909,11 @@ keep(order.join());li.classList.add('moved');say('saving','<span class="mini-spi
 var qs=['w','c'].filter(function(n){return new URLSearchParams(location.search).get(n)}).map(function(n){return n+'='+encodeURIComponent(new URLSearchParams(location.search).get(n))}).join('&');
 fetch((queue?'/queue':'/routing')+(qs?'?'+qs:''),{method:'POST',body:body,credentials:'same-origin'}).then(function(r){if(!r.ok)throw 0;li.classList.remove('moved');say('saved','<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Order saved');setTimeout(function(){if(note&&note.classList.contains('saved'))say('','')},2500)})
 .catch(function(){before.forEach(function(c){var x=list.querySelector('.pool[data-cloud="'+c+'"]');if(x)list.appendChild(x)});keep(before.join());li.classList.remove('moved');say('bad','The order was not saved; it is back as it was.')})});})();
-function superciChipAdd(i){var v=i.value.trim().replace(/,+$/,'').trim(),box=i.closest('[data-list]');i.value='';if(!v||[].some.call(box.querySelectorAll('.chip-x'),function(c){return c.dataset.v===v}))return;var c=document.createElement('span'),b=document.createElement('button');c.className='chip-x';c.dataset.v=v;c.textContent=v;b.type='button';b.setAttribute('aria-label','Remove '+v);b.textContent='\u00d7';c.appendChild(b);box.insertBefore(c,i)}
+function superciChipAdd(i){var v=i.value.trim().replace(/,+$/,'').trim(),box=i.closest('[data-chips]');i.value='';if(!v||[].some.call(box.querySelectorAll('.chip-x'),function(c){return c.dataset.v===v}))return;var c=document.createElement('span'),b=document.createElement('button');c.className='chip-x';c.dataset.v=v;c.textContent=v;b.type='button';b.setAttribute('aria-label','Remove '+v);b.textContent='\u00d7';c.appendChild(b);box.insertBefore(c,i)}
 document.addEventListener('keydown',function(e){var t=e.target;if(t.classList&&t.classList.contains('chip-add')&&(e.key==='Enter'||e.key===',')){e.preventDefault();superciChipAdd(t)}});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.chip-x button');if(b)b.parentNode.remove()});
-document.addEventListener('change',function(e){var t=e.target;if(t.type==='radio'&&/-any$/.test(t.name)){var box=t.form.querySelector('[data-list="'+t.name.slice(0,-4)+'"]');if(box){box.hidden=t.value==='any';if(t.value!=='any'){var a=box.querySelector('.chip-add');if(a)a.focus()}}}});
-function superciQueueSave(f){f.querySelectorAll('.chip-add').forEach(superciChipAdd);f.querySelectorAll('[data-list]').forEach(function(box){var n=box.dataset.list,any=f.querySelector('input[name="'+n+'-any"][value=any]'),vals=any&&any.checked?[]:[].map.call(box.querySelectorAll('.chip-x'),function(c){return c.dataset.v}).concat([].filter.call(box.querySelectorAll('input[type=checkbox]'),function(x){return x.checked}).map(function(x){return x.value}));f.elements[n].value=vals.join(', ')})}
+document.addEventListener('change',function(e){var t=e.target;if(t.type==='radio'&&/-any$/.test(t.name)){var box=t.form.querySelector('[data-chips="'+t.name.slice(0,-4)+'"]');if(box){box.hidden=t.value==='any';if(t.value!=='any'){var a=box.querySelector('.chip-add');if(a)a.focus()}}}});
+function superciQueueSave(f){f.querySelectorAll('.chip-add').forEach(superciChipAdd);f.querySelectorAll('[data-chips]').forEach(function(box){var n=box.dataset.chips,any=f.querySelector('input[name="'+n+'-any"][value=any]'),vals=any&&any.checked?[]:[].map.call(box.querySelectorAll('.chip-x'),function(c){return c.dataset.v}).concat([].filter.call(box.querySelectorAll('input[type=checkbox]'),function(x){return x.checked}).map(function(x){return x.value}));f.elements[n].value=vals.join(', ')})}
 </script>"#;
 
 /// A pool's name in the order: a cloud.
@@ -7138,7 +7140,7 @@ fn add_tile(action: &str, form: &str, logo_html: &str, name: &str, what: &str) -
 fn add_runner(id: &str, queue: &str, tiles: &str) -> String {
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
     let none = if tiles.is_empty() { r#"<p class="note">Every runner you have is in it.</p>"# } else { "" };
-    format!(r#"<button type="button" class="pool-add" onclick="document.getElementById('{id}').showModal()"><span class="add-plus">{ICON_PLUS}</span>Add a runner</button><dialog class="dlg wide" id="{id}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a runner to {}</strong><small>It goes last in the order; drag it where you want it</small></span>{close}</div>{none}<div class="add-grid">{tiles}<a class="add-tile new" href="/?p=add-runners"><span class="add-new">{ICON_PLUS}</span><span class="add-main"><strong>Connect a provider</strong><small>AWS, Cloudflare, Modal and more</small></span></a></div></div></dialog>"#, esc(queue))
+    format!(r#"<button type="button" class="pool-add" onclick="document.getElementById('{id}').showModal()"><span class="add-plus">{ICON_PLUS}</span>Add a runner</button><dialog class="dlg" id="{id}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a runner to {}</strong><small>It goes last in the order; drag it where you want it</small></span>{close}</div>{none}<div class="add-grid">{tiles}<a class="add-tile new" href="/?p=add-runners"><span class="add-new">{ICON_PLUS}</span><span class="add-main"><strong>Connect a provider</strong><small>AWS, Cloudflare, Modal and more</small></span></a></div></div></dialog>"#, esc(queue))
 }
 
 /// The `<dialog>`s in a piece of a page whose tag has `marker` (none nested in another).
@@ -12231,9 +12233,9 @@ mod rest_tests {
             && raw.contains(r#"<input type="hidden" name="family" value="m8g">"#) && raw.contains(r#"<option value="eu-north-1" selected>"#) && raw.contains(r#"<option value="us-east-1">"#)
             && raw.contains(r#"<option value="xx-nowhere-9">xx-nowhere-9</option>"#) && raw.matches(r#"<option value="eu-north-1""#).count() == 1, "{raw}");
         assert!(raw.contains(r#"<label class="check"><input type="checkbox" value="deployment" checked> <code>deployment</code></label>"#) && raw.contains(r#"<input type="checkbox" value="schedule"> "#)
-            && raw.contains(r#"<div class="checks" data-list="events">"#) && raw.contains(r#"<input type="checkbox" name="forks" value="allow" checked>"#), "{raw}");
-        assert!(raw.contains(r#"<div class="chips-in" data-list="branches"><span class="chip-x" data-v="main">main<button type="button" aria-label="Remove main">×</button></span>"#)
-            && raw.contains(r#"<div class="chips-in" data-list="tags" hidden>"#) && raw.contains(r#"<input type="radio" name="tags-any" value="any" checked>"#) && raw.contains(r#"<div class="chips-in" data-list="pins"><span class="chip-x" data-v="acme/eu-*">"#), "{raw}");
+            && raw.contains(r#"<div class="checks" data-chips="events">"#) && raw.contains(r#"<input type="checkbox" name="forks" value="allow" checked>"#), "{raw}");
+        assert!(raw.contains(r#"<div class="chips-in" data-chips="branches"><span class="chip-x" data-v="main">main<button type="button" aria-label="Remove main">×</button></span>"#)
+            && raw.contains(r#"<div class="chips-in" data-chips="tags" hidden>"#) && raw.contains(r#"<input type="radio" name="tags-any" value="any" checked>"#) && raw.contains(r#"<div class="chips-in" data-chips="pins"><span class="chip-x" data-v="acme/eu-*">"#), "{raw}");
         // Its runners: its own list, × and Add back to its page; renamed in a dialog naming where it was named lately.
         assert!(html("deploy", None).matches(r#"name="part" value="add""#).count() == 1 && !html("deploy", None).contains(r#"name="runner" value="aws-on-demand""#), "{}", html("deploy", None));
         assert!(raw.contains(r#"<section class="card" id="queue-runners">"#) && raw.contains(r#"data-order="aws-on-demand" data-queue="release""#) && !raw.contains(r#"name="to" value="runners""#) && raw.contains("<summary>+ Add a runner</summary>"), "{raw}");
