@@ -172,11 +172,35 @@ fn base_path(plane: &str, root: &Path) -> Option<std::path::PathBuf> {
 
 /// `owner/name` of the repository this checkout's `origin` is on GitHub (else the folder's name under `local/`), or
 /// the one given (`--repo`).
-fn repository(root: &Path, given: Option<&str>) -> String {
+pub fn repository(root: &Path, given: Option<&str>) -> String {
     if let Some(r) = given { return r.to_string() }
     let url = git(root, &["remote", "get-url", "origin"]).unwrap_or_default();
     let path = url.trim_end_matches(".git").rsplit_once("github.com").map(|(_, p)| p.trim_start_matches([':', '/']).to_string()).unwrap_or_default();
     if path.split('/').count() == 2 { path } else { format!("local/{}", root.file_name().and_then(|n| n.to_str()).unwrap_or("repository")) }
+}
+
+/// The carrier pushed to the checkout's `origin`: the branch `superci` with `.github/workflows/superci.yml` alone (made
+/// with git's own plumbing: the working tree and branches here are not touched), with the person's own git login.
+/// The same file makes the same commit (its dates and author fixed), so pushing it again changes nothing.
+pub fn push_carrier(root: &Path) -> Result<String> {
+    use std::io::Write;
+    let run = |args: &[&str], input: Option<&str>| -> Result<String> {
+        let mut c = Command::new("git");
+        c.current_dir(root).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        for (k, v) in [("GIT_AUTHOR_NAME", "SuperCI"), ("GIT_AUTHOR_EMAIL", "carrier@superci.dev"), ("GIT_COMMITTER_NAME", "SuperCI"), ("GIT_COMMITTER_EMAIL", "carrier@superci.dev"), ("GIT_AUTHOR_DATE", "1767225600 +0000"), ("GIT_COMMITTER_DATE", "1767225600 +0000")] { c.env(k, v); }
+        let mut child = c.spawn().map_err(|e| format!("git: {e}"))?;
+        if let Some(i) = input { child.stdin.take().ok_or("git: no input")?.write_all(i.as_bytes()).map_err(|e| format!("git: {e}"))? }
+        let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() { return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let blob = run(&["hash-object", "-w", "--stdin"], Some(superci_core::plane::CARRIER_YML))?;
+    let workflows = run(&["mktree"], Some(&format!("100644 blob {blob}\t{}\n", superci_core::plane::CARRIER_FILE)))?;
+    let github = run(&["mktree"], Some(&format!("040000 tree {workflows}\tworkflows\n")))?;
+    let tree = run(&["mktree"], Some(&format!("040000 tree {github}\t.github\n")))?;
+    let commit = run(&["commit-tree", &tree, "-m", "SuperCI's carrier for runs from a computer"], None)?;
+    run(&["push", "--force", "origin", &format!("{commit}:refs/heads/{}", superci_core::plane::CARRIER_BRANCH)], None)?;
+    Ok(commit)
 }
 
 /// How a run is followed: `quiet`, its jobs' lines are not printed (each step's result is, and the end of a failed
@@ -189,7 +213,9 @@ pub struct Follow { pub quiet: bool, pub detach: bool, pub dry_run: bool }
 #[derive(Clone, Default)]
 pub struct Event { pub name: String, pub labels: Vec<String>, pub inputs: Vec<(String, String)>, pub payload: Option<String>,
     /// The GitHub repository the run is of (`--repo=OWNER/NAME`), for a checkout whose `origin` does not say it.
-    pub repo: Option<String> }
+    pub repo: Option<String>,
+    /// `api`: its jobs on SuperCI's own runners only, never carried to a vendor's (`--runners=api`).
+    pub runners: String }
 
 /// The event's payload as GitHub would send it (`github.event`), from the working tree and what was given, and a
 /// manual start's inputs, typed (`inputs`). What does not go together is refused, before anything is sent.
@@ -343,7 +369,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
         }
     }
     let body = json!({ "workflow": text, "path": path, "job": job, "repository": repository(&root, event.repo.as_deref()), "ref": reference, "sha": sha,
-        "actor": actor, "event_name": event.name, "event": payload, "inputs": inputs, "secrets": secrets, "vars": vars, "tree": tree, "parts": parts, "layered": layered, "called": called });
+        "actor": actor, "event_name": event.name, "event": payload, "inputs": inputs, "secrets": secrets, "vars": vars, "tree": tree, "parts": parts, "layered": layered, "called": called, "runners": event.runners });
     let made = call("POST", "/runs", body.to_string().into_bytes())?;
     let run = made["run_id"].as_str().unwrap_or_default().to_string();
     // Secrets its workflows name that this CI does not keep for it and that were not given: empty, as on GitHub.

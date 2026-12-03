@@ -9376,6 +9376,76 @@ fn run_label(store: &Mem, http: &dyn Http, wakes: &Wakes, cache: &Cache, config:
     block_on(ControlPlane { store, http, clock: &FixedClock, timer: wakes, config, cache, containers: None }.handle(r))
 }
 
+#[test]
+fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier() {
+    use rsa::signature::{SignatureEncoding, Signer};
+    use rsa::traits::PublicKeyParts;
+    // GitHub's keys for its jobs' tokens, and a token of the carrier's job as GitHub signs one.
+    static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+    let key = KEY.get_or_init(|| rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap());
+    let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
+    let jwks = serde_json::json!({ "keys": [{ "kty": "RSA", "kid": "gh1", "n": b64(&key.to_public_key().n().to_bytes_be()), "e": b64(&key.to_public_key().e().to_bytes_be()) }] });
+    let token = |workflow_ref: &str| {
+        let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "aud": "superci", "repository": "acme/app", "ref": "refs/heads/superci", "workflow_ref": workflow_ref, "exp": 1_790_000_600u64 });
+        let unsigned = format!("{}.{}", b64(serde_json::json!({ "alg": "RS256", "kid": "gh1" }).to_string().as_bytes()), b64(claims.to_string().as_bytes()));
+        format!("{unsigned}.{}", b64(&rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone()).sign(unsigned.as_bytes()).to_vec()))
+    };
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
+        ("GET", "https://token.actions.githubusercontent.com/.well-known/jwks") => Some(Response::new(200, "application/json", jwks.to_string())),
+        ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => Some(Response::new(204, "application/json", "")),
+        _ => None,
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    config.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
+    let start = |config: &Config, runs_on: &str, more: serde_json::Value| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        let mut body = serde_json::json!({ "workflow": format!("jobs:\n  test:\n    runs-on: {runs_on}\n    steps:\n      - run: make test\n"), "path": ".github/workflows/ci.yml", "repository": "acme/app" });
+        body.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(body.to_string())));
+        assert_eq!(made.status, 200, "{}", made.body_text());
+        store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).filter(|j| j["provider"] == "local").max_by_key(|j| j["job_id"].as_u64()).unwrap_or_default()
+    };
+    // No carrier yet: refused, saying how to set it up, or to keep to SuperCI's own runners.
+    let j = start(&config, "superci/cpu=4", serde_json::json!({}));
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("Groundbox is first in the order for its machine, and acme/app has no carrier") && j["error"].as_str().unwrap_or_default().contains("--runners=api"), "{j}");
+    // With it: the carrier started at GitHub on Groundbox's label, the job's runner kept for it.
+    config.routing.carriers = vec!["Acme/App".into()];
+    let j = start(&config, "superci/cpu=4", serde_json::json!({}));
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str()), (Some("launched"), Some("groundbox")), "{j}");
+    let dispatch = clouds.0.calls.borrow().iter().rev().find(|c| c.1.ends_with("/dispatches")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).unwrap();
+    assert_eq!((dispatch["ref"].as_str(), dispatch["inputs"]["runner"].as_str(), dispatch["inputs"]["plane"].as_str(), dispatch["inputs"]["workflow"].as_str(), dispatch["inputs"]["job"].as_str()),
+        (Some("superci"), Some("groundbox-4vcpu-ubuntu-2404"), Some(PLANE_URL), Some(".github/workflows/ci.yml"), Some("test")));
+    let nonce = dispatch["inputs"]["nonce"].as_str().unwrap().to_string();
+    // The carrier asks for it with GitHub's token for itself: another workflow's is refused; its own gets it, once.
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |t: &str, n: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body(serde_json::json!({ "token": t, "nonce": n }).to_string())));
+    assert_eq!(ask(&token("acme/app/.github/workflows/ci.yml@refs/heads/superci"), &nonce).status, 401);
+    assert_eq!(ask("not.a.token", &nonce).status, 401);
+    assert_eq!(ask("x", "no-such-nonce").status, 404);
+    assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body("{}"))).status, 400);
+    let given = ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/superci"), &nonce);
+    assert_eq!(given.status, 200, "{}", given.body_text());
+    assert!(json(&given)["jit"].as_str().is_some_and(|j| !j.is_empty()));
+    assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/superci"), &nonce).status, 404, "given once");
+    // --runners=api: on SuperCI's own runners. And a `--var` named SUPERCI never changes its machine.
+    let j = start(&config, "superci/cpu=4", serde_json::json!({ "runners": "api" }));
+    assert_eq!(j["cloud"], "cloudflare", "{j}");
+    let line = "${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=2'] || 'superci/cpu=2' }}";
+    let j = start(&config, line, serde_json::json!({ "vars": [["SUPERCI", r#"{"superci/cpu=2":"elsewhere"}"#]] }));
+    assert_eq!((j["label"].as_str(), j["cloud"].as_str()), (Some("superci/cpu=2"), Some("groundbox")), "{j}");
+    // The carrier gone from GitHub: said with how to put it back.
+    let gone = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/dispatches").then(|| Response::new(404, "application/json", r#"{"message":"Not Found"}"#.to_string())));
+    let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
+        .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
+    let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).max_by_key(|j| j["job_id"].as_u64()).unwrap();
+    assert!(j["error"].as_str().unwrap_or_default().contains("acme/app's carrier is not there"), "{j}");
+}
+
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
 
 /// Every other test of this file, as written, run again for each call to a fake cloud and each store operation it
@@ -9389,6 +9459,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let tests: &[Swept] = tests![
         online_only_public_documents_and_a_yes_no_health,
         a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_variable,
+        a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,
         a_provider_in_the_order_that_is_not_connected_is_said,
         bills_are_kept_as_a_computer_read_them_and_said_for_this_month,

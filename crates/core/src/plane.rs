@@ -121,7 +121,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[path = "label_rows.rs"]
 mod label_rows;
-pub use label_rows::{month_of, Usage, MARGIN_MIN, STALL_MS, VARIABLE};
+pub use label_rows::{month_of, Usage, CARRIER_BRANCH, CARRIER_FILE, CARRIER_YML, MARGIN_MIN, STALL_MS, VARIABLE};
 
 impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
@@ -349,6 +349,9 @@ fn aws_notes(account: &str) -> String { if account == "aws" { "aws:".to_string()
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
     pub job_id: u64, pub run_id: u64, pub repo: String, pub state: String, pub at_ms: u64,
+    /// A run from a computer's job kept to SuperCI's own runners (`superci runs create --runners=api`): never carried
+    /// to a vendor's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub api_only: bool,
     pub runner: Option<String>, pub runner_id: Option<u64>, pub installation_id: u64,
     /// The runner it ran on ("aws", "cloudflare", "modal", or a further one's word), the machine's id there, and its kind.
     pub cloud: String, pub machine_id: Option<String>, pub machine_type: Option<String>,
@@ -1212,6 +1215,10 @@ pub struct Routing {
     /// their first job comes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_labels: Vec<String>,
+    /// Repositories with the carrier (`superci repositories update`: the branch `superci` with `superci.yml`), whose
+    /// runs from a computer can run on vendors' machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carriers: Vec<String>,
     /// The queue a job whose label names none goes to (none set: `standard`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_queue: Option<String>,
@@ -2269,6 +2276,8 @@ impl<'a> ControlPlane<'a> {
             }
             // Runs from a computer: the working tree in parts, a run, how it goes; and its runner's calls.
             ("POST", "/runs/tree") if self.dashboard(&req) || self.run_key(&req).is_some() => self.tree_part(&url, &req, &plane_url).await,
+            // A carrier's job on a vendor's machine, with GitHub's token for it: the runner configuration it carries.
+            ("POST", "/carrier") => self.carrier_config(&req).await,
             ("POST", "/runs") if self.dashboard(&req) => self.create_run(&req, &plane_url, None).await,
             ("POST", "/runs") if self.run_key(&req).is_some() => { let k = self.run_key(&req); self.create_run(&req, &plane_url, k).await }
             ("POST", p) if p.starts_with("/runs/") && p.ends_with("/cancel") && (self.dashboard(&req) || self.run_key(&req).is_some()) => { let github_too = self.dashboard(&req); self.cancel_run(p, &plane_url, github_too).await }
@@ -4486,6 +4495,11 @@ impl<'a> ControlPlane<'a> {
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
+            // A run from a computer whose first row with room for its machine is a vendor's: carried there (see
+            // `label_rows::carry`), or refused saying how to set the carrier up.
+            if job.provider == "local" && !job.api_only {
+                if let Some((v, m)) = self.carrier_row(&queue, &spec, &job.repo).await? { return self.carry(plane_url, job, v, m).await }
+            }
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {
@@ -5595,7 +5609,9 @@ impl<'a> ControlPlane<'a> {
             #[serde(default)] called: std::collections::BTreeMap<String, String>,
             /// Its event's payload, as GitHub would send it (`github.event`), and a manual start's inputs, typed
             /// (`inputs`): made by the command from the working tree and what it was given.
-            #[serde(default)] event: serde_json::Value, #[serde(default)] inputs: serde_json::Value }
+            #[serde(default)] event: serde_json::Value, #[serde(default)] inputs: serde_json::Value,
+            /// `api`: its jobs on SuperCI's own runners only (none carried to a vendor's).
+            #[serde(default)] runners: String }
         let r: NewRun = match serde_json::from_slice(&req.body) { Ok(r) => r, Err(e) => return Ok(Response::text(400, &format!("not a run: {e}"))) };
         // (Kept with the run: a few KB, as GitHub's.)
         if let Some(kb) = event_over(&r.event, &r.inputs) { return Ok(Response::text(400, &format!("its event's payload is {kb} KB; a run takes {} KB at most", RUN_EVENT_BYTES / 1024))) }
@@ -5647,7 +5663,7 @@ impl<'a> ControlPlane<'a> {
         if ns.starts_with("local-") && !r.repository.is_empty() { let _ = self.store.put_if_absent(&format!("cachename:{ns}"), r.repository.clone()).await; }
         let run = serde_json::json!({ "at_ms": now, "workflow": r.workflow, "path": r.path, "repository": r.repository, "ref": r.reference, "sha": r.sha, "actor": r.actor,
             "event_name": r.event_name, "event": if r.event.is_object() { r.event } else { serde_json::json!({}) }, "inputs": if r.inputs.is_object() { r.inputs } else { serde_json::json!({}) }, "secrets": r.secrets, "stored": stored, "vars": r.vars, "tree": r.tree, "parts": r.parts, "layered": r.layered, "by": key.as_ref().map(|k| k.name.clone()), "jobs": instances, "called": r.called,
-            "cache": { "ns": ns, "default_branch": default_branch } });
+            "cache": { "ns": ns, "default_branch": default_branch }, "runners": r.runners });
         put_json(self.store, &format!("run:{run_id}"), &run).await?;
         if let Err(e) = self.advance_run(plane_url, run_id).await {
             // Refused only with nothing of it under way: then nothing is left for the upkeep to start later. A job
@@ -5993,7 +6009,11 @@ impl<'a> ControlPlane<'a> {
         let secrets = &secrets[..];
         let c = crate::expression::Contexts { values: &values, status: crate::expression::Status::Success };
         // Its machine: the one its label says when it is this control plane's, else the default machine.
-        let runs_on = job.and_then(|j| j.get("runs-on")).and_then(|n| n.text()).map(|t| crate::expression::interpolate(t, &c)).transpose()?.unwrap_or_default();
+        // (Read without the SUPERCI variable, which says where a job at GitHub goes: a run from a computer goes by its
+        // own label, its row decided here, and a `--var` given with it never changes its machine.)
+        let mut own = values.clone();
+        if let Some(vars) = own.get_mut("vars").and_then(|v| v.as_object_mut()) { vars.retain(|k, _| !k.to_ascii_uppercase().starts_with("SUPERCI")) }
+        let runs_on = job.and_then(|j| j.get("runs-on")).and_then(|n| n.text()).map(|t| crate::expression::interpolate(t, &crate::expression::Contexts { values: &own, status: crate::expression::Status::Success })).transpose()?.unwrap_or_default();
         let label = if self.config.parse(&runs_on).is_some() { runs_on } else { self.config.label.clone() };
         let now = self.clock.now_ms();
         let repository = run["repository"].as_str().unwrap_or_default().to_string();
@@ -6026,7 +6046,7 @@ impl<'a> ControlPlane<'a> {
         let message = crate::runner_service::job_message(&given).map_err(|e| format!("{JOB_REFUSED}{e}"))?;
         put_json(self.store, &format!("rjob:{token}"), &crate::runner_service::HandedJob { message, tree: run["tree"].as_str().map(str::to_string), parts: run["parts"].as_u64().unwrap_or(0) as u32, layered: run["layered"] == true, at_ms: now, job_id, ..Default::default() }).await?;
         let mut job = Job { job_id, run_id, repo: repository, state: "launching".into(), at_ms: now, label, name: display.as_deref().unwrap_or(key_name).to_string(), workflow: path, provider: "local".into(),
-            local: Some(token.to_string()), queued_ms: Some(now), by: run["by"].as_str().map(str::to_string), no_spot: inst["off_spot"] == true, ..Default::default() };
+            local: Some(token.to_string()), queued_ms: Some(now), by: run["by"].as_str().map(str::to_string), no_spot: inst["off_spot"] == true, api_only: run["runners"] == "api", ..Default::default() };
         // (Its id is new, and the job is this request's alone: taken in the run's record, written over what was read.)
         self.store.put(&job_key(&job), crate::io::json(&job)).await?;
         self.index_claim(&job_key(&job), &job).await?;

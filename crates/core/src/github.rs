@@ -192,6 +192,11 @@ pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Res
     Ok(v["installations"].as_array().into_iter().flatten().filter_map(|i| i["app_slug"].as_str().map(str::to_string)).collect())
 }
 
+/// A workflow started by hand (`workflow_dispatch`) on a branch, with its inputs: needs Actions (write).
+pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workflow: &str, branch: &str, inputs: serde_json::Value) -> Result<()> {
+    gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token, Some(serde_json::json!({ "ref": branch, "inputs": inputs }))).await.map(|_| ())
+}
+
 /// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
 /// organization's is visible to its private repositories alone (public ones never run on label rows).
 pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {

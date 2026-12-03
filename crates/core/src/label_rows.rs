@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
-use crate::vendors::{self, Vendor};
+use crate::vendors::{self, Machine, Vendor};
 
 /// A label noticed on a job (`label-seen:<label>`: when first).
 pub(super) const LABEL_SEEN: &str = "label-seen:";
@@ -35,6 +35,100 @@ const VENDOR_PLAN: &str = "vendor-plan:";
 const VENDOR_APPS: &str = "vendor-apps:";
 /// How long a live record is kept without news (a job GitHub never told the end of).
 const LIVE_KEPT_MS: u64 = 2 * 86_400_000;
+
+/// The branch the carrier is on, alone (an orphan: nothing of the repository's code), and its file.
+pub const CARRIER_BRANCH: &str = "superci";
+pub const CARRIER_FILE: &str = "superci.yml";
+/// A carrier's runner configuration, kept for it (`carrier:<nonce>`) until it asks with GitHub's token, half an hour.
+const CARRIER: &str = "carrier:";
+const CARRIER_KEPT_MS: u64 = 30 * 60_000;
+
+/// The carrier: a job of the repository's own on a vendor's label, started by the control plane (`workflow_dispatch`),
+/// that runs a run from a computer's job there. It asks the control plane for that job's runner configuration with
+/// GitHub's token for itself (bound to this file on this branch), then starts the vendor's own GitHub runner with it,
+/// without its own tokens (the carried job cannot reach them), and ends with the job.
+pub const CARRIER_YML: &str = r#"# SuperCI's carrier (superci.dev/docs/runs-from-a-computer): runs a job started from a computer on the machine
+# a vendor gives this job. Written by `superci repositories update`; this branch holds nothing else.
+name: SuperCI
+run-name: ${{ inputs.workflow }}
+on:
+  workflow_dispatch:
+    inputs:
+      runner: { required: true }
+      plane: { required: true }
+      nonce: { required: true }
+      workflow: { required: false, default: "" }
+      job: { required: false, default: "carried" }
+permissions:
+  id-token: write
+jobs:
+  carry:
+    name: ${{ inputs.job }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    steps:
+      - name: Carry the job
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          PLANE: ${{ inputs.plane }}
+          NONCE: ${{ inputs.nonce }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPERCI_CLEAN:-}" ]; then
+            id=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=superci" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+            jit=$(curl -fsS -X POST -H 'content-type: application/json' "$PLANE/carrier" -d "{\"token\":\"$id\",\"nonce\":\"$NONCE\"}" | sed -n 's/.*"jit":"\([^"]*\)".*/\1/p')
+            # (Again without this job's own tokens: no process of the carried job keeps them.)
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN -u GITHUB_TOKEN SUPERCI_CLEAN=1 JIT="$jit" bash -e "$0"
+          fi
+          exe=$(ps -axo args= | grep -o -m1 '/[^ ]*/bin/Runner.Listener' | head -1 || true)
+          [ -z "$exe" ] && exe=$(ls -d /home/runner/actions-runner/cached/bin/Runner.Listener /home/runner/actions-runner/bin/Runner.Listener 2>/dev/null | head -1 || true)
+          root=$([ -n "$exe" ] && dirname "$(dirname "$exe")" || true)
+          mkdir -p "$RUNNER_TEMP/carried"
+          if [ -n "$root" ] && [ -x "$root/run.sh" ]; then
+            # The runner's own parts and files (its .env keeps the vendor's hooks and cache), not its registration.
+            for f in bin externals; do if [ "$RUNNER_OS" = macOS ]; then cp -cR "$root/$f" "$RUNNER_TEMP/carried/"; else cp -R "$root/$f" "$RUNNER_TEMP/carried/"; fi; done
+            find "$root" -maxdepth 1 -type f -exec cp {} "$RUNNER_TEMP/carried/" \;
+            rm -rf "$RUNNER_TEMP/carried"/.runner "$RUNNER_TEMP/carried"/.credentials* "$RUNNER_TEMP/carried/_diag" "$RUNNER_TEMP/carried/_work"
+          else
+            v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
+            os=$([ "$RUNNER_OS" = macOS ] && echo osx || echo linux); arch=$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)
+            curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-$os-$arch-$v.tar.gz" | tar -xz -C "$RUNNER_TEMP/carried"
+          fi
+          cd "$RUNNER_TEMP/carried"
+          ./run.sh --jitconfig "$JIT" 2>&1 | sed -u 's/^/  /'
+          grep -qs "Listening for Jobs" _diag/Runner_*.log || { echo "The carried job's runner never connected to the control plane"; exit 1; }
+      - name: Carry the job (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PLANE: ${{ inputs.plane }}
+          NONCE: ${{ inputs.nonce }}
+        run: |
+          $id = (Invoke-RestMethod -Headers @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)&audience=superci").value
+          $jit = (Invoke-RestMethod -Method Post -ContentType 'application/json' -Body (@{ token = $id; nonce = $env:NONCE } | ConvertTo-Json) "$env:PLANE/carrier").jit
+          foreach ($n in 'ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL','ACTIONS_RUNTIME_TOKEN','GITHUB_TOKEN') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+          $exe = (Get-Process Runner.Listener -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+          $root = if ($exe) { Split-Path (Split-Path $exe) } else { $null }
+          $dest = Join-Path $env:RUNNER_TEMP 'carried'
+          if ($root -and (Test-Path (Join-Path $root 'run.cmd'))) {
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            Copy-Item -Recurse -Force (Join-Path $root '*') $dest
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $dest '.runner'),(Join-Path $dest '.credentials*'),(Join-Path $dest '_diag'),(Join-Path $dest '_work')
+          } else {
+            $v = (Invoke-RestMethod https://api.github.com/repos/actions/runner/releases/latest).tag_name.Substring(1)
+            $zip = Join-Path $env:RUNNER_TEMP 'runner.zip'
+            Invoke-WebRequest "https://github.com/actions/runner/releases/download/v$v/actions-runner-win-x64-$v.zip" -OutFile $zip
+            Expand-Archive $zip $dest
+          }
+          Set-Location $dest; & .\run.cmd --jitconfig $jit
+"#;
+
+/// Whether GitHub's token is a carrier's of this repository: for SuperCI, from its `superci.yml` on its own branch.
+pub fn carrier_claims(c: &serde_json::Value, repo: &str) -> bool {
+    let workflow = format!("{}/.github/workflows/{CARRIER_FILE}@refs/heads/{CARRIER_BRANCH}", repo.to_ascii_lowercase());
+    c["iss"] == "https://token.actions.githubusercontent.com" && c["aud"] == AUDIENCE && c["workflow_ref"].as_str().is_some_and(|w| w.to_ascii_lowercase() == workflow)
+}
 
 /// The month a time is in (UTC), as `YYYY-MM`.
 pub fn month_of(ms: u64) -> String { let (y, m, _) = civil((ms / 86_400_000) as i64); format!("{y}-{m:02}") }
@@ -103,6 +197,72 @@ impl<'a> ControlPlane<'a> {
     pub(super) async fn has_room(&self, owner: &str, plan: &str, v: &Vendor) -> Result<bool> {
         let u = self.vendor_usage(owner, v).await?;
         Ok(!u.stalled && vendors::minutes_left(v, plan, u.used).is_none_or(|left| left - u.running > 0.0))
+    }
+
+    /// The vendor's row a run from a computer's job goes to: the first row of its queue, when that is a vendor's with
+    /// its machine and room (one that refuses carried jobs passed over). None: SuperCI's own rows take it. Refused,
+    /// saying how, when its repository has no carrier.
+    pub(super) async fn carrier_row(&self, queue: &Queue, spec: &Spec, repo: &str) -> Result<Option<(&'static Vendor, &'static Machine)>> {
+        if !self.label_rows_on() { return Ok(None) }
+        let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
+        let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
+        for w in &queue.order {
+            let Some(v) = vendors::vendor(w) else { return Ok(None) };
+            let Some(m) = v.machine(spec, false).filter(|_| v.carrier) else { continue };
+            if !self.has_room(&owner, &plan, v).await? { continue }
+            if !self.config.routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
+                return Err(format!("{} is first in the order for its machine, and {repo} has no carrier for runs from a computer: `superci repositories update` in its checkout sets it up (once), or `superci runs create --runners=api` runs it on SuperCI's own runners", v.name))
+            }
+            return Ok(Some((v, m)))
+        }
+        Ok(None)
+    }
+
+    /// A run from a computer's job carried to a vendor's machine: its runner's configuration kept for the carrier, and
+    /// the carrier started at GitHub on the vendor's label (the repository's `superci.yml`, on its own branch).
+    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, v: &Vendor, m: &Machine) -> Result<()> {
+        let key = job_key(job);
+        let token = job.local.clone().ok_or("a run from a computer without its address")?;
+        let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else { return Err("its run from a computer is gone: what a run keeps is kept a day".into()) };
+        let owner = job.repo.split('/').next().unwrap_or_default().to_string();
+        let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(&owner)).ok_or_else(|| format!("no GitHub App of {owner}'s here to start its carrier with"))?;
+        let now = self.clock.now_ms();
+        let installation = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or_else(|| format!("the App is not installed on {owner}"))?;
+        let gh = self.installation_token(app, installation.id).await?;
+        let name = format!("{}-{}{}", runner_prefix(self.config.name(), &self.config.plane_id), job.job_id, job.runner_suffix);
+        let nonce = crate::crypto::random_token(24);
+        let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), &name);
+        self.store.put_until(&format!("{CARRIER}{nonce}"), serde_json::json!({ "jit": jit, "repo": job.repo, "job": job.job_id }).to_string(), now + CARRIER_KEPT_MS).await?;
+        let workflow = get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.and_then(|r| r["path"].as_str().map(str::to_string)).unwrap_or_default();
+        let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": workflow, "job": job.name });
+        github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, CARRIER_BRANCH, inputs).await
+            .map_err(|e| if e.contains(": 404 ") { format!("{}'s carrier is not there (its branch {CARRIER_BRANCH}): `superci repositories update` in its checkout puts it back", job.repo) } else { e })?;
+        job.runner = Some(name.clone());
+        (job.cloud, job.state, job.error, job.launched_ms) = (v.word.to_string(), "launched".into(), None, Some(now));
+        self.keep(&key, &*job).await?;
+        self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), now + RUNNER_KEPT_MS).await?;
+        handed.runner = name;
+        put_json(self.store, &format!("rjob:{token}"), &handed).await
+    }
+
+    /// `POST /carrier`: a carrier's job asks for the runner configuration kept for it, with GitHub's token for itself.
+    /// Given once, to a token GitHub signed for the same repository's `superci.yml` on its branch `superci`.
+    pub(super) async fn carrier_config(&self, req: &Request) -> Result<Response> {
+        #[derive(Deserialize)]
+        struct Asked { token: String, nonce: String }
+        let Ok(a) = serde_json::from_slice::<Asked>(&req.body) else { return Ok(Response::text(400, "a token and a nonce")) };
+        let key = format!("{CARRIER}{}", a.nonce);
+        let Some(kept) = get_json::<serde_json::Value>(self.store, &key).await? else { return Ok(nothing_here()) };
+        use base64::Engine;
+        let kid = a.token.split('.').next().and_then(|h| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok())
+            .and_then(|h| serde_json::from_slice::<serde_json::Value>(&h).ok()).and_then(|h| h["kid"].as_str().map(str::to_string));
+        let Some(kid) = kid else { return Ok(Response::text(401, "not GitHub's token")) };
+        let now = self.clock.now_ms();
+        let keys = self.github_keys(&kid, now).await?;
+        let repo = kept["repo"].as_str().unwrap_or_default();
+        if !crate::crypto::verify_rs256_jwt(&a.token, &keys, now / 1000).is_ok_and(|c| carrier_claims(&c, repo)) { return Ok(Response::text(401, "not this repository's carrier")) }
+        self.store.delete(&key).await?;
+        Ok(Response::json(&serde_json::json!({ "jit": kept["jit"] })))
     }
 
     /// Whether a queue has a label row (a vendor's word) among its runners: until one has, nothing here runs.
@@ -223,5 +383,31 @@ impl<'a> ControlPlane<'a> {
             map.extend(vendors::decide(&order, &[(label, self.config.machine_for(&spec))], false, &has));
         }
         Ok(map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_carriers_token_of_the_same_repository_is_taken() {
+        let c = |iss: &str, aud: &str, w: &str| serde_json::json!({ "iss": iss, "aud": aud, "workflow_ref": w });
+        let (gh, ours) = ("https://token.actions.githubusercontent.com", "acme/app/.github/workflows/superci.yml@refs/heads/superci");
+        assert!(carrier_claims(&c(gh, "superci", ours), "Acme/App"));
+        assert!(!carrier_claims(&c("https://elsewhere", "superci", ours), "acme/app"));
+        assert!(!carrier_claims(&c(gh, "sts.amazonaws.com", ours), "acme/app"));
+        assert!(!carrier_claims(&c(gh, "superci", "acme/app/.github/workflows/superci.yml@refs/heads/main"), "acme/app"));
+        assert!(!carrier_claims(&c(gh, "superci", ours), "acme/other"));
+        assert!(!carrier_claims(&serde_json::json!({ "iss": gh, "aud": "superci" }), "acme/app"));
+        assert_eq!(month_of(1_790_000_000_000), "2026-09");
+    }
+
+    #[test]
+    fn the_carrier_asks_with_its_token_and_drops_it_before_the_job() {
+        let ask = CARRIER_YML.find("/carrier").unwrap();
+        let drop = CARRIER_YML.find("-u ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap();
+        assert!(ask < drop && CARRIER_YML.contains("audience=superci") && CARRIER_YML.contains("id-token: write") && CARRIER_YML.contains("runs-on: ${{ inputs.runner }}"));
+        assert!(crate::workflow::parse(CARRIER_YML).is_ok());
     }
 }

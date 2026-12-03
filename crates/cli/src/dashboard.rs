@@ -4334,6 +4334,14 @@ impl Dashboard {
                         routing.route_labels.sort();
                         routing.route_labels.dedup();
                     }
+                    // A repository with the carrier (its branch pushed from a computer): its runs from a computer may
+                    // go to vendors' machines.
+                    "carrier_add" => {
+                        let repo = field("repo").trim().to_string();
+                        let ok = { let mut p = repo.split('/'); matches!((p.next(), p.next(), p.next()), (Some(o), Some(r), None) if github::valid_login(o) && !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))) };
+                        if !ok { return Ok(message(400, "A repository is owner/name", "")) }
+                        if !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(&repo)) { routing.carriers.push(repo) }
+                    }
                     // A vendor's row (its machines reached by their labels): added at the end of the rows in the
                     // order, or taken out of it whole (nothing of it is anywhere else).
                     "vendor_add" | "vendor_remove" => {

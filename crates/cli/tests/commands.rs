@@ -329,6 +329,45 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
 }
 
 #[test]
+fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (dir, remote) = (home.join("checkout"), home.join("remote.git"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |at: &std::path::Path, args: &[&str]| { let o = std::process::Command::new("git").current_dir(at).args(args).output().unwrap(); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).trim().to_string() };
+    git(&home, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    let in_dir = |args: &[&str]| common::command(&home).current_dir(&dir).args(args).output().unwrap();
+    // Its origin is not GitHub's: which repository is asked.
+    let o = in_dir(&["repositories", "update"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--repo=OWNER/NAME"), "{}", String::from_utf8_lossy(&o.stderr));
+    // A dry run pushes nothing.
+    let o = in_dir(&["repositories", "update", "--repo=acme/app", "--dry-run", "--json"]);
+    let would: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(would["form"]["fields"]["action"], "carrier_add", "{would}");
+    assert!(git(&remote, &["branch", "--list"]).is_empty());
+    let o = in_dir(&["repositories", "update", "--repo=acme/app"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("acme/app has its carrier (branch superci)"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    // The branch holds the carrier alone; the checkout's own branches and files are as they were.
+    assert_eq!(git(&remote, &["ls-tree", "-r", "--name-only", "superci"]), ".github/workflows/superci.yml");
+    assert_eq!(git(&remote, &["show", "superci:.github/workflows/superci.yml"]), superci_core::plane::CARRIER_YML.trim_end());
+    assert!(std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).all(|e| e.file_name() == ".git"));
+    let first = git(&remote, &["rev-parse", "superci"]);
+    // Again: the same commit.
+    assert!(in_dir(&["repositories", "update", "--repo=acme/app"]).status.success());
+    assert_eq!(git(&remote, &["rev-parse", "superci"]), first);
+    let routing = json(&home, &["status"]).1["control_plane"]["status"]["routing"].clone();
+    assert_eq!(routing["carriers"], serde_json::json!(["acme/app"]), "{routing}");
+    // Not a checkout: said. --runners takes api alone.
+    let o = common::command(&home).current_dir(&home).args(["repositories", "update"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Run it in a git checkout"));
+    let o = in_dir(&["runs", "create", "--workflow=.github/workflows/ci.yml", "--runners=all"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--runners=api runs its jobs on SuperCI's own runners only"), "{}", String::from_utf8_lossy(&o.stderr));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_vendors_runners_go_into_the_order_and_out_whole() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
