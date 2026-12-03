@@ -7007,14 +7007,15 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         let (logo_key, name, what) = pool_text(v, p);
         // Taken out: a line below the order, with the way back in.
         if p.off {
-            out.push_str(&format!(r#"<div class="limit"><span class="limit-text"><strong>{}</strong><small>Taken out of the order: no job goes to it. Its settings are kept.</small></span><form method="post" action="/routing" class="limit-do"><input type="hidden" name="action" value="put_back"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="chip">Put back</button></form></div>"#,
-                esc(&name), esc(&p.cloud), esc(&current)));
+            // (Taken out: added back from the list under the order, as any queue's runners are, its settings kept.)
+            out.push_str(&format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>Taken out: no job goes to it. Its settings are kept.</small></span><form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="put_back"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="button secondary sm">Add</button></form></li>"#,
+                logo(&logo_key, 32), esc(&name), esc(&p.cloud), esc(&current)));
             return
         }
         let (what, limits, state) = pool_chips(v, p, what, cf_month, modal_months, look);
         let spent = v.spend(&p.cloud);
-        rows.push_str(&format!(r#"<li class="pool" draggable="true" data-cloud="{}"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span>{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now">{limits}{state}</span><button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{i}').showModal()">{ICON_GEAR}</button></li>"#,
-            esc(&p.cloud), logo(&logo_key, 32), esc(&name), esc(&what), esc(&name)));
+        rows.push_str(&format!(r#"<li class="pool in-queue" draggable="true" data-cloud="{}"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span>{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now">{limits}{state}</span><button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{i}').showModal()">{ICON_GEAR}</button><form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="icon-btn" aria-label="Take {} out of the order" title="Take out (its settings are kept)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form></li>"#,
+            esc(&p.cloud), logo(&logo_key, 32), esc(&name), esc(&what), esc(&name), esc(&p.cloud), esc(&current), esc(&name)));
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
         let default_jobs = superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
@@ -7051,7 +7052,9 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
     // (The default queue's card, when there are several: its name, what it takes and its page, in place of the title.)
     let (head, note) = as_queue.unwrap_or_else(|| (r#"<h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span>"#.to_string(),
         "Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.".to_string()));
-    format!(r#"<section class="card"><div class="card-head">{head}</div><p class="note">{note}</p>{waiting}<ol class="pools" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown), if out.is_empty() { String::new() } else { format!(r#"<div class="limits out">{out}</div>"#) })
+    format!(r#"<section class="card"><div class="card-head">{head}</div><p class="note">{note}</p>{waiting}<ol class="pools" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown),
+        // (Runners taken out, added back from a list that opens in place, as another queue's are.)
+        if out.is_empty() { r#"<p class="note add-runner"><a href="/?p=add-runners">+ Add a provider</a></p>"#.to_string() } else { format!(r#"<details class="add-runner"><summary>+ Add a runner</summary><ul class="pools">{out}</ul><p class="note"><a href="/?p=add-runners">Add another provider</a></p></details>"#) })
 }
 
 /// The cloud accounts jobs run in, each with what belongs to the account rather than to a place in the order: AWS's
@@ -7284,7 +7287,7 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
         let (logo_key, name, what) = pool_text(v, p);
         format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>{}</small></span>{}</li>"#, logo(&logo_key, 32), esc(&name), esc(&what), form("add", &p.cloud, r#"<button class="button secondary sm">Add</button>"#, "row-do"))
     }).collect();
-    let add = if more.is_empty() { r#"<p class="note">Every runner of the order is in it. <a href="/?p=add-runners">Add another provider</a></p>"#.to_string() }
+    let add = if more.is_empty() { r#"<p class="note add-runner"><a href="/?p=add-runners">+ Add a provider</a></p>"#.to_string() }
         else { format!(r#"<details class="add-runner"><summary>+ Add a runner</summary><ul class="pools">{more}</ul><p class="note"><a href="/?p=add-runners">Add another provider</a></p></details>"#) };
     format!(r#"<section class="card" id="{}"><div class="card-head">{head}</div><p class="note">{note}</p>{list}{add}</section>"#, if to_runners { format!("queue-{name_q}") } else { "queue-runners".to_string() })
 }
