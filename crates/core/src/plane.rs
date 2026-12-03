@@ -144,6 +144,8 @@ impl Config {
         let queues = self.queues();
         let want = named.map(str::to_string).unwrap_or_else(|| self.default_queue());
         let Some(q) = queues.iter().find(|q| q.name == want) else {
+            // (A name it had: what it is called now, for the label to say.)
+            if let Some(now) = queues.iter().find(|q| q.was.contains(&want)) { return Err(format!("the queue {want} was renamed {}: label its jobs queue={}", now.name, now.name)) }
             return Err(format!("queue={want} is no queue of {} (its queues: {})", self.name(), queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")))
         };
         if !q.other.is_empty() || !q.allow.other.is_empty() { return Err(format!("the queue {want} has settings a newer SuperCI made: update the control plane (`superci planes update`) for its jobs to run")) }
@@ -920,6 +922,34 @@ pub const STANDARD: &str = "standard";
 
 /// `standard` as settings make it: the order's runners, the machine, the CI's largest machine and longest job; every
 /// run taken, forks' too, as they always were.
+/// The most former names a queue keeps.
+pub const MAX_FORMER_NAMES: usize = 8;
+
+/// A queue renamed `to`: its name as it was is the latest of its former names (none twice; a name it takes back is
+/// one of them no more).
+pub fn renamed(q: &Queue, to: &str) -> Queue {
+    let mut was: Vec<String> = std::iter::once(q.name.clone()).chain(q.was.iter().cloned()).filter(|w| w != to).collect();
+    was.dedup();
+    // (The oldest let go past the most kept: a label naming it is then no queue's.)
+    was.truncate(MAX_FORMER_NAMES);
+    Queue { name: to.to_string(), was, ..q.clone() }
+}
+
+/// What a queue is called now, by a name it has or had (as it was, when no queue had it).
+pub fn now_named(name: &str, queues: &[Queue]) -> String {
+    queues.iter().find(|q| q.name == name).or_else(|| queues.iter().find(|q| q.was.iter().any(|w| w == name))).map_or(name, |q| &q.name).to_string()
+}
+
+/// Sums kept by queue name, with what former names hold added to the name now.
+pub fn by_name_now(sums: HashMap<String, f64>, queues: &[Queue]) -> HashMap<String, f64> {
+    let mut now = HashMap::new();
+    for (name, usd) in sums { *now.entry(now_named(&name, queues)).or_insert(0.0) += usd }
+    now
+}
+
+/// What a queue's names (its own, then its former ones) add up to in a sum kept by queue name.
+pub fn by_queue(sums: &HashMap<String, f64>, q: &Queue) -> f64 { std::iter::once(&q.name).chain(&q.was).filter_map(|n| sums.get(n)).sum() }
+
 pub fn standard_queue(routing: &Routing, machine: &Spec) -> Queue {
     Queue { name: STANDARD.into(), order: routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(), machine: machine.clone(),
         max_cpu: routing.max_cpu, max_minutes: routing.max_minutes, allow: Allow { forks: true, ..Default::default() }, ..Default::default() }
@@ -950,6 +980,8 @@ pub struct Queue {
     /// Repositories that run in no other queue (`acme/eu-app`, `acme/*`): pinned here (and to any other queue that pins
     /// them too), so their jobs never land elsewhere, whatever their label says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub pins: Vec<String>,
+    /// Its former names, the latest first (see `renamed`): the jobs and spend kept under them are its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub was: Vec<String>,
     /// What a newer SuperCI keeps on a queue that this one does not know (a rule, a limit): this one refuses the
     /// queue's jobs rather than run them without it (see `Config::queue_for`).
     #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
@@ -1049,17 +1081,21 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
     // A runner there is: in the order, one of every CI's, or a further one not deleted. One a queue had whose runner
     // was deleted since is taken out of it (never a reason to refuse every later change); one new must be there.
     let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone);
-    let had = |queue: &str, w: &str| before.1.queues.iter().any(|q| q.name == queue && q.order.iter().any(|o| o == w));
+    // (The queue as it was: by its name, or one it had, renamed.)
+    let had = |queue: &Queue, w: &str| before.1.queues.iter().any(|q| (q.name == queue.name || queue.was.contains(&q.name)) && q.order.iter().any(|o| o == w));
     // (The words of runners there are: a word kept in a queue and not among them is a deleted runner's, see below.)
     let there: std::collections::HashSet<String> = records.queues.iter().flat_map(|q| q.order.iter()).filter(|w| known(w)).cloned().collect();
     let mut names = std::collections::HashSet::new();
     if let Some(why) = records.queues.iter().find_map(|q| {
         if !crate::spec::queue_name(&q.name) { return Some(format!("{}: a queue's name is 2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default", q.name)) }
         if !names.insert(q.name.as_str()) { return Some(format!("{} is named twice", q.name)) }
+        // (A name it had is its own: no queue's now, nor another's former one, a name it could have.)
+        if q.was.len() > MAX_FORMER_NAMES { return Some(format!("{}: it keeps {MAX_FORMER_NAMES} former names at most", q.name)) }
+        if let Some(w) = q.was.iter().find(|w| !crate::spec::queue_name(w) || records.queues.iter().any(|o| o.name == **w) || !names.insert(w.as_str())) { return Some(format!("{}: {w} cannot be a name it had (a queue's now, another's before, or no queue's name)", q.name)) }
         if q.machine.queue.is_some() { return Some(format!("{}: a queue's machine names no queue", q.name)) }
         let mut rows = std::collections::HashSet::new();
         for w in &q.order {
-            if !known(w) && !had(&q.name, w) { return Some(format!("{}: no runner called {w}", q.name)) }
+            if !known(w) && !had(q, w) { return Some(format!("{}: no runner called {w}", q.name)) }
             if !rows.insert(w.as_str()) { return Some(format!("{}: {w} is in it twice", q.name)) }
         }
         let a = &q.allow;
@@ -2771,15 +2807,18 @@ impl<'a> ControlPlane<'a> {
         let (hours, by_day, by_queue_day) = self.hours_with(31, &live_kept).await?;
         let live: Vec<Job> = live_kept.into_iter().map(|(_, j)| j).collect();
         // Each queue's jobs running and waiting now.
+        // (Under the name each queue has now: a job sent before a rename is still its own.)
+        let queues = self.config.queues();
         let mut queue_jobs = serde_json::Map::new();
         for j in live.iter().filter(|j| !j.queue.is_empty()) {
-            let at = queue_jobs.entry(j.queue.clone()).or_insert_with(|| serde_json::json!({ "running": 0, "waiting": 0 }));
+            let at = queue_jobs.entry(now_named(&j.queue, &queues)).or_insert_with(|| serde_json::json!({ "running": 0, "waiting": 0 }));
             let k = if active(j) { "running" } else if j.state == "waiting" { "waiting" } else { continue };
             at[k] = (at[k].as_u64().unwrap_or(0) + 1).into();
         }
         let now = self.clock.now_ms();
         let (month_spend, day_spend) = month_and_day(now, by_day);
         let (queue_month, queue_today) = month_and_day(now, by_queue_day);
+        let (queue_month, queue_today) = (by_name_now(queue_month, &queues), by_name_now(queue_today, &queues));
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
         let with_machines = self.shown(&jobs).await;
@@ -3704,15 +3743,15 @@ impl<'a> ControlPlane<'a> {
         }
         // Its queue's limits: a month's and a day's spend as the CI's (no job of it starts); jobs at once, it waits.
         if let Some(cap) = queue.monthly_usd {
-            let spent = queue_month.get(&queue.name).copied().unwrap_or(0.0);
+            let spent = by_queue(&queue_month, queue);
             if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a month (${spent:.2} spent on machines): none of its jobs starts until next month, or until the limit is raised (`superci queues update {} --monthly-usd=N`)", queue.name, dollars(cap), queue.name))) }
         }
         if let Some(cap) = queue.daily_usd {
-            let spent = queue_today.get(&queue.name).copied().unwrap_or(0.0);
+            let spent = by_queue(&queue_today, queue);
             if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a day (${spent:.2} spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update {} --daily-usd=N`)", queue.name, dollars(cap), queue.name))) }
         }
         if let Some(max) = queue.max_jobs {
-            if jobs.iter().filter(|j| j.queue == queue.name && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
+            if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
         let mut each = candidates.iter();
@@ -3777,7 +3816,7 @@ impl<'a> ControlPlane<'a> {
             let limits = [
                 (routing.daily_usd, today.values().sum::<f64>(), format!("{}'s", self.config.name()), "`superci limits update --daily-usd=N`".to_string()),
                 (routing.account_daily_usd.get(account).copied(), self.config.records.account_spend(today.iter().map(|(c, u)| (c.as_str(), *u)), account), format!("the {} account's", cloud_name(account)), format!("`superci accounts update {account} --daily-usd=N`")),
-                (queue.daily_usd, queue_today.get(&queue.name).copied().unwrap_or(0.0), format!("the queue {}'s", queue.name), format!("`superci queues update {} --daily-usd=N`", queue.name)),
+                (queue.daily_usd, by_queue(&queue_today, queue), format!("the queue {}'s", queue.name), format!("`superci queues update {} --daily-usd=N`", queue.name)),
             ];
             if let Some((cap, spent, whose, raise)) = limits.into_iter().find_map(|(cap, spent, whose, raise)| cap.filter(|cap| spent + most > *cap).map(|cap| (cap, spent, whose, raise))) {
                 never.push(format!("{name}'s machine (${usd_per_hour:.2} an hour) could cost ${most:.2} over the longest job {} allows ({}), more than is left of {whose} {} a day (${:.2}): a shorter longest job (`superci queues update {} --max-minutes=N`) or {raise} makes room",
@@ -7310,6 +7349,25 @@ mod price_tests {
         assert_eq!(said(&Allow { workflows: vec!["w".into()], branches: vec!["main".into()], ..Default::default() }, &run("push", "main", "", false), None), "release takes the workflows w only, and a GitLab job has none");
     }
 
+    /// A queue renamed keeps its names as it was, the latest first, none twice, the one it takes back not among them,
+    /// and so many at most; sums kept by a name it had are its own, under its name now.
+    #[test]
+    fn a_renamed_queue_keeps_its_former_names_and_what_they_hold() {
+        let q = Queue { name: "release".into(), order: vec!["aws".into()], max_jobs: Some(2), ..Default::default() };
+        let r = renamed(&q, "deploy");
+        assert_eq!((r.name.as_str(), r.was.clone(), r.order.clone(), r.max_jobs), ("deploy", vec!["release".to_string()], vec!["aws".to_string()], Some(2)));
+        let r = renamed(&renamed(&r, "ship"), "release");
+        assert_eq!((r.name.as_str(), r.was.clone()), ("release", vec!["ship".to_string(), "deploy".to_string()]));
+        let many = (0..12).fold(q.clone(), |q, i| renamed(&q, &format!("r{i}")));
+        assert_eq!((many.name.as_str(), many.was.len(), many.was[0].as_str()), ("r11", MAX_FORMER_NAMES, "r10"));
+        let queues = vec![r.clone(), Queue { name: "standard".into(), ..Default::default() }];
+        assert_eq!((now_named("deploy", &queues), now_named("release", &queues), now_named("gone", &queues)), ("release".to_string(), "release".to_string(), "gone".to_string()));
+        let sums: HashMap<String, f64> = [("deploy", 1.0), ("ship", 2.0), ("release", 4.0), ("standard", 8.0), ("gone", 16.0)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        assert_eq!(by_queue(&sums, &r), 7.0);
+        let now = by_name_now(sums, &queues);
+        assert_eq!((now.get("release"), now.get("standard"), now.get("gone"), now.get("ship")), (Some(&7.0), Some(&8.0), Some(&16.0), None));
+    }
+
     #[test]
     fn minutes_are_said_as_a_person_says_them() {
         assert_eq!([1, 2, 60, 61, 90, 120, 125].map(minutes_said), ["1 minute", "2 minutes", "1 hour", "1 hour 1 minute", "1 hour 30 minutes", "2 hours", "2 hours 5 minutes"]);
@@ -7321,11 +7379,25 @@ mod price_tests {
         let routing = Routing { order: vec![Pool::of("aws")], ..Default::default() };
         let refused = |queues: Vec<Queue>, runners: Vec<RunnerRecord>| { let (mut r, mut rec) = (routing.clone(), Records { queues, runners, ..Default::default() }); queues_refused((&routing, &Records::default()), &mut r, &mut rec, q("standard", &["aws"])) };
         assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &[]), q("gpu", &[])], vec![]).as_deref(), Some("gpu is named twice"));
+        // A name it had: no queue's now, nor another's before, a name a queue could have; at most so many kept.
+        let was = |name: &str, was: &[&str]| Queue { was: was.iter().map(|w| w.to_string()).collect(), ..q(name, &[]) };
+        assert_eq!(refused(vec![q("standard", &["aws"]), was("gpu", &["cuda", "old"])], vec![]), None);
+        for (queues, said) in [(vec![q("standard", &["aws"]), was("gpu", &["standard"])], "gpu: standard cannot be a name it had"), (vec![q("standard", &["aws"]), was("gpu", &["old"]), was("cpu", &["old"])], "cpu: old cannot be a name it had"),
+            (vec![q("standard", &["aws"]), was("gpu", &["Old"])], "gpu: Old cannot be a name it had"), (vec![q("standard", &["aws"]), was("gpu", &["gpu"])], "gpu: gpu cannot be a name it had"),
+            (vec![q("standard", &["aws"]), was("gpu", &["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"])], "gpu: it keeps 8 former names at most")] {
+            assert!(refused(queues.clone(), vec![]).is_some_and(|w| w.starts_with(said)), "{queues:?}: {:?}", refused(queues.clone(), vec![]));
+        }
         // A further runner there is, one deleted (its record kept), one of every CI's not in the order.
         let there_record = || RunnerRecord { name: "modal-x".into(), account: "modal".into(), gone: false, on_demand: false, function: false };
         let gone = RunnerRecord { name: "modal-gpu".into(), gone: true, ..there_record() };
         let there = RunnerRecord { name: "modal-two".into(), gone: false, ..gone.clone() };
         assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-gpu"])], vec![gone.clone()]).as_deref(), Some("gpu: no runner called modal-gpu"));
+        // (One a queue had, by its name then: still its own, renamed; not another queue's.)
+        let before = Records { queues: vec![q("standard", &["aws"]), q("gpu", &["modal-gpu"])], ..Default::default() };
+        let after = |queue: Queue| { let (mut r, mut rec) = (routing.clone(), Records { queues: vec![q("standard", &["aws"]), queue], runners: vec![gone.clone()], ..Default::default() }); queues_refused((&routing, &before), &mut r, &mut rec, q("standard", &["aws"])) };
+        assert_eq!((after(renamed(&q("gpu", &["modal-gpu"]), "cuda")), after(q("gpu", &["modal-gpu"]))), (None, None));
+        assert_eq!(after(q("cuda", &["modal-gpu"])).as_deref(), Some("cuda: no runner called modal-gpu"));
+        assert_eq!(after(q("gpu", &["modal-gpu", "modal-old"])).as_deref(), Some("gpu: no runner called modal-old"));
         assert_eq!(refused(vec![q("standard", &["aws"]), q("gpu", &["modal-two", "modal", "aws-on-demand"])], vec![there]), None);
         // (A further runner of another name looked at first: only its own word is it.)
         let other = RunnerRecord { name: "modal-other".into(), ..there_record() };

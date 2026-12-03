@@ -216,6 +216,18 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     let cleared = ok(&["queues", "update", "release", "--branches=none", "--rows=none", "--cpu=4", "--max-jobs=none"]);
     assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["order"].is_null() && cleared["queue"]["max_jobs"].is_null() && cleared["queue"]["machine"]["cpu"] == 4, "{cleared}");
     assert!(ok(&["queues", "update", "release", "--cpu=default", "--rows=cloudflare"])["queue"]["machine"]["cpu"].is_null());
+    // Renamed (its former name kept, and refused to a new queue), and back; a name taken, or none a queue could have,
+    // refused.
+    let renamed = ok(&["queues", "update", "release", "--name=deploy"]);
+    assert_eq!((renamed["queue"]["name"].as_str(), renamed["queue"]["was"].clone(), renamed["default"].as_bool()), (Some("deploy"), serde_json::json!(["release"]), Some(false)), "{renamed}");
+    assert!(refused(&["queues", "create", "release"]).contains("release was what deploy was called"));
+    assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "deploy"]).stdout).contains("Formerly release: a label naming one fails, saying its name now."));
+    assert!(refused(&["queues", "update", "deploy", "--name=standard"]).contains("standard is another queue of this CI"));
+    assert_eq!(ok(&["queues", "update", "deploy", "--name=release", "--max-jobs=3"])["queue"]["was"], serde_json::json!(["deploy"]));
+    // The default renamed: still the default, by its new name.
+    let base = ok(&["queues", "update", "standard", "--name=base"]);
+    assert_eq!((base["default"].as_bool(), ok(&["queues", "list"])["default"].as_str()), (Some(true), Some("base")), "{base}");
+    ok(&["queues", "update", "base", "--name=standard"]);
     // Made the default: listed first; the default cannot be deleted; standard again, then release goes.
     assert_eq!(ok(&["queues", "update", "release", "--default"])["default"], true);
     assert_eq!(ok(&["queues", "list"])["default"], "release");
@@ -239,6 +251,9 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
         (&["queues", "update"][..], "Say which: `superci queues update release`"),
         (&["queues", "update", "standard", "--cpu=lots"][..], "CPUs"),
         (&["queues", "update", "standard", "--family=m8g", "--arch=x64"][..], "m8g machines are arm64"),
+        (&["queues", "update", "standard", "--name=Not_A_Name"][..], "Not_A_Name cannot name a queue"),
+        (&["queues", "create", "gpu", "--name=cuda"][..], "A new queue is named by its own word"),
+        (&["queues", "update", "standard", "--name=standard"][..], "Say what to change"),
     ] {
         let e = refused(args);
         assert!(e.contains(said), "{args:?}: {e}");

@@ -251,13 +251,13 @@ fn a_change_the_control_plane_does_not_show_is_said_as_not_taken() {
     assert!(status >= 400 && said.contains("did not show it within twenty seconds") && !said.contains("GitLab connected"), "{status} {said}");
     // A queue's change not shown: standard's machine alone (the Worker's MACHINE); a queue made, while the control plane
     // does not say queues are kept; and the control plane's machine for a new default that the Worker does not take.
-    let (status, said) = sent(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "machine"), ("machine", "cpu=8")]);
+    let (status, said) = sent(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "machine"), ("cpu", "8")]);
     assert!(status >= 400 && said.contains("did not show it within twenty seconds"), "{status} {said}");
     served.answer_as("", &["queues_kept"]);
     let (status, said) = sent(&link, "/queue", &[("action", "create"), ("name", "big")]);
     assert!(status >= 400 && said.contains("did not show it within twenty seconds"), "{status} {said}");
     served.answer_as("", &[]);
-    assert_eq!(sent(&link, "/queue", &[("action", "update"), ("name", "big"), ("part", "machine"), ("machine", "cpu=2")]).0, 303);
+    assert_eq!(sent(&link, "/queue", &[("action", "update"), ("name", "big"), ("part", "machine"), ("cpu", "2")]).0, 303);
     served.aws.fail("/secrets|\"MACHINE\"", 500, CF_FAILED, None);
     let (status, said) = sent(&link, "/queue", &[("action", "default"), ("name", "big")]);
     assert!(status >= 400 && !said.contains("did not show it"), "{status} {said}");
@@ -1271,8 +1271,9 @@ fn a_move_whose_cloudflare_sign_in_cannot_be_renewed_stops_before_anything_moves
 }
 
 /// Queues on the dashboard: the Runners page lists them, `standard` the default; a new one is named in a dialog and
-/// opens on its page, where each part (its runners, machine, limits, who may use it) is changed in its own dialog; it
-/// is made the default and back, then deleted. What cannot be is said, and nothing changes.
+/// opens on its page, where each part (its runners, machine, limits, who may use it) is changed by itself; it is
+/// renamed (its former name kept, and refused to another queue), made the default and back, then deleted. What cannot
+/// be is said, and nothing changes.
 #[test]
 fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let served = serve(|_| {});
@@ -1288,14 +1289,32 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
     // Two: a card for each, the default first.
     until("a card for each", "runners", &|w| w.find("standard Default Rules and limits Jobs whose label names no queue").zip(w.find("release Rules and limits Jobs labelled runs-on: superci/queue=release")).is_some_and(|(s, r)| s < r));
-    until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("None yet: its jobs fail until one is added") && w.contains("Latest jobs All its jobs None of its jobs among the latest"));
+    until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("No runners yet: its jobs fail until one is added") && w.contains("Latest jobs All its jobs None of its jobs among the latest"));
     assert!(common::part(&link, "/?p=queue&name=release&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Arelease""#));
-    // Each part in its dialog.
+    // Its runners: added from its list at the end (one there already, not again), one taken out, and dragged; back to
+    // its page, or to the Runners page from its card there.
+    let html = |p: &str| common::part(&link, &format!("/?p={p}&fragment=1")).1;
+    for (fields, to, order) in [
+        (vec![("part", "add"), ("runner", "aws")], "/?p=queue&name=release", "aws"),
+        (vec![("part", "add"), ("runner", "cloudflare"), ("to", "runners")], "/?p=runners", "aws,cloudflare"),
+        (vec![("part", "add"), ("runner", "cloudflare")], "/?p=queue&name=release", "aws,cloudflare"),
+        (vec![("part", "rows"), ("rows", "cloudflare,aws")], "/?p=queue&name=release", "cloudflare,aws"),
+        (vec![("part", "remove"), ("runner", "aws")], "/?p=queue&name=release", "cloudflare"),
+    ] {
+        let mut all = vec![("action", "update"), ("name", "release")];
+        all.extend(fields.iter().copied());
+        let (status, back, said) = send(&all);
+        assert_eq!((status, back.as_str()), (303, to), "{fields:?}: {said}");
+        let want = format!(r#"data-order="{order}" data-queue="release""#);
+        for _ in 0..80 { if html("queue&name=release").contains(&want) { break } std::thread::sleep(std::time::Duration::from_millis(250)) }
+        assert!(html("queue&name=release").contains(&want), "{fields:?}: {}", html("queue&name=release"));
+    }
+    assert!(html("queue&name=release").contains(r#"<summary>+ Add a runner</summary>"#) && html("runners").contains(r#"aria-label="Remove Cloudflare from release""#));
+    // Its machine, limits, and who may use it, each by itself.
     for (fields, shown) in [
-        (vec![("part", "rows"), ("rows", "cloudflare")], "Cloudflare"),
-        (vec![("part", "machine"), ("machine", "cpu=2/ram=8")], "2 CPU"),
-        (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "longest job 30 minutes, 2 at once"),
-        (vec![("part", "allow"), ("repos", ""), ("branches", "main\nrelease/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("forks", "refuse"), ("pins", "acme/eu-*")], "branches main, release/*; tags v*; events push; forks' pull requests refused. Pinned here, run nowhere else: acme/eu-*."),
+        (vec![("part", "machine"), ("cpu", "2"), ("ram", "8")], "2 CPU"),
+        (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "$0.00 of $20.00 today · 2 at once · up to 30 minutes a job"),
+        (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("pins", "acme/eu-*")], "branches main, release/* · tags v* · events push · forks' pull requests refused · pinned here: acme/eu-*"),
     ] {
         let mut all = vec![("action", "update"), ("name", "release")];
         all.extend(fields.iter().copied());
@@ -1305,10 +1324,12 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     }
     // What cannot be: said, nothing changed.
     for (fields, said) in [
-        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "cpu")], "is not key=value"),
-        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "queue=other")], "A queue's machine names no queue"),
-        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "cpu=lots")], "cpu is a number of CPUs from 1 to 192"),
-        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("machine", "family=m8g/arch=x64")], "That machine does not go together"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("cpu", "lots")], "cpu is a number of CPUs from 1 to 192"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("os", "windows"), ("arch", "arm64")], "Windows machines are x64"),
+        (vec![("action", "update"), ("name", "release"), ("part", "machine"), ("family", "m8g"), ("arch", "x64")], "That machine does not go together"),
+        (vec![("action", "update"), ("name", "release"), ("part", "add"), ("runner", "nowhere")], "release: no runner called nowhere"),
+        (vec![("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "Not_A_Name")], "That cannot name a queue"),
+        (vec![("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "standard")], "That name is taken"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_jobs", "none")], "max_jobs is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "-1")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),
@@ -1326,11 +1347,11 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         assert!(status >= 400 && words.contains(said), "{fields:?}: {status} {words}");
     }
     assert!(page("queue&name=release").contains("Cloudflare"));
-    // A queue sent whole that is not the one named: not understood.
-    let (status, _, said) = common::post(&link, "/queues", &[("action", "update"), ("name", "release"), ("queue", r#"{"name":"other"}"#)]);
+    // A queue sent whole to be made that is not the one named: not understood.
+    let (status, _, said) = common::post(&link, "/queues", &[("action", "create"), ("name", "release"), ("queue", r#"{"name":"other"}"#)]);
     assert!(status == 400 && common::words(&said).contains("That queue is not understood"), "{status} {said}");
     // A machine left empty: each provider's standard.
-    assert_eq!(send(&[("action", "update"), ("name", "release"), ("part", "machine"), ("machine", " ")]).0, 303);
+    assert_eq!(send(&[("action", "update"), ("name", "release"), ("part", "machine")]).0, 303);
     until("release's standard machine", "queue&name=release", &|w| w.contains("Machine each provider's standard machine"));
     // The machine dialog once queues are kept: one none of the default queue's runners runs, refused by the control
     // plane, saying why; one they run, the default queue's machine.
@@ -1342,6 +1363,17 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let (status, _, _) = common::post(&link, "/machine", &[("cpu", "2")]);
     assert_eq!(status, 303);
     until("standard's machine", "queue&name=standard", &|w| w.contains("Machine 2 CPU"));
+    // Renamed: on its page by the new name, the former one said (and its old link still its page); the former name
+    // refused to a new queue; renamed back, taking its own former name.
+    let (status, to, said) = send(&[("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "deploy")]);
+    assert_eq!((status, to.as_str()), (303, "/?p=queue&name=deploy"), "{said}");
+    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs name it with runs-on: superci/queue=deploy") && w.contains("Formerly release") && w.contains("2 at once"));
+    assert!(page("queue&name=release").contains("Formerly release") && common::part(&link, "/?p=queue&name=deploy&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Adeploy,release""#));
+    let (status, _, words) = send(&[("action", "create"), ("name", "release")]);
+    assert!(status == 409 && words.contains("release was what deploy was called"), "{status} {words}");
+    let (status, to, _) = send(&[("action", "update"), ("name", "deploy"), ("part", "rename"), ("new_name", "release")]);
+    assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
+    until("renamed back", "queue&name=release", &|w| w.contains("Formerly deploy") && !w.contains("Formerly deploy, release"));
     // The default, and back; then deleted.
     assert_eq!(send(&[("action", "default"), ("name", "release")]).0, 303);
     until("release the default", "runners", &|w| w.contains("release") && w.find("release").zip(w.find("Default")).is_some_and(|(r, d)| r < d) && w.find("standard").zip(w.find("Default")).is_some_and(|(s, d)| s > d));

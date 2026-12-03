@@ -3258,7 +3258,10 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
 
 /// Several queues: the Runners page has a card for each, the default first (its providers in the order, under its
 /// name); another's runners are dragged in its own card and saved as its runners, the default's order left as it was;
-/// a provider's settings open from its row there too. One queue: the providers as ever, with New queue beside them.
+/// a provider's settings open from its row there too, its row's chips as the default's; one is taken out with ×, and
+/// added back from the list under it. One queue: the providers as ever, with New queue beside them. On the queue's own
+/// page each part is a line opened in place and saved by itself (a branch typed as a chip, an event ticked, a machine
+/// picked), and the queue is renamed in its dialog.
 #[test]
 fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
@@ -3300,6 +3303,50 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     // On-demand's settings, from its row in release's card: the same dialog as in the default queue's.
     b.click(r#"#queue-release button[aria-label="AWS on-demand settings"]"#, "");
     b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Take out of the order'))");
+    b.eval("document.querySelectorAll('dialog[open]').forEach(d => d.close())");
+    // Its rows' chips as the default's; × at the end of each row, on the row's line.
+    let chips = |list: &str| format!(r#"(document.querySelector('{list} [data-cloud="aws-on-demand"] .pool-now') || {{}}).innerText"#);
+    let (default_chips, release_chips) = (b.eval(&chips("ol.pools:not([data-queue])")), b.eval(&chips(r#"ol.pools[data-queue="release"]"#)));
+    assert!(default_chips.as_str().is_some_and(|c| c.contains("at once")) && default_chips == release_chips, "{default_chips} {release_chips}");
+    let row = b.eval(r#"(() => { const r = document.querySelector('#queue-release [data-cloud="cloudflare"]'), x = r.querySelector('button[aria-label^="Remove"]').getBoundingClientRect(), b = r.getBoundingClientRect(); return [x.top >= b.top, x.bottom <= b.bottom, b.right - x.right < 20]; })()"#);
+    assert_eq!(row, serde_json::json!([true, true, true]));
+    // Taken out with ×; added back from the list, at the end.
+    b.click(r#"#queue-release button[aria-label="Remove Cloudflare from release"]"#, "");
+    b.wait(r#"document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand'"#);
+    b.click("#queue-release details.add-runner summary", "Add a runner");
+    b.click("#queue-release details.add-runner li", "Cloudflare");
+    b.click("#queue-release details.add-runner li button", "Add");
+    b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
+    // Its page: each part a line, none open.
+    b.goto(&format!("{link}&p=queue&name=release"));
+    b.wait("document.querySelectorAll('details.qsec').length === 3");
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false]));
+    // Who may use it: a branch typed as a chip, the push event ticked; saved, and said on its line.
+    b.click("#q-allow summary", "Who may use it");
+    b.click("#q-allow .seg-any label", "Only these");
+    b.wait(r#"!document.querySelector('[data-list="branches"]').hidden"#);
+    b.fill(r#"[data-list="branches"] .chip-add"#, "main");
+    for kind in ["keyDown", "keyUp"] { b.call("Input.dispatchKeyEvent", serde_json::json!({ "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 })).unwrap(); }
+    b.wait(r#"document.querySelector('[data-list="branches"] .chip-x[data-v="main"]') !== null"#);
+    b.fill(r#"[data-list="branches"] .chip-add"#, "release/*");
+    b.eval(r#"document.querySelector('input[name="events-any"][value="only"]').click()"#);
+    b.click(r#"#q-allow .checks label"#, "push");
+    b.click("#q-allow .qsec-foot button.primary", "Save");
+    b.wait("location.search.includes('p=queue') && document.querySelector('#q-allow') && document.querySelector('#q-allow summary').innerText.includes('branches main, release/* · events push')");
+    let one = String::from_utf8(common::command(&home).args(["queues", "retrieve", "release"]).output().unwrap().stdout).unwrap();
+    assert!(one.contains("Who may use it: branches main, release/*; events push; forks' pull requests refused."), "{one}");
+    // Its machine, picked: 8 CPUs.
+    b.click("#q-machine summary", "Machine");
+    b.eval(r#"(() => { const s = document.querySelector('#q-machine select[name="cpu"]'); s.value = '8'; s.dispatchEvent(new Event('change', { bubbles: true })); })()"#);
+    b.click("#q-machine .qsec-foot button.primary", "Save");
+    b.wait("document.querySelector('#q-machine summary') && document.querySelector('#q-machine summary').innerText.includes('cpu=8')");
+    // Renamed in its dialog: on its page by the new name, the former one said.
+    b.click(r#"button[aria-label="Rename"]"#, "");
+    b.wait("document.getElementById('q-rename').open");
+    b.fill(r#"#q-rename input[name="new_name"]"#, "deploy");
+    b.click("#q-rename button.primary", "Rename");
+    b.wait("location.search.includes('name=deploy') && document.querySelector('main').innerText.includes('Formerly release')");
+    assert!(listed().lines().any(|l| l.starts_with("deploy")), "{}", listed());
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -3131,6 +3131,22 @@ fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
     shared.records.queues[1].max_jobs = None;
     let j = queued(&shared, 8, "superci");
     assert_eq!(j["error"].as_str(), Some("waiting: AWS runs 3 at once, shared by standard and big"), "{j}");
+    // Renamed: what it spent and runs under its former name is its own still, said under its name now; a label naming
+    // the former name fails, saying the new one.
+    let mut renamed = config.clone();
+    renamed.records.queues[1] = Queue { monthly_usd: Some(10.0), max_jobs: None, ..superci_core::plane::renamed(&big, "huge") };
+    assert!(e(queued(&renamed, 11, "superci/queue=huge")).starts_with("the queue huge reached its limit of $10 a month ($10.90 spent"));
+    renamed.records.queues[1] = Queue { daily_usd: Some(1.5), max_jobs: None, ..superci_core::plane::renamed(&big, "huge") };
+    assert!(e(queued(&renamed, 12, "superci/queue=huge")).starts_with("the queue huge reached its limit of $1.50 a day ($1.90 spent"));
+    renamed.records.queues[1] = Queue { daily_usd: Some(2.0), max_jobs: None, ..superci_core::plane::renamed(&big, "huge") };
+    assert!(e(queued(&renamed, 13, "superci/queue=huge")).contains("more than is left of the queue huge's $2 a day ($0.10)"));
+    renamed.records.queues[1] = superci_core::plane::renamed(&big, "huge");
+    assert_eq!(queued(&renamed, 14, "superci/queue=huge")["error"].as_str(), Some("waiting: the queue huge runs 1 at once"));
+    assert_eq!(e(queued(&renamed, 15, "superci/queue=big")), "the queue big was renamed huge: label its jobs queue=huge");
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &renamed, cache: &cache, containers: None };
+    let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert!(status["queue_spend"]["huge"].as_f64().is_some_and(|m| (m - 10.9).abs() < 0.01) && status["queue_spend"].get("big").is_none() && status["queue_spend_today"]["huge"].as_f64().is_some_and(|d| (d - 1.9).abs() < 0.01), "{status}");
+    assert!(status["queue_jobs"]["huge"]["waiting"].as_u64() >= Some(2) && status["queue_jobs"].get("big").is_none(), "{}", status["queue_jobs"]);
 }
 
 /// The first queue kept is kept beside `standard`, today's settings as they were (its jobs go where they went). The
