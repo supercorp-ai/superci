@@ -7133,31 +7133,29 @@ fn as_many_as_allowed(provider: &str) -> String {
     if provider == "modal" { "as many as your Modal workspace allows".into() } else { "as many as your AWS account allows".into() }
 }
 
-const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
 
-/// A step of a queue's route: its place, what it is, and how it is doing when not ready; what holds it (its monthly
-/// budget, else its jobs at once) as a chip that opens its settings (`dialog`: theirs, on this page); this month's
-/// spend against its budget; and when jobs go on to the next step.
+/// A step of a queue's route: its place, what it is, and how it is doing when not ready; this month's spend (against
+/// its budget, with a bar, when it has one); and a gear whose menu says what holds it (its jobs at once), opens its
+/// settings (`dialog`: theirs, on this page) and takes it out (`remove`: a form whose button is the menu's item).
 #[allow(clippy::too_many_arguments)]
 fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, name: &str, what: &str, state: String, remove: String) -> String {
     let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
     let spent = v.spend(&p.cloud);
-    let at_once = p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)));
-    let allows = as_many_as_allowed(v.records().provider_of(&p.cloud));
-    let cap = match (p.monthly_usd, at_once) { (Some(c), _) => format!("While under {}/mo", superci_core::plane::dollars(c)), (None, Some(n)) => format!("Up to {n} at once"), (None, None) => capitalized(&allows) };
-    let chev = r#"<svg viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></svg>"#;
-    let cap = match dialog { Some(i) => format!(r#"<button type="button" class="cap" title="Its budget and jobs at once" onclick="document.getElementById('pool-{i}').showModal()">{}{chev}</button>"#, esc(&cap)), None => format!(r#"<span class="cap">{}</span>"#, esc(&cap)) };
-    let (bar, sub, then) = match p.monthly_usd {
+    let at_once = match p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud))) {
+        Some(n) => format!("Up to {n} jobs at once"), None => capitalized(&as_many_as_allowed(v.records().provider_of(&p.cloud))),
+    };
+    let settings = dialog.map(|i| format!(r#"<button type="button" onclick="this.closest('details').open=false;document.getElementById('pool-{i}').showModal()">Settings…</button>"#)).unwrap_or_default();
+    let menu = format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}</span>{settings}<hr>{remove}</div></details>"#, esc(name), esc(&at_once));
+    let (bar, sub) = match p.monthly_usd {
         Some(c) => {
             let pct = (spent / c * 100.0).clamp(0.0, 100.0);
             (format!(r#"<div class="step-bar{}"><i style="width:{pct:.1}%"></i></div>"#, if pct >= 90.0 { " near" } else { "" }),
-                format!("{} of {} this month · {} left · resets on the 1st", usd(spent), usd(c), usd((c - spent).max(0.0))),
-                match at_once { Some(n) => format!("Once {} is spent this month, or all {n} are busy", superci_core::plane::dollars(c)), None => format!("Once {} is spent this month, or it cannot start a machine", superci_core::plane::dollars(c)) })
+                format!("{} of {} this month · {} left · resets on the 1st", usd(spent), usd(c), usd((c - spent).max(0.0))))
         }
-        None => (String::new(), format!("{} this month · no budget", usd(spent)), match at_once { Some(n) => format!("When all {n} are busy, or it cannot start a machine"), None => "When it cannot start a machine".to_string() }),
+        None => (String::new(), format!("{} this month · no budget", usd(spent))),
     };
-    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{cap}{remove}</div>{bar}<small class="step-sub">{}</small><div class="step-then"><span></span>{}</div></li>"#,
-        esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what), esc(&sub), esc(&then))
+    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{menu}</div>{bar}<small class="step-sub">{}</small></li>"#,
+        esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what), esc(&sub))
 }
 
 const ICON_PLUS: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>"#;
@@ -7236,7 +7234,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         // settings are its provider's, on Providers.)
         let _ = &limits;
         let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
-        let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="icon-btn" aria-label="Take {} out of the order" title="Take out (its settings are kept)">{ICON_X}</button></form>"#, esc(&p.cloud), esc(&current), esc(&name));
+        let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="danger-item">Take out of the order</button></form>"#, esc(&p.cloud), esc(&current));
         rows.push_str(&route_step(v, p, Some(i), &logo_key, &name, &what, state, remove));
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
         let default_jobs = superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
@@ -7517,7 +7515,7 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
             Some(i) => format!(r#"<button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{i}').showModal()">{ICON_GEAR}</button>"#, esc(&name)),
             None => "<span></span>".to_string(),
         };
-        let remove = form("remove", w, &format!(r#"<button class="icon-btn" aria-label="Remove {} from {name_q}" title="Remove from this queue"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#, esc(&name)), "row-do");
+        let remove = form("remove", w, &format!(r#"<button class="danger-item">Remove from {name_q}</button>"#), "row-do");
         let _ = (&limits, &gear);
         route_step(v, &pool, settings.get(w.as_str()).copied().filter(|_| to_runners), &logo_key, &name, &what, state, remove)
     }).collect();
