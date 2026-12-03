@@ -410,7 +410,10 @@ fn label_rows_changes_need_a_sign_in_and_reading_needs_a_control_plane() {
     assert!(std::process::Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
     let with = |envs: &[(&str, &str)], args: &[&str]| { let o = std::process::Command::new(env!("CARGO_BIN_EXE_superci")).current_dir(&dir).args(args).env("SUPERCI_HOME", bare.join(".superci")).env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY").envs(envs.iter().copied()).output().unwrap(); (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned()) };
     // A key that only reads changes nothing.
-    let key = [("SUPERCI_PLANE", served.url.as_str()), ("SUPERCI_KEY", "a-key-that-only-reads")];
+    let home = common::signed_in(&served);
+    let made = json(&home, &["keys", "create", "reader"]).1;
+    let (plane, secret) = (made["env"]["SUPERCI_PLANE"].as_str().unwrap().to_string(), made["env"]["SUPERCI_KEY"].as_str().unwrap().to_string());
+    let key = [("SUPERCI_PLANE", plane.as_str()), ("SUPERCI_KEY", secret.as_str())];
     for args in [&["runners", "create", "groundbox"][..], &["runners", "delete", "groundbox", "--confirm"], &["workflows", "update"], &["repositories", "update", "--repo=acme/app"]] {
         let (ok, said) = with(&key, args);
         assert!(!ok && said.contains("SUPERCI_KEY only reads"), "{args:?}: {said}");
@@ -418,7 +421,7 @@ fn label_rows_changes_need_a_sign_in_and_reading_needs_a_control_plane() {
     // Nothing signed in, no key: the workflows are read against nothing.
     let (ok, said) = with(&[], &["workflows", "list"]);
     assert!(!ok && !said.is_empty(), "{said}");
-    let _ = std::fs::remove_dir_all(&bare);
+    let _ = (std::fs::remove_dir_all(&bare), std::fs::remove_dir_all(&home));
 }
 
 #[test]
