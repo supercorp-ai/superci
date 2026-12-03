@@ -66,16 +66,23 @@ fn unquote(v: &str) -> &str {
     v
 }
 
+/// A line's mapping key (as written, quotes taken off) and what follows its colon; None for a comment, a list item or
+/// text that is no key.
+fn key(l: &str) -> Option<(String, &str)> {
+    let (k, rest) = l.trim_start().split_once(':')?;
+    let plain = !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.\"'".contains(&b)) && !k.starts_with('-');
+    plain.then(|| (k.trim_matches(['"', '\'']).to_string(), rest))
+}
+
 /// The jobs of a workflow file, each with its `runs-on` line, found as the file is written (a job's key under
 /// `jobs:`, its `runs-on:` one level in). Jobs without a `runs-on` (calling another workflow) are none.
 pub fn jobs(yaml: &str, ci: &Ci) -> Vec<Job> {
     let lines: Vec<&str> = yaml.lines().collect();
     let indent = |l: &str| l.len() - l.trim_start().len();
-    let key = |l: &str| { let t = l.trim_start(); let (k, rest) = t.split_once(':')?; (!k.is_empty() && !k.starts_with('#') && !k.starts_with('-') && !k.contains(' ')).then(|| (k.trim_matches(['"', '\'']).to_string(), rest)) };
     let Some(at) = lines.iter().position(|l| indent(l) == 0 && key(l).is_some_and(|(k, _)| k == "jobs")) else { return vec![] };
     let mut out = vec![];
     let (mut job_indent, mut current): (Option<usize>, Option<(String, Option<(usize, String)>, bool)>) = (None, None);
-    let mut finish = |current: Option<(String, Option<(usize, String)>, bool)>, out: &mut Vec<Job>| {
+    let finish = |current: Option<(String, Option<(usize, String)>, bool)>, out: &mut Vec<Job>| {
         if let Some((id, Some((line, value)), environment)) = current { out.push(Job { id, line, route: route(&value, environment, ci) }) }
     };
     for (i, l) in lines.iter().enumerate().skip(at + 1) {
@@ -186,6 +193,9 @@ mod tests {
         assert!(jobs(FILE.replace("jobs:", "steps:").as_str(), &CI).is_empty());
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ''\n", &CI)[0].route, Route::Other { runs_on: String::new() });
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n", &CI)[0].route, Route::Other { runs_on: "${{ matrix.os }}".into() });
+        // What is no key of a job: an empty one, a list item, text with spaces before its colon; a quoted key is one.
+        assert_eq!([key(": x"), key("-a: b"), key("a b: c"), key("#a: b")], [None, None, None, None]);
+        assert_eq!(key("  \"runs-on\": x"), Some(("runs-on".to_string(), " x")));
     }
 
     #[test]
