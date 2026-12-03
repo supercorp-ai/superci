@@ -2096,7 +2096,12 @@ impl Dashboard {
                     let mut said = vec![];
                     if !coming.is_empty() { said.push(format!("It is being copied into {}: about ten minutes. Then {} can be added as a region on Runners.", names(&coming), if coming.len() == 1 { "it" } else { "they" })) }
                     if !missing.is_empty() { said.push(format!("Not in {}, which this account may also use. To run jobs there too, copy it in: about ten minutes, and about $1.50 a month for the copy's storage.", names(&missing))) }
-                    (esc(&said.join(" ")), missing.iter().map(|r| copy_into(r)).collect::<String>())
+                    // (Many: one picker and one button, not a row of buttons the words beside them are squeezed by.)
+                    let copy = if missing.len() > 2 {
+                        let opts = missing.iter().map(|r| format!(r#"<option value="{}">{}</option>"#, esc(r), esc(&region_short(r)))).collect::<String>();
+                        format!(r#"<form method="post" action="/aws/image" class="copy-pick"><input type="hidden" name="account" value="{}"><input type="hidden" name="next"><select name="region" aria-label="The region to copy it into">{opts}</select><button class="button secondary sm">Copy in</button></form>"#, esc(&account))
+                    } else { missing.iter().map(|r| copy_into(r)).collect::<String>() };
+                    (esc(&said.join(" ")), copy)
                 }
                 (None, false) => (String::new(), String::new()),
             };
@@ -5158,7 +5163,6 @@ mark();load()})();</script>"#;
 
     /// Every runner pool, one list: its provider, what it runs jobs on, where, and whether it is ready.
     fn runners_page(&self, v: Option<&PlaneView>) -> String {
-        let add = r#"<a class="chip" href="/?p=add-runners">+ Add provider</a>"#;
         let Some(v) = v else {
             return format!(r#"<div class="bar"><h1 class="page-title">Runners</h1></div><div class="cards"><section class="card">{}</section></div>"#,
                 empty_state(&icon("runners"), "No runners yet", "Runners connect to a control plane. Set one up first, then add runners here.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
@@ -5182,7 +5186,7 @@ mark();load()})();</script>"#;
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
         let (new_queue, its_dialog) = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { (NEW_QUEUE, NEW_QUEUE_DIALOG) } else { ("", "") };
-        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1><span class="pick-end">{new_queue}{add}</span></div>{note}<div class="cards">{body}</div>{its_dialog}"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Runners</h1><span class="pick-end">{new_queue}</span></div>{note}<div class="cards">{body}</div>{its_dialog}"#)
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
