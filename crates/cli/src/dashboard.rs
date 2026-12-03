@@ -5184,7 +5184,7 @@ mark();load()})();</script>"#;
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
         let (new_queue, its_dialog) = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { (NEW_QUEUE, NEW_QUEUE_DIALOG) } else { ("", "") };
-        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{new_queue}</span></div>{note}<div class="cards">{body}</div>{its_dialog}"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{new_queue}</span></div><p class="note" style="margin:-4px 0 18px">Where jobs go. Each job takes the first step that can run it.</p>{note}<div class="routing"><div class="cards">{body}</div>{}</div>{its_dialog}"#, routing_summary(v))
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
@@ -7127,6 +7127,58 @@ fn pool_chips(v: &PlaneView, p: &Pool, what: String, cf_month: Option<(f64, f64)
     (what, limits, state)
 }
 
+/// Routing's side: the past seven days of jobs, each day's that ran and did not; how many went to their queue's
+/// first step (of the latest the control plane lists); how long they waited for a machine.
+fn routing_summary(v: &PlaneView) -> String {
+    let Some(s) = v.status.as_ref() else { return String::new() };
+    let w = &s["usage"]["week"];
+    let Some(days) = w["steps"].as_array() else { return String::new() };
+    let n = |x: &serde_json::Value| x.as_u64().unwrap_or(0);
+    let most = days.iter().map(|d| n(&d["ran"]) + n(&d["not_ran"])).max().unwrap_or(0).max(1);
+    let since = w["since_ms"].as_u64().unwrap_or(0);
+    let bars: String = days.iter().enumerate().map(|(i, d)| {
+        let (ran, not) = (n(&d["ran"]), n(&d["not_ran"]));
+        let day = ["Th", "F", "Sa", "Su", "M", "Tu", "W"][(((since / 86_400_000) + i as u64) % 7) as usize];
+        format!(r#"<span class="sday" title="{ran} ran · {not} did not"><span class="scol"><i class="bad" style="height:{:.0}%"></i><i style="height:{:.0}%"></i></span><small>{day}</small></span>"#, not as f64 / most as f64 * 100.0, ran as f64 / most as f64 * 100.0)
+    }).collect();
+    // (A job's first step: its queue's first runner, the default's the order's.)
+    let (queues, default) = view_queues(v);
+    let first = |q: &str| queues.iter().find(|x| x.name == if q.is_empty() { default.as_str() } else { q }).and_then(|x| x.order.first().cloned());
+    let jobs = v.jobs();
+    let ran: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["cloud"].as_str().is_some_and(|c| !c.is_empty())).collect();
+    let took = ran.iter().filter(|j| first(j["queue"].as_str().unwrap_or_default()).is_some_and(|f| j["cloud"] == f.as_str() || (f == "aws-on-demand" && j["on_demand"] == true))).count();
+    let pct = if ran.is_empty() { "–".to_string() } else { format!("{}%", took * 100 / ran.len()) };
+    let wait = w["wait_median_ms"].as_u64().map(|ms| if ms < 60_000 { format!("{} s", ms / 1000) } else { format!("{} min", ms / 60_000) }).unwrap_or_else(|| "–".into());
+    format!(r#"<aside class="card route-side"><div class="card-head"><h2>Past 7 days</h2><span class="note">{} jobs</span></div><div class="side-big"><strong>{pct}</strong><span>took their queue's first step</span></div><div class="sbars">{bars}</div><dl class="side-facts"><div><dt>Waited for a machine</dt><dd>{wait} median</dd></div><div><dt>Did not run</dt><dd>{}</dd></div><div><dt>Spent on machines</dt><dd>{}</dd></div></dl></aside>"#,
+        n(&w["jobs"]), n(&w["not_ran"]), usd(w["usd"].as_f64().unwrap_or(0.0)))
+}
+
+const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
+
+/// A step of a queue's route: its place, what it is, and how it is doing when not ready; what holds it (its monthly
+/// budget, else its jobs at once) as a chip that opens its settings (`dialog`: theirs, on this page); this month's
+/// spend against its budget; and when jobs go on to the next step.
+#[allow(clippy::too_many_arguments)]
+fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, name: &str, what: &str, state: String, remove: String) -> String {
+    let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
+    let spent = v.spend(&p.cloud);
+    let at_once = p.max_jobs.unwrap_or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)));
+    let cap = match p.monthly_usd { Some(c) => format!("While under {}/mo", superci_core::plane::dollars(c)), None => format!("Up to {at_once} at once") };
+    let chev = r#"<svg viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></svg>"#;
+    let cap = match dialog { Some(i) => format!(r#"<button type="button" class="cap" title="Its budget and jobs at once" onclick="document.getElementById('pool-{i}').showModal()">{}{chev}</button>"#, esc(&cap)), None => format!(r#"<span class="cap">{}</span>"#, esc(&cap)) };
+    let (bar, sub, then) = match p.monthly_usd {
+        Some(c) => {
+            let pct = (spent / c * 100.0).clamp(0.0, 100.0);
+            (format!(r#"<div class="step-bar{}"><i style="width:{pct:.1}%"></i></div>"#, if pct >= 90.0 { " near" } else { "" }),
+                format!("{} of {} this month · {} left · resets on the 1st", usd(spent), usd(c), usd((c - spent).max(0.0))),
+                format!("Once {} is spent this month, or all {at_once} are busy", superci_core::plane::dollars(c)))
+        }
+        None => (String::new(), format!("{} this month · no budget", usd(spent)), format!("When all {at_once} are busy, or it cannot start a machine")),
+    };
+    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{cap}{remove}</div>{bar}<small class="step-sub">{}</small><div class="step-then"><span></span>{}</div></li>"#,
+        esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what), esc(&sub), esc(&then))
+}
+
 const ICON_PLUS: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>"#;
 
 /// A runner offered for a queue, as a tile of its Add dialog: its logo, name and what it is, and a + that adds it
@@ -7203,8 +7255,8 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
         // settings are its provider's, on Providers.)
         let _ = &limits;
         let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
-        rows.push_str(&format!(r#"<li class="pool route" draggable="true" data-cloud="{}"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span>{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now">{state}</span><span hidden>{}</span><form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="icon-btn" aria-label="Take {} out of the order" title="Take out (its settings are kept)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form></li>"#,
-            esc(&p.cloud), logo(&logo_key, 32), esc(&name), esc(&what), esc(&name), esc(&p.cloud), esc(&current), esc(&name)));
+        let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="icon-btn" aria-label="Take {} out of the order" title="Take out (its settings are kept)">{ICON_X}</button></form>"#, esc(&p.cloud), esc(&current), esc(&name));
+        rows.push_str(&route_step(v, p, Some(i), &logo_key, &name, &what, state, remove));
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
         let default_jobs = superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
@@ -7485,10 +7537,8 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
             None => "<span></span>".to_string(),
         };
         let remove = form("remove", w, &format!(r#"<button class="icon-btn" aria-label="Remove {} from {name_q}" title="Remove from this queue"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#, esc(&name)), "row-do");
-        let (_, _) = (&limits, &gear);
-        let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
-        format!(r#"<li class="pool route" draggable="true" data-cloud="{}"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span>{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now">{state}</span>{remove}</li>"#,
-            esc(w), logo(&logo_key, 32), esc(&name), esc(&what))
+        let _ = (&limits, &gear);
+        route_step(v, &pool, settings.get(w.as_str()).copied().filter(|_| to_runners), &logo_key, &name, &what, state, remove)
     }).collect();
     let list = if q.order.is_empty() { r#"<p class="note">No runners yet: its jobs fail until one is added.</p>"#.to_string() }
         else { format!(r#"<ol class="pools route-list" data-order="{}" data-queue="{name_q}">{rows}</ol>"#, esc(&q.order.join(","))) };
