@@ -11904,6 +11904,20 @@ mod rest_tests {
         assert!(card(false).contains("aws-two, aws-two-on-demand are not added") || card(false).contains("not added"), "{}", card(false));
     }
 
+    /// New queue at the top of the Runners page: where the control plane keeps queues and has runners to put in one;
+    /// not on one from before queues, nor on one with no runner yet (its page asks for runners first).
+    #[test]
+    fn new_queue_is_offered_where_queues_are_kept_and_there_are_runners() {
+        let d = Dashboard::new();
+        let page = |status: serde_json::Value, aws: bool| { let mut v = seen_as(aws_plane("p0", NOWHERE), status); v.aws = aws; d.runners_page(Some(&v)) };
+        let queues = serde_json::json!({ "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }] }, "queues": [{ "name": "standard", "order": ["aws"] }] });
+        assert!(page(queues.clone(), true).contains(r#"id="new-queue""#));
+        let older = serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }] } });
+        assert!(!page(older, true).contains(r#"id="new-queue""#), "a control plane from before queues");
+        let none = page(queues, false);
+        assert!(none.contains("No runners yet") && !none.contains(r#"id="new-queue""#), "no runner yet");
+    }
+
     /// The Runners page by queue: one queue (or a control plane that keeps none), the providers' card as ever;
     /// several, a card for each, the default first as the providers' card under its name; each other's runners in its
     /// own order, dragged to reorder as its runners, a provider's settings on its row where the default's order has
