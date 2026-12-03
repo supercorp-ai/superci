@@ -5184,7 +5184,7 @@ mark();load()})();</script>"#;
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         // (A queue made: where a control plane keeps them, and has runners.)
         let (new_queue, its_dialog) = if v.status.as_ref().is_some_and(|s| s["queues"].is_array()) && !v.order().is_empty() { (NEW_QUEUE, NEW_QUEUE_DIALOG) } else { ("", "") };
-        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{new_queue}</span></div><p class="note" style="margin:-4px 0 18px">Where jobs go. Each job takes the first step that can run it.</p>{note}<div class="routing"><div class="cards">{body}</div>{}</div>{its_dialog}"#, routing_summary(v))
+        format!(r#"<div class="bar"><h1 class="page-title">Routing</h1><span class="pick-end">{new_queue}</span></div><p class="note" style="margin:-4px 0 18px">Where jobs go. Each job takes the first step that can run it.</p>{note}<div class="cards">{body}</div>{its_dialog}"#)
     }
 
     /// A queue's page: what a label names it with, then each part of it (its runners in order, its machine, its limits,
@@ -7125,32 +7125,6 @@ fn pool_chips(v: &PlaneView, p: &Pool, what: String, cf_month: Option<(f64, f64)
     let kept_modal = figure("metered").zip(figure("billed")).zip(figure("superci")).filter(|_| provider == "modal").map(|((metered, billed), superci)| modal::Month { metered, billed, superci });
     limits.push_str(&month_text(&provider, spent, p.monthly_usd.is_none(), kept_cf.or(cf_month), kept_modal.as_ref().or(modal_months.get(workspace))));
     (what, limits, state)
-}
-
-/// Routing's side: the past seven days of jobs, each day's that ran and did not; how many went to their queue's
-/// first step (of the latest the control plane lists); how long they waited for a machine.
-fn routing_summary(v: &PlaneView) -> String {
-    let Some(s) = v.status.as_ref() else { return String::new() };
-    let w = &s["usage"]["week"];
-    let Some(days) = w["steps"].as_array() else { return String::new() };
-    let n = |x: &serde_json::Value| x.as_u64().unwrap_or(0);
-    let most = days.iter().map(|d| n(&d["ran"]) + n(&d["not_ran"])).max().unwrap_or(0).max(1);
-    let since = w["since_ms"].as_u64().unwrap_or(0);
-    let bars: String = days.iter().enumerate().map(|(i, d)| {
-        let (ran, not) = (n(&d["ran"]), n(&d["not_ran"]));
-        let day = ["Th", "F", "Sa", "Su", "M", "Tu", "W"][(((since / 86_400_000) + i as u64) % 7) as usize];
-        format!(r#"<span class="sday" title="{ran} ran · {not} did not"><span class="scol"><i class="bad" style="height:{:.0}%"></i><i style="height:{:.0}%"></i></span><small>{day}</small></span>"#, not as f64 / most as f64 * 100.0, ran as f64 / most as f64 * 100.0)
-    }).collect();
-    // (A job's first step: its queue's first runner, the default's the order's.)
-    let (queues, default) = view_queues(v);
-    let first = |q: &str| queues.iter().find(|x| x.name == if q.is_empty() { default.as_str() } else { q }).and_then(|x| x.order.first().cloned());
-    let jobs = v.jobs();
-    let ran: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["cloud"].as_str().is_some_and(|c| !c.is_empty())).collect();
-    let took = ran.iter().filter(|j| first(j["queue"].as_str().unwrap_or_default()).is_some_and(|f| j["cloud"] == f.as_str() || (f == "aws-on-demand" && j["on_demand"] == true))).count();
-    let pct = if ran.is_empty() { "–".to_string() } else { format!("{}%", took * 100 / ran.len()) };
-    let wait = w["wait_median_ms"].as_u64().map(|ms| if ms < 60_000 { format!("{} s", ms / 1000) } else { format!("{} min", ms / 60_000) }).unwrap_or_else(|| "–".into());
-    format!(r#"<aside class="card route-side"><div class="card-head"><h2>Past 7 days</h2><span class="note">{} jobs</span></div><div class="side-big"><strong>{pct}</strong><span>took their queue's first step</span></div><div class="sbars">{bars}</div><dl class="side-facts"><div><dt>Waited for a machine</dt><dd>{wait} median</dd></div><div><dt>Did not run</dt><dd>{}</dd></div><div><dt>Spent on machines</dt><dd>{}</dd></div></dl></aside>"#,
-        n(&w["jobs"]), n(&w["not_ran"]), usd(w["usd"].as_f64().unwrap_or(0.0)))
 }
 
 const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>"#;
