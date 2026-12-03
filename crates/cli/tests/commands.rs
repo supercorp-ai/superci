@@ -307,9 +307,9 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     let o = in_dir(&["workflows", "list", "--json"]);
     let listed: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     let states: Vec<(&str, &str)> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["job"].as_str().unwrap(), j["route"]["state"].as_str().unwrap())).collect();
-    assert_eq!(states, [("tests", "routable"), ("gpu", "pinned"), ("deploy", "deploy"), ("ship", "other")], "{listed}");
+    assert_eq!(states, [("tests", "routable"), ("gpu", "pinned"), ("deploy", "routable"), ("ship", "other")], "{listed}");
     let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
-    assert!(said.contains(".github/workflows/ci.yml  tests  not routed: `superci workflows update` routes it as superci/cpu=8") && said.contains("stays on SuperCI's runners") && said.contains("--deploy-jobs"), "{said}");
+    assert!(said.contains(".github/workflows/ci.yml  tests  not routed: `superci workflows update` routes it as superci/cpu=8") && said.contains("stays on SuperCI's runners"), "{said}");
     // A workflow that cannot be read, and one that cannot be written: said, by name.
     std::fs::create_dir_all(dir.join(".github/workflows/broken.yml")).unwrap();
     let o = in_dir(&["workflows", "list"]);
@@ -325,14 +325,14 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     let would: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(would["form"]["fields"]["action"], "route_labels", "{would}");
     assert_eq!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap(), ci);
-    let o = in_dir(&["workflows", "update", "--deploy-jobs"]);
+    let o = in_dir(&["workflows", "update"]);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
     assert!(now.contains("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }} # fast") && now.contains("['superci/cpu=2'] || 'superci/cpu=2'") && now.contains("runs-on: superci/gpu=any"), "{now}");
     let routing = json(&home, &["status"]).1["status"]["routing"].clone();
     assert_eq!(routing["route_labels"], serde_json::json!(["superci/cpu=2", "superci/cpu=8"]), "{routing}");
     // Again: nothing left to route.
-    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update", "--deploy-jobs"]).stdout).contains("Every job that can be routed is."));
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
     // With a vendor first and SuperCI's own runners taken out: read without runners of its own.
     assert!(common::command(&home).args(["runners", "create", "groundbox"]).output().unwrap().status.success());
     assert!(common::command(&home).args(["runners", "order", "groundbox"]).output().unwrap().status.success());
