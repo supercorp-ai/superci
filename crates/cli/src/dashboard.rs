@@ -7134,9 +7134,9 @@ fn as_many_as_allowed(provider: &str) -> String {
 }
 
 
-/// A step of a queue's route: its place, what it is, and how it is doing when not ready; this month's spend (against
-/// its budget, with a bar, when it has one); and a gear whose menu says what holds it (its jobs at once), opens its
-/// settings (`dialog`: theirs, on this page) and takes it out (`remove`: a form whose button is the menu's item).
+/// A step of a queue's route: its place, what it is, and how it is doing when not ready; and a gear whose menu says
+/// what holds it (its jobs at once, its spend this month against its budget), opens its settings (`dialog`: theirs, on
+/// this page) and takes it out (`remove`: a form whose button is the menu's item).
 #[allow(clippy::too_many_arguments)]
 fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, name: &str, what: &str, state: String, remove: String) -> String {
     let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
@@ -7144,18 +7144,11 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
     let at_once = match p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud))) {
         Some(n) => format!("Up to {n} jobs at once"), None => capitalized(&as_many_as_allowed(v.records().provider_of(&p.cloud))),
     };
+    let month = match p.monthly_usd { Some(c) => format!("{} of {} this month", usd(spent), usd(c)), None => format!("{} this month · no budget", usd(spent)) };
     let settings = dialog.map(|i| format!(r#"<button type="button" onclick="this.closest('details').open=false;document.getElementById('pool-{i}').showModal()">Settings…</button>"#)).unwrap_or_default();
-    let menu = format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}</span>{settings}<hr>{remove}</div></details>"#, esc(name), esc(&at_once));
-    let (bar, sub) = match p.monthly_usd {
-        Some(c) => {
-            let pct = (spent / c * 100.0).clamp(0.0, 100.0);
-            (format!(r#"<div class="step-bar{}"><i style="width:{pct:.1}%"></i></div>"#, if pct >= 90.0 { " near" } else { "" }),
-                format!("{} of {} this month · {} left · resets on the 1st", usd(spent), usd(c), usd((c - spent).max(0.0))))
-        }
-        None => (String::new(), format!("{} this month · no budget", usd(spent))),
-    };
-    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{menu}</div>{bar}<small class="step-sub">{}</small></li>"#,
-        esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what), esc(&sub))
+    let menu = format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}</span>{settings}<hr>{remove}</div></details>"#, esc(name), esc(&at_once), esc(&month));
+    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{menu}</div></li>"#,
+        esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what))
 }
 
 const ICON_PLUS: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>"#;
