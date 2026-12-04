@@ -2098,7 +2098,7 @@ fn runners_of(d: &mut Dashboard) -> Result<Done> {
     let view = view(d)?;
     let st = view.status.clone().unwrap_or_default();
     let pools = view.order();
-    let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
+    let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| view.default_jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
         "regions": if view.records().provider_of(&p.cloud) == "aws" { json!(view.pool_regions(p)) } else { Value::Null },
         "running": st["active"][&p.cloud].as_u64().unwrap_or(0), "spent_usd": st["spend"][&p.cloud].as_f64().unwrap_or(0.0) })).collect();
     let line = |p: &Value| [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),

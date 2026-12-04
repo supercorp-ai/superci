@@ -7160,7 +7160,7 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
 /// (`dialog`: theirs, on this page) and, when given, taking it out (`remove`: a form whose button is the menu's item).
 fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove: &str) -> String {
     let spent = v.spend(&p.cloud);
-    let at_once = match p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud))) {
+    let at_once = match p.max_jobs.or_else(|| v.default_jobs_at_once(v.records().provider_of(&p.cloud))) {
         Some(n) => format!("Up to {n} jobs at once"), None => capitalized(&as_many_as_allowed(v.records().provider_of(&p.cloud))),
     };
     let month = match p.monthly_usd { Some(c) => format!("{} of {} this month", usd(spent), usd(c)), None => format!("{} this month · no budget", usd(spent)) };
@@ -7246,7 +7246,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="danger-item">Take out of the order</button></form>"#, esc(&p.cloud), esc(&current));
         rows.push_str(&route_step(v, p, Some(i), &logo_key, &name, &what, state, remove));
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
-        let default_jobs = superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
+        let default_jobs = v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
         let budget = format!(r#"<label class="field"><span>Monthly budget</span><span class="money">$<input type="number" name="usd" min="1" step="1" placeholder="No limit"{}></span><small>{} this month. At the budget, jobs go to the next provider.</small></label>"#,
             value(p.monthly_usd.map(|n| format!("{n:.0}"))), usd(spent));
@@ -7261,7 +7261,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         // (Taking it out keeps its settings; nothing is deleted anywhere.)
         let take_out = r#"<button type="button" class="button secondary sm" style="margin-right:auto" onclick="var f=this.form;f.elements.action.value='take_out';f.requestSubmit()">Take out of the order</button>"#;
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
-            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
+            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
     });
     let waiting: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["state"] == "waiting").collect();
     let waiting = match waiting.as_slice() {
@@ -10124,9 +10124,9 @@ mod tests {
         assert!(html.contains("<strong>AWS spot</strong></span><small>Spot machines of any size · x64, arm64 · N. Virginia, then Ohio</small>") && html.contains("<strong>AWS on-demand</strong></span><small>On-demand machines of any size, never taken back · x64, arm64 · N. Virginia, then Ohio</small>"), "{html}");
         // (Each row's gear and its dialog can take it out.)
         assert!(!html.contains("Use on-demand machines") && html.matches("data-regions").count() == 2 && html.matches("Take out of the order").count() == 8);
-        // What holds each is under its gear: jobs at once (Cloudflare's set, AWS's as its account allows) and this
-        // month's spend against its budget.
-        assert!(html.contains("As many as your AWS account allows<br>$12.40 of $50.00 this month</span>") && !html.contains("No cap"), "{html}");
+        // What holds each is under its gear: jobs at once (Cloudflare's set; AWS's the 20 a control plane from before
+        // queues runs) and this month's spend against its budget.
+        assert!(html.contains("Up to 20 jobs at once<br>$12.40 of $50.00 this month</span>") && !html.contains("No cap"), "{html}");
         assert!(html.contains(r#"<dialog class="dlg" id="pool-3""#) && html.matches("Monthly budget").count() == 4);
         assert!(html.contains(r#"name="current" value="cloudflare,aws,aws-on-demand,modal""#));
         // One entry for AWS in the machine picker.
@@ -12270,12 +12270,17 @@ mod rest_tests {
         let card = pools_card(&v, &HashMap::new(), None, None);
         assert!(card.contains(r#"name="usd" min="1" step="1" placeholder="No limit" value="50""#) && card.contains("Up to 4 jobs at once<br>$0.00 of $50.00 this month"), "{card}");
         // A provider with no number set says what it runs at once, on its row and in its settings: Cloudflare the 20 of
-        // SuperCI's, AWS and Modal as many as their account allows.
-        let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }] } })) };
+        // SuperCI's, AWS and Modal as many as their account allows (on a control plane that keeps queues).
+        let order = serde_json::json!([{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }]);
+        let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": order }, "queues": [{ "name": "standard", "order": ["aws", "cloudflare", "modal"] }] })) };
         let card = pools_card(&v, &HashMap::new(), None, None);
         assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("Up to 20 jobs at once<br>$0.00 this month · no budget"), "{card}");
         assert!(card.contains(r#"placeholder="No limit">"#) && card.contains("Left empty: as many as your AWS account allows.") && card.contains(">As many as your AWS account allows<"), "{card}");
         assert!(card.contains("Left empty: as many as your Modal workspace allows.") && card.contains(">As many as your Modal workspace allows<"), "{card}");
+        // One from before queues still runs 20 of each: said so until it is updated.
+        let older = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": order } })) };
+        let card = pools_card(&older, &HashMap::new(), None, None);
+        assert!(card.matches("Up to 20 jobs at once<br>").count() == 3 && !card.contains("as many as your") && card.matches(r#"placeholder="20">"#).count() == 3, "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
     }

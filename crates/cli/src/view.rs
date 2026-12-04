@@ -130,6 +130,11 @@ impl PlaneView {
     /// When AWS last refused a machine by its budget's rule, if it has.
     pub fn budget_stopped_ms(&self) -> Option<u64> { self.status.as_ref().and_then(|s| s["aws_budget_stopped_ms"].as_u64()) }
     /// Whether this control plane keeps a limit for the whole CI and for a cloud account (one from before does not).
+    /// How many jobs a runner of `provider` runs at once when none is set for it: as many as its account allows on a
+    /// control plane that keeps queues (0.21.1 on: Cloudflare's 20 alone), 20 for each on one from before.
+    pub fn default_jobs_at_once(&self, provider: &str) -> Option<u32> {
+        if self.status.as_ref().is_some_and(|s| s["queues"].is_array()) { superci_core::plane::jobs_at_once(provider) } else { Some(superci_core::plane::CLOUDFLARE_JOBS_AT_ONCE) }
+    }
     pub fn account_limits(&self) -> bool { self.status.as_ref().is_some_and(|s| s["account_limits"] == true) }
     /// Whether the control plane keeps a machine held to one AWS region (`region=`): an older one drops it unsaid.
     pub fn region_label(&self) -> bool { self.status.as_ref().is_some_and(|s| s["region_label"] == true) }
