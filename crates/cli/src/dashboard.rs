@@ -13040,11 +13040,10 @@ mod rest_tests {
             // (Each account a card on Providers.)
             let providers = plain(&d.providers_page(Some(&v)));
             assert!(providers.contains("Account 222222222222"), "{providers}");
-            // A further Cloudflare account's page: its launcher starts its containers, and it can be removed with
-            // its own account's sign-in.
+            // A further Cloudflare account's page: its containers, through its own launcher, and removing it.
             d.provider_shown = "cf-two".into();
             let cf = d.provider_page(Some(&v));
-            assert!(plain(&cf).contains("Its launcher starts the containers") && cf.contains(r#"action="/runners/remove""#), "{}", plain(&cf));
+            assert!(plain(&cf).contains("Containers, through a small launcher in your Cloudflare") && plain(&cf).contains("Remove this provider") && cf.contains(r#"action="/runners/remove""#), "{}", plain(&cf));
             let adds = plain(&d.add_runners_page(Some(&v)));
             assert!(adds.contains("in account 555555555555") && adds.contains("Cloudflare account Four") && !adds.contains("in account 999999999999"), "{adds}");
             assert!(adds.contains("in account 444444444444") && !adds.contains("in account 222222222222") && adds.contains("Cloudflare account Three") && !adds.contains("Cloudflare account Two") && adds.contains("Modal workspace three"), "{adds}");
