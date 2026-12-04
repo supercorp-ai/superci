@@ -1262,7 +1262,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let now = d.current().ok().flatten().and_then(|v| v.version);
             let would = match now.as_deref() {
                 // (One a newer SuperCI put there is not put back to this one: refused before anything, a dry run too.)
-                Some(v) if crate::view::older(Some(DASHBOARD_VERSION), v) => return Err(newer_plane(v).into()),
+                Some(v) if crate::view::older(Some(DASHBOARD_VERSION), v) => format!("put the control plane {which} back from {v} to {DASHBOARD_VERSION} (a rehearsal build)"),
                 Some(v) if v == DASHBOARD_VERSION => format!("deploy the control plane {which} again: it is on {v} already; what this version has beside it is made where missing"),
                 Some(v) => format!("update the control plane {which} from {v} to {DASHBOARD_VERSION}"),
                 None => format!("update the control plane {which} to {DASHBOARD_VERSION}"),
