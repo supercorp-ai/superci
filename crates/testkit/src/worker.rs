@@ -135,6 +135,23 @@ impl Drop for Worker {
     }
 }
 
+/// wrangler started by `spawn` on a port `port` gives (its output into `log`), once it says it is ready or that its
+/// port was taken: a port found free can be taken by another test's process before workerd binds it, so it is started
+/// again on another, four more times at most, rather than failing a test on a port it never chose.
+fn started(log: &std::path::Path, mut port: impl FnMut() -> u16, mut spawn: impl FnMut(u16, std::fs::File) -> Child, ready: Duration) -> (Child, u16) {
+    let read = || std::fs::read_to_string(log).unwrap_or_default();
+    let mut tries = 0;
+    loop {
+        let at = port();
+        let mut child = spawn(at, std::fs::File::create(log).unwrap());
+        crate::within(ready, || { let said = read(); said.contains("Ready on") || said.contains("Address already in use") });
+        if !read().contains("Address already in use") || tries == 4 { return (child, at) }
+        tries += 1;
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+        let _ = child.wait();
+    }
+}
+
 impl Worker {
     /// Started with these settings (as its secrets), where Node and the built Worker are (`None`, said, elsewhere).
     pub fn start(setup: &Setup, settings: &[(String, String)]) -> Option<Worker> { crate::needed(Worker::start_with(setup, settings, "npx"), "The built Worker or Node", crate::skips()) }
@@ -163,15 +180,14 @@ impl Worker {
             setup.bindings, aws.url, containers.url, setup.vars)).unwrap();
         // (Its secrets, as `wrangler dev` reads them beside its settings.)
         std::fs::write(dir.join(".dev.vars"), dev_vars(settings)).unwrap();
-        let port = crate::free_port();
-        let log = std::fs::File::create(dir.join("log")).unwrap();
         use std::os::unix::process::CommandExt;
         let wrangler = wrangler("wrangler", measured());
-        let child = Command::new(&wrangler[0]).args(&wrangler[1..]).args(["dev", "-c", "wrangler.toml", "--local", "--ip", "127.0.0.1", "--port", &port.to_string(), "--inspector-port", &crate::free_port().to_string(), "--persist-to"])
+        let (child, port) = started(&dir.join("log"), crate::free_port, |port, log| Command::new(&wrangler[0]).args(&wrangler[1..])
+            .args(["dev", "-c", "wrangler.toml", "--local", "--ip", "127.0.0.1", "--port", &port.to_string(), "--inspector-port", &crate::free_port().to_string(), "--persist-to"])
             .arg(dir.join("state")).current_dir(&dir).env("WRANGLER_SEND_METRICS", "false").env("NO_COLOR", "1").env("CI", "1")
-            .stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log).process_group(0).spawn().unwrap();
+            .stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log).process_group(0).spawn().unwrap(), Duration::from_secs(120));
         let w = Worker { child, url: format!("http://127.0.0.1:{port}"), dir, aws, github, containers };
-        w.until_within("wrangler did not start", Duration::from_secs(120), || w.log().contains("Ready on"));
+        w.until_within("wrangler did not start", Duration::from_secs(5), || w.log().contains("Ready on"));
         // ("Ready on" is wrangler's; the Worker's module may still be loading, and its first request on a busy machine
         // waited past a test's minute. A test gets it once it answers.)
         w.until_within("the Worker did not answer", Duration::from_secs(180), || answers(&w.url));
@@ -417,6 +433,30 @@ mod tests {
         faults.arm(Fault::Dropped(1));
         assert_eq!(raw(b"POST /start HTTP/1.1\r\n\r\n"), "");
         assert_eq!(c.ops("keep").len(), 1);
+    }
+
+    /// wrangler whose port was taken meanwhile is started again on another, until it is ready, or four more times.
+    #[test]
+    fn a_wrangler_whose_port_was_taken_is_started_again_on_another() {
+        let dir = temp("ports");
+        let log = dir.join("log");
+        let (mut ports, mut spawned) = (20_000..30_000u16, vec![]);
+        let spawn = |says: &'static [&'static str]| { let n = std::cell::Cell::new(0); move |port: u16, file: std::fs::File| {
+            let said = says[n.get().min(says.len() - 1)];
+            n.set(n.get() + 1);
+            Command::new("sh").args(["-c", &format!("echo '{said} {port}'; sleep 30")]).stdout(file).process_group(0).spawn().unwrap()
+        } };
+        let (mut child, port) = started(&log, || { let p = ports.next().unwrap(); spawned.push(p); p }, spawn(&["bind(): Address already in use", "bind(): Address already in use", "Ready on"]), Duration::from_secs(5));
+        assert_eq!((port, std::fs::read_to_string(&log).unwrap().trim()), (20_002, "Ready on 20002"));
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+        let _ = child.wait();
+        // (Taken every time: the fifth is handed back as it is, for its log to say why.)
+        let (mut child, port) = started(&log, || 31_000, spawn(&["bind(): Address already in use"]), Duration::from_secs(5));
+        assert_eq!((port, std::fs::read_to_string(&log).unwrap().contains("Address already in use")), (31_000, true));
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+        let _ = child.wait();
+        assert_eq!(spawned, [20_000, 20_001, 20_002]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
