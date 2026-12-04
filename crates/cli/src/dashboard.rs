@@ -4614,7 +4614,7 @@ mark();load()})();</script>"#;
         let mut look_again = false;
         let cached = {
             let mut d = board();
-            let expecting = d.github_expected.is_some_and(|until| now_ms() < until);
+            let expecting = d.github_on_its_way(now_ms());
             let same = d.views.as_ref().is_some_and(|(v, _)| v.iter().map(|v| v.plane.plane_id()).eq(planes.iter().map(|(p, _)| p.plane_id())));
             // A move or an update that ended after the reading changed what it shows: read again.
             let ended = lock(&d.moving).as_ref().map(|m| m.ended_ms).unwrap_or(0)
@@ -4905,7 +4905,7 @@ mark();load()})();</script>"#;
         // While an update runs, the page looks again every two seconds (its steps).
         // While Modal's sign-in waits, every page looks again: Modal's page does not come back here by itself, so the
         // dashboard notices the approval wherever you are.
-        let waiting = waiting || updating.as_ref().is_some_and(|u| u.result.is_none()) || self.modal_pending.is_some() || self.github_expected.is_some_and(|until| now_ms() < until);
+        let waiting = waiting || updating.as_ref().is_some_and(|u| u.result.is_none()) || self.modal_pending.is_some() || self.github_on_its_way(now_ms());
         drop(updating);
         *lock(side()) = card.clone();
         let name = self.called_as(current);
@@ -5126,7 +5126,7 @@ mark();load()})();</script>"#;
         let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten().collect();
         let github = if gh_done || v.gitlab {
             step(2, "done", format!("<h3>GitHub or GitLab {}</h3>", pill("good", "connected")), format!("<p>{}</p>", esc(&connected.join(", "))))
-        } else if self.github_expected.is_some_and(|until| now_ms() < until) {
+        } else if self.github_on_its_way(now_ms()) {
             // Just back from GitHub: the control plane has not said it yet. The page looks again by itself.
             step(2, "", "<h3>Connect GitHub or GitLab</h3>".into(), format!("<p>Where your jobs come from.</p>{GITHUB_ON_ITS_WAY}"))
         } else if v.github {
@@ -5342,6 +5342,9 @@ impl Dashboard {
     }
 
     /// The runners an account gives, in the order: each with its state, the queues it is in.
+    /// GitHub's App just made, until GitHub says it is there (or the time for it is over).
+    fn github_on_its_way(&self, now: u64) -> bool { self.github_expected.is_some_and(|until| now < until) }
+
     fn provider_runners(&self, v: &PlaneView, word: &str) -> Vec<(usize, Pool)> {
         v.order().into_iter().enumerate().filter(|(_, p)| v.records().account_of(&p.cloud) == word).collect()
     }
@@ -5421,7 +5424,8 @@ impl Dashboard {
         // Modal's workspace, its month, its Functions taken back.
         let st = v.status.clone().unwrap_or_default();
         let facts = match provider.as_str() {
-            "aws" if word == "aws" => self.aws_account_said(Some(v), true),
+            // (A further AWS account: what AWS allows is asked of the one signed in alone.)
+            "aws" => if word == "aws" { self.aws_account_said(Some(v), true) } else { String::new() },
             "cloudflare" => {
                 let at = st["cloudflare_location"].as_str().unwrap_or("enam");
                 let place = CF_LOCATIONS.iter().find(|(k, _)| *k == at).map_or(at.to_string(), |(_, n)| n.to_string());
@@ -5521,7 +5525,7 @@ impl Dashboard {
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         let gls = v.gitlabs();
         let host = |u: &str| u.trim_start_matches("https://").to_string();
-        let on_its_way = self.github_expected.is_some_and(|until| now_ms() < until);
+        let on_its_way = self.github_on_its_way(now_ms());
         // Nothing connected yet: the code hosts to pick from, each opening its dialog.
         if !v.github && !on_its_way && gls.is_empty() {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
@@ -7579,13 +7583,16 @@ fn spend_chip(v: &PlaneView, lifted_ms: u64) -> (String, String) {
     (format!(r#"<button type="button" class="cap" title="What everything may spend" onclick="document.getElementById('limit-all').showModal()">{}{at}{ICON_GEAR}</button>"#, esc(&said)), dialogs_in(&spending_card(v, lifted_ms, true), r#"id="limit-all""#))
 }
 
+/// Machines stopped by AWS's budget at `at`: later than it was last lifted here, and within the day.
+fn budget_stopped(at: u64, lifted_ms: u64, now: u64) -> bool { at > lifted_ms && now.saturating_sub(at) < 86_400_000 }
+
 /// What AWS's own budget for the account does (see `aws_budget`): a pill saying it, and once its rule is on the
 /// control plane's role (a machine refused by it, noted later than it was last lifted here, within the day), that and
 /// Lift, which keeps the account's limits as they are. Nothing without one.
 fn aws_budget_state(v: &PlaneView, lifted_ms: u64) -> String {
     let routing = v.routing();
     let Some(budget) = &routing.aws_budget else { return String::new() };
-    let stopped = budget.stop && v.budget_stopped_ms().is_some_and(|at| at > lifted_ms && now_ms().saturating_sub(at) < 86_400_000);
+    let stopped = budget.stop && v.budget_stopped_ms().is_some_and(|at| budget_stopped(at, lifted_ms, now_ms()));
     if !stopped { return pill("good", if budget.stop { "AWS stops at the limit" } else { "AWS emails" }) }
     let keep = |name: &str, n: Option<&f64>| n.map(|n| format!(r#"<input type="hidden" name="{name}" value="{n}">"#)).unwrap_or_default();
     format!(r#"{}<form method="post" action="/routing"><input type="hidden" name="action" value="account_usd"><input type="hidden" name="account" value="aws">{}{}<input type="hidden" name="budget" value="lift"><button class="button secondary sm" title="Takes AWS's rule off the control plane's role: machines start again, and AWS leaves them be until next month">Lift</button></form>"#,
@@ -8078,6 +8085,24 @@ fn usage_switch(period: &str) -> String {
 /// Overview's four figures for a period, from the control plane's count of every job in it (see
 /// `superci_core::plane::usage`): jobs, machine minutes, the wait for a machine, and what they cost beside what the
 /// code host's own runners would have charged. Each with its hours (a day) or days (a week, 30 days) as bars.
+/// A figure's steps as bars, as tall as their share of the highest; a second part on top, a little apart; a step
+/// with nothing in it a dot on the line. Each says its step and value on hover.
+fn spark(values: Vec<(f64, f64, String)>) -> String {
+    let most = values.iter().map(|(a, b, _)| a + b).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
+    let w = 240.0 / values.len().max(1) as f64;
+    let bar = (w * 0.7).max(2.0);
+    let bars = values.iter().enumerate().map(|(i, (a, b, tip))| {
+        let x = i as f64 * w + (w - bar) / 2.0;
+        let (ha, hb) = (a / most * 30.0, b / most * 30.0);
+        let lower = if *a > 0.0 { format!(r#"<rect class="a" x="{x:.1}" y="{:.1}" width="{bar:.1}" height="{:.1}" rx="1.5"/>"#, 34.0 - ha.max(1.5), ha.max(1.5)) } else { String::new() };
+        let upper = if *b > 0.0 { format!(r#"<rect class="b" x="{x:.1}" y="{:.1}" width="{bar:.1}" height="{:.1}" rx="1.5"/>"#, 34.0 - ha - hb.max(1.5) - if *a > 0.0 { 1.5 } else { 0.0 }, hb.max(1.5)) } else { String::new() };
+        // (A step with nothing in it: a dot on the line, so the hours or days with nothing show as such.)
+        let nothing = if *a <= 0.0 && *b <= 0.0 { format!(r#"<rect class="z" x="{x:.1}" y="32.5" width="{bar:.1}" height="1.5" rx=".75"/>"#) } else { String::new() };
+        format!(r#"<g><title>{}</title><rect class="hit" x="{:.1}" y="0" width="{w:.1}" height="36"/>{nothing}{lower}{upper}</g>"#, esc(tip), i as f64 * w)
+    }).collect::<String>();
+    format!(r#"<svg class="spark" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" y1="35.5" x2="240" y2="35.5"/>{bars}</svg>"#)
+}
+
 fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]) -> String {
     let n = |k: &str| u[k].as_u64().unwrap_or(0);
     let f = |k: &str| u[k].as_f64().unwrap_or(0.0);
@@ -8085,21 +8110,6 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     let count = steps.len();
     let step_name = |i: usize| { let ago = count - 1 - i; match (period, ago) { ("day", 0) => "this hour".to_string(), ("day", 1) => "an hour ago".into(), ("day", a) => format!("{a} hours ago"), (_, 0) => "the last 24 hours".into(), (_, 1) => "the day before".into(), (_, a) => format!("{a} days ago") } };
     let kpi = |big: String, caption: &str, spark: String, sub: String| format!(r#"<div class="kpi"><div class="kpi-num">{big}</div><div class="kpi-cap">{caption}</div>{spark}<div class="kpi-sub">{sub}</div></div>"#);
-    let spark = |values: Vec<(f64, f64, String)>| {
-        let most = values.iter().map(|(a, b, _)| a + b).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
-        let w = 240.0 / values.len().max(1) as f64;
-        let bar = (w * 0.7).max(2.0);
-        let bars = values.iter().enumerate().map(|(i, (a, b, tip))| {
-            let x = i as f64 * w + (w - bar) / 2.0;
-            let (ha, hb) = (a / most * 30.0, b / most * 30.0);
-            let lower = if *a > 0.0 { format!(r#"<rect class="a" x="{x:.1}" y="{:.1}" width="{bar:.1}" height="{:.1}" rx="1.5"/>"#, 34.0 - ha.max(1.5), ha.max(1.5)) } else { String::new() };
-            let upper = if *b > 0.0 { format!(r#"<rect class="b" x="{x:.1}" y="{:.1}" width="{bar:.1}" height="{:.1}" rx="1.5"/>"#, 34.0 - ha - hb.max(1.5) - if *a > 0.0 { 1.5 } else { 0.0 }, hb.max(1.5)) } else { String::new() };
-            // (A step with nothing in it: a dot on the line, so the hours or days with nothing show as such.)
-            let nothing = if *a <= 0.0 && *b <= 0.0 { format!(r#"<rect class="z" x="{x:.1}" y="32.5" width="{bar:.1}" height="1.5" rx=".75"/>"#) } else { String::new() };
-            format!(r#"<g><title>{}</title><rect class="hit" x="{:.1}" y="0" width="{w:.1}" height="36"/>{nothing}{lower}{upper}</g>"#, esc(tip), i as f64 * w)
-        }).collect::<String>();
-        format!(r#"<svg class="spark" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" y1="35.5" x2="240" y2="35.5"/>{bars}</svg>"#)
-    };
     let s = |i: usize, k: &str| steps[i][k].as_f64().unwrap_or(0.0);
     // Jobs: those that ran and those that did not.
     let jobs_spark = spark((0..count).map(|i| (s(i, "ran"), s(i, "not_ran"), format!("{}: {} ran{}", step_name(i), s(i, "ran"), if s(i, "not_ran") > 0.0 { format!(", {} did not", s(i, "not_ran")) } else { String::new() }))).collect());
@@ -9293,6 +9303,17 @@ mod tests {
     fn looked(recording: &'static str) -> aws::Look {
         let answers = aws::replay::Replay::of(recording);
         aws::look_with(&|| answers.clone(), &superci_core::aws::Credentials { access_key_id: "AKIDEXAMPLE".into(), secret_access_key: "secret".into(), session_token: None, expires_at_ms: 0 })
+    }
+
+    /// Of two looks at an AWS account begun at the same moment, the one ending last is kept.
+    #[test]
+    fn of_two_looks_begun_at_once_the_last_is_kept() {
+        let mut d = Dashboard::new();
+        d.aws = Some(aws::Session::for_test("111111111111"));
+        d.take_look("111111111111".into(), 5, looked(include_str!("../fixtures/aws/classic/look.jsonl")), vec![], vec![]);
+        let classic = d.aws_account_section();
+        d.take_look("111111111111".into(), 5, looked(include_str!("../fixtures/aws/project-activated/look.jsonl")), vec![], vec![]);
+        assert!(d.aws_account_section().contains("it works in Stockholm only") && !classic.contains("it works in Stockholm only"), "{classic}");
     }
 
     /// An AWS account that does not allow everything (here a project of AWS's new sign-up, as one really answered):
@@ -12341,7 +12362,7 @@ mod rest_tests {
             && release.contains("branches main · events push, merge_group, deployment · forks' pull requests allowed · pinned here: acme/eu-*") && release.contains("merge_group runs test code not merged yet.") && release.contains("Release"), "{release}");
         assert!(raw.matches(r#"<details class="qsec""#).count() == 3 && raw.matches(r#"onsubmit="superciQueueSave(this)""#).count() == 3 && raw.contains(r#"value="20.50""#) && raw.contains(r#"value="200""#), "{raw}");
         assert!(raw.contains(r#"<option value="8" selected>8</option>"#) && raw.contains(r#"<option value="arm64" selected>arm64</option>"#) && raw.contains(r#"<input type="checkbox" name="nospot" checked>"#)
-            && raw.contains(r#"<input type="hidden" name="family" value="m8g">"#) && raw.contains(r#"<option value="eu-north-1" selected>"#) && raw.contains(r#"<option value="us-east-1">"#)
+            && raw.contains(r#"<input type="hidden" name="family" value="m8g">"#) && raw.contains(r#"<option value="eu-north-1" selected>Europe (Stockholm) (eu-north-1)</option>"#) && raw.contains(r#"<option value="us-east-1">"#)
             && raw.contains(r#"<option value="xx-nowhere-9">xx-nowhere-9</option>"#) && raw.matches(r#"<option value="eu-north-1""#).count() == 1, "{raw}");
         assert!(raw.contains(r#"<label class="check"><input type="checkbox" value="deployment" checked> <code>deployment</code></label>"#) && raw.contains(r#"<input type="checkbox" value="schedule"> "#)
             && raw.contains(r#"<div class="checks" data-chips="events">"#) && raw.contains(r#"<input type="checkbox" name="forks" value="allow" checked>"#), "{raw}");
@@ -12458,6 +12479,11 @@ mod rest_tests {
         (v.github, v.gitlab) = (false, true);
         let page = plain(&d.repos_page(Some(&v)));
         assert!(page.contains("GitLab · gitlab.comGitLab refuses its token: connect a new oneNew token needed") && page.contains("GitLab · gitlab.corp.exampleIts token was not looked at: GitLab did not answerConnected"), "{page}");
+        // (One GitLab: titled GitLab alone.)
+        let mut one = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" }, "gitlabs": [{ "id": "", "url": "https://gitlab.com" }] }));
+        (one.github, one.gitlab) = (false, true);
+        let alone = plain(&d.repos_page(Some(&one)));
+        assert!(alone.contains("gitlab.com · jobs from the projects you turn on") && !alone.contains("GitLab · gitlab.com"), "{alone}");
         d.github_expected = Some(now_ms() + 60_000);
         assert!(plain(&d.repos_page(Some(&v))).contains("GitHubA private App in your organizationConnecting GitHub"), "on its way");
     }
@@ -12470,11 +12496,11 @@ mod rest_tests {
     fn a_providers_month_is_said_as_its_cloud_bills_it() {
         let mut d = Dashboard::new();
         let status = serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }],
-            "routing": { "order": [{ "cloud": "cloudflare" }, { "cloud": "modal" }] }, "spend": { "cloudflare": 2.0 }, "preempted": { "month": 2, "rerun": 1 },
+            "routing": { "order": [{ "cloud": "cloudflare" }, { "cloud": "modal" }] }, "spend": { "cloudflare": 2.0 }, "preempted": { "month": 2, "rerun": 1 }, "cloudflare_location": "weur",
             "bills": { "cloudflare": { "metered": 0.0, "billed": 1.5 }, "modal": { "metered": 3.0, "billed": 0.0, "superci": 1.25 } } });
         let v = seen_as(cf_plane("p0", NOWHERE), status);
         let mut page = |word: &str, v: &PlaneView| { d.provider_shown = word.into(); plain(&d.provider_page(Some(v))) };
-        assert!(page("cloudflare", &v).contains("This month$2.00 this month · $0.00 billed"), "{}", page("cloudflare", &v));
+        assert!(page("cloudflare", &v).contains("This month$2.00 this month · $0.00 billed") && page("cloudflare", &v).contains("Containers start inWestern Europe"), "{}", page("cloudflare", &v));
         let modal = page("modal", &v);
         assert!(modal.contains("This month$1.25 this month · credits") && modal.contains("Functions taken back2 this month") && modal.contains("Modal took back 2 Functions"), "{modal}");
         // A Modal control plane's own sandboxes: nothing to delete there.
@@ -12494,6 +12520,75 @@ mod rest_tests {
             "allow": { "repos": ["acme/one-very-long-repository-name", "acme/two"], "forks": true } })).unwrap();
         let head = plain(&queue_head(&q, false, &serde_json::json!({})));
         assert!(head.contains("repo acme/one-very-long-rep…") && head.contains("forks too") && head.contains("$50/month") && head.contains("$5/day") && head.contains("2 at once") && head.contains("8 CPU"), "{head}");
+        // (One of 28 letters exactly: whole.)
+        let exact: Queue = serde_json::from_value(serde_json::json!({ "name": "release", "allow": { "branches": ["release/2026-12-04-xy"] } })).unwrap();
+        let head = plain(&queue_head(&exact, false, &serde_json::json!({})));
+        assert!(head.contains("branch release/2026-12-04-xy") && !head.contains('…'), "{head}");
+    }
+
+    /// Further accounts on their pages and rows: which ones this computer is signed in to; what each row says of its
+    /// account; Modal's Functions' preemptions on their row alone, and only when there are some; a further AWS
+    /// account's page says nothing of the signed-in account's nor of Modal's.
+    #[test]
+    fn further_accounts_are_said_each_as_its_own() {
+        let v = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({})));
+        let mut d = Dashboard::new();
+        assert!(d.signed_in_words(&v).is_empty());
+        d.cf_accounts = vec![("a2".into(), "Globex".into())];
+        assert!(d.signed_in_words(&v).is_empty(), "no Cloudflare sign-in");
+        d.aws = Some(aws::Session::for_test("999999999999"));
+        assert!(d.signed_in_words(&v).is_empty(), "another AWS account");
+        d.aws = Some(aws::Session::for_test("123456789012"));
+        d.aws_others = vec![aws::Session::for_test("222222222222")];
+        d.cf = Some(serde_json::from_value(serde_json::json!({ "access": "t", "refresh": null, "expires_at_ms": 4102444800000u64 })).unwrap());
+        assert_eq!(d.signed_in_words(&v), ["aws", "cloudflare", "cf-two", "aws-two"]);
+        let (aws_two, cf_two, modal_two) = (account_parts(&v, "aws-two"), account_parts(&v, "cf-two"), account_parts(&v, "modal-two"));
+        assert!(aws_two.0 == "aws-two: AWS account 222222222222" && aws_two.1.starts_with("Set up in"), "{aws_two:?}");
+        assert_eq!((cf_two.1.as_str(), modal_two.1.as_str()), ("Its launcher starts the containers", "Its launcher starts the sandboxes"));
+        // Modal's Functions: none taken back, nothing said; taken back, said on their row and no other.
+        let none = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({ "preempted": { "month": 0, "rerun": 0 } })));
+        assert_eq!(pool_state(&none, &Pool::of("modal-two-functions"), "x".into(), None).0, "x");
+        let some = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({ "preempted": { "month": 2, "rerun": 1 } })));
+        assert_eq!((pool_state(&some, &Pool::of("aws-two"), "x".into(), None).0, pool_state(&some, &Pool::of("modal-two-functions"), "x".into(), None).0), ("x".to_string(), "x · 2 preempted · 1 run again".to_string()));
+        // What AWS allows is the signed-in account's, said on its page alone; AWS not answering, said as not known.
+        let silent = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Unknown("AWS did not answer in time".into()))).collect(), asked_in: None, spot: None, on_demand: None,
+            spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None, not_enabled: vec![] };
+        d.aws_looks.insert("123456789012".into(), (now_ms(), silent));
+        assert!(d.provider_state(&v, "aws").contains("Not known"), "{}", d.provider_state(&v, "aws"));
+        let facts = d.aws_account_said(Some(&v), true);
+        d.provider_shown = "aws".into();
+        assert!(!facts.is_empty() && d.provider_page(Some(&v)).contains(&facts), "{facts}");
+        d.provider_shown = "aws-two".into();
+        let further = d.provider_page(Some(&v));
+        assert!(!further.contains(&facts) && !further.contains("Functions taken back") && !further.contains("Workspace"), "{further}");
+    }
+
+    /// Times at their edges: GitHub's App on its way until the moment given and not at it; machines stopped by AWS's
+    /// budget only when stopped after the last lift and within the day.
+    #[test]
+    fn times_are_judged_at_their_edges() {
+        let mut d = Dashboard::new();
+        d.github_expected = Some(1_000);
+        assert!(d.github_on_its_way(999) && !d.github_on_its_way(1_000));
+        let day = 86_400_000;
+        assert!(budget_stopped(10, 5, 10 + day - 1) && !budget_stopped(5, 5, 6) && !budget_stopped(10, 5, 10 + day));
+    }
+
+    /// The figures' bars: a step with nothing in it a dot on the line, and only such a step.
+    #[test]
+    fn a_figures_empty_steps_are_dots_and_only_those() {
+        let bars = spark(vec![(0.0, 0.0, "none".into()), (1.0, 0.0, "ran".into()), (0.0, 1.0, "did not".into())]);
+        assert!(bars.matches(r#"class="z""#).count() == 1 && bars.split("<g>").nth(1).is_some_and(|step| step.contains(r#"class="z""#)), "{bars}");
+    }
+
+    /// A control plane being set up: its progress in its own cloud's row, the other clouds' rows as ever.
+    #[test]
+    fn a_control_plane_being_set_up_shows_in_its_clouds_row_alone() {
+        let d = Dashboard::new();
+        *lock(&d.deploying) = Some(Deploy { cloud: "aws", place: "account 111111111111 · us-east-1".into(), steps: &aws_plane::DEPLOY_STEPS, at: 0, form: vec![], result: None });
+        let page = d.planes_page(&[seen_as(modal_plane("p2", NOWHERE), serde_json::json!({}))]);
+        let idle: Vec<&str> = page.split(r#"class="pick act idle""#).skip(1).collect();
+        assert!(page.matches("Setting up in AWS").count() == 1 && idle.len() == 1 && idle[0].contains("<strong>Cloudflare</strong>"), "{page}");
     }
 
     /// A provider's page: its name as the title, how it is, whether the control plane runs with it; its runners as

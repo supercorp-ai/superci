@@ -258,6 +258,10 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
         let e = refused(args);
         assert!(e.contains(said), "{args:?}: {e}");
     }
+    // What an update would do: a rename said as one, a change alone not.
+    let would = |args: &[&str]| json(&home, args).1["would"].as_str().unwrap_or_default().to_string();
+    assert_eq!(would(&["queues", "update", "standard", "--max-jobs=2", "--dry-run"]), "change the queue standard");
+    assert_eq!(would(&["queues", "update", "standard", "--name=base", "--dry-run"]), "change the queue standard, renaming it base: jobs labelled queue=standard fail from then on, saying its new name");
     let (code, would) = json(&home, &["queues", "create", "gpu", "--rows=cloudflare", "--dry-run"]);
     assert_eq!((code, would["form"]["to"].as_str(), would["form"]["fields"]["action"].as_str()), (0, Some("/queues"), Some("create")), "{would}");
     // (Reading is all the refusals and the dry run did: nothing was written.)

@@ -7382,6 +7382,8 @@ mod price_tests {
         // A name it had: no queue's now, nor another's before, a name a queue could have; at most so many kept.
         let was = |name: &str, was: &[&str]| Queue { was: was.iter().map(|w| w.to_string()).collect(), ..q(name, &[]) };
         assert_eq!(refused(vec![q("standard", &["aws"]), was("gpu", &["cuda", "old"])], vec![]), None);
+        // (As many as are kept, and no more: taken.)
+        assert_eq!(refused(vec![q("standard", &["aws"]), was("gpu", &["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"])], vec![]), None);
         for (queues, said) in [(vec![q("standard", &["aws"]), was("gpu", &["standard"])], "gpu: standard cannot be a name it had"), (vec![q("standard", &["aws"]), was("gpu", &["old"]), was("cpu", &["old"])], "cpu: old cannot be a name it had"),
             (vec![q("standard", &["aws"]), was("gpu", &["Old"])], "gpu: Old cannot be a name it had"), (vec![q("standard", &["aws"]), was("gpu", &["gpu"])], "gpu: gpu cannot be a name it had"),
             (vec![q("standard", &["aws"]), was("gpu", &["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"])], "gpu: it keeps 8 former names at most")] {

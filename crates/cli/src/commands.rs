@@ -1508,8 +1508,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 if operation == "create" { return usage("A new queue is named by its own word: `superci queues create release`.") }
                 if !superci_core::spec::queue_name(to) { return usage(format!("{to} cannot name a queue: 2 to 32 lowercase letters, digits and dashes, a dash at neither end, and not default (what a label without queue= goes to).")) }
                 if queues.iter().any(|o| o.name == to) { return usage(format!("{to} is another queue of this CI.")) }
-                // (Its former names as the control plane keeps them: the one it had first.)
-                q = superci_core::plane::Queue { was: superci_core::plane::renamed(&was, to).was, ..superci_core::plane::renamed(&q, to) };
+                q = superci_core::plane::renamed(&q, to);
             }
             let make_default = args.has("default");
             if operation == "update" && q == was && !make_default { return usage(format!("Say what to change: `superci queues update {name} --rows=aws,aws-on-demand` (see `superci help queues`).")) }
