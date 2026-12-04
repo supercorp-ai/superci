@@ -12531,7 +12531,8 @@ mod rest_tests {
     /// account's page says nothing of the signed-in account's nor of Modal's.
     #[test]
     fn further_accounts_are_said_each_as_its_own() {
-        let v = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({})));
+        let mut v = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({})));
+        v.aws = true;
         let mut d = Dashboard::new();
         assert!(d.signed_in_words(&v).is_empty());
         d.cf_accounts = vec![("a2".into(), "Globex".into())];
