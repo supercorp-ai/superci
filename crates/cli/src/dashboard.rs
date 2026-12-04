@@ -12526,6 +12526,14 @@ mod rest_tests {
         assert!(head.contains("branch release/2026-12-04-xy") && !head.contains('…'), "{head}");
     }
 
+    /// Routing and Providers as they load: the runners' rows, and the providers' picks under the page's title.
+    #[test]
+    fn routing_and_providers_load_as_their_pages_look() {
+        let (routing, providers) = (skeleton("routing", "Routing"), skeleton("providers", "Providers"));
+        assert!(routing.contains(r#"<ol class="pools">"#) && routing.contains(r#"data-loading="routing""#), "{routing}");
+        assert!(providers.contains(r#"<div class="picks page">"#) && providers.contains(r#"<h1 class="page-title">Providers</h1><span class="note">"#), "{providers}");
+    }
+
     /// Further accounts on their pages and rows: which ones this computer is signed in to; what each row says of its
     /// account; Modal's Functions' preemptions on their row alone, and only when there are some; a further AWS
     /// account's page says nothing of the signed-in account's nor of Modal's.

@@ -435,19 +435,26 @@ mod tests {
         assert_eq!(c.ops("keep").len(), 1);
     }
 
+    /// Whether the child of the one started on `port` has ended, looked at once.
+    fn gone_now(dir: &std::path::Path, port: u16) -> bool { let pid: i32 = std::fs::read_to_string(dir.join(format!("child-{port}"))).unwrap().trim().parse().unwrap(); (unsafe { libc::kill(pid, 0) }) != 0 }
+
     /// wrangler whose port was taken meanwhile is started again on another, until it is ready, or four more times.
     #[test]
     fn a_wrangler_whose_port_was_taken_is_started_again_on_another() {
         let dir = temp("ports");
         let log = dir.join("log");
         let (mut ports, mut spawned) = (20_000..30_000u16, vec![]);
-        let spawn = |says: &'static [&'static str]| { let n = std::cell::Cell::new(0); move |port: u16, file: std::fs::File| {
+        // (Each with a child of its own, as wrangler has workerd: its pid kept, to see it end with the one started.)
+        let spawn = |says: &'static [&'static str]| { let (n, dir) = (std::cell::Cell::new(0), dir.clone()); move |port: u16, file: std::fs::File| {
             let said = says[n.get().min(says.len() - 1)];
             n.set(n.get() + 1);
-            Command::new("sh").args(["-c", &format!("echo '{said} {port}'; sleep 30")]).stdout(file).process_group(0).spawn().unwrap()
+            Command::new("sh").args(["-c", &format!("sleep 30 & echo $! > {}/child-{port}; echo '{said} {port}'; wait", dir.display())]).stdout(file).process_group(0).spawn().unwrap()
         } };
         let (mut child, port) = started(&log, || { let p = ports.next().unwrap(); spawned.push(p); p }, spawn(&["bind(): Address already in use", "bind(): Address already in use", "Ready on"]), Duration::from_secs(5));
         assert_eq!((port, std::fs::read_to_string(&log).unwrap().trim()), (20_002, "Ready on 20002"));
+        // (Those started on a port taken ended with their children: workerd is wrangler's.)
+        let gone = |port: u16| { let pid: i32 = std::fs::read_to_string(dir.join(format!("child-{port}"))).unwrap().trim().parse().unwrap(); crate::within(Duration::from_secs(5), || (unsafe { libc::kill(pid, 0) }) != 0) };
+        assert!(gone(20_000) && gone(20_001) && !gone_now(&dir, 20_002), "the children of those started again are gone, the one kept runs");
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
         let _ = child.wait();
         // (Taken every time: the fifth is handed back as it is, for its log to say why.)

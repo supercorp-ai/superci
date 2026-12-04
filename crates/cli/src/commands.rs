@@ -1545,7 +1545,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // (As written: the dashboard waited until the control plane showed it.)
             let default = if make_default || name == default { q.name.clone() } else { default };
             // (The default queue's runners said as its jobs are placed, see `queues_of`.)
-            let q = if q.name == default && name == queues_kept(&v).1 { superci_core::plane::Queue { order: queues_of(&v).0.into_iter().find(|x| x.name == name).map(|x| x.order).unwrap_or(q.order.clone()), ..q } } else { q };
+            let q = as_placed(q, name, &default, &queues_kept(&v).1, &queues_of(&v).0);
             Ok(Done { said: queue_lines(&q, &default, &v.status.clone().unwrap_or_default(), &v.label()), data: json!({ "ok": true, "queue": q, "default": q.name == default }) })
         }
         // (The default queue's machine: what `runs-on: superci` alone gets; the dashboard keeps it the default queue's.)
@@ -2159,10 +2159,7 @@ fn runners_said(view: &PlaneView) -> Done {
     let mut said: Vec<String> = order.iter().filter(|p| p["taken_out"] != true).enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
     // (Not in the default queue: in the other queues that have it, or in none.)
     let (queues, default) = queues_of(view);
-    let out: Vec<String> = order.iter().filter(|p| p["taken_out"] == true).filter_map(|p| p["cloud"].as_str()).map(|w| {
-        let r#in: Vec<&str> = queues.iter().filter(|q| q.name != default && q.order.iter().any(|o| o == w)).map(|q| q.name.as_str()).collect();
-        if r#in.is_empty() { format!("{w} (in no queue)") } else { format!("{w} (in {})", r#in.join(", ")) }
-    }).collect();
+    let out: Vec<String> = order.iter().filter(|p| p["taken_out"] == true).filter_map(|p| p["cloud"].as_str()).map(|w| held_by(w, &queues, &default)).collect();
     if !out.is_empty() { said.push(format!("Not in the default queue, {default}: {} (`superci runners order` with one named puts it there).", out.join(", "))) }
     if said.is_empty() { said.push("No runner provider yet: `superci runners create aws` (or cloudflare, or modal).".into()) }
     if let Some(line) = preempted_words(&st) { said.push(format!("Preempted: {line}.")) }
@@ -2191,6 +2188,21 @@ fn queue_runners(v: &PlaneView, q: &superci_core::plane::Queue) -> Done {
     listed.said = said;
     listed.data = json!({ "ok": true, "queue": q.name, "order": order, "machine": q.machine });
     listed
+}
+
+/// A runner the default queue does not have, with the other queues that have it (or none), as `runners list` says it.
+fn held_by(word: &str, queues: &[superci_core::plane::Queue], default: &str) -> String {
+    let r#in: Vec<&str> = queues.iter().filter(|q| q.name != default && q.order.iter().any(|o| o == word)).map(|q| q.name.as_str()).collect();
+    if r#in.is_empty() { format!("{word} (in no queue)") } else { format!("{word} (in {})", r#in.join(", ")) }
+}
+
+/// A queue as a change (to `name`) leaves it, said: the default queue's runners as its jobs are placed (`placed`, see
+/// `queues_of`); another's, or a queue made the default just now, as kept.
+fn as_placed(q: superci_core::plane::Queue, name: &str, default: &str, kept_default: &str, placed: &[superci_core::plane::Queue]) -> superci_core::plane::Queue {
+    match placed.iter().find(|x| x.name == name) {
+        Some(p) if q.name == default && name == kept_default => superci_core::plane::Queue { order: p.order.clone(), ..q },
+        _ => q,
+    }
 }
 
 /// The order with `word` taken out, for a runner made into another queue (`runners create … --queue`): the runners
@@ -2268,6 +2280,17 @@ mod tests {
         assert_eq!(taken_out(&now, "modal"), (Some((vec!["aws".to_string()], vec!["cloudflare".to_string(), "modal".into()])), false));
         assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "nope")), ((None, false), (None, false)));
         assert_eq!(taken_out(&[pool("modal", false), pool("cloudflare", true)], "modal"), (None, true));
+        // Said after a change: the default queue's runners as placed (renamed too), another's or one made the default
+        // just now as kept; a runner the default queue lacks, with the others that have it.
+        let q = |name: &str, order: &[&str]| superci_core::plane::Queue { name: name.into(), order: order.iter().map(|w| w.to_string()).collect(), ..Default::default() };
+        let placed = [q("standard", &["aws", "cloudflare"]), q("release", &["modal"])];
+        let order = |x: superci_core::plane::Queue| x.order;
+        assert_eq!(order(as_placed(q("standard", &[]), "standard", "standard", "standard", &placed)), ["aws", "cloudflare"]);
+        assert_eq!(order(as_placed(q("base", &[]), "standard", "base", "standard", &placed)), ["aws", "cloudflare"]);
+        assert_eq!(order(as_placed(q("release", &["cf"]), "release", "release", "standard", &placed)), ["cf"]);
+        assert_eq!(order(as_placed(q("release", &["cf"]), "release", "standard", "standard", &placed)), ["cf"]);
+        assert_eq!(order(as_placed(q("gone", &["cf"]), "gone", "gone", "gone", &placed)), ["cf"]);
+        assert_eq!(["aws", "cloudflare", "modal"].map(|w| held_by(w, &placed, "standard")), ["aws (in no queue)", "cloudflare (in no queue)", "modal (in release)"]);
         assert_eq!(queue_to_join(queues.clone(), "standard", "standard"), Ok(None));
         assert_eq!(queue_to_join(queues.clone(), "standard", "nope").unwrap_err(), "nope is no queue of this CI: make it first (`superci queues create nope`).");
         let joins = queue_to_join(queues, "standard", "release").unwrap().unwrap();
