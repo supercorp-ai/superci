@@ -194,12 +194,14 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     let list = ok(&["queues", "list"]);
     assert_eq!((names(&list), list["default"].as_str(), list["kept"].as_bool()), (vec!["standard".to_string()], Some("standard"), Some(false)), "{list}");
     // Its machine alone: the control plane's machine, as it always was; still nothing kept.
-    let changed = ok(&["queues", "update", "standard", "--cpu=8"]);
-    assert_eq!(changed["queue"]["machine"]["cpu"], 8, "{changed}");
+    let changed = ok(&["machine", "update", "--cpu=8"]);
+    assert_eq!(changed["machine"]["cpu"], 8, "{changed}");
     assert_eq!((ok(&["machine", "retrieve"])["machine"]["cpu"].as_u64(), ok(&["queues", "list"])["kept"].as_bool()), (Some(8), Some(false)));
     // A first queue: kept beside standard, with what was given.
-    let made = ok(&["queues", "create", "release", "--rows=cloudflare", "--branches=main,release/*", "--max-jobs=2", "--daily-usd=20", "--forks=refuse"]);
-    assert_eq!((&made["queue"]["order"], &made["queue"]["allow"]["branches"], made["queue"]["max_jobs"].as_u64(), made["queue"]["daily_usd"].as_f64()), (&serde_json::json!(["cloudflare"]), &serde_json::json!(["main", "release/*"]), Some(2), Some(20.0)), "{made}");
+    let made = ok(&["queues", "create", "release", "--branches=main,release/*", "--max-jobs=2", "--daily-usd=20", "--forks=refuse"]);
+    assert_eq!((&made["queue"]["order"], &made["queue"]["allow"]["branches"], made["queue"]["max_jobs"].as_u64(), made["queue"]["daily_usd"].as_f64()), (&serde_json::Value::Null, &serde_json::json!(["main", "release/*"]), Some(2), Some(20.0)), "{made}");
+    // Its runners, by the runners' own command.
+    assert_eq!(ok(&["runners", "order", "cloudflare", "--queue=release"])["order"][0]["cloud"], "cloudflare");
     let list = ok(&["queues", "list"]);
     assert_eq!((names(&list), list["kept"].as_bool(), list["queues"][0]["machine"]["cpu"].as_u64()), (vec!["standard".to_string(), "release".into()], Some(true), Some(8)), "{list}");
     let one = ok(&["queues", "retrieve", "release"]);
@@ -213,9 +215,12 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     assert!(ok(&["queues", "update", "release", "--pins=none"])["queue"]["pins"].is_null());
     // The default by that word; rules and runners cleared with none; a key given back to the provider with default.
     assert_eq!(ok(&["queues", "retrieve", "default"])["queue"]["name"], "standard");
-    let cleared = ok(&["queues", "update", "release", "--branches=none", "--rows=none", "--cpu=4", "--max-jobs=none"]);
-    assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["order"].is_null() && cleared["queue"]["max_jobs"].is_null() && cleared["queue"]["machine"]["cpu"] == 4, "{cleared}");
-    assert!(ok(&["queues", "update", "release", "--cpu=default", "--rows=cloudflare"])["queue"]["machine"]["cpu"].is_null());
+    let cleared = ok(&["queues", "update", "release", "--branches=none", "--max-jobs=none"]);
+    assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["max_jobs"].is_null(), "{cleared}");
+    let emptied = ok(&["runners", "order", "none", "--queue=release"]);
+    assert!(emptied["order"].as_array().is_some_and(Vec::is_empty) && ok(&["queues", "retrieve", "release"])["queue"]["order"].is_null(), "{emptied}");
+    assert!(refused(&["runners", "order", "none"]).contains("none is not one of your runner providers"));
+    ok(&["runners", "order", "cloudflare", "--queue=release"]);
     // Its runners and its machine from `runners` and `machine`, by --queue; the default queue's without it, or with
     // the default named; a queue there is none of, refused.
     let listed = ok(&["runners", "list", "--queue=release"]);
@@ -255,15 +260,16 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     for (args, said) in [
         (&["queues", "create", "default"][..], "default cannot name a queue"),
         (&["queues", "create", "standard"][..], "standard is a queue of this CI already"),
-        (&["queues", "update", "nowhere", "--cpu=2"][..], "nowhere is no queue of this CI (its queues: standard)"),
+        (&["queues", "update", "nowhere", "--max-jobs=2"][..], "nowhere is no queue of this CI (its queues: standard)"),
         (&["queues", "update", "standard"][..], "Say what to change"),
         (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
         (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),
         (&["queues", "delete", "standard"][..], "Add --confirm"),
         (&["queues", "retrieve"][..], "Say which: `superci queues retrieve standard`"),
         (&["queues", "update"][..], "Say which: `superci queues update release`"),
-        (&["queues", "update", "standard", "--cpu=lots"][..], "CPUs"),
-        (&["queues", "update", "standard", "--family=m8g", "--arch=x64"][..], "m8g machines are arm64"),
+        (&["queues", "update", "standard", "--cpu=4"][..], "A queue's machine is set with `superci machine update --cpu=… --queue=standard`."),
+        (&["queues", "create", "gpu", "--rows=aws"][..], "A queue's runners are set with `superci runners order aws aws-on-demand --queue=gpu`."),
+        (&["machine", "update", "--cpu=lots", "--queue=standard"][..], "CPUs"),
         (&["queues", "update", "standard", "--name=Not_A_Name"][..], "Not_A_Name cannot name a queue"),
         (&["queues", "create", "gpu", "--name=cuda"][..], "A new queue is named by its own word"),
         (&["queues", "update", "standard", "--name=standard"][..], "Say what to change"),
@@ -275,7 +281,7 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     let would = |args: &[&str]| json(&home, args).1["would"].as_str().unwrap_or_default().to_string();
     assert_eq!(would(&["queues", "update", "standard", "--max-jobs=2", "--dry-run"]), "change the queue standard");
     assert_eq!(would(&["queues", "update", "standard", "--name=base", "--dry-run"]), "change the queue standard, renaming it base: jobs labelled queue=standard fail from then on, saying its new name");
-    let (code, would) = json(&home, &["queues", "create", "gpu", "--rows=cloudflare", "--dry-run"]);
+    let (code, would) = json(&home, &["queues", "create", "gpu", "--dry-run"]);
     assert_eq!((code, would["form"]["to"].as_str(), would["form"]["fields"]["action"].as_str()), (0, Some("/queues"), Some("create")), "{would}");
     // (Reading is all the refusals and the dry run did: nothing was written.)
     assert!(served.aws.asked.lock().unwrap()[before..].iter().all(|a| !a.to_string().contains("PutParameter")), "{:?}", &served.aws.asked.lock().unwrap()[before..]);

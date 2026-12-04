@@ -216,8 +216,8 @@ fn changing_runners_and_limits_holds_with_each_call_and_store_operation_failing(
     each(plane, &[], &[], &[
         &["runners", "update", "cloudflare", "--max-jobs=20", "--monthly-usd=50", "--location=weur", "--json"], &["runners", "order", "cloudflare", "--json"],
         &["limits", "update", "--max-hours=12", "--max-cpu=16", "--monthly-usd=100", "--daily-usd=10", "--json"], &["accounts", "update", "aws", "--monthly-usd=80", "--daily-usd=8", "--json"],
-        &["machine", "update", "--cpu=4", "--ram=16", "--json"], &["queues", "list", "--json"], &["queues", "update", "standard", "--cpu=8", "--json"],
-        &["queues", "create", "release", "--rows=cloudflare", "--branches=main", "--max-jobs=2", "--json"], &["runners", "create", "aws", "--queue=standard", "--region=us-east-1", "--dry-run", "--json"],
+        &["machine", "update", "--cpu=4", "--ram=16", "--json"], &["queues", "list", "--json"], &["queues", "update", "standard", "--max-jobs=8", "--json"],
+        &["queues", "create", "release", "--branches=main", "--max-jobs=2", "--json"], &["runners", "order", "cloudflare", "--queue=release", "--json"], &["machine", "update", "--cpu=2", "--queue=release", "--json"], &["runners", "create", "aws", "--queue=standard", "--region=us-east-1", "--dry-run", "--json"],
     ]);
 }
 

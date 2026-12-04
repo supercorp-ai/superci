@@ -683,7 +683,7 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
     // Nothing kept: no control plane to look at, no sign-in to change one with.
     for args in debug.iter().copied().chain([&["runs", "create", WORKFLOW][..], &["accounts", "update", "aws", "--monthly-usd=5"], &["secrets", "delete", "NPM_TOKEN", "--confirm"],
         &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"], &["workspaces", "update", "nobody", "--plane=testplane0001"],
-        &["queues", "list"], &["queues", "create", "release"], &["queues", "update", "standard", "--cpu=4"], &["queues", "delete", "release", "--confirm"]]) {
+        &["queues", "list"], &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"]]) {
         refused(&empty, args, &[]);
     }
     // Only this computer's key: no cloud sign-in to change anything with.
@@ -691,7 +691,7 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
         &["images", "update", "us-east-1"], &["images", "delete", "us-east-1", "--confirm"], &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"],
         &["runners", "order", "cloudflare"], &["runners", "update", "cloudflare", "--max-jobs=3"], &["machine", "update", "--cpu=4"], &["limits", "update", "--monthly-usd=5"],
         &["connections", "delete", "gitlab", "--confirm"], &["jobs", "retrieve", "99999"],
-        &["queues", "create", "release"], &["queues", "update", "standard", "--cpu=4"], &["queues", "delete", "release", "--confirm"]]) {
+        &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"]]) {
         refused(&key_only, args, &[]);
     }
     // A control plane named by the variable alone (no key), one that does not answer, and one the flag names otherwise.
