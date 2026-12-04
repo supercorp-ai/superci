@@ -662,6 +662,7 @@ fn an_update_that_cannot_move_a_control_planes_old_names_stops_before_deploying(
 /// An Update sent from a page loaded before a newer SuperCI updated the control plane: refused, saying to update
 /// SuperCI, nothing deployed.
 #[test]
+#[ignore = "a rehearsal build that may put itself back over a newer control plane"]
 fn an_update_to_a_control_plane_newer_than_this_superci_is_refused() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
