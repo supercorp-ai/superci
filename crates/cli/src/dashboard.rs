@@ -12580,6 +12580,10 @@ mod rest_tests {
     fn a_figures_empty_steps_are_dots_and_only_those() {
         let bars = spark(vec![(0.0, 0.0, "none".into()), (1.0, 0.0, "ran".into()), (0.0, 1.0, "did not".into())]);
         assert!(bars.matches(r#"class="z""#).count() == 1 && bars.split("<g>").nth(1).is_some_and(|step| step.contains(r#"class="z""#)), "{bars}");
+        // Each part only where there is some of it; as tall as its share of the highest step, both parts together.
+        let both = spark(vec![(0.0, 0.0, "none".into()), (1.0, 0.0, "ran".into()), (0.0, 1.0, "did not".into()), (1.0, 1.0, "both".into())]);
+        assert!(both.matches(r#"class="a""#).count() == 2 && both.matches(r#"class="b""#).count() == 2, "{both}");
+        assert!(spark(vec![(1.0, 1.0, "both".into())]).contains(r#"<rect class="a" x="36.0" y="19.0" width="168.0" height="15.0" rx="1.5"/>"#), "{}", spark(vec![(1.0, 1.0, "both".into())]));
     }
 
     /// A control plane being set up: its progress in its own cloud's row, the other clouds' rows as ever.
