@@ -44,15 +44,15 @@ fn a_region_in_use_without_the_runner_image_says_so_on_its_line_and_its_copy_on_
     let (words, html) = page_saying(&link, "provider&id=aws", &["N. Virginia us-east-1 Spot, favoured 96 spot CPUs", "Canada ca-central-1 Spot when cheaper · the runner image is not here Copy into Canada"]);
     // (On-demand is off: no line says it.)
     assert!(!words.contains("on-demand first") && !words.contains("· on-demand"), "{words}");
-    assert!(!html.contains("<dt>Runner image</dt>"), "each region's line says where the image is: {words}");
+    assert!(!html.contains("<strong>Runner image</strong>"), "each region's line says where the image is: {words}");
     // Copy into Canada pressed, as AWS answered such a copy.
     served.aws.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[]);
     let (status, _, said) = common::post(&link, "/aws/image", &[("account", "111111111111"), ("region", "ca-central-1"), ("next", "?p=planes")]);
     assert!(status < 400, "{status} {}", common::words(&said));
     // (The account looked at again then, as AWS answered with that copy on its way.)
     served.aws.replaying(include_str!("../fixtures/aws/images/03-list-pending.jsonl"), &[]);
-    let (_, html) = page_saying(&link, "provider&id=aws", &["Runner image", "It is being copied into Canada: about ten minutes. Then it can be added as a region in a runner's settings on Routing."]);
-    assert!(html.contains("<dt>Runner image</dt>"), "{html}");
+    let (_, html) = page_saying(&link, "provider&id=aws", &["Runner image", "It is being copied into Canada: about ten minutes. Then it can be added as a region to a runner on Routing."]);
+    assert!(html.contains("<strong>Runner image</strong>"), "{html}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -68,7 +68,7 @@ fn an_older_copy_of_the_runner_image_is_said_beside_the_regions_in_use() {
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let (words, html) = page_saying(&link, "provider&id=aws", &["N. Virginia us-east-1 Spot, favoured", "Your copy in N. Virginia is the build of 1 January 2025. This SuperCI uses the build of"]);
-    assert!(html.contains("<dt>Runner image</dt>") && words.contains("Copy the new one in"), "{words}");
+    assert!(html.contains("<strong>Runner image</strong>") && words.contains("Copy the new one in"), "{words}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

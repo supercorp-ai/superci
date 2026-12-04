@@ -805,15 +805,15 @@ fn the_aws_account_section_and_its_regions_say_what_more_kinds_of_account_allow(
     let no_images = "<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>".to_string();
     type Fails = Vec<(String, u16, String)>;
     let cases: Vec<(&str, Fails, &str, &[&str])> = vec![
-        ("kept out of other regions by its role", others("us-east-1").into_iter().map(|o| (o, 403, role("ec2:DescribeVpcs"))).collect(), "provider&id=aws",
+        ("kept out of other regions by its role", others("us-east-1").into_iter().map(|o| (o, 403, role("ec2:DescribeVpcs"))).collect(), "add-runners",
             &["Restricted", "Some of what SuperCI does there is refused", "By the permissions of the role or user signed in as."]),
-        ("kept by its organization to a region without the image", others("us-east-1").into_iter().map(|o| (o, 403, scp("ec2:DescribeVpcs"))).chain([("DescribeImages".to_string(), 200, no_images.clone())]).collect(), "provider&id=aws",
+        ("kept by its organization to a region without the image", others("us-east-1").into_iter().map(|o| (o, 403, scp("ec2:DescribeVpcs"))).chain([("DescribeImages".to_string(), 200, no_images.clone())]).collect(), "add-runners",
             &["Restricted", "Not in N. Virginia", "It is copied in as a control plane or its runners are set up there"]),
         ("N. Virginia refused by the role", vec![("DescribeVpcs|ec2.us-east-1.".to_string(), 403, role("ec2:DescribeVpcs"))], "add-runners",
             &["us-east-1 · not allowed for this sign-in", "Change region"]),
-        ("its spot CPUs not said", vec![("L-34B43A08".to_string(), 400, superci_testkit::json_error("NoSuchResourceException", "The request failed because the specified service does not exist."))], "provider&id=aws",
+        ("its spot CPUs not said", vec![("L-34B43A08".to_string(), 400, superci_testkit::json_error("NoSuchResourceException", "The request failed because the specified service does not exist."))], "add-runners",
             &["on-demand · ? spot"]),
-        ("the image everywhere", ["ca-central-1", "eu-north-1"].iter().map(|r| (format!("DescribeImages|ec2.{r}."), 200, image.clone())).collect(), "provider&id=aws",
+        ("the image everywhere", ["ca-central-1", "eu-north-1"].iter().map(|r| (format!("DescribeImages|ec2.{r}."), 200, image.clone())).collect(), "add-runners",
             &["Runner image In every region it may use"]),
     ];
     for (what, fails, page, says) in cases {
@@ -850,7 +850,7 @@ fn the_runner_image_asked_into_every_region_without_it_or_into_an_account_with_n
         if nowhere { for r in superci_core::page::REGIONS.iter().filter(|r| **r != "ca-central-1") { served.aws.fail(&format!("DescribeImages|ec2.{r}."), 200, no_images, None) } }
         let home = signed_in(&served);
         let (_child, link) = dashboard(&home);
-        let page = || common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
+        let page = || common::words(&common::part(&link, "/?p=add-runners&fragment=1").1);
         until("the account looked at", || { let p = page(); p.contains("Runner image") && !p.contains("Asking AWS") });
         let regions: &[&str] = if nowhere { &["ca-central-1"] } else { &["ca-central-1", "eu-north-1"] };
         for r in regions {
@@ -860,7 +860,7 @@ fn the_runner_image_asked_into_every_region_without_it_or_into_an_account_with_n
         }
         let said = page();
         if nowhere { assert!(said.contains("It is being copied in: about ten minutes."), "{said}") }
-        else { assert!(said.contains("It is being copied into Canada, Stockholm: about ten minutes. Then they can be added as a region in a runner's settings on Routing.") && !said.contains("Copy into"), "{said}") }
+        else { assert!(said.contains("It is being copied into Canada, Stockholm: about ten minutes. Then they can be added as a region to a runner on Routing.") && !said.contains("Copy into"), "{said}") }
         let _ = std::fs::remove_dir_all(&home);
     }
 }
@@ -1006,7 +1006,7 @@ fn an_aws_account_looked_at_again_keeps_the_look_before_when_aws_does_not_answer
     k["aws"]["dpop"] = serde_json::to_value(superci_core::crypto::SigningKeyStore::generate()).unwrap();
     std::fs::write(&file, k.to_string()).unwrap();
     let (_child, link) = dashboard(&home);
-    let page = || common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
+    let page = || common::words(&common::part(&link, "/?p=add-runners&fragment=1").1);
     until("the account looked at", || { let p = page(); p.contains("Nothing refused") && !p.contains("Asking AWS") });
     // Not answering: the look before stands.
     served.aws.fail("DescribeVpcs", 503, &unavailable, None);
@@ -1125,7 +1125,9 @@ fn runners_of_a_control_plane_from_before_regions_networks_and_locations_show_on
             "at_ms": now - 600_000, "installation_id": 42, "seen_in_progress": true, "began": true }).to_string());
     }
     served.answer_as("", &["aws_regions", "aws_networks", "cloudflare_location", "active"]);
-    until("the runners of one from before", || { let p = runners(); p.contains("1 job is running there") && !p.contains("data-region=") && !p.contains(r#"name="location""#) && !p.contains(r#"name="networks""#) && !p.contains(r#"name="image""#) });
+    // (Its runners' settings on Routing; the account's own, and removing it, on its page.)
+    let account = |word: &str| common::part(&link, &format!("/?p=provider&id={word}&fragment=1")).1;
+    until("the runners of one from before", || { let p = runners(); let aws = account("aws"); aws.contains("1 job is running there") && !p.contains("data-region=") && !p.contains(r#"name="location""#) && !aws.contains(r#"name="networks""#) && !account("cloudflare").contains(r#"name="image""#) });
     // None given, to one that keeps none: nothing written.
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account"), ("cloud", "aws"), ("networks", "")]);
     assert!(status < 400 && setting("AWS_NETWORKS") == Some(kept), "{status} {}", common::words(&said));
@@ -2979,7 +2981,7 @@ fn an_aws_accounts_look_is_not_read_again_once_its_sign_in_cannot_be_renewed() {
     let served = serve(|_| {});
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_in_time(&home, &[]);
-    let page = || common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
+    let page = || common::words(&common::part(&link, "/?p=add-runners&fragment=1").1);
     until("the account looked at", || page().contains("Nothing SuperCI does there is refused"));
     let file = home.join("workspaces/default/sign-ins.json");
     let mut k: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -4699,10 +4701,9 @@ fn the_runner_image_is_copied_into_another_region_from_the_aws_accounts_section_
     let (mut child, link) = dashboard(&home);
     b.goto(&link);
     b.wait(&page_shows("Overview"));
-    // (The AWS account's page under Providers, its lines opened.)
-    b.goto(&format!("{link}&p=provider&id=aws"));
-    b.wait(&shows("What AWS allows it"));
-    b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
+    // (Providers, where the AWS account signed in to is said while it runs no jobs here.)
+    b.goto(&format!("{link}&p=add-runners"));
+    b.wait(&shows("AWS account"));
     b.wait(&shows("Copy into Canada"));
     // Refused: a region not on the list, an account not signed in to.
     for (fields, status, said) in [(&[("region", "mars-north-1")][..], 400, "Choose a region from the list"), (&[("region", "ca-central-1"), ("account", "222222222222")], 403, "Sign in with AWS first")] {
@@ -4716,9 +4717,8 @@ fn the_runner_image_is_copied_into_another_region_from_the_aws_accounts_section_
     assert!(served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("Action=CopyImage"))), "the copy asked for");
     // (AWS then lists it as being made.)
     served.aws.replaying(include_str!("../fixtures/aws/images/03-list-pending.jsonl"), &[]);
-    b.goto(&format!("{link}&p=provider&id=aws"));
-    b.wait(&shows("What AWS allows it"));
-    b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
+    b.goto(&format!("{link}&p=add-runners"));
+    b.wait(&shows("AWS account"));
     b.wait(&shows("It is being copied into Canada: about ten minutes"));
     // A newer build asked for while a copy is still on its way: nothing more is copied.
     served.aws.replaying(include_str!("../fixtures/aws/images/02-coming.jsonl"), &[]);
@@ -7596,8 +7596,8 @@ fn what_each_kind_of_aws_account_allows_is_said_by_the_cli_as_aws_answered_and_o
             assert!(o.status.code().is_some_and(|c| c <= 3) && !said.contains("panicked"), "{args:?}: {said}");
         }
         let (mut child, link) = dashboard(&home);
-        b.goto(&format!("{link}&p=provider&id=aws"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("What AWS allows it")));
+        b.goto(&format!("{link}&p=add-runners"));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("AWS account")));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -10923,8 +10923,9 @@ fn the_aws_account_card_says_what_each_kind_of_account_allows_and_whose_rule_a_r
         b.goto(&format!("{link}&p=provider&id=aws"));
         b.wait("document.getElementById('aws-account') && !document.body.innerText.includes('Asking AWS')");
         b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
-        let card = b.eval("document.getElementById('aws-account').parentElement.innerText").as_str().unwrap_or_default().to_string();
-        for said in says { assert!(card.contains(said), "{what}: no {said:?} in\n{card}") }
+        // (Its lines and spaces read as single spaces: a line's name and what it says are elements of their own.)
+        let card = b.eval("document.getElementById('aws-account').parentElement.innerText.replace(/\\s+/g, ' ')").as_str().unwrap_or_default().to_string();
+        for said in says { let said = said.replace('\n', " "); assert!(card.contains(&said), "{what}: no {said:?} in\n{card}") }
         // (And the command that reads the account says it in its own words.)
         if what == "its organization's management account" {
             let o = common::command(&home).args(["accounts", "retrieve", "aws"]).output().unwrap();
@@ -16286,13 +16287,13 @@ mod commands_dashboard_in_browser {
             assert!(code == 0 && images["images"].as_array().is_some_and(|i| !i.is_empty()), "{name}: {images}");
             let (mut child, link) = common::dashboard(&home);
             // (Looked at in the background once signed in: shown when it is in.)
-            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1) }).find(|p| p.contains("What AWS allows it") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
+            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=add-runners&fragment=1").1) }).find(|p| p.contains("AWS account aws 111111111111") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
             for want in shown { assert!(page.contains(want), "{name}: no {want:?} in {page}") }
             // Looked at again when asked (on the page's next view).
             let before = served.aws.asked.lock().unwrap().len();
             let (status, _, _) = common::post(&link, "/aws/look", &[]);
             assert!(status < 400, "{name}: {status}");
-            assert!((0..40).any(|_| { common::part(&link, "/?p=provider&id=aws&fragment=1"); std::thread::sleep(std::time::Duration::from_millis(100)); served.aws.asked.lock().unwrap().len() > before }), "{name}: looked again");
+            assert!((0..40).any(|_| { common::part(&link, "/?p=add-runners&fragment=1"); std::thread::sleep(std::time::Duration::from_millis(100)); served.aws.asked.lock().unwrap().len() > before }), "{name}: looked again");
             let _ = child.kill();
             let _ = std::fs::remove_dir_all(&home);
         }
@@ -18636,7 +18637,7 @@ fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_s
     served.aws.fail("DescribeVpcs|ec2.eu-west-1.", 403, &superci_testkit::ec2_error("UnauthorizedOperation", "You are not authorized to perform this operation. User: arn:aws:sts::111111111111:assumed-role/Admin/someone is not authorized to perform: ec2:DescribeVpcs with an explicit deny in a service control policy: arn:aws:organizations::222222222222:policy/o-example001/service_control_policy/p-example1"), None);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.goto(&format!("{link}&p=add-runners"));
     b.wait("document.getElementById('aws-account') && !document.body.innerText.includes('Asking AWS')");
     b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
     let (got, text) = post(&mut b, "/plane/aws", &[("region", "eu-west-1"), ("account", "111111111111")]);

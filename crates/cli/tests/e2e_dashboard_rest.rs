@@ -1375,7 +1375,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     assert!(status == 409 && words.contains("release was what deploy was called"), "{status} {words}");
     let (status, to, _) = send(&[("action", "update"), ("name", "deploy"), ("part", "rename"), ("new_name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
-    until("renamed back", "queue&name=release", &|w| w.contains("Formerly deploy") && !w.contains("Formerly deploy, release"));
+    until("renamed back", "queue&name=release", &|w| w.contains("formerly deploy") && !w.contains("formerly deploy, release"));
     // The default, and back; then deleted.
     assert_eq!(send(&[("action", "default"), ("name", "release")]).0, 303);
     until("release the default", "runners", &|w| w.contains("release") && w.find("release").zip(w.find("Default")).is_some_and(|(r, d)| r < d) && w.find("standard").zip(w.find("Default")).is_some_and(|(s, d)| s > d));

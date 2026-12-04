@@ -2077,7 +2077,7 @@ impl Dashboard {
                 (None, false) if !without.is_empty() => {
                     let (coming, missing): (Vec<&str>, Vec<&str>) = without.iter().copied().partition(|r| being_copied(&r));
                     let mut said = vec![];
-                    if !coming.is_empty() { said.push(format!("It is being copied into {}: about ten minutes. Then {} can be added as a region in a runner's settings on Routing.", names(&coming), if coming.len() == 1 { "it" } else { "they" })) }
+                    if !coming.is_empty() { said.push(format!("It is being copied into {}: about ten minutes. Then {} can be added as a region to a runner on Routing.", names(&coming), if coming.len() == 1 { "it" } else { "they" })) }
                     if !missing.is_empty() { said.push(format!("Not in {}, which this account may also use. To run jobs there too, copy it in: about ten minutes, and about $1.50 a month for the copy's storage.", names(&missing))) }
                     // (Many: one picker and one button, not a row of buttons the words beside them are squeezed by.)
                     let copy = if missing.len() > 2 {
@@ -4580,7 +4580,7 @@ mark();load()})();</script>"#;
             // plane's page too: its account's spot CPUs at once are the sum of each region its spot machines start in.
             let account = d.aws.as_ref().map(|a| a.account_id.clone());
             let stale = account.as_ref().is_some_and(|a| d.quotas_for.as_ref().is_none_or(|(b, at)| b != a || now_ms() > at + 600_000));
-            let quota_creds = if stale && ["add-runners", "runners", "planes", "plane"].contains(&section) { d.aws_creds().ok().zip(account.clone()) } else { None };
+            let quota_creds = if stale && ["add-runners", "provider", "runners", "planes", "plane"].contains(&section) { d.aws_creds().ok().zip(account.clone()) } else { None };
             // (In the regions the account may use, once it has been looked at; before, the ones every account has.)
             let quota_regions: Vec<String> = match d.aws_look().map(|l| l.allowed_regions()).filter(|r| !r.is_empty()) {
                 Some(allowed) => allowed.into_iter().map(str::to_string).collect(),
@@ -9411,7 +9411,7 @@ mod tests {
         // Asked for there, it is on its way: said, with what comes after.
         d.aws_copying.insert("111111111111".into(), vec!["eu-north-1".into()]);
         let coming_in = d.aws_account_section();
-        assert!(coming_in.contains("<dt>Runner image</dt><dd>In N. Virginia<small>It is being copied into Stockholm: about ten minutes. Then it can be added as a region in a runner's settings on Routing.</small></dd></div>") && !coming_in.contains("Copy into"), "{coming_in}");
+        assert!(coming_in.contains("<dt>Runner image</dt><dd>In N. Virginia<small>It is being copied into Stockholm: about ten minutes. Then it can be added as a region to a runner on Routing.</small></dd></div>") && !coming_in.contains("Copy into"), "{coming_in}");
         d.aws_copying.clear();
         d.aws_looks.insert("111111111111".into(), (now_ms(), looked(include_str!("../fixtures/aws/project-activated/look.jsonl"))));
         // Refresh asks AWS again (the look is marked old; the next page starts one beside it). While it is on its
@@ -9676,7 +9676,7 @@ mod tests {
         d.show_setup = true;
         let html = d.render("overview", &[], None);
         preview("deploy-both", &html);
-        assert!(html.contains(r#"href="/?p=plane">Set up control plane</a>"#) && html.contains("Runners can be on other clouds too."));
+        assert!(html.contains(r#"href="/?p=plane">Set up control plane</a>"#) && html.contains("Runners can come from other providers too."));
         let plane = d.render("plane", &[], None);
         assert!(plane.contains(r#"action="/plane/cloudflare""#) && plane.contains(r#"action="/plane/aws""#) && plane.contains(r#"name="region""#) && plane.matches(">Set up</button>").count() == 2);
         assert!(plane.contains(r#"action="/modal/signin""#), "the cloud not signed in to is one click away");
@@ -10927,7 +10927,7 @@ mod tests {
         assert!(html.contains("this hour: ") && html.contains(r#"class="vs""#) && !html.contains(r#"class="ring"#));
         // What went wrong is said in each job's row, in plain words (no separate list).
         assert!(!html.contains("Needs a look") && html.contains(r#"jt-why bad" title="Cloudflare could not keep its container running">Cloudflare could not keep its container running"#) && !html.contains("JsValue") && !html.contains("502"));
-        assert!(html.contains(r#"jt-why open">Cloudflare runs 20 at once"#));
+        assert!(html.contains(r#"jt-why open" title="Cloudflare runs 20 at once">Cloudflare runs 20 at once"#));
         // Latest: a table of names, runners in words, how each ended.
         assert!(html.contains(r#"<span class="jt-job"><strong>test</strong><small>"#) && html.contains("app · ci</small>") && html.contains("<span>4 CPU · 12 GB</span>") && html.contains(r#"<span class="jt-state good"><i></i>Done</span>"#));
         assert!(!html.contains("job 1 ·") && !html.contains("cloudflare 4cpu-12gb"));
