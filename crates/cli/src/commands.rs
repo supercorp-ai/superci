@@ -2055,7 +2055,14 @@ fn job_line(j: &Value) -> String {
 
 /// The CI's queues (the default one first) and the default's name, as the control plane says them (one that did not
 /// answer: said so).
-fn queues_of(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) { crate::view::queues_in(&v.status.clone().unwrap_or_default(), &v.machine()) }
+/// (The default queue's runners as its jobs are placed: the order, with what was connected since after it, as Routing
+/// lists them.)
+fn queues_of(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) {
+    let (mut queues, default) = crate::view::queues_in(&v.status.clone().unwrap_or_default(), &v.machine());
+    let order: Vec<String> = v.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
+    queues.iter_mut().filter(|q| q.name == default).for_each(|q| q.order = order.clone());
+    (queues, default)
+}
 
 /// The queue `--queue=NAME` names for a new runner to join, at its end, instead of the default one: none for the default
 /// (every new runner joins its order), or why there is none to join.
