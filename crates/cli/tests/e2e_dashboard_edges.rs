@@ -335,7 +335,7 @@ fn a_runs_page_lists_only_its_attempts_jobs_beside_a_gitlab_job_with_the_same_nu
     }
     let (_child, link) = common::dashboard(&home);
     let page = |attempt: u64| common::words(&common::part(&link, &format!("/?p=run&repo=acme%2Fapp&id={run}&attempt={attempt}&fragment=1")).1);
-    until("both attempts listed", || page(2).contains("Jobs here 1"));
-    assert!(page(1).contains("Jobs here 1"), "{}", page(1));
+    until("both attempts listed", || page(2).contains("Jobs on SuperCI 1"));
+    assert!(page(1).contains("Jobs on SuperCI 1"), "{}", page(1));
     let _ = std::fs::remove_dir_all(&home);
 }

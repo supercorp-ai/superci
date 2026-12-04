@@ -82,7 +82,7 @@ fn a_region_aws_gave_no_clear_answer_for_is_said_beside_the_regions_and_not_offe
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let (words, _) = page_saying(&link, "planes", &["Ohio us-east-2 Spot when cheaper", "AWS did not say for Ireland: Refresh asks again."]);
-    assert!(!words.contains("are allowed: add more on Runners"), "{words}");
+    assert!(!words.contains("are allowed: a runner starts machines"), "{words}");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let (_, html) = common::part(&link, "/?p=runners&fragment=1");

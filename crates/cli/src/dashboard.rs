@@ -763,30 +763,6 @@ fn bills_of(v: &PlaneView, status: &serde_json::Value, modal_months: &[(String, 
     bills
 }
 
-/// A provider's month, as its cloud bills it when that is known: what SuperCI's jobs cost there, and what is
-/// billed after the cloud's included usage or credits (Cloudflare's Workers Paid allowance, Modal's plan credits).
-/// With a budget set, its figure ("$a of $b") already says the spend: only what is billed is added.
-fn month_text(cloud: &str, spent: f64, show_spent: bool, cf_month: Option<(f64, f64)>, modal_month: Option<&modal::Month>) -> String {
-    let (text, title) = match (cloud, cf_month, modal_month) {
-        ("cloudflare", Some((metered, billed)), _) => {
-            let share = if metered > 0.0 { billed * (spent / metered).min(1.0) } else { 0.0 };
-            (if billed <= 0.0 { format!("{} this month · included", usd(spent)) } else { format!("{} this month · {} billed", usd(spent), usd(share)) },
-                format!("Your Cloudflare account's containers this month: {} metered, {} billed after the usage Workers Paid includes", usd(metered), usd(billed)))
-        }
-        ("modal", _, Some(m)) => {
-            let share = if m.metered > 0.0 { m.billed * (m.superci / m.metered).min(1.0) } else { 0.0 };
-            (if m.billed <= 0.0 { format!("{} this month · credits", usd(m.superci)) } else { format!("{} this month · {} billed", usd(m.superci), usd(share)) },
-                format!("As Modal bills it: SuperCI's apps {} of the workspace's {} metered; {} billed after credits", usd(m.superci), usd(m.metered), usd(m.billed)))
-        }
-        ("aws", _, _) => (format!("{} this month", usd(spent)), "At the prices AWS billed for each machine, its disk, address and data sent".to_string()),
-        _ if spent > 0.0 => (format!("{} this month", usd(spent)), "Estimated from list prices".to_string()),
-        _ => return String::new(),
-    };
-    let text = if show_spent { text } else { text.split(" · ").nth(1).map(str::to_string).unwrap_or_default() };
-    if text.is_empty() { return String::new() }
-    format!(r#"<span class="lim month" title="{}">{}</span>"#, esc(&title), esc(&text))
-}
-
 /// A job's cost, saying where it comes from: as the cloud metered it, at the prices it billed, or estimated (≈) until
 /// the job ends and its cost is settled.
 fn cost_text(j: &serde_json::Value, c: f64) -> String {
@@ -4502,6 +4478,9 @@ impl Dashboard {
                     let read = |d: &serde_json::Value| serde_json::from_value::<Routing>(d["routing"].clone()).ok();
                     superci_core::settings::apply(&doc, &ours).is_ok_and(|d| read(&d) == read(&doc))
                 })?;
+                // (Changed on a provider's page: back to it.)
+                let provider: String = field("provider").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect();
+                if !provider.is_empty() { return Ok(Response::redirect(&format!("/?p=provider&id={provider}"))) }
                 Ok(Response::redirect(if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=runners" }))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
@@ -5173,14 +5152,14 @@ mark();load()})();</script>"#;
     /// Every runner pool, one list: its provider, what it runs jobs on, where, and whether it is ready.
     fn runners_page(&self, v: Option<&PlaneView>) -> String {
         let Some(v) = v else {
-            return format!(r#"<div class="bar"><h1 class="page-title">Runners</h1></div><div class="cards"><section class="card">{}</section></div>"#,
+            return format!(r#"<div class="bar"><h1 class="page-title">Routing</h1></div><div class="cards"><section class="card">{}</section></div>"#,
                 empty_state(&icon("runners"), "No runners yet", "Runners connect to a control plane. Set one up first, then add runners here.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
         };
         let body = if v.order().is_empty() {
             format!(r#"<section class="card">{}</section>"#, empty_state(&icon("runners"), "No runners yet", "Add containers in Cloudflare, spot machines in AWS or sandboxes in Modal. The control plane picks where each job runs.",
                 &format!(r#"<span class="logos">{}{}{}</span><a class="button primary" href="/?p=add-runners">Add runners</a>"#, logo("cloudflare", 30), logo("aws", 30), logo("modal", 30))))
         } else {
-            let pools = |as_queue| pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), as_queue);
+            let pools = |as_queue| pools_card(v, &self.quotas, self.aws_look(), as_queue);
             queue_cards(v, pools)
         };
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
@@ -5256,7 +5235,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
         format!(r#"<section class="card" id="queue-runners"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=runners">Change in Routing ›</a></div><div class="q-note"><span class="q-how">Tried in this order: the first with room takes the job.</span></div>{}</section>"#,
             if steps.is_empty() { r#"<p class="note">None yet: its jobs fail until one is added.</p>"#.to_string() } else { format!(r#"<ol class="pools route-list">{steps}</ol>"#) })
     } else {
-        own_queue_card(v, None, &HashMap::new(), None, q, r#"<h2>Runners</h2><span class="order-note" aria-live="polite"></span>"#, r#"<span class="q-how">Tried in this order: the first with room takes the job. Drag to reorder.</span>"#, false)
+        own_queue_card(v, None, q, r#"<h2>Runners</h2><span class="order-note" aria-live="polite"></span>"#, r#"<span class="q-how">Tried in this order: the first with room takes the job. Drag to reorder.</span>"#, false)
     };
     // Its machine: what its jobs get unless their label says otherwise.
     let m = &q.machine;
@@ -5394,11 +5373,10 @@ impl Dashboard {
         let (title, sub) = self.provider_said(v, &word);
         let (queues, _) = view_queues(v);
         // Its runners: as their rows in Routing show them, with the queues each is in; their settings in the same dialogs.
-        let pools = pools_card(v, &self.quotas, self.cf_month, &self.modal_months, self.aws_look(), None);
+        let pools = pools_card(v, &self.quotas, self.aws_look(), None);
         let rows: String = self.provider_runners(v, &word).iter().map(|(i, p)| {
             let (logo_key, name, what) = pool_text(v, p);
-            let (what, _, state) = if p.off { (what, String::new(), pill("open", "taken out")) } else { pool_chips(v, p, what, self.cf_month, &self.modal_months, self.aws_look()) };
-            let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
+            let (what, state) = if p.off { (what, pill("open", "taken out")) } else { pool_state(v, p, what, self.aws_look()) };
             let inq: Vec<&str> = queues.iter().filter(|q| q.order.contains(&p.cloud)).map(|q| q.name.as_str()).collect();
             let inq = if inq.is_empty() { "In no queue".to_string() } else { format!("In {}", inq.join(", ")) };
             let gear = if p.off { String::new() } else { step_menu(v, p, Some(*i), &name, "") };
@@ -5409,13 +5387,13 @@ impl Dashboard {
         let words = self.signed_in_words(v);
         let signed_in: Vec<&str> = words.iter().map(String::as_str).collect();
         let n = 100 + v.clouds().iter().position(|c| *c == word).unwrap_or(0);
-        let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), r#"id="pool-remove-"#);
+        let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), &format!(r#"id="pool-remove-{n}""#));
         // Its one setting (AWS's own network, Cloudflare's runner image), a line opened in place; removing it, last.
         let (_, what, field) = account_parts(v, &word);
         let setting = if field.is_empty() { String::new() } else {
             let (label, said) = if provider == "aws" { ("Network", what.rsplit(" · ").next().unwrap_or_default().to_string()) } else { ("Runner image", what.clone()) };
             let said = { let mut c = said.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
-            format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{label}</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="action" value="account"><input type="hidden" name="cloud" value="{}">{field}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#, esc(&said), esc(&word))
+            format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{label}</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="action" value="account"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="provider" value="{1}">{field}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#, esc(&said), esc(&word))
         };
         let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Deletes what SuperCI made there. Its runners leave every queue.</small></span><button type="button" class="button danger sm" onclick="document.getElementById('pool-remove-{n}').showModal()">Remove…</button></div>"#);
         // What it may spend: its limits, as Routing's card set them, a line opened in place.
@@ -5424,13 +5402,17 @@ impl Dashboard {
             let form = &limits[a..b + "</form>".len()];
             let head = form.find(r#"<div class="dlg-head">"#).and_then(|h| form[h..].find("</div>").map(|e| (h, h + e + "</div>".len())));
             let form = head.map_or(form.to_string(), |(h, e)| format!("{}{}", &form[..h], &form[e..]));
-            let form = form.replace(r#"class="dlg-body""#, r#"class="qsec-body""#).replace("dlg-foot", "qsec-foot").replace("this.closest('dialog').close()", "this.closest('details').open=false").replace(" autofocus", "");
+            let form = form.replace(r#"class="dlg-body""#, r#"class="qsec-body""#).replace("dlg-foot", "qsec-foot").replace("this.closest('dialog').close()", "this.closest('details').open=false").replace(" autofocus", "")
+                .replacen(r#"<input type="hidden" name="action""#, &format!(r#"<input type="hidden" name="provider" value="{}"><input type="hidden" name="action""#, esc(&word)), 1);
             let routing = v.routing();
             let said = match (routing.account_usd.get(&word), routing.account_daily_usd.get(&word)) {
                 (None, None) => format!("{} this month · no limit", usd(v.spend_account(&word))),
                 (m, d) => [m.map(|m| format!("{} of {} this month", usd(v.spend_account(&word)), usd(*m))), d.map(|d| format!("{} of {} today", usd(v.spend_today_account(&word)), usd(*d)))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
             };
-            format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Spending limit</strong><small>{}</small></span><span class="qsec-open">Change</span></summary>{form}</details>"#, esc(&said))
+            // (AWS's own budget for it: what AWS does at the limit, and Lift once it has stopped machines.)
+            let budget = if word == "aws" { aws_budget_state(v, self.budget_lifted.get(v.plane.plane_id()).copied().unwrap_or(0)).replacen(r#"<form method="post" action="/routing">"#, r#"<form method="post" action="/routing"><input type="hidden" name="provider" value="aws">"#, 1) } else { String::new() };
+            let budget = if budget.is_empty() { budget } else { format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>AWS's budget</strong><small>A budget in the account itself, for the monthly limit</small></span><span class="limit-do">{budget}</span></div>"#) };
+            format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Spending limit</strong><small>{}</small></span><span class="qsec-open">Change</span></summary>{form}</details>{budget}"#, esc(&said))
         }).unwrap_or_default();
         let settings = format!(r#"<section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{limit}{setting}{remove}</div></section>"#);
         // What there is to know of it: what AWS allows; where Cloudflare's containers start and what it billed;
@@ -5462,7 +5444,7 @@ impl Dashboard {
 
     fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
         let Some(v) = v else {
-            return format!(r#"<div class="bar"><h1 class="page-title">Add runners</h1></div><div class="cards"><section class="card">{}</section></div>"#,
+            return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><div class="cards"><section class="card">{}</section></div>"#,
                 empty_state(&icon("lock"), "Set up a control plane first", "Runners connect to a control plane: it registers each job's runner with GitHub and starts the machine.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
         };
         let launcher = |cloud: &str| v.launchers().into_iter().any(|a| a.cloud == cloud);
@@ -5603,6 +5585,8 @@ impl Dashboard {
         };
         let picks = [
             if !v.github { pick("github", "GitHub", "A private App in your organization: it registers runners and reads job events, never your code", Some("gh-add")) }
+            // (Its Apps not listed: an older control plane, or not read yet; another is added once they are.)
+            else if apps.is_empty() { String::new() }
             else if gh_old { pick("github", "Another GitHub organization", "Update the control plane first: several organizations need 0.9.31 or newer", None) }
             else { pick("github", "Another GitHub organization", "Its own private App, on this control plane: its jobs run on the same runners", Some("gh-add")) },
             if gls.is_empty() { pick("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", Some("gl-add")) }
@@ -7137,36 +7121,22 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     format!(r#"<div class="field"><span>Regions</span><ol class="rg-list" data-regions>{rows}</ol><select class="rg-add" aria-label="Add a region" onchange="superciRegionAdd(this)"><option value="">+ Add a region…</option>{more}</select><small>{how} Drag to reorder.{quota}{image_first}</small></div>"#)
 }
 
-/// A row's words and chips in the order, as every queue's card shows them: what it is (or why its jobs go on down the
-/// order), its limits and this month's spend, and its state.
-fn pool_chips(v: &PlaneView, p: &Pool, what: String, cf_month: Option<(f64, f64)>, modal_months: &HashMap<String, modal::Month>, look: Option<&aws::Look>) -> (String, String, String) {
+/// A row's words and state in the order, as every queue's card shows them: what it is (or why its jobs go on down
+/// the order), and whether it is ready. (What holds it and its spend are under its gear: `step_menu`.)
+fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -> (String, String) {
     // AWS's spot machines in an account that may start none (its organization's rule, or its sign-in's): said
     // on the row and in its settings, in "ready"'s place. Its jobs go on down the order.
     let no_spot = match look.and_then(|l| l.spot.as_ref()).filter(|_| p.cloud == "aws") {
         Some(aws::Answer::Refused(r)) => Some(if matches!(r.by, superci_core::aws::By::Organization | superci_core::aws::By::OrganizationResources) { "your AWS organization" } else { "the role or user signed in as" }),
         _ => None,
     };
-    let what = match no_spot { Some(whose) => format!("Spot machines are not allowed by {whose}: its jobs go to the next provider in the order"), None => what };
-    let state = if no_spot.is_some() { pill("open", "not allowed") } else { pill("good", "ready") };
-    let spent = v.spend(&p.cloud);
-    let mut limits = vec![];
-    if let Some(n) = p.max_jobs.or_else(|| superci_core::plane::jobs_at_once(v.records().provider_of(&p.cloud))) { limits.push(format!("{n} at once")) }
-    if let Some(cap) = p.monthly_usd { limits.push(format!("{} of {}", usd(spent), usd(cap))) }
-    // Modal's Functions: their preemptions this month (all of Modal's together).
+    // Modal's Functions: their preemptions this month (all of Modal's together), with what it is.
     let preempted = v.status.as_ref().and_then(|s| s["preempted"]["month"].as_u64()).unwrap_or(0);
-    if v.records().modal_function(&p.cloud) && preempted > 0 { limits.push(format!("{preempted} preempted · {} run again", v.status.as_ref().and_then(|s| s["preempted"]["rerun"].as_u64()).unwrap_or(0))) }
-    let mut limits = limits.iter().map(|l| format!(r#"<span class="lim">{}</span>"#, esc(l))).collect::<String>();
-    // (Modal's bill is its workspace's own.)
-    let provider = v.records().provider_of(&p.cloud).to_string();
-    let launcher = v.launchers().into_iter().find(|a| a.cloud == v.records().launcher_word(&p.cloud)).map(|a| a.url).unwrap_or_default();
-    let workspace = if launcher.is_empty() { v.plane.workspace().unwrap_or_default() } else { launcher_workspace(&launcher) };
-    // (As a computer of this CI last read it; else as this one has.)
-    let bill = &v.status.as_ref().map(|s| s["bills"][v.records().account_of(&p.cloud)].clone()).unwrap_or_default();
-    let figure = |name: &str| bill[name].as_f64();
-    let kept_cf = figure("metered").zip(figure("billed")).filter(|_| provider == "cloudflare");
-    let kept_modal = figure("metered").zip(figure("billed")).zip(figure("superci")).filter(|_| provider == "modal").map(|((metered, billed), superci)| modal::Month { metered, billed, superci });
-    limits.push_str(&month_text(&provider, spent, p.monthly_usd.is_none(), kept_cf.or(cf_month), kept_modal.as_ref().or(modal_months.get(workspace))));
-    (what, limits, state)
+    let what = if v.records().modal_function(&p.cloud) && preempted > 0 { format!("{what} · {preempted} preempted · {} run again", v.status.as_ref().and_then(|s| s["preempted"]["rerun"].as_u64()).unwrap_or(0)) } else { what };
+    match no_spot {
+        Some(whose) => (format!("Spot machines are not allowed by {whose}: its jobs go to the next provider in the order"), pill("open", "not allowed")),
+        None => (what, String::new()),
+    }
 }
 
 /// What a provider with no number of jobs at once set runs, in words: as many as its own account allows (AWS's CPUs at
@@ -7181,7 +7151,6 @@ fn as_many_as_allowed(provider: &str) -> String {
 /// this page) and takes it out (`remove`: a form whose button is the menu's item).
 #[allow(clippy::too_many_arguments)]
 fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, name: &str, what: &str, state: String, remove: String) -> String {
-    let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
     let menu = step_menu(v, p, dialog, name, &remove);
     format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{menu}</div></li>"#,
         esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what))
@@ -7248,9 +7217,9 @@ pub(crate) struct AsQueue { head: String, note: String, own: Option<superci_core
 /// and has room. Every row is alike (AWS's spot machines, its on-demand ones, Cloudflare, Modal): dragged to reorder,
 /// with its settings in a dialog (jobs at once, a monthly budget, where it starts machines), and taken out of the order
 /// there; one taken out is listed below the order with a way to put it back.
-fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Option<(f64, f64)>, modal_months: &HashMap<String, modal::Month>, look: Option<&aws::Look>, as_queue: Option<AsQueue>) -> String {
+fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>, as_queue: Option<AsQueue>) -> String {
     // (Another queue's card: its own runners, as the default's rows show them.)
-    if let Some(AsQueue { head, note, own: Some(q) }) = &as_queue { return own_queue_card(v, cf_month, modal_months, look, q, head, note, true) }
+    if let Some(AsQueue { head, note, own: Some(q) }) = &as_queue { return own_queue_card(v, look, q, head, note, true) }
     let as_queue = as_queue.map(|a| (a.head, a.note));
     let order = v.order();
     let jobs = v.jobs();
@@ -7270,12 +7239,10 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, cf_month: Op
             out.push_str(&add_tile("/routing", &fields, &logo(&logo_key, 36), &name, "Taken out: its settings are kept"));
             return
         }
-        let (what, limits, state) = pool_chips(v, p, what, cf_month, modal_months, look);
+        let (what, state) = pool_state(v, p, what, look);
         let spent = v.spend(&p.cloud);
-        // (A step of the route: its place, what it is; how it is doing only when it is not ready. Its limits and
-        // settings are its provider's, on Providers.)
-        let _ = &limits;
-        let state = if state.to_lowercase().contains(">ready<") { String::new() } else { state };
+        // (A step of the route: its place, what it is; how it is doing only when it is not ready; what holds it and
+        // its settings under its gear.)
         let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="danger-item">Take out of the order</button></form>"#, esc(&p.cloud), esc(&current));
         rows.push_str(&route_step(v, p, Some(i), &logo_key, &name, &what, state, remove));
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
@@ -7543,7 +7510,7 @@ fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Val
 /// settings open from it, as there), dragged to reorder, × taking it out; the order's others added from below.
 #[allow(clippy::too_many_arguments)]
 /// (`to_runners`: on the Runners page, whose changes go back there; else on its own page.)
-fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &HashMap<String, modal::Month>, look: Option<&aws::Look>, q: &superci_core::plane::Queue, head: &str, note: &str, to_runners: bool) -> String {
+fn own_queue_card(v: &PlaneView, look: Option<&aws::Look>, q: &superci_core::plane::Queue, head: &str, note: &str, to_runners: bool) -> String {
     let order = v.order();
     let settings: HashMap<&str, usize> = order.iter().enumerate().filter(|(_, p)| !p.off).map(|(i, p)| (p.cloud.as_str(), i)).collect();
     let routing = v.routing();
@@ -7552,14 +7519,10 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
     let rows: String = q.order.iter().map(|w| {
         let pool = routing.pool(w).cloned().unwrap_or_else(|| Pool::of(w));
         let (logo_key, name, what) = pool_text(v, &pool);
-        let (what, limits, state) = pool_chips(v, &pool, what, cf_month, modal_months, look);
-        // (One taken out of the default queue's order has its settings kept there, out of sight: none here.)
-        let gear = match settings.get(w.as_str()) {
-            Some(i) => format!(r#"<button type="button" class="icon-btn" aria-label="{} settings" onclick="document.getElementById('pool-{i}').showModal()">{ICON_GEAR}</button>"#, esc(&name)),
-            None => "<span></span>".to_string(),
-        };
+        let (what, state) = pool_state(v, &pool, what, look);
         let remove = form("remove", w, &format!(r#"<button class="danger-item">Remove from {name_q}</button>"#), "row-do");
-        let _ = (&limits, &gear);
+        // (Its settings, where the default queue's order has them, on Routing; one taken out of that order has its
+        // settings kept there, out of sight: none here.)
         route_step(v, &pool, settings.get(w.as_str()).copied().filter(|_| to_runners), &logo_key, &name, &what, state, remove)
     }).collect();
     let list = if q.order.is_empty() { r#"<p class="note">No runners yet: its jobs fail until one is added.</p>"#.to_string() }
@@ -7575,17 +7538,37 @@ fn own_queue_card(v: &PlaneView, cf_month: Option<(f64, f64)>, modal_months: &Ha
     format!(r#"<section class="card" id="{}"><div class="card-head">{head}</div><div class="q-note">{note}</div>{list}{add}</section>"#, if to_runners { format!("queue-{name_q}") } else { "queue-runners".to_string() })
 }
 
-/// (`only_all`: the CI's own limits alone, as Routing shows them; each account's are on its own page.)
 /// What the CI spent this month against its limit for everything, as a chip in the Routing bar that opens that
 /// limit's dialog (a control plane from before these limits: the spend alone).
 /// (Its dialog apart: outside the bar the chip is in, whose row would lay the dialog out as one too.)
 fn spend_chip(v: &PlaneView, lifted_ms: u64) -> (String, String) {
     let routing = v.routing();
-    let said = match routing.monthly_usd { Some(c) => format!("{} of {} this month", usd(v.spend_total()), usd(c)), None => format!("{} this month · no limit", usd(v.spend_total())) };
+    let (month, today) = (v.spend_total(), v.spend_today_total());
+    let mut said = match routing.monthly_usd { Some(c) => format!("{} of {} this month", usd(month), usd(c)), None => format!("{} this month · no limit", usd(month)) };
+    // (A day's limit, where the control plane keeps one; at either limit no job starts, said so.)
+    let daily = routing.daily_usd.filter(|_| v.daily_limits());
+    if let Some(d) = daily { said.push_str(&format!(" · {} of {} today", usd(today), usd(d))) }
+    let at_limit = routing.monthly_usd.is_some_and(|c| month >= c) || daily.is_some_and(|d| today >= d);
+    let at = if at_limit { pill("bad", "at its limit") } else { String::new() };
     if !v.account_limits() { return (format!(r#"<span class="cap">{}</span>"#, esc(&said)), String::new()) }
-    (format!(r#"<button type="button" class="cap" title="What everything may spend" onclick="document.getElementById('limit-all').showModal()">{}{ICON_GEAR}</button>"#, esc(&said)), dialogs_in(&spending_card(v, lifted_ms, true), r#"id="limit-all""#))
+    (format!(r#"<button type="button" class="cap" title="What everything may spend" onclick="document.getElementById('limit-all').showModal()">{}{at}{ICON_GEAR}</button>"#, esc(&said)), dialogs_in(&spending_card(v, lifted_ms, true), r#"id="limit-all""#))
 }
 
+/// What AWS's own budget for the account does (see `aws_budget`): a pill saying it, and once its rule is on the
+/// control plane's role (a machine refused by it, noted later than it was last lifted here, within the day), that and
+/// Lift, which keeps the account's limits as they are. Nothing without one.
+fn aws_budget_state(v: &PlaneView, lifted_ms: u64) -> String {
+    let routing = v.routing();
+    let Some(budget) = &routing.aws_budget else { return String::new() };
+    let stopped = budget.stop && v.budget_stopped_ms().is_some_and(|at| at > lifted_ms && now_ms().saturating_sub(at) < 86_400_000);
+    if !stopped { return pill("good", if budget.stop { "AWS stops at the limit" } else { "AWS emails" }) }
+    let keep = |name: &str, n: Option<&f64>| n.map(|n| format!(r#"<input type="hidden" name="{name}" value="{n}">"#)).unwrap_or_default();
+    format!(r#"{}<form method="post" action="/routing"><input type="hidden" name="action" value="account_usd"><input type="hidden" name="account" value="aws">{}{}<input type="hidden" name="budget" value="lift"><button class="button secondary sm" title="Takes AWS's rule off the control plane's role: machines start again, and AWS leaves them be until next month">Lift</button></form>"#,
+        pill("bad", "stopped by AWS's budget"), keep("usd", routing.account_usd.get("aws")), keep("daily", routing.account_daily_usd.get("aws")))
+}
+
+/// The limits on what jobs may spend: for everything, and (unless `only_all`, as Routing's spend chip shows them) for
+/// each provider's account, as an account's page takes its own from it.
 fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     let head = r#"<section class="card" id="limits"><div class="card-head"><h2>Limits</h2></div>"#;
     // A control plane from before these limits would drop them unsaid: said, in their place.
@@ -7613,10 +7596,7 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
             at_limit: "At a limit, jobs go to the providers of other accounts in the order; with none, they fail saying so." });
     }
     let rows: Vec<_> = rows.into_iter().filter(|r| !only_all || r.id == "all").collect();
-    // AWS's own budget for the account (see `aws_budget`), and whether its rule is on the control plane's role now:
-    // the control plane noted a machine refused by it, later than it was last lifted here, within the day.
     let budget = routing.aws_budget.clone();
-    let stopped = budget.as_ref().is_some_and(|b| b.stop) && v.budget_stopped_ms().is_some_and(|at| at > lifted_ms && now_ms().saturating_sub(at) < 86_400_000);
     let (mut list, mut dialogs) = (String::new(), String::new());
     rows.into_iter().for_each(|r| {
         let chip = |(spent, cap): (f64, Option<f64>), when: &str| match cap {
@@ -7626,16 +7606,10 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
         let mut now = format!("{}{}", chip(r.month, ""), chip(r.day, " today"));
         if r.month.1.is_none() { now = format!(r#"<span class="lim">{} this month</span>{now}"#, usd(r.month.0)) }
         if r.month.1.is_none() && r.day.1.is_none() { now.push_str(r#"<span class="lim">No limit</span>"#) }
-        let fields = |month: Option<f64>, day: Option<f64>| format!(r#"<input type="hidden" name="action" value="{}"><input type="hidden" name="account" value="{}">{}{}"#, r.action, r.account,
-            month.map(|n| format!(r#"<input type="hidden" name="usd" value="{n}">"#)).unwrap_or_default(), day.map(|n| format!(r#"<input type="hidden" name="daily" value="{n}">"#)).unwrap_or_default());
         // The AWS account's row says what AWS itself does at the limit; with its rule on the role, that, and Lift.
         let mut in_aws = String::new();
         if r.id == "aws" {
-            now.push_str(&match (&budget, stopped) {
-                (Some(_), true) => format!(r#"{}<form method="post" action="/routing">{}<input type="hidden" name="budget" value="lift"><button class="button secondary sm" title="Takes AWS's rule off the control plane's role: machines start again, and AWS leaves them be until next month">Lift</button></form>"#, pill("bad", "stopped by AWS's budget"), fields(r.month.1, r.day.1)),
-                (Some(b), false) => pill("good", if b.stop { "AWS stops at the limit" } else { "AWS emails" }),
-                (None, _) => String::new(),
-            });
+            now.push_str(&aws_budget_state(v, lifted_ms));
             let option = |value: &str, text: &str| format!(r#"<option value="{value}"{}>{text}</option>"#, if value == match &budget { None => "none", Some(b) if b.stop => "stops", Some(_) => "emails" } { " selected" } else { "" });
             in_aws = if daily {
                 format!(r#"<label class="field"><span>In AWS itself</span><select name="budget">{}{}{}</select><small>A budget in the account for the monthly limit. AWS counts the account's real bill, all of it and hours late. At 100% it can also refuse new machines to the control plane, until the next month or until you lift it. It is made with your sign-in; the control plane gets no permission for it.</small></label><label class="field"><span>AWS's emails go to</span><input type="email" name="email" placeholder="{}" autocomplete="email"></label>"#,
@@ -7651,17 +7625,17 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     format!(r#"{head}<p class="note">The most {} may spend on machines in a month and in a day, all providers together. Each provider's own limit is on its page in <a href="/?p=add-runners">Providers</a>.</p><ol class="pools">{list}</ol>{dialogs}</section>"#, esc(&v.name()))
 }
 
-/// Machines: the default machine (what plain `runs-on: superci` gets, and anything a label leaves out), changed in
-/// its own dialog; and a picker that gives the label for another machine, naming only what is picked.
-/// The default machine (what the plain label gets, and anything a label leaves out), changed in its own dialog; and
-/// Limits that keep jobs from costing more than meant: the largest machine a label may ask for, and the public
-/// repositories allowed to run here (on a public repository anyone can open a pull request; forks' never run).
 /// A setting of Settings as a line that opens in place (as a queue's page does): its name and what it is now, and,
 /// opened, its field (`input`, with its `unit`) and what it means (`note`), posted to Routing as `action`.
 fn folded_number(label: &str, said: &str, note: &str, action: &str, input: &str, unit: &str) -> String {
     format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{label}</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="action" value="{action}"><label class="field"><span>{label}</span><span class="num-unit">{input}<span class="note">{unit}</span></span><small>{note}</small></label><div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#, esc(said))
 }
 
+/// Machines: the default machine (what plain `runs-on: superci` gets, and anything a label leaves out), changed in
+/// its own dialog; and a picker that gives the label for another machine, naming only what is picked.
+/// The default machine (what the plain label gets, and anything a label leaves out), changed in its own dialog; and
+/// Limits that keep jobs from costing more than meant: the largest machine a label may ask for, and the public
+/// repositories allowed to run here (on a public repository anyone can open a pull request; forks' never run).
 fn limits_card(v: &PlaneView, public: Option<Vec<String>>) -> String {
     let routing = v.routing();
     let max = routing.max_cpu.unwrap_or(MAX_CPU);
@@ -9868,12 +9842,13 @@ mod tests {
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("repos", &[view.clone()], None);
         preview("repos-orgs", &html);
-        // Each organization a row: the first connected; the second's App made but not installed yet, and removable.
-        assert!(html.contains("GitHub · acme") && html.contains("Jobs from acme (all repositories)") && html.contains("GitHub · beta"));
+        // Each organization a card: the first connected, where it is installed in chips; the second's App made but not
+        // installed yet, and removable.
+        assert!(html.contains("GitHub · acme") && html.contains(r#"<span class="rchip"><i></i>acme · all repositories</span>"#) && html.contains("GitHub · beta") && html.contains(">Manage on GitHub</a>"));
         assert!(html.contains("The App superci-beta-p1 exists; install it") && html.contains("https://github.com/apps/superci-beta-p1/installations/new"));
         assert!(html.matches(r#"action="/github/remove""#).count() == 1 && html.contains(r#"name="app" value="2""#), "only an added one can be removed");
-        // And one more can be added, the way the first was.
-        assert!(html.contains("Another organization") && html.matches(r#"action="/github/start""#).count() == 1);
+        // And one more can be added from Connect a code host, the way the first was.
+        assert!(html.contains("Another GitHub organization") && html.contains(r#"onclick="this.closest('dialog').close();document.getElementById('gh-add').showModal()""#) && html.matches(r#"action="/github/start""#).count() == 1);
         // An organization on a GitHub Enterprise Server: its links go to that server (its Apps' pages are under /github-apps).
         let mut corp = view.clone();
         if let Some(st) = corp.status.as_mut() { st["apps"][1]["host"] = "ghe.corp.example".into(); st["jobs"] = serde_json::json!([{ "job_id": 5, "run_id": 50, "repo": "beta/api", "state": "done", "cloud": "cloudflare", "at_ms": 1, "app_id": 2 }, { "job_id": 6, "run_id": 60, "repo": "acme/app", "state": "done", "cloud": "cloudflare", "at_ms": 1, "app_id": 1 }]) }
@@ -9886,7 +9861,7 @@ mod tests {
         // Not on a control plane from before it knew several: updated first.
         let old = PlaneView { version: Some("0.9.30".into()), ..view.clone() };
         let html_old = d.render("repos", &[old], None);
-        assert!(html_old.contains("Another organization") && html_old.contains("Update the control plane first") && !html_old.contains(r#"action="/github/start""#));
+        assert!(html_old.contains("Another GitHub organization") && html_old.contains("Update the control plane first") && !html_old.contains(r#"action="/github/start""#));
         // Permissions: a row each, naming whose.
         let html = d.render("planes", &[view], None);
         assert!(html.contains("<small>acme: App superci-acme-p1</small>"));
@@ -10000,11 +9975,12 @@ mod tests {
             "jobs": [{ "job_id": 7, "run_id": 70, "repo": "acme/app", "state": "running", "cloud": "modal", "at_ms": 1 }],
         });
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status.clone()) };
-        let html = d.render("runners", &[view.clone()], None);
-        preview("runners-remove", &html);
-        // Removing is the cloud's (under Clouds, a row each: AWS, Cloudflare, Modal), not a place's in the order:
-        // AWS's spot and on-demand rows are only taken out of the order.
-        assert!(html.contains("<h2>Clouds</h2>") && html.matches(r#"action="/runners/remove""#).count() == 3 && html.matches("Take out of the order").count() == 4);
+        let page = |d: &mut Dashboard, word: &str, v: &PlaneView| { d.provider_shown = word.into(); d.render("provider", &[v.clone()], None) };
+        let html: String = ["aws", "cloudflare", "modal"].iter().map(|w| page(&mut d, w, &view)).collect();
+        preview("provider-remove", &html);
+        // Removing is the provider's (on its page, AWS, Cloudflare and Modal each), not a place's in the order: AWS's
+        // spot and on-demand rows are only taken out of the order.
+        assert!(html.matches(r#"action="/runners/remove""#).count() == 3 && html.matches("<strong>Remove this provider</strong>").count() == 3 && !d.render("runners", &[view.clone()], None).contains(r#"action="/runners/remove""#));
         let dialog = |cloud: &str| { let i = 100 + ["aws", "cloudflare", "modal"].iter().position(|c| *c == cloud).unwrap(); let start = html.find(&format!(r#"id="pool-remove-{i}""#)).unwrap(); html[start..start + html[start..].find("</dialog>").unwrap()].to_string() };
         // Each names the control plane it is for (another may be in use by the time it is sent).
         assert_eq!(html.matches(r#"action="/runners/remove""#).count(), html.matches(r#"<input type="hidden" name="plane" value="p1"><input type="hidden" name="cloud""#).count());
@@ -10022,8 +9998,7 @@ mod tests {
         assert!(modal.contains("superci-runners-p1") && modal.contains("1 job is running there stop, and fail on GitHub"));
         assert!(running_on(&status, "modal") == 1 && provider_connected(&status, "aws") && provider_connected(&status, "modal") && provider_connected(&status, "cloudflare") && !provider_connected(&status, "x"));
         d.modal = Some(modal::Session { token_id: "ak-test".into(), token_secret: "as-test".into(), workspace: "acme".into() });
-        let html = d.render("runners", &[view], None);
-        assert!(html.contains(r#"<button class="button danger sm">Stop 1 and remove</button>"#));
+        assert!(page(&mut d, "modal", &view).contains(r#"<button class="button danger sm">Stop 1 and remove</button>"#));
     }
 
     #[test]
@@ -10083,88 +10058,101 @@ mod tests {
         let html = d.render("runners", &[view.clone()], None);
         preview("runners", &html);
         assert!(html.contains("Spot machines of any size") && !html.contains("not allowed"), "an account that allows them says nothing of it");
-        assert!(html.contains(">$0.82 this month · included<"), "cf");
-        assert!(html.contains(">$1.50 this month · $0.50 billed<"), "modal");
-        // Monthly limits, below the providers. A control plane from before them says so in their place.
-        assert!(html.contains(r#"<section class="card" id="limits">"#) && html.contains(r#"<a href="/?p=planes">update it on the Control plane page</a>"#) && !html.contains("limit-all"), "{html}");
-        // One that keeps them: the whole CI's, and the AWS account's (its spot and on-demand machines together),
-        // each with what was spent this month, its limit, and a dialog of its own to change it.
+        // What each spent this month, under its gear (Cloudflare's: its machines; what Cloudflare and Modal billed is
+        // on their pages).
+        assert!(html.contains("Up to 10 jobs at once<br>$0.82 this month · no budget</span>"), "cf");
+        let page = |d: &mut Dashboard, word: &str, v: &PlaneView| { d.provider_shown = word.into(); d.render("provider", &[v.clone()], None) };
+        assert!(page(&mut d, "cloudflare", &view).contains("$0.82 on machines · $0.00 billed by Cloudflare"), "cf's page");
+        assert!(page(&mut d, "modal", &view).contains("$0.00 on sandboxes · $1.00 billed by Modal"), "modal's page");
+        // What everything may spend, a chip in the bar. A control plane from before these limits: the spend alone.
+        assert!(html.contains(r#"<span class="cap">$13.22 this month · no limit</span>"#) && !html.contains("limit-all"), "{html}");
+        // One that keeps them: the whole CI's in the chip's dialog; the AWS account's (its spot and on-demand machines
+        // together) on its page, a line opened in place: each with what was spent this month and its limit.
         let mut newer = view.clone();
         { let st = newer.status.as_mut().unwrap(); st["account_limits"] = true.into(); st["routing"]["monthly_usd"] = 100.0.into(); st["routing"]["account_usd"] = serde_json::json!({ "aws": 12.0 }); st["spend"]["aws-on-demand"] = 1.0.into(); }
         let limits = d.render("runners", &[newer.clone()], None);
-        for said in [r#"<strong>Everything</strong><small>All providers together. At a limit no job starts until it is over.</small></span><span class="pool-now"><span class="lim">$14.22 of $100.00</span></span>"#,
-            r#"<strong>AWS account 123456789012</strong><small>Its spot and on-demand machines together. At a limit, jobs go to other providers.</small></span><span class="pool-now"><span class="lim">$13.40 of $12.00</span><span class="pill bad"><i></i>At its limit</span></span>"#,
-            r#"<dialog class="dlg" id="limit-all" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="monthly_usd">"#,
-            r#"<input type="hidden" name="action" value="account_usd"><input type="hidden" name="account" value="aws">"#,
-            r#"<input type="number" name="usd" min="0.01" step="any" placeholder="No limit" value="12" autofocus>"#,
-            "$13.40 this month. At a limit, jobs go to the providers of other accounts in the order; with none, they fail saying so."] {
+        let aws_page = page(&mut d, "aws", &newer);
+        for said in [r#"<button type="button" class="cap" title="What everything may spend" onclick="document.getElementById('limit-all').showModal()">$14.22 of $100.00 this month"#,
+            r#"<dialog class="dlg" id="limit-all" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="monthly_usd">"#] {
             assert!(limits.contains(said), "{said}\n\n{limits}");
         }
+        assert!(!limits.contains("AWS account 123456789012"), "an account's limit is on its page");
+        for said in ["<strong>Spending limit</strong><small>$13.40 of $12.00 this month</small>",
+            r#"<input type="hidden" name="action" value="account_usd"><input type="hidden" name="account" value="aws">"#,
+            r#"<input type="number" name="usd" min="0.01" step="any" placeholder="No limit" value="12">"#,
+            "$13.40 this month. At a limit, jobs go to the providers of other accounts in the order; with none, they fail saying so."] {
+            assert!(aws_page.contains(said), "{said}\n\n{aws_page}");
+        }
         // (It keeps no limit for a day and no budget in AWS yet: neither is offered.)
-        assert!(!limits.contains(r#"name="daily""#) && !limits.contains(r#"name="budget""#), "{limits}");
+        assert!(!limits.contains(r#"name="daily""#) && !aws_page.contains(r#"name="daily""#) && !aws_page.contains(r#"name="budget""#), "{aws_page}");
         // One that does: a limit for a day beside the month's, each with what was spent; and for the AWS account,
         // what AWS itself does at the monthly limit, with where its emails go.
         { let st = newer.status.as_mut().unwrap(); st["daily_limits"] = true.into(); st["routing"]["daily_usd"] = 5.0.into(); st["routing"]["account_daily_usd"] = serde_json::json!({ "aws": 2.5 }); st["spend_today"] = serde_json::json!({ "aws": 0.4, "cloudflare": 0.1 }); }
         let limits = d.render("runners", &[newer.clone()], None);
         preview("runners-limits", &limits);
-        for said in [r#"<span class="lim">$14.22 of $100.00</span><span class="lim">$0.50 of $5.00 today</span></span>"#,
-            r#"<span class="lim">$0.40 of $2.50 today</span></span>"#,
+        assert!(limits.contains(r#"<input type="number" name="daily" min="0.01" step="any" placeholder="No limit" value="5"></span><small>$0.50 today (UTC)."#), "{limits}");
+        let aws_page = page(&mut d, "aws", &newer);
+        preview("provider-aws", &aws_page);
+        for said in ["<strong>Spending limit</strong><small>$13.40 of $12.00 this month · $0.40 of $2.50 today</small>",
             r#"<label class="field"><span>Daily limit</span><span class="money">$<input type="number" name="daily" min="0.01" step="any" placeholder="No limit" value="2.50"></span><small>$0.40 today (UTC). A day that runs away stops that day.</small></label>"#,
             r#"<select name="budget"><option value="none" selected>Nothing</option><option value="emails">AWS emails me at 80% and 100%</option><option value="stops">AWS emails me, and stops new machines at 100%</option></select>"#,
             r#"<input type="email" name="email" placeholder="you@example.com" autocomplete="email">"#] {
-            assert!(limits.contains(said), "{said}\n\n{limits}");
+            assert!(aws_page.contains(said), "{said}\n\n{aws_page}");
         }
-        assert_eq!(limits.matches(r#"name="budget""#).count(), 1, "only the AWS account has a budget in AWS");
-        // With a budget that stops machines: the row says so. Once the control plane was refused a machine by it,
-        // the row says that, with Lift (which keeps the limits as they are); lifted here since, it is as before.
+        assert!(aws_page.matches(r#"name="budget""#).count() == 1 && !limits.contains(r#"name="budget""#), "only the AWS account has a budget in AWS");
+        assert!(!aws_page.contains("AWS's budget</strong>"), "none set: no line for it");
+        // With a budget that stops machines: its line says so. Once the control plane was refused a machine by it, the
+        // line says that, with Lift (which keeps the limits as they are); lifted here since, it is as before.
         newer.status.as_mut().unwrap()["routing"]["aws_budget"] = serde_json::json!({ "stop": true });
-        let armed = d.render("runners", &[newer.clone()], None);
-        assert!(armed.contains(r#"<span class="pill good"><i></i>AWS stops at the limit</span>"#) && armed.contains(r#"<option value="stops" selected>"#) && armed.contains(r#"placeholder="As it is""#) && !armed.contains("Lift"), "{armed}");
+        let armed = page(&mut d, "aws", &newer);
+        assert!(armed.contains(r#"<span class="limit-do"><span class="pill good"><i></i>AWS stops at the limit</span></span>"#) && armed.contains(r#"<option value="stops" selected>"#) && armed.contains(r#"placeholder="As it is""#) && !armed.contains("Lift"), "{armed}");
         newer.status.as_mut().unwrap()["aws_budget_stopped_ms"] = (now_ms() - 60_000).into();
-        let stopped = d.render("runners", &[newer.clone()], None);
-        assert!(stopped.contains(r#"<span class="pill bad"><i></i>Stopped by AWS&#39;s budget</span><form method="post" action="/routing"><input type="hidden" name="action" value="account_usd"><input type="hidden" name="account" value="aws"><input type="hidden" name="usd" value="12"><input type="hidden" name="daily" value="2.5"><input type="hidden" name="budget" value="lift">"#), "{stopped}");
+        let stopped = page(&mut d, "aws", &newer);
+        assert!(stopped.contains(r#"<span class="pill bad"><i></i>Stopped by AWS&#39;s budget</span><form method="post" action="/routing"><input type="hidden" name="provider" value="aws"><input type="hidden" name="action" value="account_usd"><input type="hidden" name="account" value="aws"><input type="hidden" name="usd" value="12"><input type="hidden" name="daily" value="2.5"><input type="hidden" name="budget" value="lift">"#), "{stopped}");
         d.budget_lifted.insert("p1".into(), now_ms());
-        assert!(d.render("runners", &[newer.clone()], None).contains("AWS stops at the limit"));
+        assert!(page(&mut d, "aws", &newer).contains("AWS stops at the limit"));
         d.budget_lifted.clear();
-        // With emails only, that is what the row says.
+        // With emails only, that is what the line says.
         newer.status.as_mut().unwrap()["routing"]["aws_budget"] = serde_json::json!({});
-        assert!(d.render("runners", &[newer], None).contains(r#"<span class="pill good"><i></i>AWS emails</span>"#));
-        assert!(!html.contains(">$12.40 this month<"), "a budget already says the spend");
+        assert!(page(&mut d, "aws", &newer).contains(r#"<span class="pill good"><i></i>AWS emails</span>"#));
         // The pools as ordered; ones added since (Modal) after them.
         let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s}"));
         assert!(at(r#"data-cloud="cloudflare""#) < at(r#"data-cloud="aws""#) && at(r#"data-cloud="aws""#) < at(r#"data-cloud="modal""#) && !html.contains("machine:m1"));
         // AWS's on-demand machines are a place of their own, right under its spot machines until moved.
-        assert!(html.contains(r#"<ol class="pools" data-order="cloudflare,aws,aws-on-demand,modal">"#) && html.contains(r#"draggable="true""#));
+        assert!(html.contains(r#"<ol class="pools route-list" data-order="cloudflare,aws,aws-on-demand,modal">"#) && html.contains(r#"draggable="true""#));
         // Alike rows: each says what it starts and where (AWS's two, their regions), each dialog with the same settings.
-        assert!(html.contains("<strong>AWS spot</strong><small>Spot machines of any size · x64, arm64 · N. Virginia, then Ohio</small>") && html.contains("<strong>AWS on-demand</strong><small>On-demand machines of any size, never taken back · x64, arm64 · N. Virginia, then Ohio</small>"), "{html}");
-        assert!(!html.contains("Use on-demand machines") && html.matches("data-regions").count() == 2 && html.matches("Take out of the order").count() == 4);
-        assert!(html.contains("when that one cannot start it (no spot machine, a failure), to the next"));
-        // Limits show only where set; settings are in each pool's dialog.
-        assert!(html.contains(">10 at once<") && html.contains(">$12.40 of $50.00<") && !html.contains("No cap"));
+        assert!(html.contains("<strong>AWS spot</strong></span><small>Spot machines of any size · x64, arm64 · N. Virginia, then Ohio</small>") && html.contains("<strong>AWS on-demand</strong></span><small>On-demand machines of any size, never taken back · x64, arm64 · N. Virginia, then Ohio</small>"), "{html}");
+        // (Each row's gear and its dialog can take it out.)
+        assert!(!html.contains("Use on-demand machines") && html.matches("data-regions").count() == 2 && html.matches("Take out of the order").count() == 8);
+        // What holds each is under its gear: jobs at once (Cloudflare's set, AWS's as its account allows) and this
+        // month's spend against its budget.
+        assert!(html.contains("As many as your AWS account allows<br>$12.40 of $50.00 this month</span>") && !html.contains("No cap"), "{html}");
         assert!(html.contains(r#"<dialog class="dlg" id="pool-3""#) && html.matches("Monthly budget").count() == 4);
         assert!(html.contains(r#"name="current" value="cloudflare,aws,aws-on-demand,modal""#));
         // One entry for AWS in the machine picker.
         assert_eq!(html.matches(r#"<span class="fit" data-caps="[]""#).count(), 0);
-        // Taken out: not in the order, said below it with a way to put it back.
+        // Taken out: not in the order; put back from its queue's Add a runner, its settings kept.
         let mut off = view.clone();
         off.status.as_mut().unwrap()["routing"]["order"] = serde_json::json!([{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "aws-on-demand", "off": true }]);
         let html_off = d.render("runners", &[off], None);
         preview("runners-on-demand-off", &html_off);
-        assert!(html_off.contains(r#"<ol class="pools" data-order="aws,cloudflare,modal">"#) && !html_off.contains(r#"data-cloud="aws-on-demand""#), "{html_off}");
-        assert!(html_off.contains(r#"<strong>AWS on-demand</strong><small>Taken out of the order: no job goes to it. Its settings are kept.</small></span><form method="post" action="/routing" class="limit-do"><input type="hidden" name="action" value="put_back"><input type="hidden" name="cloud" value="aws-on-demand"><input type="hidden" name="current" value="aws,cloudflare,aws-on-demand,modal"><button class="chip">Put back</button>"#), "{html_off}");
+        assert!(html_off.contains(r#"<ol class="pools route-list" data-order="aws,cloudflare,modal">"#) && !html_off.contains(r#"data-cloud="aws-on-demand""#), "{html_off}");
+        assert!(html_off.contains(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="put_back"><input type="hidden" name="cloud" value="aws-on-demand"><input type="hidden" name="current" value="aws,cloudflare,aws-on-demand,modal"><button class="add-tile" aria-label="Add AWS on-demand">"#)
+            && html_off.contains("Taken out: its settings are kept"), "{html_off}");
         assert!(!html.contains("1 running") && html.contains("Cloudflare runs 10 at once") && !html.contains("Exceptions"));
         // AWS's regions, in order, in its dialog (the next when one has no spot capacity).
         assert!(html.contains("x64, arm64 · N. Virginia, then Ohio") && html.contains(r#"<li class="rg" draggable="true" data-region="us-east-1""#)
             && html.find(r#"data-region="us-east-1""#).unwrap() < html.find(r#"data-region="us-east-2""#).unwrap() && html.contains(r#"<option value="us-west-2">US West (Oregon) · us-west-2</option>"#) && !html.contains(r#"<option value="us-east-1">"#));
         assert!(!html.contains("Default machine"), "machines are on Workflows");
-        // AWS: a network of your own, by region, as it is set.
-        // (The account's, under Clouds.)
-        assert!(html.contains(r#"<span>Your own network</span>"#) && html.contains(">us-east-2 subnet-0aaaaaaaa sg-0cccccccc private</textarea>") && html.contains("your own network in Ohio"));
+        // AWS: a network of your own, by region, as it is set, on its page.
+        let aws_page = page(&mut d, "aws", &view);
+        assert!(aws_page.contains(r#"<span>Your own network</span>"#) && aws_page.contains(">us-east-2 subnet-0aaaaaaaa sg-0cccccccc private</textarea>") && aws_page.contains("<strong>Network</strong><small>Your own network in Ohio</small>"), "{aws_page}");
         // Cloudflare's location, as set (here: Cloudflare chooses); the area near the code hosts marked, and AWS's region.
         assert!(html.contains(r#"<option value="auto" selected>Automatic: Cloudflare chooses</option>"#) && html.contains("Eastern North America · closest to GitHub</option>"));
         assert!(html.contains("us-east-1 · closest to GitHub</small>"));
-        // Cloudflare: where GitHub's full image is published, if anywhere (empty: the small image).
-        assert!(html.contains(r#"name="image" value="""#) && html.contains("GitHub&#39;s full image") || html.contains("GitHub's full image"));
+        // Cloudflare: where GitHub's full image is published, if anywhere (empty: the small image), on its page.
+        let cf_page = page(&mut d, "cloudflare", &view);
+        assert!(cf_page.contains(r#"name="image" value="""#) && cf_page.contains("<strong>Runner image</strong><small>GitHub&#39;s small runner image</small>"), "{cf_page}");
         // Settings: its name and its labels, a row each, changed in its dialog. The only label has no Remove.
         let html = d.render("settings", &[view.clone()], None);
         preview("settings", &html);
@@ -10240,7 +10228,9 @@ mod tests {
         assert!(cache_card(&v, Some(&serde_json::json!({ "repos": [], "now_ms": 1 }))).contains("Nothing kept yet."));
         let mut off = view(status(serde_json::json!({ "routing": { "cache": { "off": true, "size_gb": 50 } } })));
         let html = cache_card(&off, None);
-        assert!(html.contains("<small>Off. Jobs use GitHub") && html.contains("Turn on") && html.contains(r#"value="50""#) && !html.contains("Nothing kept"));
+        // (Off: its sizes are not offered until it is on again.)
+        assert!(html.contains("<small>Off. Jobs use GitHub") && html.contains("Turn on") && !html.contains(r#"value="50""#) && !html.contains("Each repository") && !html.contains("Nothing kept"));
+        assert!(plain(&cache_card(&v, None)).contains("Each repositoryUp to 25 GB · the least recently used go firstChange") && plain(&cache_card(&v, None)).contains("Unused for7 days · then an entry goesChange"));
         off.aws = false;
         assert!(cache_card(&off, None).is_empty(), "no AWS machines, no cache");
     }
@@ -10678,10 +10668,10 @@ mod tests {
             status: Some(serde_json::json!({ "containers": true, "launchers": [], "jobs": [], "app": { "slug": "superci-acme", "owner": "acme", "org": true }, "installations": [{ "account": "acme", "repositories": "all" }] })) };
         let html = d.render("repos", &[view.clone()], None);
         preview("repos", &html);
-        // GitHub connected, GitLab one click away (its row's button opens its three steps), more hosts folded as coming.
-        assert!(html.contains("Where jobs come from") && html.contains("Jobs from acme (all repositories)") && html.contains("https://github.com/organizations/acme/settings/apps/superci-acme"));
+        // GitHub connected, a card; GitLab from Connect a code host (its pick opens its three steps), more hosts folded as coming.
+        assert!(html.contains(">Connect a code host</button>") && html.contains("acme · all repositories") && html.contains("https://github.com/organizations/acme/settings/apps/superci-acme"));
         let dialog = |html: &str, id: &str| { let start = html.find(&format!(r#"<dialog class="report-modal prompt-modal perm-modal" id="{id}""#)).unwrap_or_else(|| panic!("{id}")); html[start..start + html[start..].find("</dialog>").unwrap()].to_string() };
-        assert!(html.contains(r#"onclick="document.getElementById('gl-add').showModal()">Connect</button>"#));
+        assert!(html.contains(r#"onclick="this.closest('dialog').close();document.getElementById('gl-add').showModal()""#) && html.contains("<strong>GitLab</strong>"));
         let gl = dialog(&html, "gl-add");
         // Where it is (gitlab.com, or your own: its address then), a token made there with the scopes ticked, pasted here.
         assert!(gl.contains("<h2>Where is your GitLab?</h2>") && gl.contains(r#"name="gl-where" value="public" checked"#) && gl.contains(r#"<div class="perm-field" data-own hidden><input type="text" name="own_url""#));
@@ -10698,7 +10688,7 @@ mod tests {
         two.gitlab = true;
         let both = d.render("repos", &[two.clone()], None);
         preview("repos-gitlabs", &both);
-        assert!(both.contains("<strong>GitLab · gitlab.com</strong>") && both.contains("<strong>GitLab · gitlab.corp.example</strong>") && both.contains(r#"href="/?p=gitlab&g=gcorp">Settings</a>"#) && both.contains(r#"href="/?p=gitlab&g=">Settings</a>"#));
+        assert!(both.contains("<strong>GitLab · gitlab.com</strong>") && both.contains("<strong>GitLab · gitlab.corp.example</strong>") && both.contains(r#"<a class="prov-card" href="/?p=gitlab&amp;g=gcorp">"#) && both.contains(r#"<a class="prov-card" id="gitlab" href="/?p=gitlab&amp;g=">"#));
         assert!(both.contains("<strong>Another GitLab</strong>") && dialog(&both, "gl-add").contains(r#"aria-label="Add a GitLab""#) && both.matches(r#"id="gl-add""#).count() == 1);
         // Each job opens its page here, which links to its own GitLab; each token has its own row under Permissions.
         let jobs = d.render("jobs", &[two.clone()], None);
@@ -10803,11 +10793,11 @@ mod tests {
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let page = d.render("runs", &[view.clone()], None);
         preview("runs", &page);
-        assert!(page.contains(r#"<a class="tab" role="tab" href="/?p=runs" aria-selected="true">Runs</a><a class="tab" role="tab" href="/?p=jobs" aria-selected="false">Jobs</a>"#) && page.contains("<h2>Recent runs</h2>"), "{page}");
+        assert!(page.contains(r#"<a class="tab" role="tab" href="/?p=runs" aria-selected="true">By run</a><a class="tab" role="tab" href="/?p=jobs" aria-selected="false">By job</a>"#) && page.contains("<h2>Recent runs</h2>"), "{page}");
         assert!(page.contains(r#"<small class="jt-why held">Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine</small></span><span class="jt-runner count">3 jobs</span><span class="jt-num">9m 17s</span><span class="jt-num">$0.53</span><span class="jt-state bad"><i></i>Failed</span>"#), "{page}");
         assert!(page.contains(r#"<span class="jt-runner count">1 job</span>"#) && page.contains(r#"<span class="jt-state accent"><i></i>Running</span>"#) && page.contains("app · attempt 2"));
         let jobs_page = d.render("jobs", &[view], None);
-        assert!(jobs_page.contains(r#"href="/?p=jobs" aria-selected="true">Jobs</a>"#) && jobs_page.contains("<h2>Recent jobs</h2>"));
+        assert!(jobs_page.contains(r#"href="/?p=jobs" aria-selected="true">By job</a>"#) && jobs_page.contains(r#"<h1 class="page-title">Runs</h1>"#) && jobs_page.contains("<h2>Recent jobs</h2>"));
         assert!(Dashboard::sidebar("runs").contains(r#"<a href="/?p=runs" aria-current="true">"#) && Dashboard::sidebar("jobs").contains(r#"<a href="/?p=runs" aria-current="true">"#));
     }
 
@@ -10948,7 +10938,7 @@ mod tests {
         // bar on the other.
         let older = d.render("overview", &[view(false)], None);
         assert!(older.contains(r#"<div class="kpi-num">3</div><div class="kpi-cap">jobs</div>"#));
-        assert!(older.contains(r#"<title>an hour ago: 1 ran, 1 did not</title>"#) && older.contains(r#"<rect class="b" x="222.0" y="12.5" "#), "{older}");
+        assert!(older.contains(r#"<title>an hour ago: 1 ran, 1 did not</title>"#) && older.contains(r#"<rect class="b" x="221.5" y="12.5" "#), "{older}");
         // Runs is the page in the sidebar, its Runs tab first.
         assert!(Dashboard::sidebar("overview").contains(r#"<a href="/?p=runs" aria-current="false">"#) && Dashboard::sidebar("overview").contains("<span>Runs</span>"));
     }
@@ -12277,15 +12267,15 @@ mod rest_tests {
     #[test]
     fn a_places_budget_and_a_repository_without_its_name_are_shown() {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws", "monthly_usd": 50.0, "max_jobs": 4 }] } })) };
-        let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None);
-        assert!(card.contains(r#"name="usd" min="1" step="1" placeholder="No limit" value="50""#) && card.contains("4 at once"), "{card}");
+        let card = pools_card(&v, &HashMap::new(), None, None);
+        assert!(card.contains(r#"name="usd" min="1" step="1" placeholder="No limit" value="50""#) && card.contains("Up to 4 jobs at once<br>$0.00 of $50.00 this month"), "{card}");
         // A provider with no number set says what it runs at once, on its row and in its settings: Cloudflare the 20 of
         // SuperCI's, AWS and Modal as many as their account allows.
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }] } })) };
-        let card = pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None);
-        assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("Up to 20 at once"), "{card}");
+        let card = pools_card(&v, &HashMap::new(), None, None);
+        assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("Up to 20 jobs at once<br>$0.00 this month · no budget"), "{card}");
         assert!(card.contains(r#"placeholder="No limit">"#) && card.contains("Left empty: as many as your AWS account allows.") && card.contains(">As many as your AWS account allows<"), "{card}");
-        assert!(card.contains("Left empty: as many as your Modal workspace allows.") && card.contains("When it cannot start a machine"), "{card}");
+        assert!(card.contains("Left empty: as many as your Modal workspace allows.") && card.contains(">As many as your Modal workspace allows<"), "{card}");
         let cache = plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [{ "id": "gh123", "entries": 1, "bytes": 10, "used_ms": 1 }] }))));
         assert!(cache.contains("Repository 123"), "{cache}");
     }
@@ -12311,8 +12301,8 @@ mod rest_tests {
         let html = |name: &str, flash: Option<&str>| queue_page_of(Some(&v), name, flash);
         let page = |name: &str| plain(&html(name, Some("Saved.")));
         let standard = page("standard");
-        assert!(standard.contains("standard Default") && standard.contains("runs-on: superci, or superci/queue=standard") && !standard.contains("Make default") && !standard.contains("Delete")
-            && standard.contains("AWS. The default queue's runners are the order on the Runners page.") && standard.contains("None of its jobs among the latest") && standard.contains("Saved.") && !standard.contains("Formerly"), "{standard}");
+        assert!(standard.starts_with("‹ RoutingstandardDefault") && standard.contains("Jobs whose label names no queue, or this labelruns-on: superciCopy") && standard.contains("runs-on: superci, or superci/queue=standard") && !standard.contains("Make default") && !standard.contains("Delete")
+            && standard.contains("Change in Routing ›Tried in this order: the first with room takes the job.AWS spot") && standard.contains("None of its jobs among the latest") && standard.contains("Saved.") && !standard.contains("ormerly"), "{standard}");
         assert!(standard.contains("Jobs whose label names no queue (runs-on: superci) still come here.") && standard.contains("None of the latest jobs named it."), "{standard}");
         // Each part a line, opened in place, saved by itself: pickers, numbers, checkboxes and chips.
         let release = page("release");
@@ -12329,11 +12319,12 @@ mod rest_tests {
             && raw.contains(r#"<div class="chips-in" data-chips="tags" hidden>"#) && raw.contains(r#"<input type="radio" name="tags-any" value="any" checked>"#) && raw.contains(r#"<div class="chips-in" data-chips="pins"><span class="chip-x" data-v="acme/eu-*">"#), "{raw}");
         // Its runners: its own list, × and Add back to its page; renamed in a dialog naming where it was named lately.
         assert!(html("deploy", None).matches(r#"name="part" value="add""#).count() == 1 && !html("deploy", None).contains(r#"name="runner" value="aws-on-demand""#), "{}", html("deploy", None));
-        assert!(raw.contains(r#"<section class="card" id="queue-runners">"#) && raw.contains(r#"data-order="aws-on-demand" data-queue="release""#) && !raw.contains(r#"name="to" value="runners""#) && raw.contains("<summary>+ Add a runner</summary>"), "{raw}");
+        assert!(raw.contains(r#"<section class="card" id="queue-runners">"#) && raw.contains(r#"data-order="aws-on-demand" data-queue="release""#) && !raw.contains(r#"name="to" value="runners""#) && raw.contains("Add a runner</button>") && raw.contains(">Remove from release</button>"), "{raw}");
+        assert!(release.contains("releaseMake default") && release.contains("Jobs with this labelruns-on: superci/queue=releaseCopy") && release.contains("Delete this queue") && !raw.contains("pool-0"), "{release}");
         assert!(raw.contains(r#"id="q-rename""#) && raw.contains(r#"<input type="hidden" name="part" value="rename">"#) && raw.contains("<ul class=\"seen-in\"><li>acme/app · Release</li></ul>") && !release.contains("still come here"), "{raw}");
         // Renamed: by a name it had too, those said; its jobs under them its own; a job of no workflow said so.
         let deploy = page("ship");
-        assert!(deploy.starts_with("deploy") && deploy.contains("Formerly ship, out.") && deploy.contains("Who may use itrepositories acme/app · forks' pull requests refused") && deploy.contains("acme/web · a workflow") && deploy.contains("No runners yet"), "{deploy}");
+        assert!(deploy.starts_with("‹ Routingdeploy") && deploy.contains("Jobs with this label · formerly ship, outruns-on") && deploy.contains("Who may use itrepositories acme/app · forks' pull requests refused") && deploy.contains("acme/web · a workflow") && deploy.contains("No runners yet"), "{deploy}");
         assert!(html("deploy", None).contains(r#"href="/?p=jobs&filter=queue%3Adeploy,ship,out""#) && html("deploy", None).contains(r#"<option value="windows" selected>Windows</option>"#) && !html("deploy", None).contains("notice\">"), "{deploy}");
         assert!(page("nope").contains("nope is no queue of this CI"), "{}", page("nope"));
         assert!(plain(&queue_page_of(None, "release", None)).contains("Queue"));
@@ -12344,7 +12335,7 @@ mod rest_tests {
         let mut v = seen_as(aws_plane("p0", NOWHERE), bare);
         v.aws = false;
         let standard = queue_page_of(Some(&v), "standard", None);
-        assert!(!standard.contains(r#"name="region""#) && plain(&standard).contains("None yet. The default queue's runners"), "{standard}");
+        assert!(!standard.contains(r#"name="region""#) && plain(&standard).contains("None yet: its jobs fail until one is added."), "{standard}");
         // (What a change waits for in the status.)
         let s = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "release" }], "routing": { "default_queue": "release" } });
         assert!(queue_shown(&s, "release", false, "release") && !queue_shown(&s, "release", true, "release") && !queue_shown(&s, "release", false, "standard") && !queue_shown(&serde_json::json!({ "queues_kept": false }), "release", false, "standard"));
@@ -12376,7 +12367,7 @@ mod rest_tests {
     fn a_further_accounts_on_demand_runner_is_said_as_on_demand() {
         let status = |connected: bool| serde_json::json!({ "routing": { "order": [{ "cloud": "aws-two" }, { "cloud": "aws-two-on-demand" }] }, "accounts": [{ "name": "aws-two", "provider": "aws", "cloud_id": "222222222222" }],
             "runners": [{ "name": "aws-two", "account": "aws-two" }, { "name": "aws-two-on-demand", "account": "aws-two", "on_demand": true }], "aws_further": [{ "name": "aws-two", "account_id": "222222222222", "connected": connected }] });
-        let card = |connected: bool| plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status(connected)), &HashMap::new(), None, &HashMap::new(), None, None));
+        let card = |connected: bool| plain(&pools_card(&seen_as(aws_plane("p0", NOWHERE), status(connected)), &HashMap::new(), None, None));
         let added = card(true);
         assert!(added.contains("On-demand machines of any size, never taken back") && !added.contains("Not added"), "{added}");
         // (Its account not connected: neither is added, said so.)
@@ -12391,10 +12382,64 @@ mod rest_tests {
         let page = |status: serde_json::Value, aws: bool| { let mut v = seen_as(aws_plane("p0", NOWHERE), status); v.aws = aws; d.runners_page(Some(&v)) };
         let queues = serde_json::json!({ "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }] }, "queues": [{ "name": "standard", "order": ["aws"] }] });
         assert!(page(queues.clone(), true).contains(r#"id="new-queue""#));
-        let older = serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }] } });
-        assert!(!page(older, true).contains(r#"id="new-queue""#), "a control plane from before queues");
+        // (One from before queues: New queue says to update it first.)
+        let older = page(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }] } }), true);
+        assert!(older.contains(r#"id="new-queue""#) && older.contains("Queues need control plane 0.21.1 or newer") && !older.contains(r#"action="/queue""#), "a control plane from before queues");
         let none = page(queues, false);
         assert!(none.contains("No runners yet") && !none.contains(r#"id="new-queue""#), "no runner yet");
+    }
+
+    /// Workflows: with several queues, how a label names another one, and that the default machine is the default
+    /// queue's; with one, no such step.
+    #[test]
+    fn workflows_say_how_a_label_names_another_queue() {
+        let d = Dashboard::new();
+        let seen = |queues: serde_json::Value| { let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }] }, "queues": queues })); (v.github, v.aws) = (true, true); v };
+        let two = d.workflows_page(Some(&seen(serde_json::json!([{ "name": "standard", "order": ["aws"] }, { "name": "release", "order": ["aws"] }]))));
+        assert!(plain(&two).contains("Another queue (release): name it in the label, like acmeci/queue=release. Without one, a job goes to standard."), "{two}");
+        assert!(two.contains(r#"What <code>acmeci</code> runs on in <a href="/?p=queue&name=standard">standard</a>, and anything a label leaves out."#), "{two}");
+        assert!(!plain(&d.workflows_page(Some(&seen(serde_json::json!([{ "name": "standard", "order": ["aws"] }]))))).contains("Another queue"));
+    }
+
+    /// Repositories with GitLab alone: its card, and GitHub offered first in Connect a code host beside another GitLab.
+    #[test]
+    fn repositories_with_gitlab_alone_offer_github_from_connect() {
+        let d = Dashboard::new();
+        let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" }, "gitlabs": [{ "id": "", "url": "https://gitlab.com", "scopes": ["api", "create_runner", "manage_runner"] }] }));
+        (v.github, v.gitlab) = (false, true);
+        let page = d.repos_page(Some(&v));
+        assert!(page.contains(r#"<a class="prov-card" id="gitlab" href="/?p=gitlab&amp;g=">"#) && page.contains("gitlab.com · jobs from the projects you turn on") && !page.contains("Where jobs come from"), "{page}");
+        assert!(page.contains(r#"<strong>GitHub</strong><small>A private App in your organization"#) && page.contains("<strong>Another GitLab</strong>") && page.matches(r#"id="gh-add""#).count() == 1, "{page}");
+    }
+
+    /// A provider's page: its name as the title, how it is, whether the control plane runs with it; its runners as
+    /// Routing's rows (one taken out said so, with no gear); none such, said.
+    #[test]
+    fn a_providers_page_is_titled_by_it_and_lists_its_runners() {
+        let mut d = Dashboard::new();
+        let status = serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "aws": { "account_id": "123456789012", "region": "us-east-1" }, "aws_regions": ["us-east-1"],
+            "routing": { "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand", "off": true }, { "cloud": "cloudflare" }] } });
+        let mut v = seen_as(aws_plane("p0", NOWHERE), status);
+        v.aws = true;
+        let mut page = |word: &str| { d.provider_shown = word.into(); d.provider_page(Some(&v)) };
+        let aws = page("aws");
+        assert!(aws.contains(r#"<h1 class="page-title">AWS</h1><span class="pill good"><i></i>Connected</span>"#) && aws.contains(r#" · <a href="/?p=planes">runs the control plane</a>"#), "{aws}");
+        assert!(aws.contains(r#"<li class="pool step still"><div class="step-top">"#) && aws.contains(r#"aria-label="AWS spot settings""#) && aws.contains(r#"<strong>AWS on-demand</strong><span class="pill open"><i></i>Taken out</span>"#) && !aws.contains(r#"aria-label="AWS on-demand settings""#), "{aws}");
+        let cf = page("cloudflare");
+        assert!(cf.contains(r#"<h1 class="page-title">Cloudflare</h1>"#) && !cf.contains("runs the control plane"), "{cf}");
+        assert!(page("nope").contains("No such provider"));
+    }
+
+    /// Routing's spend chip: this month's against the CI's limit, and today's where a day's limit is kept; at either,
+    /// said so.
+    #[test]
+    fn the_spend_chip_says_the_day_and_when_a_limit_is_reached() {
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "account_limits": true, "daily_limits": true, "spend": { "aws": 2.0 }, "spend_today": { "aws": 1.0 },
+            "routing": { "monthly_usd": 10.0, "daily_usd": 1.0, "order": [{ "cloud": "aws" }] } }));
+        let (chip, dialog) = spend_chip(&v, 0);
+        assert!(chip.contains(r#"$2.00 of $10.00 this month · $1.00 of $1.00 today<span class="pill bad"><i></i>At its limit</span>"#) && dialog.contains(r#"id="limit-all""#), "{chip}");
+        let under = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "account_limits": true, "spend": { "aws": 2.0 }, "routing": { "monthly_usd": 10.0, "order": [{ "cloud": "aws" }] } }));
+        assert!(spend_chip(&under, 0).0.contains(">$2.00 of $10.00 this month<svg") , "{}", spend_chip(&under, 0).0);
     }
 
     /// The Runners page by queue: one queue (or a control plane that keeps none), the providers' card as ever;
@@ -12409,10 +12454,12 @@ mod rest_tests {
         let cards = |status: serde_json::Value| { let v = seen(status); queue_cards(&v, |a: Option<AsQueue>| match a {
             None => "POOLS AS EVER".to_string(),
             Some(AsQueue { head, note, own: None }) => format!("<b>POOLS</b>{head}|{note}|"),
-            own => pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, own),
+            own => pools_card(&v, &HashMap::new(), None, own),
         }) };
-        assert_eq!(cards(serde_json::json!({ "routing": {} })), "POOLS AS EVER");
-        assert_eq!(cards(serde_json::json!({ "routing": {}, "queues": [{ "name": "standard" }] })), "POOLS AS EVER");
+        // (A control plane from before queues, or with one: standard's card, as every queue's.)
+        let one = plain(&cards(serde_json::json!({ "labels": ["acmeci"], "routing": {} })));
+        assert_eq!(one, "POOLSstandardDefault|runs-on: acmeciCopyJobs whose label names no queue.|");
+        assert_eq!(plain(&cards(serde_json::json!({ "labels": ["acmeci"], "routing": {}, "queues": [{ "name": "standard" }] }))), one);
         let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "modal", "off": true }, { "cloud": "aws-on-demand" }] },
             "queue_jobs": { "release": { "running": 1 } }, "queues": [
             { "name": "standard", "order": ["aws", "aws-on-demand"], "allow": { "forks": true } }, { "name": "forkless" },
@@ -12420,24 +12467,26 @@ mod rest_tests {
         let v = seen(status.clone());
         let html = cards(status);
         let page = plain(&html);
-        assert!(page.starts_with("POOLSstandardDefaultRules and limits|Jobs whose label names no queue: runs-on: acmeci · any run. The first provider"), "{page}");
-        assert!(page.contains("forklessRules and limitsJobs labelled runs-on: acmeci/queue=forkless · any run but forks'.") && page.contains("No runners yet: its jobs fail until one is added."), "{page}");
-        assert!(page.contains("release1 runningRules and limitsJobs labelled runs-on: acmeci/queue=release · runs its rules allow."), "{page}");
+        assert!(page.starts_with("POOLSstandardDefault|runs-on: acmeciCopyJobs whose label names no queue.|"), "{page}");
+        assert!(page.contains("forklessruns-on: acmeci/queue=forklessCopyNo runners yet: its jobs fail until one is added.Add a runner"), "{page}");
+        // (Its rules in chips, each saying what it names.)
+        assert!(page.contains("release1 runningbranch mainruns-on: acmeci/queue=releaseCopy"), "{page}");
         // Each row as the default's shows it (its limits and state), × taking it out of the queue; the order's others
         // added from a list that opens in place (Modal, taken out of the order, not among them).
         let forkless = &html[html.find(r#"id="queue-forkless""#).unwrap()..html.find(r#"id="queue-release""#).unwrap()];
-        assert!(html[html.find(r#"id="queue-all""#).unwrap()..].contains("Every runner of the order is in it."), "{html}");
-        assert!(forkless.contains("<summary>+ Add a runner</summary>") && forkless.matches(r#"name="part" value="add""#).count() == 2 && !forkless.contains(r#"value="modal""#), "{forkless}");
+        assert!(html[html.find(r#"id="queue-all""#).unwrap()..].contains("Every runner you have is in it."), "{html}");
+        assert!(forkless.contains("Add a runner</button>") && forkless.matches(r#"name="part" value="add""#).count() == 2 && !forkless.contains(r#"value="modal""#), "{forkless}");
         // release's runners, in its order, dragged as its runners: on-demand's settings where the default queue's order
         // has them, Modal's none (not in that order on this control plane).
-        assert!(html.contains(r#"<ol class="pools" data-order="aws-on-demand,modal" data-queue="release">"#), "{html}");
+        assert!(html.contains(r#"<ol class="pools route-list" data-order="aws-on-demand,modal" data-queue="release">"#), "{html}");
         let at = v.order().iter().position(|p| p.cloud == "aws-on-demand").expect("on-demand in the order");
         let release = &html[html.find(r#"id="queue-release""#).unwrap()..html.find(r#"id="queue-all""#).unwrap()];
-        assert_eq!(release.matches("showModal()").count(), 1, "{release}");
-        assert!(release.matches(r#"name="part" value="remove""#).count() == 2 && release.contains(r#"aria-label="Remove AWS on-demand from release""#) && release.contains(r#"<li class="pool in-queue" draggable="true" data-cloud="aws-on-demand">"#) && release.contains(r#"<span class="pool-now"><span class="lim">"#), "{release}");
-        assert!(release.matches(r#"name="part" value="add""#).count() == 1 && release.contains(r#"<input type="hidden" name="runner" value="aws"><input type="hidden" name="to" value="runners"><button class="button secondary sm">Add</button>"#), "{release}");
-        assert!(release.contains(&format!(r#"onclick="document.getElementById('pool-{at}').showModal()""#)), "{release}");
-        assert!(html.contains(r#"href="/?p=queue&name=release">Rules and limits"#) && html.contains(r#"id="queue-forkless""#), "{html}");
+        // (Its settings, on-demand's alone, and its Add dialog.)
+        assert_eq!(release.matches("showModal()").count(), 2, "{release}");
+        assert!(release.matches(r#"name="part" value="remove""#).count() == 2 && release.contains(">Remove from release</button>") && release.contains(r#"<li class="pool step" draggable="true" data-cloud="aws-on-demand">"#) && release.contains(r#"<span class="menu-note">"#), "{release}");
+        assert!(release.matches(r#"name="part" value="add""#).count() == 1 && release.contains(r#"<input type="hidden" name="runner" value="aws"><input type="hidden" name="to" value="runners"><button class="add-tile" aria-label="Add AWS spot">"#), "{release}");
+        assert!(release.contains(&format!(r#"document.getElementById('pool-{at}').showModal()""#)), "{release}");
+        assert!(html.contains(r#"<a class="q-head" href="/?p=queue&name=release"><h2>release</h2>"#) && html.contains(r#"id="queue-forkless""#), "{html}");
     }
 
     /// A queue's change, against each kind of control plane: what it writes, or why not.
@@ -12650,7 +12699,7 @@ mod rest_tests {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": {} })) };
         assert!(plain(&cache_card(&v, Some(&serde_json::json!({ "now_ms": 1, "repos": [], "images": { "layers": 3, "bytes": 2_000_000 } })))).contains("3 layers kept now (2.0 MB)."));
         let v = seen_as(cf_plane("p1", NOWHERE), serde_json::json!({ "cloudflare_location": null, "containers": true, "routing": { "order": [{ "cloud": "cloudflare" }] } }));
-        assert!(pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None).contains(r#"<option value="enam" selected>"#));
+        assert!(pools_card(&v, &HashMap::new(), None, None).contains(r#"<option value="enam" selected>"#));
         // What GitHub's App asks for anew of a control plane from before versions were said.
         let first = PlaneView { version: Some("0.0.1".into()), ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } })) };
         assert!(new_needs(&first, &[]).iter().any(|(cloud, _)| *cloud == "gitlab"));
@@ -12837,7 +12886,7 @@ mod rest_tests {
         // Modal's Functions: their row says this month's preemptions; a word too long for a second row is refused only
         // where a runner has one; Cloudflare's has none.
         let v = seen_as(modal_plane("p2", NOWHERE), with_further_all(serde_json::json!({ "preempted": { "month": 2, "rerun": 1 } })));
-        let card = plain(&pools_card(&v, &HashMap::new(), None, &HashMap::new(), None, None));
+        let card = plain(&pools_card(&v, &HashMap::new(), None, None));
         assert!(card.contains("2 preempted · 1 run again"), "{card}");
         assert!(!plain(&machines_card(&v).1).contains("modal-two-functions"));
         let (long, none) = ("a-word-of-twenty-three-c", Records::default());
@@ -12897,7 +12946,7 @@ mod rest_tests {
             status["accounts"].as_array_mut().unwrap().push(serde_json::json!({ "name": word, "provider": provider, "cloud_id": id }));
             status["runners"].as_array_mut().unwrap().push(serde_json::json!({ "name": word, "account": word, "gone": true }));
         }
-        for (plane, say) in [(aws_plane("p2", &plane_answering(status.clone())), "Runner providers"), (cf_plane("p2", &plane_answering(status.clone())), "Runner providers"), (modal_plane("p2", &plane_answering(status.clone())), "Runner providers")] {
+        for (plane, say) in [(aws_plane("p2", &plane_answering(status.clone())), "Add a runner"), (cf_plane("p2", &plane_answering(status.clone())), "Add a runner"), (modal_plane("p2", &plane_answering(status.clone())), "Add a runner")] {
             let mut d = Dashboard::new();
             d.modal = Some(modal_session("two"));
             d.modal_others = vec![modal_session("three")];

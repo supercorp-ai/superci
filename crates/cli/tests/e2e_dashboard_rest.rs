@@ -1283,13 +1283,13 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let until = |what: &str, p: &str, f: &dyn Fn(&str) -> bool| { for _ in 0..80 { if f(&page(p)) { return } std::thread::sleep(std::time::Duration::from_millis(250)) } panic!("{what}: {}", page(p)) };
     let send = |fields: &[(&str, &str)]| { let (status, to, said) = common::post(&link, "/queue", fields); (status, to, common::words(&said)) };
     // One queue: the providers as ever, a new one named from the top of the page.
-    until("the providers as ever", "runners", &|w| w.contains("Runner providers") && w.contains("New queue") && !w.contains("Rules and limits"));
+    until("the providers as ever", "runners", &|w| w.contains("Add a runner") && w.contains("New queue") && !w.contains("Rules and limits"));
     // Named in its dialog: on to its page.
     let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
     // Two: a card for each, the default first.
-    until("a card for each", "runners", &|w| w.find("standard Default Rules and limits Jobs whose label names no queue").zip(w.find("release Rules and limits Jobs labelled runs-on: superci/queue=release")).is_some_and(|(s, r)| s < r));
-    until("its page", "queue&name=release", &|w| w.contains("Jobs name it with runs-on: superci/queue=release") && w.contains("No runners yet: its jobs fail until one is added") && w.contains("Latest jobs All its jobs None of its jobs among the latest"));
+    until("a card for each", "runners", &|w| w.find("standard Default runs-on: superci Copy Jobs whose label names no queue").zip(w.find("release runs-on: superci/queue=release Copy")).is_some_and(|(s, r)| s < r));
+    until("its page", "queue&name=release", &|w| w.contains("release Make default Jobs with this label runs-on: superci/queue=release Copy") && w.contains("No runners yet: its jobs fail until one is added") && w.contains("Latest jobs All its jobs None of its jobs among the latest"));
     assert!(common::part(&link, "/?p=queue&name=release&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Arelease""#));
     // Its runners: added from its list at the end (one there already, not again), one taken out, and dragged; back to
     // its page, or to the Runners page from its card there.
@@ -1311,7 +1311,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     }
     // (Its card on the Runners page alike; every runner of this control plane's order in it, none left to add.)
     let (own, runners) = (html("queue&name=release"), html("runners"));
-    assert!(own.contains(r#"aria-label="Remove Cloudflare from release""#) && runners.contains(r#"aria-label="Remove Cloudflare from release""#) && runners.contains(r#"<input type="hidden" name="to" value="runners">"#), "{own}\n{runners}");
+    assert!(own.contains(">Remove from release</button>") && runners.contains(">Remove from release</button>") && runners.contains(r#"<input type="hidden" name="to" value="runners">"#), "{own}\n{runners}");
     // Its machine, limits, and who may use it, each by itself.
     for (fields, shown) in [
         (vec![("part", "machine"), ("cpu", "2"), ("ram", "8")], "2 CPU"),
@@ -1369,8 +1369,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     // refused to a new queue; renamed back, taking its own former name.
     let (status, to, said) = send(&[("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "deploy")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=deploy"), "{said}");
-    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs name it with runs-on: superci/queue=deploy") && w.contains("Formerly release") && w.contains("2 at once"));
-    assert!(page("queue&name=release").contains("Formerly release") && common::part(&link, "/?p=queue&name=deploy&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Adeploy,release""#));
+    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs with this label · formerly release runs-on: superci/queue=deploy") && w.contains("2 at once"));
+    assert!(page("queue&name=release").contains("formerly release") && common::part(&link, "/?p=queue&name=deploy&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Adeploy,release""#));
     let (status, _, words) = send(&[("action", "create"), ("name", "release")]);
     assert!(status == 409 && words.contains("release was what deploy was called"), "{status} {words}");
     let (status, to, _) = send(&[("action", "update"), ("name", "deploy"), ("part", "rename"), ("new_name", "release")]);
