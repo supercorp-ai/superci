@@ -12366,6 +12366,12 @@ mod rest_tests {
         v.aws = false;
         let standard = queue_page_of(Some(&v), "standard", None);
         assert!(!standard.contains(r#"name="region""#) && plain(&standard).contains("None yet: its jobs fail until one is added."), "{standard}");
+        // (A runner in the default queue that the order does not have, as a newer SuperCI may keep: said as itself.)
+        let mut other = status.clone();
+        other["queues"][0]["order"] = serde_json::json!(["modal"]);
+        assert!(plain(&queue_page_of(Some(&seen_as(aws_plane("p0", NOWHERE), other)), "standard", None)).contains("ModalSandboxes"));
+        // (A dialog cut off before its end is no dialog to take.)
+        assert_eq!(dialogs_in(r#"<dialog class="dlg" id="pool-0">cut off"#, r#"id="pool-0""#), "");
         // (What a change waits for in the status.)
         let s = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "release" }], "routing": { "default_queue": "release" } });
         assert!(queue_shown(&s, "release", false, "release") && !queue_shown(&s, "release", true, "release") && !queue_shown(&s, "release", false, "standard") && !queue_shown(&serde_json::json!({ "queues_kept": false }), "release", false, "standard"));
