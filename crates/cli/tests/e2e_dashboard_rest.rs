@@ -1284,6 +1284,13 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let send = |fields: &[(&str, &str)]| { let (status, to, said) = common::post(&link, "/queue", fields); (status, to, common::words(&said)) };
     // One queue: the providers as ever, a new one named from the top of the page.
     until("the providers as ever", "routing", &|w| w.contains("Add a runner") && w.contains("New queue") && !w.contains("Rules and limits"));
+    // The default queue's machine from its page before any queue is kept: the control plane's machine, as it always
+    // was, and still no queue kept.
+    let (status, to, said) = send(&[("action", "update"), ("name", "standard"), ("part", "machine"), ("cpu", "4")]);
+    assert_eq!((status, to.as_str()), (303, "/?p=queue&name=standard"), "{said}");
+    let machine: serde_json::Value = serde_json::from_slice(&common::superci(&home, &["machine", "retrieve", "--json"]).stdout).unwrap_or_default();
+    let kept: serde_json::Value = serde_json::from_slice(&common::superci(&home, &["queues", "list", "--json"]).stdout).unwrap_or_default();
+    assert_eq!((machine["machine"]["cpu"].as_u64(), kept["kept"].as_bool()), (Some(4), Some(false)), "{machine} {kept}");
     // Named in its dialog: on to its page.
     let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));

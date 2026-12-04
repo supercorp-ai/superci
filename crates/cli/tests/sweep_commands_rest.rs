@@ -683,7 +683,8 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
     // Nothing kept: no control plane to look at, no sign-in to change one with.
     for args in debug.iter().copied().chain([&["runs", "create", WORKFLOW][..], &["accounts", "update", "aws", "--monthly-usd=5"], &["secrets", "delete", "NPM_TOKEN", "--confirm"],
         &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"], &["workspaces", "update", "nobody", "--plane=testplane0001"],
-        &["queues", "list"], &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"]]) {
+        &["queues", "list"], &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"],
+        &["runners", "list", "--queue=release"], &["runners", "order", "aws", "--queue=release"], &["machine", "retrieve", "--queue=release"]]) {
         refused(&empty, args, &[]);
     }
     // Only this computer's key: no cloud sign-in to change anything with.

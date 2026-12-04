@@ -1195,8 +1195,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
         }
         ("runners", "list") => {
-            let mut d = signed_in();
-            match queue_named(&view(&mut d)?, args) { Ok(Some(q)) => queue_runners(&mut d, &q), Ok(None) => runners_of(&mut d), Err(e) => usage(e) }
+            let v = view(&mut signed_in())?;
+            match queue_named(&v, args) { Ok(Some(q)) => Ok(queue_runners(&v, &q)), Ok(None) => Ok(runners_said(&v)), Err(e) => usage(e) }
         }
         ("connections", "list") => connections(),
         ("deliveries", operation @ ("list" | "retrieve")) => {
@@ -1379,19 +1379,18 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if let Some(q) = joins {
                 let q = joined(q, &word);
                 let name = q.name.clone();
-                d.act("/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")])?;
+                // (Made, it runs in the default queue: a step after it that stops says so, and how to finish.)
+                let stopped = |e: String| Fail::Failed(format!("{word} runs jobs now, in the default queue: putting it in the queue {name} alone stopped ({e}). `superci runners order … --queue={name}` and `superci runners order …` finish it."));
+                d.act("/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")]).map_err(stopped)?;
                 // (Every runner made joins the order, which is the default queue's: taken out of it, as `runners
                 // order` takes one out, it is in the one named alone.)
                 // (The default queue keeps one runner at least: the only one stays in it too, said so.)
-                let now = view(&mut d)?.order();
-                let alone = !now.iter().any(|p| !p.off && p.cloud != word);
-                if now.iter().any(|p| p.cloud == word && !p.off) && !alone {
-                    let (on, out): (Vec<String>, Vec<String>) = (now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect());
+                let (taken, alone) = taken_out(&view(&mut d)?.order(), &word);
+                if let Some((on, out)) = taken {
                     let names: Vec<String> = (0..on.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();
                     let mut fields: Vec<(&str, String)> = vec![field("action", "order")];
                     fields.extend(names.iter().zip(on.iter().chain(&out)).map(|(name, cloud)| (name.as_str(), cloud.clone())));
-                    to_set(&mut d)?;
-                    d.act("/routing", &fields)?;
+                    d.act("/routing", &fields).map_err(stopped)?;
                 }
                 if alone { return Ok(Done::said(format!("{word} runs jobs now, in the queue {name}, and in the default queue too: it keeps one runner at least, and {word} is the only one."))) }
                 return Ok(Done::said(format!("{word} runs jobs now, in the queue {name}.")))
@@ -1414,25 +1413,25 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("runners", "order") => {
             if args.words.len() < 3 { return usage("Say the order: `superci runners order aws aws-on-demand cloudflare`.") }
             let mut d = signed_in();
-            let now = view(&mut d)?.order();
+            let v = view(&mut d)?;
+            let now = v.order();
+            to_set(&mut d)?;
             // The places named, in that order; every other one is taken out of the order (its settings kept).
             let order: Vec<String> = args.words[2..].to_vec();
             // (Another queue's runners can be none: `none` empties it; the default queue keeps one at least.)
             let order = if order == ["none"] && args.get("queue").is_some() { vec![] } else { order };
             if let Some(unknown) = order.iter().find(|c| !now.iter().any(|p| p.cloud == **c)) { return usage(format!("{unknown} is not one of your runner providers ({}).", now.iter().map(|p| p.cloud.clone()).collect::<Vec<_>>().join(", "))) }
             // (Another queue's: its runners, those named in that order; the default queue's is the order itself.)
-            if let Some(q) = match queue_named(&view(&mut d)?, args) { Ok(q) => q, Err(e) => return usage(e) } {
+            if let Some(q) = match queue_named(&v, args) { Ok(q) => q, Err(e) => return usage(e) } {
                 let name = q.name.clone();
                 let q = superci_core::plane::Queue { order: order.clone(), ..q };
-                to_set(&mut d)?;
                 apply!(d, args, if order.is_empty() { format!("take every runner out of the queue {name}") } else { format!("give the queue {name} these runners, in this order: {}", order.join(", ")) }, "/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")]);
-                return queue_runners(&mut d, &q)
+                return Ok(queue_runners(&view(&mut d)?, &q))
             }
             let out: Vec<String> = now.iter().map(|p| p.cloud.clone()).filter(|c| !order.contains(c)).collect();
             let names: Vec<String> = (0..order.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();
             let mut fields: Vec<(&str, String)> = vec![field("action", "order")];
             fields.extend(names.iter().zip(order.iter().chain(&out)).map(|(name, cloud)| (name.as_str(), cloud.clone())));
-            to_set(&mut d)?;
             apply!(d, args, format!("set the order to {}{}", order.join(", "), if out.is_empty() { String::new() } else { format!(" (taking out {})", out.join(", ")) }), "/routing", &fields);
             let mut said = vec![format!("Order: {}.", order.join(", "))];
             if !out.is_empty() { said.push(format!("Taken out: {}.", out.join(", "))) }
@@ -2142,19 +2141,24 @@ pub fn machine_words(m: &Value) -> String {
     if machine.pairs().is_empty() { "each provider's standard machine (Linux, x64)".into() } else { format!("{said} ({})", machine.label("").trim_start_matches('/').replace('/', ", ")) }
 }
 
-fn runners_of(d: &mut Dashboard) -> Result<Done> {
-    let view = view(d)?;
+fn runners_of(d: &mut Dashboard) -> Result<Done> { Ok(runners_said(&view(d)?)) }
+
+/// A runner in a line, as `runners list` says it: where it starts machines, its jobs at once, its monthly limit.
+fn pool_line(p: &Value) -> String {
+    [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
+        p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| "jobs at once: as many as its account allows".into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
+        .into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("  ")
+}
+
+fn runners_said(view: &PlaneView) -> Done {
     let st = view.status.clone().unwrap_or_default();
     let pools = view.order();
     let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| view.default_jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
         "regions": if view.records().provider_of(&p.cloud) == "aws" { json!(view.pool_regions(p)) } else { Value::Null },
         "running": st["active"][&p.cloud].as_u64().unwrap_or(0), "spent_usd": st["spend"][&p.cloud].as_f64().unwrap_or(0.0) })).collect();
-    let line = |p: &Value| [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
-        p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| "jobs at once: as many as its account allows".into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
-        .into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("  ");
-    let mut said: Vec<String> = order.iter().filter(|p| p["taken_out"] != true).enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), line(p)).trim_end().to_string()).collect();
+    let mut said: Vec<String> = order.iter().filter(|p| p["taken_out"] != true).enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
     // (Not in the default queue: in the other queues that have it, or in none.)
-    let (queues, default) = queues_of(&view);
+    let (queues, default) = queues_of(view);
     let out: Vec<String> = order.iter().filter(|p| p["taken_out"] == true).filter_map(|p| p["cloud"].as_str()).map(|w| {
         let r#in: Vec<&str> = queues.iter().filter(|q| q.name != default && q.order.iter().any(|o| o == w)).map(|q| q.name.as_str()).collect();
         if r#in.is_empty() { format!("{w} (in no queue)") } else { format!("{w} (in {})", r#in.join(", ")) }
@@ -2165,7 +2169,7 @@ fn runners_of(d: &mut Dashboard) -> Result<Done> {
     let machine = serde_json::to_value(view.machine()).unwrap_or_default();
     // (By the label workflows name here: the first of the control plane's.)
     said.push(format!("`runs-on: {}` gets: {}.", view.label(), machine_words(&machine)));
-    Ok(Done { said, data: json!({ "ok": true, "order": order, "machine": machine, "aws_regions": view.aws_regions(), "aws_networks": st["aws_networks"], "cloudflare_location": st["cloudflare_location"], "cloudflare_image": st["cloudflare_image"] }) })
+    Done { said, data: json!({ "ok": true, "order": order, "machine": machine, "aws_regions": view.aws_regions(), "aws_networks": st["aws_networks"], "cloudflare_location": st["cloudflare_location"], "cloudflare_image": st["cloudflare_image"] }) }
 }
 
 /// The queue `--queue=NAME` names, when it is another than the default one (None: the default queue's, as without
@@ -2177,23 +2181,25 @@ fn queue_named(v: &PlaneView, args: &Args) -> std::result::Result<Option<superci
 }
 
 /// A queue's runners in its order, each with its limits, as `runners list` says the default queue's.
-fn queue_runners(d: &mut Dashboard, q: &superci_core::plane::Queue) -> Result<Done> {
-    let mut listed = runners_of(d)?;
-    let v = view(d)?;
-    let q = queues_of(&v).0.into_iter().find(|x| x.name == q.name).unwrap_or_else(|| q.clone());
+fn queue_runners(v: &PlaneView, q: &superci_core::plane::Queue) -> Done {
+    let mut listed = runners_said(v);
     let all = listed.data["order"].as_array().cloned().unwrap_or_default();
     let order: Vec<Value> = q.order.iter().filter_map(|w| all.iter().find(|p| p["cloud"] == w.as_str()).cloned()).collect();
-    let mut said: Vec<String> = order.iter().enumerate().map(|(i, p)| {
-        let line = [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
-            p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| "jobs at once: as many as its account allows".into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
-            .into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("  ");
-        format!("{}. {:<14} {line}", i + 1, p["cloud"].as_str().unwrap_or_default()).trim_end().to_string()
-    }).collect();
+    let mut said: Vec<String> = order.iter().enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
     if said.is_empty() { said.push(format!("No runner in {} yet: `superci runners order aws --queue={}`.", q.name, q.name)) }
     said.push(format!("`runs-on: {}/queue={}` gets: {}.", v.label(), q.name, machine_words(&serde_json::to_value(&q.machine).unwrap_or_default())));
     listed.said = said;
     listed.data = json!({ "ok": true, "queue": q.name, "order": order, "machine": q.machine });
-    Ok(listed)
+    listed
+}
+
+/// The order with `word` taken out, for a runner made into another queue (`runners create … --queue`): the runners
+/// left in it and those out of it; none where it is not in it, or is the only one there (`true`: the default queue
+/// keeps one runner at least).
+fn taken_out(now: &[superci_core::plane::Pool], word: &str) -> (Option<(Vec<String>, Vec<String>)>, bool) {
+    let alone = !now.iter().any(|p| !p.off && p.cloud != word);
+    if alone || !now.iter().any(|p| p.cloud == word && !p.off) { return (None, alone) }
+    (Some((now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect())), false)
 }
 
 /// Where jobs come from: the GitHub accounts connected (with where each one's App is installed) and the GitLabs.
@@ -2255,6 +2261,13 @@ mod tests {
         assert_eq!(queue_lines(&empty, "standard", &json!({}), "acmeci")[..2], ["standard (the default): `runs-on: acmeci/queue=standard` or `runs-on: acmeci`.".to_string(), "Runners, in order: none yet (its jobs fail until one is added: `superci runners order aws --queue=standard`).".into()]);
         // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.
         let queues = vec![empty.clone(), release.clone()];
+        // A runner made into another queue is taken out of the order, which is the default queue's: not where it is not
+        // in it, nor where it is the only one there.
+        let pool = |w: &str, off: bool| superci_core::plane::Pool { off, ..superci_core::plane::Pool::of(w) };
+        let now = [pool("aws", false), pool("cloudflare", true), pool("modal", false)];
+        assert_eq!(taken_out(&now, "modal"), (Some((vec!["aws".to_string()], vec!["cloudflare".to_string(), "modal".into()])), false));
+        assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "nope")), ((None, false), (None, false)));
+        assert_eq!(taken_out(&[pool("modal", false), pool("cloudflare", true)], "modal"), (None, true));
         assert_eq!(queue_to_join(queues.clone(), "standard", "standard"), Ok(None));
         assert_eq!(queue_to_join(queues.clone(), "standard", "nope").unwrap_err(), "nope is no queue of this CI: make it first (`superci queues create nope`).");
         let joins = queue_to_join(queues, "standard", "release").unwrap().unwrap();

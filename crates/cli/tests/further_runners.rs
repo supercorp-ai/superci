@@ -1374,6 +1374,14 @@ fn every_further_runner_command_holds_with_each_call_and_store_operation_failing
             (served, home)
         }), vec!["planes", "update"]),
         ("modal create", Box::new(|| { let (served, home) = two_workspaces(); deploy_answers(&served); (served, home) }), vec!["runners", "create", "modal", "--account=acme-two"]),
+        // (Into a queue: joined to it, then taken out of the default queue's order, each a write of its own.)
+        ("modal into a queue", Box::new(|| {
+            let (served, home) = two_workspaces();
+            let o = common::command(&home).args(["queues", "create", "release"]).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            deploy_answers(&served);
+            (served, home)
+        }), vec!["runners", "create", "modal", "--account=acme-two", "--queue=release"]),
         // (Moved: its role made for the new control plane in the further account; the new one lives on with it.)
         ("aws move", Box::new(|| {
             let (served, home) = aws(true);
