@@ -1517,7 +1517,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let v = view(&mut d)?;
             to_set(&mut d)?;
-            let (queues, default) = queues_of(&v);
+            let (queues, default) = queues_kept(&v);
             let found = queues.iter().find(|q| q.name == name).cloned();
             match (operation, &found) {
                 ("create", Some(_)) => return usage(format!("{name} is a queue of this CI already: `superci queues update {name} …` changes it.")),
@@ -1545,6 +1545,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             apply!(d, args, would, "/queues", &[field("action", operation), field("name", name), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", if make_default { "on" } else { "" })]);
             // (As written: the dashboard waited until the control plane showed it.)
             let default = if make_default || name == default { q.name.clone() } else { default };
+            // (The default queue's runners said as its jobs are placed, see `queues_of`.)
+            let q = if q.name == default && name == queues_kept(&v).1 { superci_core::plane::Queue { order: queues_of(&v).0.into_iter().find(|x| x.name == name).map(|x| x.order).unwrap_or(q.order.clone()), ..q } } else { q };
             Ok(Done { said: queue_lines(&q, &default, &v.status.clone().unwrap_or_default(), &v.label()), data: json!({ "ok": true, "queue": q, "default": q.name == default }) })
         }
         // (The default queue's machine: what `runs-on: superci` alone gets; the dashboard keeps it the default queue's.)
@@ -2055,14 +2057,17 @@ fn job_line(j: &Value) -> String {
 
 /// The CI's queues (the default one first) and the default's name, as the control plane says them (one that did not
 /// answer: said so).
-/// (The default queue's runners as its jobs are placed: the order, with what was connected since after it, as Routing
-/// lists them.)
+/// (Said: the default queue's runners as its jobs are placed, the order with what was connected since after it, as
+/// Routing lists them. A change writes back `queues_kept`: the control plane keeps the default queue's runners itself.)
 fn queues_of(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) {
-    let (mut queues, default) = crate::view::queues_in(&v.status.clone().unwrap_or_default(), &v.machine());
+    let (mut queues, default) = queues_kept(v);
     let order: Vec<String> = v.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
     queues.iter_mut().filter(|q| q.name == default).for_each(|q| q.order = order.clone());
     (queues, default)
 }
+
+/// The queues as the control plane keeps them, for a change to write back.
+fn queues_kept(v: &PlaneView) -> (Vec<superci_core::plane::Queue>, String) { crate::view::queues_in(&v.status.clone().unwrap_or_default(), &v.machine()) }
 
 /// The queue `--queue=NAME` names for a new runner to join, at its end, instead of the default one: none for the default
 /// (every new runner joins its order), or why there is none to join.
