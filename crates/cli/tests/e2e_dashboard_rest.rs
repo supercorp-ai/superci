@@ -1291,6 +1291,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let machine: serde_json::Value = serde_json::from_slice(&common::superci(&home, &["machine", "retrieve", "--json"]).stdout).unwrap_or_default();
     let kept: serde_json::Value = serde_json::from_slice(&common::superci(&home, &["queues", "list", "--json"]).stdout).unwrap_or_default();
     assert_eq!((machine["machine"]["cpu"].as_u64(), kept["kept"].as_bool()), (Some(4), Some(false)), "{machine} {kept}");
+    // (Left to each provider's standard again, as the rest of this test has it.)
+    assert_eq!(send(&[("action", "update"), ("name", "standard"), ("part", "machine")]).0, 303);
     // Named in its dialog: on to its page.
     let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
