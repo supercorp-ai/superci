@@ -1195,7 +1195,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
         }
         ("runners", "list") => {
-            let v = view(&mut signed_in())?;
+            let mut d = signed_in();
+            if args.get("queue").is_none() { return runners_of(&mut d) }
+            let v = view(&mut d)?;
             match queue_named(&v, args) { Ok(Some(q)) => Ok(queue_runners(&v, &q)), Ok(None) => Ok(runners_said(&v)), Err(e) => usage(e) }
         }
         ("connections", "list") => connections(),
@@ -1385,7 +1387,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 // (Every runner made joins the order, which is the default queue's: taken out of it, as `runners
                 // order` takes one out, it is in the one named alone.)
                 // (The default queue keeps one runner at least: the only one stays in it too, said so.)
-                let (taken, alone) = taken_out(&view(&mut d)?.order(), &word);
+                let (taken, alone) = taken_out(&view(&mut d).map(|v| v.order()).unwrap_or_default(), &word);
                 if let Some((on, out)) = taken {
                     let names: Vec<String> = (0..on.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();
                     let mut fields: Vec<(&str, String)> = vec![field("action", "order")];
@@ -1426,7 +1428,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 let name = q.name.clone();
                 let q = superci_core::plane::Queue { order: order.clone(), ..q };
                 apply!(d, args, if order.is_empty() { format!("take every runner out of the queue {name}") } else { format!("give the queue {name} these runners, in this order: {}", order.join(", ")) }, "/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")]);
-                return Ok(queue_runners(&view(&mut d)?, &q))
+                return Ok(queue_runners(&v, &q))
             }
             let out: Vec<String> = now.iter().map(|p| p.cloud.clone()).filter(|c| !order.contains(c)).collect();
             let names: Vec<String> = (0..order.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();

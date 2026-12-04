@@ -131,6 +131,11 @@ fn the_default_machine_set_holds_with_each_call_and_store_operation_failing() {
 }
 
 #[test]
+fn the_default_queues_machine_set_on_its_page_holds_with_each_call_and_store_operation_failing() {
+    sweep_with_outages("the default queue's machine", |f| form(f, none, "/queue", &[("action", "update"), ("name", "standard"), ("part", "machine"), ("cpu", "8")], |s| setting(s, "MACHINE").is_some_and(|m| m.contains('8'))));
+}
+
+#[test]
 fn the_largest_machine_set_holds_with_each_call_and_store_operation_failing() {
     sweep_with_outages("the largest machine", |f| form(f, none, "/routing", &[("action", "max_cpu"), ("max_cpu", "16")], |s| setting(s, "ROUTING").is_some_and(|r| r.contains("16"))));
 }
