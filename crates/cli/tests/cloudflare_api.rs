@@ -55,15 +55,12 @@ fn a_cloudflare_control_plane_is_deployed_given_its_containers_shown_and_deleted
     assert!(ok, "{said}");
     step("04-containers");
     let (ok, said) = run(&["runners", "create", "cloudflare", "--plane=cfplane00001", "--queue=small"]);
-    assert!(ok && said.contains("cloudflare runs jobs now, in the queue small."), "{said}");
+    // (The only runner: the default queue keeps it too, as it keeps one at least.)
+    assert!(ok && said.contains("cloudflare runs jobs now, in the queue small, and in the default queue too: it keeps one runner at least, and cloudflare is the only one."), "{said}");
     let order = |queue: &str| { let (_, said) = run(&["queues", "retrieve", queue, "--plane=cfplane00001", "--json"]); serde_json::Deserializer::from_str(&said).into_iter::<serde_json::Value>().next().and_then(Result::ok).map(|v| v["queue"]["order"].clone()) };
-    assert_eq!((order("small"), order("standard")), (Some(serde_json::json!(["cloudflare"])), Some(serde_json::Value::Null)));
+    assert_eq!((order("small"), order("standard")), (Some(serde_json::json!(["cloudflare"])), Some(serde_json::json!(["cloudflare"]))));
     assert_eq!(served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == "CONTAINERS").map(|(_, v)| v).as_deref(), Some("on"));
-    let (ok, said) = run(&["runners", "list", "--plane=cfplane00001"]);
-    assert!(ok && said.contains("Not in the default queue, standard: cloudflare (in small)"), "{said}");
-    // Put in the default queue: with no number set, the 20 it runs at once is said, never left out as if there were no
-    // limit.
-    assert!(run(&["runners", "order", "cloudflare", "--plane=cfplane00001"]).0);
+    // With no number set, the 20 it runs at once is said, never left out as if there were no limit.
     let (ok, said) = run(&["runners", "list", "--plane=cfplane00001"]);
     assert!(ok && said.contains("1. cloudflare") && said.contains("up to 20 jobs at once"), "{said}");
     // Secrets on Cloudflare: the Worker hands its control plane those a run is given with each request, so a

@@ -1382,8 +1382,10 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 d.act("/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")])?;
                 // (Every runner made joins the order, which is the default queue's: taken out of it, as `runners
                 // order` takes one out, it is in the one named alone.)
+                // (The default queue keeps one runner at least: the only one stays in it too, said so.)
                 let now = view(&mut d)?.order();
-                if now.iter().any(|p| p.cloud == word && !p.off) {
+                let alone = !now.iter().any(|p| !p.off && p.cloud != word);
+                if now.iter().any(|p| p.cloud == word && !p.off) && !alone {
                     let (on, out): (Vec<String>, Vec<String>) = (now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect());
                     let names: Vec<String> = (0..on.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();
                     let mut fields: Vec<(&str, String)> = vec![field("action", "order")];
@@ -1391,6 +1393,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     to_set(&mut d)?;
                     d.act("/routing", &fields)?;
                 }
+                if alone { return Ok(Done::said(format!("{word} runs jobs now, in the queue {name}, and in the default queue too: it keeps one runner at least, and {word} is the only one."))) }
                 return Ok(Done::said(format!("{word} runs jobs now, in the queue {name}.")))
             }
             Ok(Done::said(format!("{word} runs jobs now.")))

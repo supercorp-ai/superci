@@ -5214,8 +5214,12 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
     assert!(said.contains("Runner image ready"), "{said}");
     assert!(ok && said.contains("cloudflare runs jobs now."), "{said}");
     step("04-modal-agent");
-    let (ok, said) = run("", &["runners", "create", "modal", "--plane=awsplane0001"]);
-    assert!(ok && said.contains("modal runs jobs now."), "{said}");
+    // (Into a queue of its own: that one alone, the default queue keeping the others.)
+    assert!(run("", &["queues", "create", "sandboxes", "--plane=awsplane0001"]).0);
+    let (ok, said) = run("", &["runners", "create", "modal", "--plane=awsplane0001", "--queue=sandboxes"]);
+    assert!(ok && said.contains("modal runs jobs now, in the queue sandboxes."), "{said}");
+    let (ok, said) = run("", &["runners", "list", "--plane=awsplane0001"]);
+    assert!(ok && said.contains("Not in the default queue, standard: modal (in sandboxes)") && !said.contains(". modal"), "{said}");
     // (Written through the control plane served for it: kept in its store.)
     let agents = second.aws.settings("awsplane0001").into_iter().find(|(k, _)| k == "LAUNCHERS").map(|(_, v)| v).unwrap_or_default();
     assert!(agents.contains("\"cloud\":\"cloudflare\"") && agents.contains("\"cloud\":\"modal\""), "{agents}");
