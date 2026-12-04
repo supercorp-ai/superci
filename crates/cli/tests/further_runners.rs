@@ -90,8 +90,9 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     let (mut child, link) = common::dashboard(&home);
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&fragment=1").1) }).find(|p| p.contains("modal-acme-two")).unwrap_or_default();
     assert!(page.contains("Sandboxes in the Modal workspace acme-two"), "{page}");
-    let settings = words(&part(&link, "/?p=runners&fragment=1").1);
-    assert!(settings.contains("Its runners together") && settings.contains("Modal account"), "{settings}");
+    // Its limit on its page under Providers.
+    let settings = words(&part(&link, "/?p=provider&id=modal-acme-two&fragment=1").1);
+    assert!(settings.contains("jobs go to the providers of other accounts") && settings.contains("Spending limit"), "{settings}");
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account_usd"), ("account", "globex"), ("usd", "5")]);
     assert!(status == 400 && words(&said).contains("Which account?"), "{status}");
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account_usd"), ("account", "modal"), ("usd", "5"), ("budget", "emails")]);
@@ -702,7 +703,8 @@ fn a_second_aws_account_gets_its_runners_with_its_own_sign_in() {
     let connection: serde_json::Value = serde_json::from_str(&served.store.0.lock().unwrap()["aws:connection:aws-acme"]).unwrap();
     assert!(connection["regions"].as_array().unwrap().iter().any(|r| r == "eu-west-2") && connection["account_id"] == "222222222222", "{connection}");
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&fragment=1").1) }).find(|p| p.contains("AWS account 222222222222")).unwrap_or_default();
+    // Its page under Providers: the account, and both its runners.
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=aws-acme&fragment=1").1) }).find(|p| p.contains("Account 222222222222")).unwrap_or_default();
     assert!(page.contains("aws-acme-on-demand"), "{page}");
     let _ = child.kill();
     // Removed by its word, its on-demand one with it; its record kept.
@@ -1596,6 +1598,8 @@ fn every_page_says_further_runners_of_each_cloud_as_it_said_before() {
         }).collect::<Vec<_>>().join(" ").replace("just now", "N seconds ago").replace("a minute ago", "N minutes ago");
         out.split(". ").collect::<Vec<_>>().join(".\n")
     };
+    // (Every page read before any is judged: a change shows each page it reaches, as said now, at once.)
+    let mut differ = vec![];
     for page in ["runners", "add-runners", "planes", "settings", "overview"] {
         // (Read until it has read the clouds: the first look takes a moment.)
         let said = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); plain(&words(&part(&link, &format!("/?p={page}&fragment=1")).1)) })
@@ -1603,9 +1607,11 @@ fn every_page_says_further_runners_of_each_cloud_as_it_said_before() {
         let at = format!("{}/fixtures/further/pages/{page}.txt", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("SUPERCI_WRITE_FIXTURES").is_some() { std::fs::create_dir_all(std::path::Path::new(&at).parent().unwrap()).unwrap(); std::fs::write(&at, &said).unwrap() }
         let want = std::fs::read_to_string(&at).unwrap_or_default();
-        for (n, (w, g)) in want.lines().zip(said.lines()).enumerate() { assert_eq!(w, g, "{page}, line {} (the page as said now, for fixtures/further/pages/{page}.txt:)\n{said}", n + 1) }
-        assert_eq!(want.lines().count(), said.lines().count(), "{page}");
+        if let Some(n) = want.lines().zip(said.lines()).position(|(w, g)| w != g).or((want.lines().count() != said.lines().count()).then(|| want.lines().count().min(said.lines().count()))) {
+            differ.push(format!("{page}, line {} (the page as said now, for fixtures/further/pages/{page}.txt:)\n{said}\n(end of {page})", n + 1));
+        }
     }
+    assert!(differ.is_empty(), "{}", differ.join("\n\n"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

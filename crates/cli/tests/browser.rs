@@ -18,6 +18,10 @@ fn page_shows(words: &str) -> String { format!("document.body && document.body.i
 /// The same, its lines and spaces read as single spaces (a figure and its label in elements of their own).
 fn reads(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.replace(/\\s+/g, ' ').includes({})", serde_json::json!(words)) }
 
+/// What the page's main part shows holds `words`, once every line folded on it is opened (Control plane's other
+/// providers to set up in, under "Move it to another provider"; an account's lines on its page).
+fn opened_shows(words: &str) -> String { format!("(document.querySelectorAll('main details.qsec').forEach(d => d.open = true), true) && {}", reads(words)) }
+
 /// What the page's main part shows holds `words`.
 fn shows(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words)) }
 
@@ -91,14 +95,15 @@ fn its_name_labels_and_largest_machine_are_changed_in_settings_and_the_control_p
     b.wait(&format!("!({})", shows("gpu")));
     assert_eq!(setting("LABELS").as_deref(), Some(r#"["superci"]"#));
 
-    // The largest machine a label may ask for.
-    b.fill("form.limit input[name=max_cpu]", "16");
-    b.click("form.limit:has(input[name=max_cpu]) button", "Save");
+    // The largest machine a label may ask for: its line opened in place.
+    b.click("details.qsec summary", "Largest machine");
+    b.fill("details.qsec[open] input[name=max_cpu]", "16");
+    b.click("details.qsec[open] button.primary", "Save");
     let max_cpu = || setting("ROUTING").and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok()).map(|r| r["max_cpu"].clone());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while max_cpu() != Some(16.into()) { assert!(std::time::Instant::now() < until, "saved: {:?}; the page shows {}", max_cpu(), b.text("main")); std::thread::sleep(std::time::Duration::from_millis(100)) }
     // The page read again shows it.
-    b.wait("document.readyState === 'complete' && document.querySelector('form.limit input[name=max_cpu]') && document.querySelector('form.limit input[name=max_cpu]').value === '16'");
+    b.wait(&format!("document.readyState === 'complete' && document.querySelector('input[name=max_cpu]') && document.querySelector('input[name=max_cpu]').value === '16' && {}", shows("16 CPUs")));
 
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = child.kill();
@@ -800,15 +805,15 @@ fn the_aws_account_section_and_its_regions_say_what_more_kinds_of_account_allow(
     let no_images = "<DescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>00000000-0000-4000-8000-000000000001</requestId><imagesSet/></DescribeImagesResponse>".to_string();
     type Fails = Vec<(String, u16, String)>;
     let cases: Vec<(&str, Fails, &str, &[&str])> = vec![
-        ("kept out of other regions by its role", others("us-east-1").into_iter().map(|o| (o, 403, role("ec2:DescribeVpcs"))).collect(), "planes",
+        ("kept out of other regions by its role", others("us-east-1").into_iter().map(|o| (o, 403, role("ec2:DescribeVpcs"))).collect(), "provider&id=aws",
             &["Restricted", "Some of what SuperCI does there is refused", "By the permissions of the role or user signed in as."]),
-        ("kept by its organization to a region without the image", others("us-east-1").into_iter().map(|o| (o, 403, scp("ec2:DescribeVpcs"))).chain([("DescribeImages".to_string(), 200, no_images.clone())]).collect(), "planes",
+        ("kept by its organization to a region without the image", others("us-east-1").into_iter().map(|o| (o, 403, scp("ec2:DescribeVpcs"))).chain([("DescribeImages".to_string(), 200, no_images.clone())]).collect(), "provider&id=aws",
             &["Restricted", "Not in N. Virginia", "It is copied in as a control plane or its runners are set up there"]),
         ("N. Virginia refused by the role", vec![("DescribeVpcs|ec2.us-east-1.".to_string(), 403, role("ec2:DescribeVpcs"))], "add-runners",
             &["us-east-1 · not allowed for this sign-in", "Change region"]),
-        ("its spot CPUs not said", vec![("L-34B43A08".to_string(), 400, superci_testkit::json_error("NoSuchResourceException", "The request failed because the specified service does not exist."))], "planes",
+        ("its spot CPUs not said", vec![("L-34B43A08".to_string(), 400, superci_testkit::json_error("NoSuchResourceException", "The request failed because the specified service does not exist."))], "provider&id=aws",
             &["on-demand · ? spot"]),
-        ("the image everywhere", ["ca-central-1", "eu-north-1"].iter().map(|r| (format!("DescribeImages|ec2.{r}."), 200, image.clone())).collect(), "planes",
+        ("the image everywhere", ["ca-central-1", "eu-north-1"].iter().map(|r| (format!("DescribeImages|ec2.{r}."), 200, image.clone())).collect(), "provider&id=aws",
             &["Runner image In every region it may use"]),
     ];
     for (what, fails, page, says) in cases {
@@ -827,7 +832,7 @@ fn the_aws_account_section_and_its_regions_say_what_more_kinds_of_account_allow(
         let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < end {
             words = common::words(&common::part(&link, &format!("/?p={page}&fragment=1")).1);
-            if words.contains("AWS account") && !words.contains("Asking AWS") && says.iter().all(|s| words.contains(s)) { break }
+            if (words.contains("AWS account") || words.contains("What AWS allows it")) && !words.contains("Asking AWS") && says.iter().all(|s| words.contains(s)) { break }
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
         for said in says { assert!(words.contains(said), "{what}: no {said:?} in\n{words}") }
@@ -845,7 +850,7 @@ fn the_runner_image_asked_into_every_region_without_it_or_into_an_account_with_n
         if nowhere { for r in superci_core::page::REGIONS.iter().filter(|r| **r != "ca-central-1") { served.aws.fail(&format!("DescribeImages|ec2.{r}."), 200, no_images, None) } }
         let home = signed_in(&served);
         let (_child, link) = dashboard(&home);
-        let page = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+        let page = || common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
         until("the account looked at", || { let p = page(); p.contains("Runner image") && !p.contains("Asking AWS") });
         let regions: &[&str] = if nowhere { &["ca-central-1"] } else { &["ca-central-1", "eu-north-1"] };
         for r in regions {
@@ -855,7 +860,7 @@ fn the_runner_image_asked_into_every_region_without_it_or_into_an_account_with_n
         }
         let said = page();
         if nowhere { assert!(said.contains("It is being copied in: about ten minutes."), "{said}") }
-        else { assert!(said.contains("It is being copied into Canada, Stockholm: about ten minutes. Then they can be added as a region on Runners.") && !said.contains("Copy into"), "{said}") }
+        else { assert!(said.contains("It is being copied into Canada, Stockholm: about ten minutes. Then they can be added as a region in a runner's settings on Routing.") && !said.contains("Copy into"), "{said}") }
         let _ = std::fs::remove_dir_all(&home);
     }
 }
@@ -873,7 +878,7 @@ fn a_month_with_nothing_metered_by_cloudflare_is_said_as_included() {
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"cloudflare"}]}"#);
     served.aws.fail("/graphql", 200, r#"{"data":{"viewer":{"accounts":[{"g":[{"sum":{"cpuTimeSec":0,"allocatedMemory":0,"allocatedDisk":0,"txBytes":0}}]}]}},"errors":null}"#, None);
     let (_child, link) = dashboard(&home);
-    until("the month as Cloudflare metered it", || common::words(&common::part(&link, "/?p=provider&id=cloudflare&fragment=1").1).contains("$0.00 on machines · $0.00 billed by Cloudflare"));
+    until("the month as Cloudflare metered it", || common::words(&common::part(&link, "/?p=provider&id=cloudflare&fragment=1").1).contains("this month · included"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1001,7 +1006,7 @@ fn an_aws_account_looked_at_again_keeps_the_look_before_when_aws_does_not_answer
     k["aws"]["dpop"] = serde_json::to_value(superci_core::crypto::SigningKeyStore::generate()).unwrap();
     std::fs::write(&file, k.to_string()).unwrap();
     let (_child, link) = dashboard(&home);
-    let page = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = || common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
     until("the account looked at", || { let p = page(); p.contains("Nothing refused") && !p.contains("Asking AWS") });
     // Not answering: the look before stands.
     served.aws.fail("DescribeVpcs", 503, &unavailable, None);
@@ -1103,14 +1108,15 @@ fn runners_of_a_control_plane_from_before_regions_networks_and_locations_show_on
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let setting = |n: &str| served.aws.settings(PLANE).into_iter().find(|(k, _)| k == n).map(|(_, v)| v);
     let runners = || common::part(&link, "/?p=runners&fragment=1").1;
-    until("the runners page", || common::words(&runners()).contains("Clouds"));
+    until("the runners page", || common::words(&runners()).contains("Add a runner"));
     // Its own network in us-east-1, not private (as AWS answered for the subnet and group): shown as given.
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account"), ("cloud", "aws"), ("networks", "us-east-1 subnet-00000000000000001 sg-00000000000000001")]);
     assert!(status < 400, "{status} {}", common::words(&said));
     let kept = setting("AWS_NETWORKS").unwrap_or_default();
     assert!(kept.contains("subnet-00000000000000001") && !kept.contains("private"), "{kept}");
     let page = runners();
-    assert!(page.contains(">us-east-1 subnet-00000000000000001 sg-00000000000000001</textarea>") && page.contains("data-region=") && page.contains(r#"name="location""#), "{}", common::words(&page));
+    let aws_page = common::part(&link, "/?p=provider&id=aws&fragment=1").1;
+    assert!(aws_page.contains(">us-east-1 subnet-00000000000000001 sg-00000000000000001</textarea>") && page.contains("data-region=") && page.contains(r#"name="location""#), "{}", common::words(&page));
 
     // From before: a job up on AWS and one ended there, as its list has them.
     let now = served.now_ms();
@@ -1496,7 +1502,7 @@ fn what_aws_lets_the_account_run_is_asked_again_ten_minutes_on_and_of_another_ac
     let (mut child, link) = common::dashboard_in_time(&home, &[]);
     let quotas = || served.aws.asked.lock().unwrap().iter().filter(|a| a["target"].as_str().is_some_and(|t| t.contains("ServiceQuotas"))).count();
     let runners = || common::words(&common::part(&link, "/?p=runners&fragment=1").1);
-    until("the runners page", || runners().contains("Clouds") && quotas() > 0);
+    until("the runners page", || runners().contains("Add a runner") && quotas() > 0);
     // (Its regions asked at once: all of them in before it is counted.)
     let mut asked = quotas();
     for _ in 0..20 { std::thread::sleep(std::time::Duration::from_millis(500)); if quotas() == asked { break } asked = quotas() }
@@ -2366,13 +2372,13 @@ fn modal_runners_month_with_nothing_metered_but_something_billed_says_no_share_b
     served.aws.replaying(&[modal_answered("WorkspaceBillingSummary", &[pb(&[Pb::B(3, b"0".to_vec()), Pb::B(4, b"2.50".to_vec())])]),
         modal_answered("WorkspaceBillingReport", &[pb(&[Pb::B(1, b"ap-1".to_vec()), Pb::B(2, b"superci-runners-testplane0001".to_vec()), Pb::B(5, b"1.25".to_vec())])])].concat(), &[]);
     let (mut child, link) = dashboard(&home);
-    until("its month", || common::words(&common::part(&link, "/?p=runners&fragment=1").1).contains("$1.25 this month · $0.00 billed"));
+    until("its month", || common::words(&common::part(&link, "/?p=provider&id=modal&fragment=1").1).contains("$1.25 this month · $0.00 billed"));
     // Kept in the control plane: the figures alone, and another computer of this CI, signed in to no Modal, shows them.
     until("its bill kept", || served.store.0.lock().unwrap().get("bills").is_some_and(|b| b.contains("\"superci\":1.25")));
     let _ = child.kill();
     let elsewhere = signed_in(&served);
     let (mut child, link) = dashboard(&elsewhere);
-    until("its month elsewhere", || common::words(&common::part(&link, "/?p=runners&fragment=1").1).contains("$1.25 this month · $0.00 billed"));
+    until("its month elsewhere", || common::words(&common::part(&link, "/?p=provider&id=modal&fragment=1").1).contains("$1.25 this month · $0.00 billed"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&elsewhere);
     let _ = std::fs::remove_dir_all(&home);
@@ -2973,7 +2979,7 @@ fn an_aws_accounts_look_is_not_read_again_once_its_sign_in_cannot_be_renewed() {
     let served = serve(|_| {});
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_in_time(&home, &[]);
-    let page = || common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    let page = || common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
     until("the account looked at", || page().contains("Nothing SuperCI does there is refused"));
     let file = home.join("workspaces/default/sign-ins.json");
     let mut k: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -4069,7 +4075,7 @@ fn a_cloudflare_sign_in_cloudflare_no_longer_takes_is_said_on_every_page_as_clou
         b.goto(&link);
         b.wait(&shows("Your Cloudflare sign-in has expired"));
         // The rest of the page as it is: the control plane in AWS is read, and a page of its own says it too.
-        b.wait(&shows("Set up"));
+        b.wait(&opened_shows("Set up"));
         b.click(".side a", "Control plane");
         b.wait(&format!("{} && {}", shows("Your Cloudflare sign-in has expired"), shows("AWS · 111111111111")));
         assert!(b.eval("[...document.querySelectorAll('main a, main button')].some(e => e.innerText.includes('Sign in with Cloudflare'))") == true, "due {due}");
@@ -4122,7 +4128,7 @@ fn another_control_plane_in_the_account_is_deleted_from_its_menu_and_the_one_in_
     served.aws.fail("DeleteVpc", 400, &superci_testkit::ec2_error("DependencyViolation", "The vpc 'vpc-00000000000000001' has dependencies and cannot be deleted."), None);
     let (mut child, link) = dashboard(&home);
     b.goto(&link);
-    b.wait(&shows("Set up"));
+    b.wait(&opened_shows("Set up"));
     b.click(".side a", "Control plane");
     b.wait(&shows(&other.url));
     // Its menu (the one in use has no Delete in its own), then its dialog.
@@ -4159,7 +4165,7 @@ fn a_modal_sign_in_modal_no_longer_takes_is_said_on_every_page_as_modal_answered
     b.goto(&link);
     b.wait(&shows("Modal no longer accepts your sign-in"));
     // The control plane in AWS is read all the same, and its page says it too.
-    b.wait(&shows("Set up"));
+    b.wait(&opened_shows("Set up"));
     b.click(".side a", "Control plane");
     b.wait(&format!("{} && {}", shows("Modal no longer accepts your sign-in"), shows("AWS · 111111111111")));
     // Something that needs Modal, asked for now: said that the sign-in ended, nothing done.
@@ -4572,7 +4578,7 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
     b.goto(&link);
     b.wait(&page_shows("Overview"));
     b.click(".side a", "Control plane");
-    b.wait(&shows("Set up"));
+    b.wait(&opened_shows("Set up"));
     b.click("form[action=\"/plane/cloudflare\"] button", "Set up");
     // (Deployed: its row, with what can be done with it.)
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -4582,7 +4588,7 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
     served.aws.replaying(&fixture("update/02-deploy-modal"), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_NEW_PLANE_ID", "mdplane00003")]);
     b.goto(&format!("{link}&p=planes"));
-    b.wait(&shows("superci.acme.workers.dev"));
+    b.wait(&format!("{} && {}", shows("superci.acme.workers.dev"), opened_shows("Set up")));
     b.click("form[action=\"/plane/modal\"] button", "Set up");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while !common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("modal.run Move here") { assert!(std::time::Instant::now() < end, "Modal's: {}", common::words(&common::part(&link, "/?p=planes&fragment=1").1).chars().take(800).collect::<String>()); std::thread::sleep(std::time::Duration::from_millis(500)) }
@@ -4628,7 +4634,7 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
 
 
 #[test]
-fn the_aws_accounts_own_budget_set_raised_made_to_stop_lifted_and_removed_shows_on_the_limits_card() {
+fn the_aws_accounts_own_budget_set_raised_made_to_stop_lifted_and_removed_shows_on_its_page() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     let served = serve(|c| {
         (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
@@ -4639,26 +4645,27 @@ fn the_aws_accounts_own_budget_set_raised_made_to_stop_lifted_and_removed_shows_
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     b.wait(&shows("Usage"));
-    b.click("nav a", "Routing");
-    b.wait(&shows("Limits"));
+    // (The AWS account's page under Providers, where its limit and AWS's own budget are.)
+    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.wait(&shows("Spending limit"));
     let account = |usd: &str, budget: &str| -> Vec<(String, String)> { let mut f = vec![("action".to_string(), "account_usd".to_string()), ("account".into(), "aws".into()), ("usd".into(), usd.into())]; if !budget.is_empty() { f.push(("budget".into(), budget.into())) } f };
     for (file, fields, card, gone) in [
-        ("02-emails.jsonl", { let mut f = account("100", "emails"); f.push(("email".into(), "someone@example.com".into())); f }, "$0.00 of $100.00 AWS emails", ""),
-        ("04-raise.jsonl", account("120", ""), "$0.00 of $120.00 AWS emails", ""),
-        ("06-stop.jsonl", account("120", "stops"), "AWS stops at the limit", ""),
-        ("08-lift.jsonl", account("120", "lift"), "AWS stops at the limit", ""),
-        ("09-remove.jsonl", account("120", "none"), "$0.00 of $120.00", "AWS emails"),
+        ("02-emails.jsonl", { let mut f = account("100", "emails"); f.push(("email".into(), "someone@example.com".into())); f }, &["$0.00 of $100.00 this month", "AWS emails"][..], ""),
+        ("04-raise.jsonl", account("120", ""), &["$0.00 of $120.00 this month", "AWS emails"], ""),
+        ("06-stop.jsonl", account("120", "stops"), &["AWS stops at the limit"], ""),
+        ("08-lift.jsonl", account("120", "lift"), &["AWS stops at the limit"], ""),
+        ("09-remove.jsonl", account("120", "none"), &["$0.00 of $120.00 this month"], "AWS emails"),
     ] {
         step(file);
         let (got, text) = post(&mut b, "/routing", &fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>());
         assert!(got < 400, "{file}: {got} {text}");
-        b.goto(&format!("{link}&p=runners"));
-        b.wait(&reads(card));
+        b.goto(&format!("{link}&p=provider&id=aws"));
+        for part in card { b.wait(&reads(part)) }
         if !gone.is_empty() { assert!(!b.eval("document.querySelector('main').innerText").as_str().unwrap().replace('\n', " ").contains(gone), "{file}") }
         // Once AWS's rule stopped a machine (the control plane noted it): stopped, with Lift; lifted, it says the rule again.
         if file == "06-stop.jsonl" {
             served.store.0.lock().unwrap().insert("aws:budget-stopped".into(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().to_string());
-            b.goto(&format!("{link}&p=runners"));
+            b.goto(&format!("{link}&p=provider&id=aws"));
             b.wait(&format!("{} && !!document.querySelector('input[name=budget][value=lift]')", reads("topped by AWS's budget")));
         }
         // The same from the CLI: the limits, and the account with its budget as AWS has it.
@@ -4692,7 +4699,10 @@ fn the_runner_image_is_copied_into_another_region_from_the_aws_accounts_section_
     let (mut child, link) = dashboard(&home);
     b.goto(&link);
     b.wait(&page_shows("Overview"));
-    b.click(".side a", "Control plane");
+    // (The AWS account's page under Providers, its lines opened.)
+    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.wait(&shows("What AWS allows it"));
+    b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
     b.wait(&shows("Copy into Canada"));
     // Refused: a region not on the list, an account not signed in to.
     for (fields, status, said) in [(&[("region", "mars-north-1")][..], 400, "Choose a region from the list"), (&[("region", "ca-central-1"), ("account", "222222222222")], 403, "Sign in with AWS first")] {
@@ -4706,7 +4716,9 @@ fn the_runner_image_is_copied_into_another_region_from_the_aws_accounts_section_
     assert!(served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("Action=CopyImage"))), "the copy asked for");
     // (AWS then lists it as being made.)
     served.aws.replaying(include_str!("../fixtures/aws/images/03-list-pending.jsonl"), &[]);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.wait(&shows("What AWS allows it"));
+    b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
     b.wait(&shows("It is being copied into Canada: about ten minutes"));
     // A newer build asked for while a copy is still on its way: nothing more is copied.
     served.aws.replaying(include_str!("../fixtures/aws/images/02-coming.jsonl"), &[]);
@@ -4740,9 +4752,11 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
         served.aws.replaying(look, &[]);
         let home = signed_in(&served);
         let (mut child, link) = dashboard(&home);
-        b.goto(&format!("{link}&p=planes"));
+        b.goto(&format!("{link}&p=provider&id=aws"));
+        b.wait(&shows("What AWS allows it"));
+        b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
         b.wait(&reads(said));
-        // And where machines are added, and on Runners its provider's row.
+        // And where machines are added, and on Routing its provider's row.
         b.goto(&format!("{link}&p=add-runners"));
         b.wait(&page_shows("runners come from"));
         b.goto(&format!("{link}&p=runners"));
@@ -4816,7 +4830,7 @@ fn a_ci_whose_control_plane_is_in_a_cloud_not_signed_in_to_asks_for_that_sign_in
     let (got, text) = post(&mut b, "/plane/update", &[]);
     assert!(got >= 400 && text.contains("Sign in where this control plane runs to update it"), "{got} {text}");
     b.goto(&format!("{link}&p=planes"));
-    b.wait(&format!("{} && {}", reads("superci.acme.workers.dev Sign in with Cloudflare In use"), shows("A Lambda function with a table")));
+    b.wait(&format!("{} && {}", reads("superci.acme.workers.dev Sign in with Cloudflare In use"), opened_shows("A Lambda function with a table")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -4880,7 +4894,7 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
     b.goto(&link);
     b.wait(&page_shows("Overview"));
     b.goto(&format!("{link}&p=plane"));
-    b.wait(&shows("Set up"));
+    b.wait(&opened_shows("Set up"));
     // Refused: a region not listed, an account not signed in to.
     for (fields, status, said) in [(&[("region", "mars-north-1")][..], 400, "Choose a region from the list"), (&[("region", "us-east-1"), ("account", "222222222222")], 403, "Sign in with AWS first")] {
         let (got, text) = post(&mut b, "/plane/aws", fields);
@@ -6141,8 +6155,9 @@ fn cloudflare_jobs_estimated_costs_are_replaced_by_what_cloudflare_measured_once
     b.wait(&reads("3s $0.0006 Passed"));
     until("kept as measured", || served.store.under("job:").iter().filter(|(_, j)| j["cost_from"] == "measured").count() >= 4);
     assert!(served.store.under("job:").iter().any(|(k, j)| k.starts_with("job:gl") && j["cost_from"] == "measured"), "the GitLab job measured too");
-    // Runners: Cloudflare's month as it bills it (what its Workers Paid plan includes, and what is billed after).
-    b.goto(&format!("{link}&p=runners"));
+    // Its page under Providers: Cloudflare's month as it bills it (what its Workers Paid plan includes, and what is
+    // billed after).
+    b.goto(&format!("{link}&p=provider&id=cloudflare"));
     b.wait(&reads("this month ·"));
     let _ = child.kill();
     // A month past what Workers Paid includes (a share of it billed), and with Cloudflare's own limit set (its figure
@@ -6159,7 +6174,7 @@ fn cloudflare_jobs_estimated_costs_are_replaced_by_what_cloudflare_measured_once
         // (Measured in the background once the page has asked: looked at again until it is said.)
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
-            b.goto(&format!("{link}&p=runners"));
+            b.goto(&format!("{link}&p=provider&id=cloudflare"));
             b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
             let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace(char::is_whitespace, " ");
             if page.contains(said) { break }
@@ -6213,7 +6228,7 @@ fn sign_ins_made_elsewhere_while_the_dashboard_runs_are_taken_in_on_the_next_pag
     served.aws.replaying(&[include_str!("../fixtures/cloudflare/01-look.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl"), include_str!("../fixtures/modal/05-dashboard.jsonl")].concat(), &[]);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=planes"));
-    b.wait(&reads("Cloudflare A Worker with its own storage Connect"));
+    b.wait(&opened_shows("Cloudflare A Worker with its own storage Connect"));
     // Signed in to Cloudflare and Modal elsewhere (another terminal's `superci login`): the next page has them.
     let file = home.join("workspaces/default/sign-ins.json");
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -6221,7 +6236,7 @@ fn sign_ins_made_elsewhere_while_the_dashboard_runs_are_taken_in_on_the_next_pag
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     b.goto(&format!("{link}&p=planes"));
-    b.wait(&format!("{} && {}", reads("A Worker with its own storage · "), reads("workspace acmeorg Set up")));
+    b.wait(&format!("{} && {}", opened_shows("A Worker with its own storage · "), opened_shows("workspace acmeorg Set up")));
     // AWS signed out elsewhere: the next page no longer has it.
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     kept.as_object_mut().unwrap().remove("aws");
@@ -7201,7 +7216,7 @@ fn a_second_control_plane_given_a_code_host_of_its_own_makes_two_cis_listed_and_
     served.aws.replaying(&[fixture("cloudflare/sign-in/usage"), fixture("update/01-deploy-cf")].concat(), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_NEW_PLANE_ID", "cfplane00003"), ("SUPERCI_LAST_GOOD_S", "1"), ("SUPERCI_VIEWS_S", "0")]);
     b.goto(&format!("{link}&p=planes"));
-    b.wait(&shows("Set up"));
+    b.wait(&opened_shows("Set up"));
     b.click("form[action=\"/plane/cloudflare\"] button", "Set up");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while !common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("superci.acme.workers.dev Move here") { assert!(std::time::Instant::now() < end, "set up"); std::thread::sleep(std::time::Duration::from_millis(500)) }
@@ -7401,7 +7416,7 @@ fn a_second_organizations_app_is_listed_beside_the_first_and_removed_from_reposi
     until("forgotten", || !served.aws.settings(PLANE).iter().any(|(k, _)| k == "GITHUB_APP_2002"));
     assert!(served.aws.settings(PLANE).iter().any(|(k, _)| k == "GITHUB_APP"));
     b.goto(&format!("{link}&p=repos"));
-    b.wait(&format!("{} && {} && !document.querySelector('main').innerText.includes('GitHub · globex')", reads("Removed globex. Its App"), reads("Jobs from acme")));
+    b.wait(&format!("{} && {} && !document.querySelector('main').innerText.includes('GitHub · globex')", reads("Removed globex. Its App"), reads("acme · all repositories")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -7416,7 +7431,9 @@ fn repositories_on_a_control_plane_too_old_for_more_organizations_or_gitlabs_say
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=repos"));
-    b.wait(&format!("{} && {}", reads("several organizations need 0.9.31 or newer"), reads("0.9.37")));
+    // (Said in Connect a code host: opened.)
+    b.click("button.primary", "Connect a code host");
+    b.wait(&format!("document.getElementById('connect-host').open && {}", ["several organizations need 0.9.31 or newer", "0.9.37"].map(|w| format!("document.getElementById('connect-host').innerText.includes({w:?})")).join(" && ")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -7441,14 +7458,15 @@ fn providers_in_the_order_that_this_control_plane_has_not_added_are_said() {
 #[test]
 fn the_limits_card_on_control_planes_from_before_its_limits_says_what_they_lack() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
-    // Before account limits (0.14): said in their place. Before a day's (0.15): the month's only.
-    for (version, said) in [("0.14.0", "A limit for everything, and for a cloud account, needs a newer control plane"), ("0.15.3", "this month")] {
+    // Before account limits (0.14): the spend alone, with no limit to set. Before a day's (0.15): the month's only.
+    for (version, said) in [("0.14.0", "this month · no limit"), ("0.15.3", "this month")] {
         let served = serve(|_| {});
         *served.aws.old_version.lock().unwrap() = Some(version.into());
         let home = signed_in(&served);
         let (mut child, link) = dashboard(&home);
         b.goto(&format!("{link}&p=runners"));
         b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads(said)));
+        if version == "0.14.0" { assert_eq!(b.eval("[!!document.querySelector('span.cap'), !!document.querySelector('button.cap'), !!document.getElementById('limit-all')]"), serde_json::json!([true, false, false]), "nothing to set") }
         if version == "0.15.3" { assert!(!b.eval("document.querySelector('main').innerText").as_str().unwrap().contains("today"), "no day's limit") }
         // What it cannot keep is refused, saying to update it; what it can is set.
         let refused: Vec<Vec<(&str, &str)>> = if version == "0.14.0" { vec![vec![("action", "monthly_usd"), ("usd", "100")], vec![("action", "account_usd"), ("account", "aws"), ("usd", "100")]] }
@@ -7578,8 +7596,8 @@ fn what_each_kind_of_aws_account_allows_is_said_by_the_cli_as_aws_answered_and_o
             assert!(o.status.code().is_some_and(|c| c <= 3) && !said.contains("panicked"), "{args:?}: {said}");
         }
         let (mut child, link) = dashboard(&home);
-        b.goto(&format!("{link}&p=planes"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("AWS account")));
+        b.goto(&format!("{link}&p=provider&id=aws"));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("What AWS allows it")));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -10491,7 +10509,7 @@ fn the_control_plane_page_adds_up_the_spot_cpus_of_each_region_its_spot_machines
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let page = loop {
-        let page = common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+        let page = common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
         if page.contains("600 spot") { break page }
         assert!(std::time::Instant::now() < end, "{page}");
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -10555,9 +10573,10 @@ fn a_ci_of_github_alone_with_two_jobs_on_cloudflare_an_app_short_of_a_read_permi
     // Its workflows: the prompt for coding agents is GitHub Actions' only.
     let (_, html) = common::part(&link, "/?p=workflows&fragment=1");
     assert!(html.contains(" data-gh=\"") && !html.contains(" data-gl=\""));
-    // Removing Cloudflare says both jobs finish on their own; AWS is said not to be added.
-    let page = common::words(&common::part(&link, "/?p=runners&fragment=1").1);
+    // Removing Cloudflare (on its page) says both jobs finish on their own; AWS is said not to be added, on Routing.
+    let page = common::words(&common::part(&link, "/?p=provider&id=cloudflare&fragment=1").1);
     assert!(page.contains("2 jobs are running there finish on their own"), "{page}");
+    let page = common::words(&common::part(&link, "/?p=runners&fragment=1").1);
     assert!(page.contains("Not added AWS is not added to this control plane yet") && !page.contains("laptop is not added"), "{page}");
     let status: serde_json::Value = ureq::get(&format!("{}/status?light=1", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().body_mut().read_json().unwrap();
     assert!(status["routing"]["order"].to_string().contains("machine:laptop"), "{}", status["routing"]);
@@ -10580,9 +10599,9 @@ fn the_aws_accounts_budget_that_stopped_machines_days_ago_on_a_control_plane_fro
     *served.aws.old_version.lock().unwrap() = Some("0.15.3".into());
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let page = common::words(&common::part(&link, "/?p=runners&fragment=1").1);
-    // Its rule not on the role now (nothing to lift), and no day's limit or budget to choose here.
-    assert!(page.contains("AWS account 111111111111") && page.contains("AWS stops at the limit") && !page.contains("Lift"), "{page}");
+    let page = common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
+    // Its rule not on the role now (nothing to lift), and no day's limit or budget to choose on its page.
+    assert!(page.contains("Account 111111111111") && page.contains("AWS stops at the limit") && !page.contains("Lift"), "{page}");
     assert!(!page.contains("In AWS itself") && !page.contains("Daily limit"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -10900,9 +10919,11 @@ fn the_aws_account_card_says_what_each_kind_of_account_allows_and_whose_rule_a_r
         for (action, status, answer) in fails { served.aws.fail(&action, status, &answer, None) }
         let home = signed_in(&served);
         let (mut child, link) = dashboard(&home);
-        b.goto(&format!("{link}&p=add-runners"));
+        // (Its page under Providers, AWS running jobs here: its lines opened.)
+        b.goto(&format!("{link}&p=provider&id=aws"));
         b.wait("document.getElementById('aws-account') && !document.body.innerText.includes('Asking AWS')");
-        let card = b.eval("document.getElementById('aws-account').nextElementSibling.innerText").as_str().unwrap_or_default().to_string();
+        b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
+        let card = b.eval("document.getElementById('aws-account').parentElement.innerText").as_str().unwrap_or_default().to_string();
         for said in says { assert!(card.contains(said), "{what}: no {said:?} in\n{card}") }
         // (And the command that reads the account says it in its own words.)
         if what == "its organization's management account" {
@@ -10922,7 +10943,7 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     let home = signed_in(&served);
     let (child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=runners"));
-    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Clouds")));
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Add a runner")));
     // Stopped: the page keeps what it showed, dimmed, with a bar saying so (its next look finds nothing).
     drop(child);
     b.eval("document.querySelector('.side .nav a[href*=\"p=overview\"]').click()");
@@ -10932,14 +10953,14 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     assert!(b.eval("location.search.includes('p=runners') && document.querySelector('.side .nav a[aria-current=true]').href.includes('p=runners')").as_bool() == Some(true));
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { std::thread::sleep(std::time::Duration::from_millis(500)); b.screenshot(&std::path::Path::new(&at).join("stale-stopped.png")) }
     assert!(bar.contains("The dashboard stopped.") && bar.contains("Run superci dashboard again."), "{bar}");
-    assert!(b.eval("document.querySelector('main').innerText.includes('Clouds')").as_bool() == Some(true), "what it showed is kept");
+    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true), "what it showed is kept");
     assert_eq!(b.eval("getComputedStyle(document.querySelector('main > .cards, main > section, main > div:not(.stale-bar)')).pointerEvents").as_str(), Some("none"), "nothing on it can be pressed");
     // A new one on the same address: it does not take this tab's old key, which is said; nothing else changes.
     let port = link.split(':').nth(2).and_then(|p| p.split('/').next()).unwrap().to_string();
     let (mut child, _) = common::dashboard_with(&home, &[("SUPERCI_PORT", &port)]);
     b.wait("document.getElementById('stale-bar') && document.getElementById('stale-bar').innerText.includes('A new dashboard is running.')");
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { b.screenshot(&std::path::Path::new(&at).join("stale-new.png")) }
-    assert!(b.eval("document.querySelector('main').innerText.includes('Clouds')").as_bool() == Some(true));
+    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -11394,7 +11415,7 @@ mod runs_in_browser {
         b.click("nav a", "Runs");
         b.wait(r#"document.querySelector('a.tab[aria-selected="true"]') && document.querySelector('a.tab[aria-selected="true"]').textContent === 'By run'"#);
         b.wait(&shows("ci.yml"));
-        b.click("a.tab", "Jobs");
+        b.click("a.tab", "By job");
         b.wait(r#"document.querySelector('a.tab[aria-selected="true"]') && document.querySelector('a.tab[aria-selected="true"]').textContent === 'By job'"#);
         b.wait(&shows("tests"));
         let _ = child.kill();
@@ -16127,13 +16148,13 @@ mod commands_dashboard_in_browser {
         let (mut child, link) = common::dashboard(&home);
         let routing = || serde_json::from_str::<serde_json::Value>(&served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or("{}".into())).unwrap();
         let (_, page) = common::part(&link, "/?p=runners&fragment=1");
-        assert!(page.contains("<strong>AWS spot</strong>") && page.contains("<strong>AWS on-demand</strong>") && page.contains("<h2>Clouds</h2>") && page.matches("data-regions").count() == 2, "{}", common::words(&page));
+        assert!(page.contains("<strong>AWS spot</strong>") && page.contains("<strong>AWS on-demand</strong>") && page.matches("data-regions").count() == 2, "{}", common::words(&page));
         let current = "aws,cloudflare,aws-on-demand";
         let (status, to, said) = common::post(&link, "/routing", &[("action", "take_out"), ("cloud", "aws"), ("current", current)]);
         assert!(status == 303 && to.contains("p=runners"), "{status} {said}");
         assert_eq!(routing()["order"], serde_json::json!([{ "cloud": "cloudflare" }, { "cloud": "aws-on-demand", "regions": ["us-east-1"] }, { "cloud": "aws", "off": true, "regions": ["us-east-1"] }]), "(spot's regions kept as they were when on-demand's were set)");
         let (_, page) = common::part(&link, "/?p=runners&fragment=1");
-        assert!(common::words(&page).contains("AWS spot Taken out of the order") && !page.contains(r#"data-cloud="aws""#), "{}", common::words(&page));
+        assert!(common::words(&page).contains("AWS spot Taken out: its settings are kept") && !page.contains(r#"data-cloud="aws""#), "{}", common::words(&page));
         common::post(&link, "/routing", &[("action", "put_back"), ("cloud", "aws"), ("current", "cloudflare,aws-on-demand,aws")]);
         assert_eq!(routing()["order"], serde_json::json!([{ "cloud": "cloudflare" }, { "cloud": "aws-on-demand", "regions": ["us-east-1"] }, { "cloud": "aws", "regions": ["us-east-1"] }]));
         // The last one in the order is not taken out.
@@ -16265,13 +16286,13 @@ mod commands_dashboard_in_browser {
             assert!(code == 0 && images["images"].as_array().is_some_and(|i| !i.is_empty()), "{name}: {images}");
             let (mut child, link) = common::dashboard(&home);
             // (Looked at in the background once signed in: shown when it is in.)
-            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=add-runners&fragment=1").1) }).find(|p| p.contains("AWS account aws 111111111111") && !p.contains("Looking")).unwrap_or_default();
+            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1) }).find(|p| p.contains("What AWS allows it") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
             for want in shown { assert!(page.contains(want), "{name}: no {want:?} in {page}") }
             // Looked at again when asked (on the page's next view).
             let before = served.aws.asked.lock().unwrap().len();
             let (status, _, _) = common::post(&link, "/aws/look", &[]);
             assert!(status < 400, "{name}: {status}");
-            assert!((0..40).any(|_| { common::part(&link, "/?p=add-runners&fragment=1"); std::thread::sleep(std::time::Duration::from_millis(100)); served.aws.asked.lock().unwrap().len() > before }), "{name}: looked again");
+            assert!((0..40).any(|_| { common::part(&link, "/?p=provider&id=aws&fragment=1"); std::thread::sleep(std::time::Duration::from_millis(100)); served.aws.asked.lock().unwrap().len() > before }), "{name}: looked again");
             let _ = child.kill();
             let _ = std::fs::remove_dir_all(&home);
         }
@@ -16607,8 +16628,9 @@ fn the_runners_settings_refuse_what_cannot_be_and_add_a_region_with_its_network(
     assert!(got < 400, "{got} {text}");
     until("the region kept", || served.aws.settings(PLANE).iter().any(|(k, v)| k == "AWS_REGIONS" && v.contains("eu-north-1")));
     assert!(served.aws.asked.lock().unwrap().iter().any(|a| a["url"].as_str().unwrap_or_default().contains("ec2.eu-north-1") && a["asked"].as_str().unwrap_or_default().contains("Action=CreateVpc")), "its network made");
-    b.goto(&format!("{link}&p=runners"));
-    b.wait(&format!("{} && {}", shows("Add a runner"), shows("Stockholm")));
+    // (AWS taken out of the order above: its regions said on its page.)
+    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.wait(&format!("{} && {}", shows("Spending limit"), shows("Stockholm")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     // Not signed in to the AWS account whose limit it is: refused, saying so.
@@ -18270,7 +18292,8 @@ fn control_planes_of_each_kind_are_deployed_moved_and_deleted_from_the_dashboard
         loop {
             b.goto(&format!("{link}&{page}"));
             b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
-            let t = b.eval("document.body.innerText").as_str().unwrap_or_default().to_string();
+            // (Its text, folded lines too: a runner's jobs at once are under its gear.)
+            let t = b.eval("document.body.textContent").as_str().unwrap_or_default().to_string();
             if t.contains(text) { return }
             assert!(std::time::Instant::now() < end, "{page}: no {text:?}:\n{t}");
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -18353,7 +18376,8 @@ fn cloudflare_containers_are_set_and_cloudflare_and_modal_control_planes_updated
         loop {
             b.goto(&format!("{link}&{page}"));
             b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
-            let t = b.eval("document.body.innerText").as_str().unwrap_or_default().to_string();
+            // (Its text, folded lines too: a runner's jobs at once are under its gear.)
+            let t = b.eval("document.body.textContent").as_str().unwrap_or_default().to_string();
             if t.contains(text) { return }
             assert!(std::time::Instant::now() < end, "{page}: no {text:?}:\n{t}");
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -18378,7 +18402,7 @@ fn cloudflare_containers_are_set_and_cloudflare_and_modal_control_planes_updated
     assert!(got < 400, "{got} {text}");
     let secret = |n: &str| served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == n).map(|(_, v)| v).unwrap_or_default();
     until("its containers' settings", || secret("CF_LOCATION") == "weur" && secret("CF_IMAGE") == "https://images.example.com/full");
-    until_page(&mut b, &link, "c=cfplane00003&p=runners", "3 at once");
+    until_page(&mut b, &link, "c=cfplane00003&p=runners", "Up to 3 jobs at once");
     // Each updated to this version: the Worker uploaded again; Modal's app deployed again.
     step("05-update-cf");
     assert!(post(&mut b, "/plane/update?c=cfplane00003", &[("plane", "cfplane00003")]).0 < 400);
@@ -18432,7 +18456,8 @@ fn a_modal_control_plane_is_deployed_given_sandboxes_and_deleted_from_the_dashbo
         loop {
             b.goto(&format!("{link}&{page}"));
             b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
-            let t = b.eval("document.body.innerText").as_str().unwrap_or_default().to_string();
+            // (Its text, folded lines too: a runner's jobs at once are under its gear.)
+            let t = b.eval("document.body.textContent").as_str().unwrap_or_default().to_string();
             if t.contains(text) { return }
             assert!(std::time::Instant::now() < end, "{page}: no {text:?}:\n{t}");
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -18611,7 +18636,7 @@ fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_s
     served.aws.fail("DescribeVpcs|ec2.eu-west-1.", 403, &superci_testkit::ec2_error("UnauthorizedOperation", "You are not authorized to perform this operation. User: arn:aws:sts::111111111111:assumed-role/Admin/someone is not authorized to perform: ec2:DescribeVpcs with an explicit deny in a service control policy: arn:aws:organizations::222222222222:policy/o-example001/service_control_policy/p-example1"), None);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=add-runners"));
+    b.goto(&format!("{link}&p=provider&id=aws"));
     b.wait("document.getElementById('aws-account') && !document.body.innerText.includes('Asking AWS')");
     b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
     let (got, text) = post(&mut b, "/plane/aws", &[("region", "eu-west-1"), ("account", "111111111111")]);

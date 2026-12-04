@@ -1354,7 +1354,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     assert!(status == 400 && common::words(&said).contains("That queue is not understood"), "{status} {said}");
     // A machine left empty: each provider's standard.
     assert_eq!(send(&[("action", "update"), ("name", "release"), ("part", "machine")]).0, 303);
-    until("release's standard machine", "queue&name=release", &|w| w.contains("Machine each provider's standard machine"));
+    until("release's standard machine", "queue&name=release", &|w| w.contains("Machine Each provider's standard machine"));
     // The machine dialog once queues are kept: one none of the default queue's runners runs, refused by the control
     // plane, saying why; one they run, the default queue's machine.
     // (Its runners listed: the order of a control plane that leaves it to the runners it has lists none to check.)
