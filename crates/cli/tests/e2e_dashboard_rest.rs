@@ -1398,6 +1398,9 @@ fn a_change_on_a_providers_page_comes_back_to_it() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    // (A provider's page asked for by a word that is none: its letters kept, and said to be no provider.)
+    let (_, page) = common::part(&link, "/?p=provider&id=Nope_9-x&fragment=1");
+    assert!(common::words(&page).contains("No such provider"), "{}", common::words(&page));
     for (provider, to) in [("aws-2", "/?p=provider&id=aws-2"), ("Aws 2/../x?y", "/?p=provider&id=ws2xy"), ("", "/?p=settings")] {
         let (status, back, said) = common::post(&link, "/routing", &[("action", "max_cpu"), ("max_cpu", "16"), ("provider", provider)]);
         assert_eq!((status, back.as_str()), (303, to), "{provider:?}: {}", common::words(&said));

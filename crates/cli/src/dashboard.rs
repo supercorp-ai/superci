@@ -5517,7 +5517,7 @@ impl Dashboard {
         // GitHub: create the App, install it, then where it is. One App per organization (a private App belongs to one
         // account): the first, then any added; each a card, and one button to connect another.
         // Connecting is a dialog of three steps (`github_dialog`, `gitlab_dialog`); a row's button opens it.
-        let opens = |id: &str, label: &str, primary: bool| format!(r#"<button type="button" class="button {} sm" onclick="document.getElementById('{id}').showModal()">{label}</button>"#, if primary { "primary" } else { "secondary" });
+        let opens = |id: &str, label: &str| format!(r#"<button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">{label}</button>"#);
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         let gls = v.gitlabs();
         let host = |u: &str| u.trim_start_matches("https://").to_string();
@@ -5526,8 +5526,8 @@ impl Dashboard {
         if !v.github && !on_its_way && gls.is_empty() {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
             let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}</div></section>"#,
-                row("github", "GitHub", "A private App in your organization: it registers runners and reads job events, never your code", &opens("gh-add", "Connect", true)), github_dialog(false, &v.plane.place()),
-                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect", true)), gitlab_dialog(false), more_rows("More code hosts", &HOSTS_SOON));
+                row("github", "GitHub", "A private App in your organization: it registers runners and reads job events, never your code", &opens("gh-add", "Connect")), github_dialog(false, &v.plane.place()),
+                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &HOSTS_SOON));
             return format!(r#"{bar}{note}<div class="cards">{sources}</div>"#)
         }
         // Connected: a card for each App and each GitLab, as Providers shows its accounts; one button to connect another.
@@ -7227,7 +7227,8 @@ fn folded_fact(what: &str, value: &str, more: &str, end: &str) -> String {
     let rich = value.starts_with('<');
     let summary = if rich { more.split(". ").next().unwrap_or_default().to_string() } else { value.to_string() };
     let body = format!("{}{}{}", if rich { value.to_string() } else { String::new() }, if more.is_empty() || (rich && !more.contains(". ")) { String::new() } else { format!(r#"<p class="note">{more}</p>"#) }, end);
-    if body.trim().is_empty() || (!rich && more.is_empty() && end.is_empty()) {
+    // (Nothing more to open: a line alone. A plain value, with nothing said beside it, leaves its body empty.)
+    if body.trim().is_empty() {
         return format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>{what}</strong></span><span class="qsec-val">{summary}</span></div>"#)
     }
     format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{what}</strong><small>{summary}</small></span><span class="qsec-open">Details</span></summary><div class="qsec-body">{body}</div></details>"#)
@@ -10929,7 +10930,7 @@ mod tests {
         assert!(!html.contains("Needs a look") && html.contains(r#"jt-why bad" title="Cloudflare could not keep its container running">Cloudflare could not keep its container running"#) && !html.contains("JsValue") && !html.contains("502"));
         assert!(html.contains(r#"jt-why open" title="Cloudflare runs 20 at once">Cloudflare runs 20 at once"#));
         // Latest: a table of names, runners in words, how each ended.
-        assert!(html.contains(r#"<span class="jt-job"><strong>test</strong><small>"#) && html.contains("app · ci</small>") && html.contains("<span>4 CPU · 12 GB</span>") && html.contains(r#"<span class="jt-state good"><i></i>Done</span>"#));
+        assert!(html.contains(r#"<span class="jt-job"><strong>test</strong><small>"#) && html.contains("app · ci</small>") && html.contains(">4 CPU · 12 GB</span>") && html.contains(r#"<span class="jt-state good"><i></i>Done</span>"#));
         assert!(!html.contains("job 1 ·") && !html.contains("cloudflare 4cpu-12gb"));
         // Where they ran: a split only when there is more than one place.
         assert!(html.contains("Where they ran") && html.contains("2 jobs · ") && html.contains("1 job · ") && !html.contains("Where jobs ran"));
@@ -12441,6 +12442,54 @@ mod rest_tests {
         assert!(page.contains(r#"<strong>GitHub</strong><small>A private App in your organization"#) && page.contains("<strong>Another GitLab</strong>") && page.matches(r#"id="gh-add""#).count() == 1, "{page}");
     }
 
+    /// Repositories: a GitLab whose token GitLab refuses, and one whose token was not looked at, each said on its card;
+    /// GitHub just connected, on its way.
+    #[test]
+    fn repositories_say_a_gitlab_token_that_needs_a_look_and_github_on_its_way() {
+        let mut d = Dashboard::new();
+        let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" }, "gitlabs": [
+            { "id": "", "url": "https://gitlab.com", "token": { "dead": true } }, { "id": "gcorp", "url": "https://gitlab.corp.example", "token": { "note": "GitLab did not answer" } }] }));
+        (v.github, v.gitlab) = (false, true);
+        let page = plain(&d.repos_page(Some(&v)));
+        assert!(page.contains("GitLab · gitlab.comGitLab refuses its token: connect a new oneNew token needed") && page.contains("GitLab · gitlab.corp.exampleIts token was not looked at: GitLab did not answerConnected"), "{page}");
+        d.github_expected = Some(now_ms() + 60_000);
+        assert!(plain(&d.repos_page(Some(&v))).contains("GitHubA private App in your organizationConnecting GitHub"), "on its way");
+    }
+
+    /// A provider's page says its month as its cloud bills it: Cloudflare's billed past what it includes with nothing
+    /// metered yet (no share of it said as SuperCI's), Modal's within its credits, each from the bill kept in the
+    /// control plane; Modal's Functions taken back; a Modal control plane's own sandboxes removed with nothing deleted;
+    /// a further Cloudflare account's runner image its launcher's.
+    #[test]
+    fn a_providers_month_is_said_as_its_cloud_bills_it() {
+        let mut d = Dashboard::new();
+        let status = serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }],
+            "routing": { "order": [{ "cloud": "cloudflare" }, { "cloud": "modal" }] }, "spend": { "cloudflare": 2.0 }, "preempted": { "month": 2, "rerun": 1 },
+            "bills": { "cloudflare": { "metered": 0.0, "billed": 1.5 }, "modal": { "metered": 3.0, "billed": 0.0, "superci": 1.25 } } });
+        let v = seen_as(cf_plane("p0", NOWHERE), status);
+        let mut page = |word: &str, v: &PlaneView| { d.provider_shown = word.into(); plain(&d.provider_page(Some(v))) };
+        assert!(page("cloudflare", &v).contains("This month$2.00 this month · $0.00 billed"), "{}", page("cloudflare", &v));
+        let modal = page("modal", &v);
+        assert!(modal.contains("This month$1.25 this month · credits") && modal.contains("Functions taken back2 this month") && modal.contains("Modal took back 2 Functions"), "{modal}");
+        // A Modal control plane's own sandboxes: nothing to delete there.
+        let own = seen_as(modal_plane("p2", NOWHERE), serde_json::json!({ "containers": true, "own_cloud": "modal", "routing": { "order": [{ "cloud": "modal" }] } }));
+        assert!(page("modal", &own).contains("Nothing is deleted: your control plane stops starting sandboxes."), "{}", page("modal", &own));
+        // (A month not known at all: the spend as estimated.)
+        let bare = seen_as(cf_plane("p0", NOWHERE), serde_json::json!({ "containers": true, "routing": { "order": [{ "cloud": "cloudflare" }] }, "spend": { "cloudflare": 2.0 } }));
+        assert_eq!(bill_said(&bare, "cloudflare", None, None), "$2.00 this month");
+    }
+
+    /// A queue's chips on its card: a rule too long for one cut short, forks' pull requests beside its rules, its
+    /// monthly limit.
+    #[test]
+    fn a_queues_chips_say_its_rules_and_limits_in_short() {
+        use superci_core::plane::Queue;
+        let q: Queue = serde_json::from_value(serde_json::json!({ "name": "release", "monthly_usd": 50.0, "daily_usd": 5.0, "max_jobs": 2, "machine": { "cpu": 8 },
+            "allow": { "repos": ["acme/one-very-long-repository-name", "acme/two"], "forks": true } })).unwrap();
+        let head = plain(&queue_head(&q, false, &serde_json::json!({})));
+        assert!(head.contains("repo acme/one-very-long-rep…") && head.contains("forks too") && head.contains("$50/month") && head.contains("$5/day") && head.contains("2 at once") && head.contains("8 CPU"), "{head}");
+    }
+
     /// A provider's page: its name as the title, how it is, whether the control plane runs with it; its runners as
     /// Routing's rows (one taken out said so, with no gear); none such, said.
     #[test]
@@ -12991,6 +13040,11 @@ mod rest_tests {
             // (Each account a card on Providers.)
             let providers = plain(&d.providers_page(Some(&v)));
             assert!(providers.contains("Account 222222222222"), "{providers}");
+            // A further Cloudflare account's page: its launcher starts its containers, and it can be removed with
+            // its own account's sign-in.
+            d.provider_shown = "cf-two".into();
+            let cf = d.provider_page(Some(&v));
+            assert!(plain(&cf).contains("Its launcher starts the containers") && cf.contains(r#"action="/runners/remove""#), "{}", plain(&cf));
             let adds = plain(&d.add_runners_page(Some(&v)));
             assert!(adds.contains("in account 555555555555") && adds.contains("Cloudflare account Four") && !adds.contains("in account 999999999999"), "{adds}");
             assert!(adds.contains("in account 444444444444") && !adds.contains("in account 222222222222") && adds.contains("Cloudflare account Three") && !adds.contains("Cloudflare account Two") && adds.contains("Modal workspace three"), "{adds}");

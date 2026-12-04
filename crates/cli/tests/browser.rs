@@ -10515,7 +10515,8 @@ fn the_control_plane_page_adds_up_the_spot_cpus_of_each_region_its_spot_machines
         std::thread::sleep(std::time::Duration::from_millis(300));
     };
     assert!(page.contains("150 jobs of the default size at a time on spot, across N. Virginia, Ohio"), "{page}");
-    assert!(page.contains("Ohio us-east-2") && page.matches("300 spot CPUs").count() == 2, "each region's own: {page}");
+    // (Each region's own, on its line among the account's regions.)
+    assert!(page.contains("N. Virginia us-east-1 Spot, favoured · on-demand 300 spot CPUs") && page.contains("Ohio us-east-2 Spot when cheaper 300 spot CPUs"), "each region's own: {page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10898,7 +10899,7 @@ fn the_aws_account_card_says_what_each_kind_of_account_allows_and_whose_rule_a_r
     type Fails = Vec<(String, u16, String)>;
     let cases: Vec<(&str, Fails, &[&str])> = vec![
         ("kept to one region by its organization", others.iter().map(|o| (o.clone(), 403, scp("ec2:DescribeVpcs"))).collect(),
-            &["Some regions", "SuperCI works there in N. Virginia. Its AWS organization keeps it out of the other regions.", "The other 11 are refused. By its AWS organization (policy p-example1).", "How to allow more", "Runner image\nIn N. Virginia"]),
+            &["Some regions", "SuperCI works there in N. Virginia. Its AWS organization keeps it out of the other regions.", "The other 11 are refused. By its AWS organization (policy p-example1).", "How to allow more", "us-east-1 Spot · on-demand 96 spot CPUs"]),
         ("spot refused by its organization", vec![("RunInstances|MarketType".into(), 403, scp("ec2:RunInstances"))],
             &["Restricted", "Spot machines\nNot allowed\nBy its AWS organization (policy p-example1). Jobs run on on-demand machines, at about twice the price."]),
         ("on-demand refused by the role", vec![("RunInstances|MarketType".into(), 412, superci_testkit::ec2_error("DryRunOperation", "Request would have succeeded, but DryRun flag is set.")), ("RunInstances".into(), 403, role("ec2:RunInstances"))],
