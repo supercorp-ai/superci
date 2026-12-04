@@ -1390,3 +1390,17 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     assert!(page("queue&name=NO_s1-%21").contains("No such queue s1- is no queue of this CI"), "{}", page("queue&name=NO_s1-%21"));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A change made on a provider's page comes back to that page, its word kept to what a word can be (anything else in
+/// the address is left out); one made elsewhere goes on to Routing or Settings as before.
+#[test]
+fn a_change_on_a_providers_page_comes_back_to_it() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    for (provider, to) in [("aws-2", "/?p=provider&id=aws-2"), ("Aws 2/../x?y", "/?p=provider&id=ws2xy"), ("", "/?p=settings")] {
+        let (status, back, said) = common::post(&link, "/routing", &[("action", "max_cpu"), ("max_cpu", "16"), ("provider", provider)]);
+        assert_eq!((status, back.as_str()), (303, to), "{provider:?}: {}", common::words(&said));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
