@@ -71,7 +71,7 @@ fn an_aws_control_plane_gets_every_providers_runners_then_moves_to_cloudflare_as
     assert!(ok && said.contains("aws ") && said.contains("cloudflare") && said.contains("modal"), "{said}");
     step("06-dashboard");
     let (_child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&c=awsplane0001&fragment=1").1) }).find(|p| p.contains("Modal") && !p.contains("Reading your control plane")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&c=awsplane0001&fragment=1").1) }).find(|p| p.contains("Modal") && !p.contains("Reading your control plane")).unwrap_or_default();
     assert!(page.contains("AWS spot") && page.contains("Cloudflare") && page.contains("Modal"), "{page}");
     drop(_child);
     // A Cloudflare control plane, then everything moved there: AWS's machines through a role it is given, Cloudflare's

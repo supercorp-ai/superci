@@ -1017,7 +1017,7 @@ fn containers_that_replace_a_launcher_from_before_say_when_cloudflare_will_not_k
     served.aws.fail("scripts/superci/secrets|LAUNCHERS", 500, CF_FAILED, None);
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     // (Its key handed as a page is first read.)
-    until("its key handed", || { common::part(&link, "/?p=runners&fragment=1"); served.aws.worker_settings("superci").iter().any(|(k, _)| k.starts_with("DEVICE_KEY_")) });
+    until("its key handed", || { common::part(&link, "/?p=routing&fragment=1"); served.aws.worker_settings("superci").iter().any(|(k, _)| k.starts_with("DEVICE_KEY_")) });
     let (status, said) = sent(&link, "/runners/cloudflare", &[]);
     assert!(status >= 400 && said.contains("Internal server error"), "{status} {said}");
     // (Refused at the launcher's place given up: its containers were switched on before it.)
@@ -1283,12 +1283,12 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let until = |what: &str, p: &str, f: &dyn Fn(&str) -> bool| { for _ in 0..80 { if f(&page(p)) { return } std::thread::sleep(std::time::Duration::from_millis(250)) } panic!("{what}: {}", page(p)) };
     let send = |fields: &[(&str, &str)]| { let (status, to, said) = common::post(&link, "/queue", fields); (status, to, common::words(&said)) };
     // One queue: the providers as ever, a new one named from the top of the page.
-    until("the providers as ever", "runners", &|w| w.contains("Add a runner") && w.contains("New queue") && !w.contains("Rules and limits"));
+    until("the providers as ever", "routing", &|w| w.contains("Add a runner") && w.contains("New queue") && !w.contains("Rules and limits"));
     // Named in its dialog: on to its page.
     let (status, to, _) = send(&[("action", "create"), ("name", "release")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=release"));
     // Two: a card for each, the default first.
-    until("a card for each", "runners", &|w| w.find("standard Default runs-on: superci Copy Jobs whose label names no queue").zip(w.find("release runs-on: superci/queue=release Copy")).is_some_and(|(s, r)| s < r));
+    until("a card for each", "routing", &|w| w.find("standard Default runs-on: superci Copy Jobs whose label names no queue").zip(w.find("release runs-on: superci/queue=release Copy")).is_some_and(|(s, r)| s < r));
     until("its page", "queue&name=release", &|w| w.contains("release Make default Jobs with this label runs-on: superci/queue=release Copy") && w.contains("No runners yet: its jobs fail until one is added") && w.contains("Latest jobs All its jobs None of its jobs among the latest"));
     assert!(common::part(&link, "/?p=queue&name=release&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Arelease""#));
     // Its runners: added from its list at the end (one there already, not again), one taken out, and dragged; back to
@@ -1296,7 +1296,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     let html = |p: &str| common::part(&link, &format!("/?p={p}&fragment=1")).1;
     for (fields, to, order) in [
         (vec![("part", "add"), ("runner", "aws")], "/?p=queue&name=release", "aws"),
-        (vec![("part", "add"), ("runner", "cloudflare"), ("to", "runners")], "/?p=runners", "aws,cloudflare"),
+        (vec![("part", "add"), ("runner", "cloudflare"), ("to", "runners")], "/?p=routing", "aws,cloudflare"),
         (vec![("part", "add"), ("runner", "cloudflare")], "/?p=queue&name=release", "aws,cloudflare"),
         (vec![("part", "rows"), ("rows", "cloudflare,aws")], "/?p=queue&name=release", "cloudflare,aws"),
         (vec![("part", "remove"), ("runner", "aws")], "/?p=queue&name=release", "cloudflare"),
@@ -1310,7 +1310,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         assert!(html("queue&name=release").contains(&want), "{fields:?}: {}", html("queue&name=release"));
     }
     // (Its card on the Runners page alike; every runner of this control plane's order in it, none left to add.)
-    let (own, runners) = (html("queue&name=release"), html("runners"));
+    let (own, runners) = (html("queue&name=release"), html("routing"));
     assert!(own.contains(">Remove from release</button>") && runners.contains(">Remove from release</button>") && runners.contains(r#"<input type="hidden" name="to" value="runners">"#), "{own}\n{runners}");
     // Its machine, limits, and who may use it, each by itself.
     for (fields, shown) in [
@@ -1378,13 +1378,13 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     until("renamed back", "queue&name=release", &|w| w.contains("formerly deploy") && !w.contains("formerly deploy, release"));
     // The default, and back; then deleted.
     assert_eq!(send(&[("action", "default"), ("name", "release")]).0, 303);
-    until("release the default", "runners", &|w| w.contains("release") && w.find("release").zip(w.find("Default")).is_some_and(|(r, d)| r < d) && w.find("standard").zip(w.find("Default")).is_some_and(|(s, d)| s > d));
+    until("release the default", "routing", &|w| w.contains("release") && w.find("release").zip(w.find("Default")).is_some_and(|(r, d)| r < d) && w.find("standard").zip(w.find("Default")).is_some_and(|(s, d)| s > d));
     assert!(!page("queue&name=release").contains("Make default"));
     assert_eq!(send(&[("action", "default"), ("name", "standard")]).0, 303);
     until("standard the default again", "queue&name=release", &|w| w.contains("Make default"));
     let (status, to, _) = send(&[("action", "delete"), ("name", "release")]);
-    assert_eq!((status, to.as_str()), (303, "/?p=runners"));
-    until("release gone", "runners", &|w| !w.contains("superci/queue=release"));
+    assert_eq!((status, to.as_str()), (303, "/?p=routing"));
+    until("release gone", "routing", &|w| !w.contains("superci/queue=release"));
     assert!(page("queue&name=release").contains("No such queue"));
     // (A name with what no queue's name has: none such, never a page of another.)
     assert!(page("queue&name=NO_s1-%21").contains("No such queue s1- is no queue of this CI"), "{}", page("queue&name=NO_s1-%21"));

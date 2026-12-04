@@ -85,7 +85,7 @@ fn a_region_aws_gave_no_clear_answer_for_is_said_beside_the_regions_and_not_offe
     assert!(!words.contains("are allowed: a runner starts machines"), "{words}");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+        let (_, html) = common::part(&link, "/?p=routing&fragment=1");
         if html.contains(r#"<option value="eu-west-1" disabled>Europe (Ireland) · eu-west-1 · AWS did not say: Refresh under Control plane</option>"#) { break }
         assert!(std::time::Instant::now() < end, "{}", common::words(&html));
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -142,7 +142,7 @@ fn regions_are_still_offered_on_runners_when_aws_answered_for_none_of_them() {
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     page_saying(&link, "provider&id=aws", &["Not known", "AWS did not answer when asked what this account allows"]);
-    let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+    let (_, html) = common::part(&link, "/?p=routing&fragment=1");
     assert!(html.contains(r#"<option value="eu-west-1">Europe (Ireland) · eu-west-1</option>"#) && !html.contains("AWS did not say: Refresh under Control plane"), "{}", common::words(&html));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -165,7 +165,7 @@ fn the_regions_offered_are_the_ones_aws_lists_for_the_account() {
     page_saying(&link, "provider&id=aws", &["Spain eu-south-2 Not used: the runner image is not here Copy into Spain"]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+        let (_, html) = common::part(&link, "/?p=routing&fragment=1");
         if html.contains(r#"<option value="eu-south-2">Europe (Spain) · eu-south-2 · its runner image is copied in</option>"#)
             && html.contains(r#"<option value="eu-south-1" disabled>Europe (Milan) · eu-south-1 · not turned on in this AWS account</option>"#) { break }
         assert!(std::time::Instant::now() < end, "{}", common::words(&html));

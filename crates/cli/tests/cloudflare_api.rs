@@ -47,20 +47,24 @@ fn a_cloudflare_control_plane_is_deployed_given_its_containers_shown_and_deleted
     assert!(!ok && said.contains("Your control plane is in this Cloudflare account already"), "{said}");
     let (ok, said) = run(&["status", "--plane=cfplane00001"]);
     assert!(ok && said.contains("Control plane Cloudflare · Acme") && said.contains("https://superci.acme.workers.dev"), "{said}");
-    // Its own containers: the image prepared, the container application made, switched on; into a queue made first
-    // (as well as the default queue's order). A queue there is none of: refused before anything is made.
+    // Its own containers: the image prepared, the container application made, switched on; into a queue made first,
+    // and that one alone. A queue there is none of: refused before anything is made.
     let (ok, said) = run(&["runners", "create", "cloudflare", "--plane=cfplane00001", "--queue=nope"]);
     assert!(!ok && said.contains("nope is no queue of this CI: make it first (`superci queues create nope`)."), "{said}");
     let (ok, said) = run(&["queues", "create", "small", "--plane=cfplane00001"]);
     assert!(ok, "{said}");
     step("04-containers");
     let (ok, said) = run(&["runners", "create", "cloudflare", "--plane=cfplane00001", "--queue=small"]);
-    assert!(ok && said.contains("cloudflare runs jobs now, in the default queue's order and in small's."), "{said}");
-    let (ok, said) = run(&["queues", "retrieve", "small", "--plane=cfplane00001", "--json"]);
-    assert!(ok && serde_json::Deserializer::from_str(&said).into_iter::<serde_json::Value>().next().is_some_and(|v| v.is_ok_and(|v| v["queue"]["order"] == serde_json::json!(["cloudflare"]))), "{said}");
+    assert!(ok && said.contains("cloudflare runs jobs now, in the queue small."), "{said}");
+    let order = |queue: &str| { let (_, said) = run(&["queues", "retrieve", queue, "--plane=cfplane00001", "--json"]); serde_json::Deserializer::from_str(&said).into_iter::<serde_json::Value>().next().and_then(Result::ok).map(|v| v["queue"]["order"].clone()) };
+    assert_eq!((order("small"), order("standard")), (Some(serde_json::json!(["cloudflare"])), Some(serde_json::Value::Null)));
     assert_eq!(served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == "CONTAINERS").map(|(_, v)| v).as_deref(), Some("on"));
     let (ok, said) = run(&["runners", "list", "--plane=cfplane00001"]);
-    // With no number set, the 20 it runs at once is said, never left out as if there were no limit.
+    assert!(ok && said.contains("Not in the default queue, standard: cloudflare (in small)"), "{said}");
+    // Put in the default queue: with no number set, the 20 it runs at once is said, never left out as if there were no
+    // limit.
+    assert!(run(&["runners", "order", "cloudflare", "--plane=cfplane00001"]).0);
+    let (ok, said) = run(&["runners", "list", "--plane=cfplane00001"]);
     assert!(ok && said.contains("1. cloudflare") && said.contains("up to 20 jobs at once"), "{said}");
     // Secrets on Cloudflare: the Worker hands its control plane those a run is given with each request, so a
     // control plane there keeps 12, about 4.8 KB each; past either, refused before anything is written.
@@ -81,7 +85,7 @@ fn a_cloudflare_control_plane_is_deployed_given_its_containers_shown_and_deleted
     // The dashboard: its Runners and Add runners pages, Cloudflare's spending read.
     step("05-dashboard");
     let (_child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&c=cfplane00001&fragment=1").1) }).find(|p| p.contains("Cloudflare") && !p.contains("Reading your control plane")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&c=cfplane00001&fragment=1").1) }).find(|p| p.contains("Cloudflare") && !p.contains("Reading your control plane")).unwrap_or_default();
     assert!(page.contains("Cloudflare Containers"), "{page}");
     drop(_child);
     // Taken out, then the control plane deleted with its Worker and container application.
@@ -255,7 +259,7 @@ fn cloudflare_then_modal(workspace: &str) {
     assert!(ok && said.contains("1. cloudflare") && said.contains("2. modal"), "{said}");
     step("06-dashboard");
     let (_child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&c=cfplane00002&fragment=1").1) }).find(|p| p.contains("Modal") && !p.contains("Reading your control plane")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&c=cfplane00002&fragment=1").1) }).find(|p| p.contains("Modal") && !p.contains("Reading your control plane")).unwrap_or_default();
     assert!(page.contains("Cloudflare") && page.contains("Modal"), "{page}");
     drop(_child);
     // Everything moved to the Modal one: its settings and history, then its runners (Cloudflare's through an agent

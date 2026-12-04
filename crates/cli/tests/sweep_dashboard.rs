@@ -168,8 +168,8 @@ macro_rules! pages {
 
 pages! {
     the_repositories_page_holds_with_each_call_and_store_operation_failing: "the repositories page", none, "/?p=repos&fragment=1", "Repositories";
-    the_runners_page_holds_with_each_call_and_store_operation_failing: "the runners page", none, "/?p=runners&fragment=1", "Routing";
-    the_add_runners_page_holds_with_each_call_and_store_operation_failing: "the add runners page", none, "/?p=add-runners&fragment=1", "Providers";
+    the_runners_page_holds_with_each_call_and_store_operation_failing: "the runners page", none, "/?p=routing&fragment=1", "Routing";
+    the_add_runners_page_holds_with_each_call_and_store_operation_failing: "the add runners page", none, "/?p=providers&fragment=1", "Providers";
     the_workflows_page_holds_with_each_call_and_store_operation_failing: "the workflows page", none, "/?p=workflows&fragment=1", "Workflows";
     the_runs_page_holds_with_each_call_and_store_operation_failing: "the runs page", with_run, "/?p=runs&fragment=1", "Runs";
     the_jobs_page_holds_with_each_call_and_store_operation_failing: "the jobs page", with_run, "/?p=jobs&fragment=1", "Recent jobs";

@@ -55,7 +55,7 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     }
     // Offered on the dashboard's Add page, with the word it would have.
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=add-runners&fragment=1").1) }).find(|p| p.contains("as the runner")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("as the runner")).unwrap_or_default();
     assert!(page.contains("in the Modal workspace acme-two, as the runner modal-acme-two"), "{page}");
     let _ = child.kill();
     // Its launcher in its own workspace, under the provider and the workspace's name.
@@ -88,7 +88,7 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     }
     // The dashboard: its row, under its word, with Modal's logo and its workspace; nothing left to add.
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&fragment=1").1) }).find(|p| p.contains("modal-acme-two")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&fragment=1").1) }).find(|p| p.contains("modal-acme-two")).unwrap_or_default();
     assert!(page.contains("Sandboxes in the Modal workspace acme-two"), "{page}");
     // Its limit on its page under Providers.
     let settings = words(&part(&link, "/?p=provider&id=modal-acme-two&fragment=1").1);
@@ -97,7 +97,7 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     assert!(status == 400 && words(&said).contains("Which account?"), "{status}");
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account_usd"), ("account", "modal"), ("usd", "5"), ("budget", "emails")]);
     assert!(status == 400 && words(&said).contains("A budget in the account itself is AWS's"), "{status}");
-    assert!(!words(&part(&link, "/?p=add-runners&fragment=1").1).contains("as the runner"));
+    assert!(!words(&part(&link, "/?p=providers&fragment=1").1).contains("as the runner"));
     let _ = child.kill();
     // Asked for again under another word, or its word asked for by another workspace: a word is for good.
     let (ok, said) = run(&["runners", "create", "modal", "--account=acme-two", "--name=modal-staging"]);
@@ -1064,9 +1064,9 @@ fn a_second_cloudflare_accounts_refusals_are_each_said() {
     assert!(ok && said.contains("cf-globex"), "{said}");
     // The dashboard offers what is left; none for the account it runs on.
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=add-runners&fragment=1").1) }).find(|p| p.contains("Cloudflare account Initech")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("Cloudflare account Initech")).unwrap_or_default();
     assert!(page.contains("Cloudflare account Initech") && !page.contains("Cloudflare account Globex"), "{page}");
-    let runners = words(&part(&link, "/?p=runners&fragment=1").1);
+    let runners = words(&part(&link, "/?p=routing&fragment=1").1);
     assert!(runners.contains("cf-globex") && runners.contains("Containers sized per job, in a Cloudflare account of its own"), "{runners}");
     let _ = child.kill();
     // Deleted, a job's word kept; added again it comes back as it was, under its own account.
@@ -1602,7 +1602,7 @@ fn every_page_says_further_runners_of_each_cloud_as_it_said_before() {
     };
     // (Every page read before any is judged: a change shows each page it reaches, as said now, at once.)
     let mut differ = vec![];
-    for page in ["runners", "add-runners", "planes", "settings", "overview"] {
+    for page in ["routing", "providers", "planes", "settings", "overview"] {
         // (Read until it has read the clouds: the first look takes a moment.)
         let said = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); plain(&words(&part(&link, &format!("/?p={page}&fragment=1")).1)) })
             .find(|p| !p.contains("Reading your control plane")).unwrap_or_default();

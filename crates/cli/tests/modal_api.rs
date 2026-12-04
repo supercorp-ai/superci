@@ -49,7 +49,7 @@ fn a_modal_control_plane_is_deployed_given_its_sandboxes_shown_and_deleted_as_mo
     // The dashboard: its Runners page, Modal's spending read.
     step("05-dashboard");
     let (_child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&c=mdplane00001&fragment=1").1) }).find(|p| p.contains("Modal") && !p.contains("Reading your control plane")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&c=mdplane00001&fragment=1").1) }).find(|p| p.contains("Modal") && !p.contains("Reading your control plane")).unwrap_or_default();
     assert!(page.contains("Modal"), "{page}");
     drop(_child);
     // Taken out, then deleted (its app stopped and its Dicts deleted, by Modal's own client in a sandbox).
