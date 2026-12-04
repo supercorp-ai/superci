@@ -32,16 +32,16 @@ const HELP: &[(&str, &str, &str)] = &[
           it is of, when the checkout's origin is not GitHub's (else its cache is its own, apart from GitHub's jobs').\n          It waits for the run and prints its jobs' lines, then each step's result and time and what its machines cost;\n          it fails when the run does.\n          --quiet: each step's result, and the last lines of one that failed, not every line (for a coding agent).\n          --detach: says the run's id and ends; `superci runs wait ID` follows it.\nwait      Follows a run from a computer to its end, as create does.\ncancel    Stops a run, as GitHub's Cancel does: its jobs not started end (one whose `if` holds after a cancel, as\n          `always()`, runs), and a running one is told to stop (its steps have five minutes), then its machine ends. A GitHub run is cancelled by GitHub, asked with your App's token.\n\nOnly the jobs SuperCI ran are counted: a run's jobs on other runners are not known here."),
     ("planes", "  superci planes list\n  superci planes create aws --region=us-east-1 [--account=ID] | cloudflare [--account=ID] | modal [--account=WORKSPACE]\n  superci planes update [ID]\n  superci planes move ID\n  superci planes allow [ID]\n  superci planes delete ID --confirm",
         "list      Every control plane found in the clouds signed in to. One is in use at a time.\ncreate    Puts a control plane in a cloud you are signed in to. Nothing else is needed first.\nupdate    Brings the control plane in use (or the one named) to this program's version.\nmove      Moves to another control plane you created: settings, history and runner providers go along, then\n          GitHub and GitLab are switched over. No job is lost.\nallow     Gives its AWS role what this version asks for (the dashboard's Control plane → Permissions → Allow).\ndelete    Deletes one that is not in use, with what was made for it in its cloud."),
-    ("runners", "  superci runners list\n  superci runners create aws [--region=us-east-1] [--account=ID --name=WORD] | cloudflare [--account=ID] [--name=WORD] | modal [--account=WORKSPACE] [--name=WORD]\n                         [--queue=NAME]\n  superci runners update CLOUD [--max-jobs=N|none] [--monthly-usd=N|none]\n                               [--regions=a,b,c] [--networks=\"REGION subnet-… sg-… [private]\"|none]\n                               [--location=enam|weur|auto|…] [--image=https://…|none]\n                              \n  superci runners order CLOUD...\n  superci runners delete CLOUD --confirm [--only-here] [--stop-jobs]",
-        "list      Runner providers in order, with their limits.\ncreate    Lets a cloud you are signed in to run jobs, in the default queue (--queue=NAME: in that queue instead). --region: where AWS machines start, for a control plane that\n          is not in AWS itself.\nupdate    A provider's settings: jobs at once, dollars a month (`none` lifts one), and where it starts machines:\n          --regions for aws and aws-on-demand (each its own; aws's spot machines start where a job costs least, the\n          first counted 15% cheaper; aws-on-demand's in order), --location for cloudflare.\n          --networks (AWS's, a\n          network of your own per region; give it once per region) and --image (Cloudflare's) are the account's.\norder     aws (its spot machines), aws-on-demand, cloudflare, modal (its sandboxes), modal-functions (preemptible, a third of a sandbox's price; deployed when put in, taken out until then): the ones named, in that order; any not named is\n          taken out (its settings kept). A job goes to the first that can run it and is within its limits; when one\n          cannot start it, to the next.\ndelete    Takes it out and deletes what SuperCI made for it there. --only-here: forgets it without deleting its\n          part (for when you cannot sign in there). --stop-jobs: also when jobs are running on it."),
+    ("runners", "  superci runners list [--queue=NAME]\n  superci runners create aws [--region=us-east-1] [--account=ID --name=WORD] | cloudflare [--account=ID] [--name=WORD] | modal [--account=WORKSPACE] [--name=WORD]\n                         [--queue=NAME]\n  superci runners update CLOUD [--max-jobs=N|none] [--monthly-usd=N|none]\n                               [--regions=a,b,c] [--networks=\"REGION subnet-… sg-… [private]\"|none]\n                               [--location=enam|weur|auto|…] [--image=https://…|none]\n                              \n  superci runners order CLOUD... [--queue=NAME]\n  superci runners delete CLOUD --confirm [--only-here] [--stop-jobs]",
+        "Each takes --queue=NAME where a queue has a say (list, create, order): that queue's, instead of the default queue's.\n\nlist      Runner providers in order, with their limits.\ncreate    Lets a cloud you are signed in to run jobs, in the default queue (--queue=NAME: in that queue instead). --region: where AWS machines start, for a control plane that\n          is not in AWS itself.\nupdate    A provider's settings: jobs at once, dollars a month (`none` lifts one), and where it starts machines:\n          --regions for aws and aws-on-demand (each its own; aws's spot machines start where a job costs least, the\n          first counted 15% cheaper; aws-on-demand's in order), --location for cloudflare.\n          --networks (AWS's, a\n          network of your own per region; give it once per region) and --image (Cloudflare's) are the account's.\norder     aws (its spot machines), aws-on-demand, cloudflare, modal (its sandboxes), modal-functions (preemptible, a third of a sandbox's price; deployed when put in, taken out until then): the ones named, in that order; any not named is\n          taken out (its settings kept). A job goes to the first that can run it and is within its limits; when one\n          cannot start it, to the next.\ndelete    Takes it out and deletes what SuperCI made for it there. --only-here: forgets it without deleting its\n          part (for when you cannot sign in there). --stop-jobs: also when jobs are running on it."),
     ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm",
         "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays."),
     ("name", "  superci name retrieve\n  superci name update NAME",
         "What your CI is called where people read it: the dashboard's header, the GitHub App's name for an organization\nadded from then on, and what a job's page says when it could not be run. SuperCI unless you name it.\n\nupdate    Calls it NAME (\"AcmeCI\", \"Acme CI\"): 2 to 24 letters, digits, spaces and dashes. `SuperCI` puts it back.\n          The command stays `superci`; what workflows name is `superci labels`."),
     ("queues", "  superci queues list\n  superci queues retrieve NAME\n  superci queues create NAME [--rows=aws,aws-on-demand,…] [--cpu=N --ram=GB … (any key a label has)] [--max-cpu=N]\n                       [--max-minutes=N] [--max-jobs=N] [--monthly-usd=N] [--daily-usd=N] [--repos=OWNER/REPO,…]\n                       [--branches=main,…] [--tags='v*',…] [--events=push,…] [--workflows=.github/workflows/X.yml,…]\n                       [--forks=refuse|allow] [--pins=OWNER/REPO,…] [--default]\n  superci queues update NAME [the same; none clears one] [--name=NEW] [--default]\n  superci queues delete NAME --confirm",
         "Where jobs go: each queue has its runners in order, the machine a label leaves unsaid, its limits, and who may use\nit. A job names its queue in its label (`runs-on: superci/queue=release`); one that names none (or queue=default)\ngoes to the default queue, `standard` unless another is made the default. The default queue's runners are the order on\nthe Runners page.\n\n--rows        Its runners, in order: the first that can run a job takes it (`superci runners list` lists them).\n--cpu …       Its machine, with the keys a label has (`superci help labels`); `default` gives a key back to each provider.\n--max-cpu     The largest machine a label may ask for in it; --max-minutes the longest a job may run.\n--max-jobs    How many of its jobs run at once: the next waits.\n--monthly-usd, --daily-usd  The most its jobs may spend on machines (none starts past it; nor one whose machine could\n              cost more over its longest job than is left of a day's limit).\n--repos, --branches, --tags, --events, --workflows  Who may use it, read from GitHub's own record of the job's run (all\n              must hold; `*` stands for anything). A queue with any refuses pull_request_target, workflow_run and\n              issue_comment runs.\n--forks       refuse (unless set) or allow forks' pull requests.\n--pins        Repositories that run in this queue and no other, whatever their labels say (`acme/eu-app`, `acme/*`).\n--default     Make it the queue jobs that name none go to.\n\nA queue with rules checks each job before its first step: the runner asks the control plane whether the job GitHub\ngave it may run there, and one that may not fails saying why."),
-    ("machine", "  superci machine retrieve\n  superci machine update [--cpu=N] [--ram=GB] [--disk=GB] [--disk-speed=MIBS] [--disk-iops=N] [--arch=x64|arm64]\n                         [--os=linux|windows] [--image=ubuntu26|ubuntu24|NAME] [--gpu=any|NAME] [--family=m8a+r8a] [--scratch=ramdisk|localdisk]\n                         [--provider=aws|cloudflare|modal] [--region=REGION] [--spot=true|false] [--docker-cache=true|false]",
-        "The default queue's machine: what `runs-on: superci` alone gets (`superci help queues`). A job's label says another with the same keys, as key=value pairs\nafter its name: `superci/cpu=8/arch=arm64`. What a label leaves out is the default machine's.\n\nEach flag is a key (see superci.dev/docs/labels). `--KEY=default` leaves one to each provider's standard again.\n\n--disk-speed  On AWS a disk's speed follows the machine's size (31.25 MiB a second for each CPU, up to 1,000; the\n              extra is in a job's price). 125 is what AWS includes at no extra price; a number sets it (125 to\n              2000).\n--spot        false: never a spot machine. --scratch: a job's files in memory or on a machine's own disk.\n--family      Only these AWS machine families. --provider: only this provider.\n--region      Only this AWS region (us-east-1): AWS's runners that start machines there, no other provider.\n--docker-cache  false: Docker as it comes, no images from the cache or kept for it; true: from the cache from a\n              job's start, even one whose last run used no images (Ubuntu 26.04 machines)."),
+    ("machine", "  superci machine retrieve [--queue=NAME]\n  superci machine update [--queue=NAME] [--cpu=N] [--ram=GB] [--disk=GB] [--disk-speed=MIBS] [--disk-iops=N] [--arch=x64|arm64]\n                         [--os=linux|windows] [--image=ubuntu26|ubuntu24|NAME] [--gpu=any|NAME] [--family=m8a+r8a] [--scratch=ramdisk|localdisk]\n                         [--provider=aws|cloudflare|modal] [--region=REGION] [--spot=true|false] [--docker-cache=true|false]",
+        "The default queue's machine: what `runs-on: superci` alone gets (`superci help queues`); --queue=NAME, another queue's. A job's label says another with the same keys, as key=value pairs\nafter its name: `superci/cpu=8/arch=arm64`. What a label leaves out is the default machine's.\n\nEach flag is a key (see superci.dev/docs/labels). `--KEY=default` leaves one to each provider's standard again.\n\n--disk-speed  On AWS a disk's speed follows the machine's size (31.25 MiB a second for each CPU, up to 1,000; the\n              extra is in a job's price). 125 is what AWS includes at no extra price; a number sets it (125 to\n              2000).\n--spot        false: never a spot machine. --scratch: a job's files in memory or on a machine's own disk.\n--family      Only these AWS machine families. --provider: only this provider.\n--region      Only this AWS region (us-east-1): AWS's runners that start machines there, no other provider.\n--docker-cache  false: Docker as it comes, no images from the cache or kept for it; true: from the cache from a\n              job's start, even one whose last run used no images (Ubuntu 26.04 machines)."),
     ("limits", "  superci limits retrieve\n  superci limits update [--max-cpu=N] [--max-hours=N] [--monthly-usd=N|none] [--daily-usd=N|none]",
         "--monthly-usd The most the CI may spend on machines in a month, all providers together (no limit unless set).\n              At it no job starts until next month or a higher limit. A cloud account's own limit is\n              `superci accounts update aws --monthly-usd=N`; a provider's, `superci runners update`.\n--daily-usd   The same for a day (UTC): a day that runs away stops that day.\n--max-cpu     The largest machine a label may ask for (32 unless set). A label asking for more is refused.\n--max-hours   The longest a job may run: its machine is ended after this (6 unless set, as on GitHub's own runners;\n              120 at most). Whatever is set, a machine on Cloudflare lives 6 hours at most and one on Modal 24. A\n              workflow's timeout-minutes ends a job sooner."),
     ("public_repos", "  superci public_repos list\n  superci public_repos create OWNER/REPO\n  superci public_repos delete OWNER/REPO",
@@ -1194,7 +1194,10 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 }
             }
         }
-        ("runners", "list") => runners_of(&mut signed_in()),
+        ("runners", "list") => {
+            let mut d = signed_in();
+            match queue_named(&view(&mut d)?, args) { Ok(Some(q)) => queue_runners(&mut d, &q), Ok(None) => runners_of(&mut d), Err(e) => usage(e) }
+        }
         ("connections", "list") => connections(),
         ("deliveries", operation @ ("list" | "retrieve")) => {
             let id = w(2);
@@ -1412,6 +1415,14 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // The places named, in that order; every other one is taken out of the order (its settings kept).
             let order: Vec<String> = args.words[2..].to_vec();
             if let Some(unknown) = order.iter().find(|c| !now.iter().any(|p| p.cloud == **c)) { return usage(format!("{unknown} is not one of your runner providers ({}).", now.iter().map(|p| p.cloud.clone()).collect::<Vec<_>>().join(", "))) }
+            // (Another queue's: its runners, those named in that order; the default queue's is the order itself.)
+            if let Some(q) = match queue_named(&view(&mut d)?, args) { Ok(q) => q, Err(e) => return usage(e) } {
+                let name = q.name.clone();
+                let q = superci_core::plane::Queue { order: order.clone(), ..q };
+                to_set(&mut d)?;
+                apply!(d, args, format!("give the queue {name} these runners, in this order: {}", order.join(", ")), "/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")]);
+                return queue_runners(&mut d, &q)
+            }
             let out: Vec<String> = now.iter().map(|p| p.cloud.clone()).filter(|c| !order.contains(c)).collect();
             let names: Vec<String> = (0..order.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();
             let mut fields: Vec<(&str, String)> = vec![field("action", "order")];
@@ -1534,14 +1545,19 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         // (The default queue's machine: what `runs-on: superci` alone gets; the dashboard keeps it the default queue's.)
         ("machine", operation @ ("retrieve" | "update")) => {
             let mut d = signed_in();
-            let now = view(&mut d)?.machine();
+            let seen = view(&mut d)?;
+            // (Another queue's machine: `--queue=NAME`; without it, or naming the default queue, the default one's.)
+            let queue = match queue_named(&seen, args) { Ok(q) => q, Err(e) => return usage(e) };
+            let now = queue.as_ref().map_or_else(|| seen.machine(), |q| q.machine.clone());
             if operation == "update" {
                 use superci_core::spec::{Spec, KEYS};
-                if !KEYS.iter().any(|key| args.has(key)) { return usage("Say what to change: `superci machine update --cpu=4 --ram=16` (see `superci help machine`).") }
+                // (`queue` says whose machine it is, never a key of the machine.)
+                let keys: Vec<&str> = KEYS.iter().copied().filter(|k| *k != "queue").collect();
+                if !keys.iter().any(|key| args.has(key)) { return usage("Say what to change: `superci machine update --cpu=4 --ram=16` (see `superci help machine`).") }
                 // Each key a label has, by the same name and the same rules: what is given is set (`default` leaves
                 // it to each provider's standard again), the rest stays as it is.
                 let mut want = now.pairs();
-                KEYS.iter().filter_map(|key| args.get(key).map(|value| (*key, value))).for_each(|(key, value)| {
+                keys.iter().filter_map(|key| args.get(key).map(|value| (*key, value))).for_each(|(key, value)| {
                     want.retain(|(k, _)| *k != key);
                     if value != "default" { want.push((key, value.to_string())) }
                 });
@@ -1550,9 +1566,19 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 if let Err(e) = machine.check() { return usage(e) }
                 to_set(&mut d)?;
                 let would = if want.is_empty() { "each provider's standard".to_string() } else { machine.label("").trim_start_matches('/').replace('/', ", ") };
-                apply!(d, args, format!("give `runs-on: superci` this machine: {would}"), "/machine", &want);
+                if let Some(q) = queue.clone() {
+                    let name = q.name.clone();
+                    let q = superci_core::plane::Queue { machine, ..q };
+                    apply!(d, args, format!("give the queue {name} this machine: {would}"), "/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")]);
+                } else {
+                    apply!(d, args, format!("give `runs-on: superci` this machine: {would}"), "/machine", &want);
+                }
             }
             let seen = view(&mut d)?;
+            if let Some(name) = queue.map(|q| q.name) {
+                let machine = queues_of(&seen).0.into_iter().find(|q| q.name == name).map(|q| q.machine).unwrap_or_default();
+                return Ok(Done { said: vec![format!("`runs-on: {}/queue={name}` gets: {}.", seen.label(), machine_words(&serde_json::to_value(&machine).unwrap_or_default()))], data: json!({ "ok": true, "queue": name, "machine": machine }) })
+            }
             let (machine, label) = (seen.machine(), seen.label());
             Ok(Done { said: vec![format!("`runs-on: {label}` gets: {}.", machine_words(&serde_json::to_value(&machine).unwrap_or_default()))], data: json!({ "ok": true, "machine": machine }) })
         }
@@ -2129,6 +2155,34 @@ fn runners_of(d: &mut Dashboard) -> Result<Done> {
     // (By the label workflows name here: the first of the control plane's.)
     said.push(format!("`runs-on: {}` gets: {}.", view.label(), machine_words(&machine)));
     Ok(Done { said, data: json!({ "ok": true, "order": order, "machine": machine, "aws_regions": view.aws_regions(), "aws_networks": st["aws_networks"], "cloudflare_location": st["cloudflare_location"], "cloudflare_image": st["cloudflare_image"] }) })
+}
+
+/// The queue `--queue=NAME` names, when it is another than the default one (None: the default queue's, as without
+/// it), or why there is none.
+fn queue_named(v: &PlaneView, args: &Args) -> std::result::Result<Option<superci_core::plane::Queue>, String> {
+    let Some(name) = args.get("queue") else { return Ok(None) };
+    let (queues, default) = queues_of(v);
+    queue_to_join(queues, &default, name)
+}
+
+/// A queue's runners in its order, each with its limits, as `runners list` says the default queue's.
+fn queue_runners(d: &mut Dashboard, q: &superci_core::plane::Queue) -> Result<Done> {
+    let mut listed = runners_of(d)?;
+    let v = view(d)?;
+    let q = queues_of(&v).0.into_iter().find(|x| x.name == q.name).unwrap_or_else(|| q.clone());
+    let all = listed.data["order"].as_array().cloned().unwrap_or_default();
+    let order: Vec<Value> = q.order.iter().filter_map(|w| all.iter().find(|p| p["cloud"] == w.as_str()).cloned()).collect();
+    let mut said: Vec<String> = order.iter().enumerate().map(|(i, p)| {
+        let line = [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
+            p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| "jobs at once: as many as its account allows".into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
+            .into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("  ");
+        format!("{}. {:<14} {line}", i + 1, p["cloud"].as_str().unwrap_or_default()).trim_end().to_string()
+    }).collect();
+    if said.is_empty() { said.push(format!("No runner in {} yet: `superci runners order aws --queue={}`.", q.name, q.name)) }
+    said.push(format!("`runs-on: {}/queue={}` gets: {}.", v.label(), q.name, machine_words(&serde_json::to_value(&q.machine).unwrap_or_default())));
+    listed.said = said;
+    listed.data = json!({ "ok": true, "queue": q.name, "order": order, "machine": q.machine });
+    Ok(listed)
 }
 
 /// Where jobs come from: the GitHub accounts connected (with where each one's App is installed) and the GitLabs.

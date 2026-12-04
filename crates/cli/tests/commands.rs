@@ -216,6 +216,19 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     let cleared = ok(&["queues", "update", "release", "--branches=none", "--rows=none", "--cpu=4", "--max-jobs=none"]);
     assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["order"].is_null() && cleared["queue"]["max_jobs"].is_null() && cleared["queue"]["machine"]["cpu"] == 4, "{cleared}");
     assert!(ok(&["queues", "update", "release", "--cpu=default", "--rows=cloudflare"])["queue"]["machine"]["cpu"].is_null());
+    // Its runners and its machine from `runners` and `machine`, by --queue; the default queue's without it, or with
+    // the default named; a queue there is none of, refused.
+    let listed = ok(&["runners", "list", "--queue=release"]);
+    assert_eq!((listed["queue"].as_str(), listed["order"][0]["cloud"].as_str(), listed["order"].as_array().map(Vec::len)), (Some("release"), Some("cloudflare"), Some(1)), "{listed}");
+    assert!(String::from_utf8_lossy(&superci(&home, &["runners", "list", "--queue=release"]).stdout).contains("1. cloudflare"));
+    assert_eq!(ok(&["machine", "update", "--cpu=4", "--queue=release"])["machine"]["cpu"], 4);
+    assert_eq!((ok(&["machine", "retrieve", "--queue=release"])["machine"]["cpu"].as_u64(), ok(&["machine", "retrieve"])["machine"]["cpu"].as_u64()), (Some(4), Some(8)));
+    assert!(String::from_utf8_lossy(&superci(&home, &["machine", "retrieve", "--queue=release"]).stdout).contains("/queue=release` gets: ") && String::from_utf8_lossy(&superci(&home, &["machine", "retrieve", "--queue=release"]).stdout).contains("(cpu=4)"));
+    assert!(ok(&["machine", "update", "--cpu=default", "--queue=release"])["machine"]["cpu"].is_null());
+    assert_eq!(ok(&["runners", "order", "cloudflare", "--queue=release"])["queue"], "release");
+    assert!(ok(&["runners", "list", "--queue=standard"])["queue"].is_null() && ok(&["machine", "retrieve", "--queue=standard"])["queue"].is_null());
+    assert!(refused(&["runners", "list", "--queue=nope"]).contains("nope is no queue of this CI") && refused(&["machine", "retrieve", "--queue=nope"]).contains("nope is no queue of this CI")
+        && refused(&["runners", "order", "cloudflare", "--queue=nope"]).contains("nope is no queue of this CI"));
     // Renamed (its former name kept, and refused to a new queue), and back; a name taken, or none a queue could have,
     // refused.
     let renamed = ok(&["queues", "update", "release", "--name=deploy"]);
