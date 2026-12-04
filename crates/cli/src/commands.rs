@@ -1377,11 +1377,16 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 let q = joined(q, &word);
                 let name = q.name.clone();
                 d.act("/queues", &[field("action", "update"), field("name", name.clone()), field("queue", serde_json::to_string(&q).unwrap_or_default()), field("default", "")])?;
-                // (Every runner made joins the default queue's order: taken out of it, it is in the one named alone.)
-                let (queues, default) = view(&mut d).map(|v| queues_of(&v))?;
-                if let Some(dq) = queues.into_iter().find(|x| x.name == default && x.order.iter().any(|w| *w == word)) {
-                    let dq = superci_core::plane::Queue { order: dq.order.iter().filter(|w| **w != word).cloned().collect(), ..dq };
-                    d.act("/queues", &[field("action", "update"), field("name", default.clone()), field("queue", serde_json::to_string(&dq).unwrap_or_default()), field("default", "")])?;
+                // (Every runner made joins the order, which is the default queue's: taken out of it, as `runners
+                // order` takes one out, it is in the one named alone.)
+                let now = view(&mut d)?.order();
+                if now.iter().any(|p| p.cloud == word && !p.off) {
+                    let (on, out): (Vec<String>, Vec<String>) = (now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect());
+                    let names: Vec<String> = (0..on.len()).map(|i| format!("cloud_{i}")).chain((0..out.len()).map(|i| format!("out_{i}"))).collect();
+                    let mut fields: Vec<(&str, String)> = vec![field("action", "order")];
+                    fields.extend(names.iter().zip(on.iter().chain(&out)).map(|(name, cloud)| (name.as_str(), cloud.clone())));
+                    to_set(&mut d)?;
+                    d.act("/routing", &fields)?;
                 }
                 return Ok(Done::said(format!("{word} runs jobs now, in the queue {name}.")))
             }
