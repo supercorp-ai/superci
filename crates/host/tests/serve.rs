@@ -102,7 +102,7 @@ fn serve_says_what_it_needs_and_waits_out_a_control_plane_that_does_not_answer()
     let (mut child, rx) = serving(&served, &folder, &[]);
     line_with(&rx, "Approve this computer");
     served.later(10 * 60_000);
-    assert!(line_with(&rx, "ask for another").contains("superci hosts serve"));
+    assert!(line_with(&rx, "ask for another").contains("superci-host serve"));
     assert!(!child.wait().unwrap().success());
 }
 
