@@ -8,7 +8,8 @@ name: Coverage
 # On a pull request to main, every test is measured, and it merges only at 100% (the merge job's last step).
 # In main's merge queue, every test is measured on what main would become; that code (its git tree) tested already,
 # with main's own workflows, passes at once (the `tested` job): a pull request that was up to date with main costs
-# no second run, and only pull requests merged together are tested together.
+# no second run, and only pull requests merged together are tested together. So does a change to the top's Markdown
+# files alone (text no test measures).
 on:
   pull_request:
     branches: [main]
@@ -84,6 +85,14 @@ jobs:
         run: |
           git fetch -q --depth=1 origin "$BASE"
           if [ "$(git rev-parse 'HEAD:.github')" != "$(git rev-parse "$BASE:.github")" ]; then echo "Its workflows are not its base's: tested in full."; exit 0; fi
+          # Text alone (Markdown files at the top: the changelog, the security notes, the readme) changes nothing a
+          # test measures: it passes at once.
+          changed=$(git diff --name-only "$BASE" HEAD)
+          if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
+            echo "Text alone ($(echo $changed)): nothing a test measures changed." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "by=text" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # (A run of this workflow that passed and kept the mark of this tree: see the last step of "100% coverage".)
           for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$TREE&per_page=20" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); do
             if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.conclusion == "success" and .path == ".github/workflows/coverage.yml") | .id')" = "$run" ]; then
@@ -293,7 +302,9 @@ jobs:
     steps:
       - name: Tested already
         if: needs.tested.outputs.by != ''
-        run: echo "This code passed every test, measured, in run ${{ needs.tested.outputs.by }}."
+        run: |
+          if [ "${{ needs.tested.outputs.by }}" = text ]; then echo "Text alone changed, nothing a test measures."
+          else echo "This code passed every test, measured, in run ${{ needs.tested.outputs.by }}."; fi
       - uses: actions/checkout@v6
         if: needs.tested.outputs.by == ''
       - uses: actions/download-artifact@v4

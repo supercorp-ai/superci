@@ -82,7 +82,7 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
   GitHub's default runner group also keeps runners away from public repositories.
 - **Machine size:** a label asking for more than 32 CPUs (or 8 GB of memory per allowed CPU) is refused. The limit
   can be changed in the dashboard.
-- **Jobs at once:** 20 per provider unless set otherwise. Monthly budgets per provider count estimated spend,
+- **Jobs at once:** as many as the AWS account or Modal workspace allows, and 20 on Cloudflare, unless set otherwise. Monthly budgets per provider count estimated spend,
   including the time a runner waits for its job. AWS's on-demand machines are a provider of their own in the order,
   with their own limits.
 - **Limits for a month and for a day**, for everything and for the AWS account (its spot and on-demand machines
