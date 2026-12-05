@@ -99,18 +99,17 @@ jobs:
           root=$([ -n "$exe" ] && dirname "$(dirname "$exe")" || true)
           mkdir -p "$RUNNER_TEMP/carried"
           if [ -n "$root" ] && [ -x "$root/run.sh" ]; then
-            # The runner's own parts and files (its .env keeps the vendor's hooks and cache), not its registration.
-            for f in bin externals; do if [ "$RUNNER_OS" = macOS ]; then cp -cR "$root/$f" "$RUNNER_TEMP/carried/"; else cp -R "$root/$f" "$RUNNER_TEMP/carried/"; fi; done
-            find "$root" -maxdepth 1 -type f -exec cp {} "$RUNNER_TEMP/carried/" \;
-            rm -rf "$RUNNER_TEMP/carried"/.runner "$RUNNER_TEMP/carried"/.credentials* "$RUNNER_TEMP/carried/_diag" "$RUNNER_TEMP/carried/_work"
+            # The whole runner, as it lies (GitHub's own machines keep its parts in versioned folders beside `bin`;
+            # its .env keeps the vendor's hooks and cache), without its registration, logs or work.
+            (cd "$root" && tar -cf - --exclude=./_work --exclude=./_diag --exclude=./.runner --exclude='./.credentials*' .) | tar -xf - -C "$RUNNER_TEMP/carried"
           else
             v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
             os=$([ "$RUNNER_OS" = macOS ] && echo osx || echo linux); arch=$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)
             curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-$os-$arch-$v.tar.gz" | tar -xz -C "$RUNNER_TEMP/carried"
           fi
           cd "$RUNNER_TEMP/carried"
-          ./run.sh --jitconfig "$JIT" 2>&1 | sed -u 's/^/  /'
-          grep -qs "Listening for Jobs" _diag/Runner_*.log || { echo "The carried job's runner never connected to the control plane"; exit 1; }
+          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$RUNNER_TEMP/carried.log" | sed -u 's/^/  /'
+          grep -qs "Listening for Jobs" "$RUNNER_TEMP/carried.log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
       - name: Carry the job (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -492,6 +491,8 @@ mod tests {
         assert!(ask < drop && CARRIER_YML.contains("audience=superci") && CARRIER_YML.contains("id-token: write") && CARRIER_YML.contains("runs-on: ${{ inputs.runner }}"));
         // (Known to GitHub from its branch's first push, which runs nothing: it can be started by hand from then on.)
         assert!(CARRIER_YML.contains("push:\n    branches: [superci]") && CARRIER_YML.contains("if: github.event_name == 'workflow_dispatch'"));
+        // The whole runner copied (GitHub's own machines keep its parts in versioned folders), its own output read.
+        assert!(CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$RUNNER_TEMP/carried.log""#));
         assert!(crate::workflow::parse(CARRIER_YML).is_ok());
     }
 }
