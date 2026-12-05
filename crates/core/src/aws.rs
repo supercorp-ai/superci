@@ -1315,7 +1315,9 @@ pub fn runner_user_data_for(work: &crate::io::Work, max_minutes: u32, os: &str, 
         // (Before where its runner starts: the script always has that, see `runner_user_data`.)
         return Ok(script.replacen(at, &format!("{}{at}", SPOT_WATCH.replace("NOTICE_URL", url).replace("STOP_RUNNER", stop).replace("RUNNER_PROCESS", process)), 1));
     }
-    let crate::io::Work::GitHub { jit } = work else { return Err("Windows machines run GitHub jobs only".into()) };
+    let crate::io::Work::GitHub { jit, check } = work else { return Err("Windows machines run GitHub jobs only".into()) };
+    // A queue's check: its job-started hook in PowerShell (see `check_hook_windows`).
+    let hook = match check { Some(link) => format!("[IO.File]::WriteAllText('C:\\superci-check.ps1', [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))\n$env:ACTIONS_RUNNER_HOOK_JOB_STARTED = 'C:\\superci-check.ps1'\n", check_hook_windows(link)?), None => String::new() };
     if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
     let watch = notice.map(|url| SPOT_WATCH_WINDOWS.replace("NOTICE_URL", url)).unwrap_or_default();
     // PowerShell, run by EC2Launch at first boot. Bounded like Linux's: Windows powers off after the time bound
@@ -1341,11 +1343,11 @@ if (-not (Test-Path "$dir\run.cmd")) {{
   Expand-Archive "$env:TEMP\runner.zip" $dir -Force
 }}
 Set-Location $dir
-{reach}{watch}& .\run.cmd --jitconfig {jit}
+{hook}{reach}{watch}& .\run.cmd --jitconfig {jit}
 shutdown.exe /a
 shutdown.exe /s /f /t 0
 </powershell>
-"#, secs = max_minutes * 60, jit = jit, watch = watch, reach = reach))
+"#, secs = max_minutes * 60, jit = jit, watch = watch, reach = reach, hook = hook))
 }
 
 /// What a Windows machine adds before its runner starts (as `with_hello` on Linux): how its start went, said to the
@@ -1607,10 +1609,41 @@ fn reach_github(hosts: &[String]) -> String {
     format!("(w=0;for h in {};do until curl -so/dev/null --connect-timeout 2 -m4 https://$h/||[ $w -ge 30 ];do sleep 1;w=$((w+1));done;done;echo $w>/tmp/superci-gh)&g=$!\n", hosts.join(" "))
 }
 
+/// The job-started hook of a runner whose queue has rules (base64): before any of a job's steps, it asks `link` (the
+/// control plane's `/runner-check`, with the runner's name and a token of its own) whether the job GitHub gave it may
+/// use the queue, telling it the job's repository, run, ref type and key as the runner sets them (from GitHub, which
+/// a workflow cannot change); anything but `ok`, or no answer, fails the job, saying why. GitHub hands a runner any job
+/// with its label: the runner judges the job it got, so a job its queue does not take never runs on its machines.
+pub fn check_hook(link: &str) -> Result<String> {
+    if !link.starts_with("https://") || !link.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-?=&".contains(&b)) { return Err("invalid check address".into()) }
+    let script = format!(r#"#!/bin/bash
+a=$(curl -fsS -m 30 --retry 3 --retry-all-errors -X POST --data-urlencode "repo=$GITHUB_REPOSITORY" --data-urlencode "run=$GITHUB_RUN_ID" --data-urlencode "ref_type=$GITHUB_REF_TYPE" --data-urlencode "job=$GITHUB_JOB" '{link}') || a="SuperCI could not ask its control plane whether this job may use its queue, so it does not run it"
+[ "$a" = ok ] && exit 0
+echo "::error title=SuperCI did not run this job::$a"
+exit 1
+"#);
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(script))
+}
+
+/// The same check as `check_hook` for a Windows runner: PowerShell, which GitHub's runner runs as a job-started hook.
+pub fn check_hook_windows(link: &str) -> Result<String> {
+    if !link.starts_with("https://") || !link.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-?=&".contains(&b)) { return Err("invalid check address".into()) }
+    let script = format!(r#"$a = 'SuperCI could not ask its control plane whether this job may use its queue, so it does not run it'
+$body = @{{ repo = $env:GITHUB_REPOSITORY; run = $env:GITHUB_RUN_ID; ref_type = $env:GITHUB_REF_TYPE; job = $env:GITHUB_JOB }}
+foreach ($i in 1..4) {{ try {{ $a = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri '{link}' -Body $body -TimeoutSec 30).Content; break }} catch {{ Start-Sleep 2 }} }}
+if ($a -eq 'ok') {{ exit 0 }}
+Write-Output "::error title=SuperCI did not run this job::$a"
+exit 1
+"#);
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(script))
+}
+
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
-    let (jit_config, fail) = match work {
-        crate::io::Work::GitHub { jit } => (jit.as_str(), None),
-        crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str())),
+    let (jit_config, fail, check) = match work {
+        crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
+        crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
         crate::io::Work::GitLab { url, token } => {
             let safe = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b));
             if !safe(url) || !safe(token) { return Err("invalid GitLab runner settings".into()) }
@@ -1622,9 +1655,11 @@ pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<Stri
     // (A failing runner's words are base64 as the control plane wrote them.)
     if !base64(jit_config) { return Err("invalid runner config".into()); }
     // A failing runner: its job-started hook says why and fails the job before any step.
-    let (hook, run) = match fail {
-        Some(why) => (format!("printf '#!/bin/bash\\necho {why} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh\n"), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh"),
-        None => (String::new(), "./run.sh"),
+    let (hook, run) = match (fail, check) {
+        (Some(why), _) => (format!("printf '#!/bin/bash\\necho {why} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh\n"), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh"),
+        // A queue with rules: its job-started hook asks whether the job it was given may use the queue (see `check_hook`).
+        (None, Some(link)) => (format!("echo {} | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh\n", check_hook(link)?), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh"),
+        (None, None) => (String::new(), "./run.sh"),
     };
     Ok(format!(concat!(r#"#!/bin/bash
 exec > >(tee /var/log/superci.log > /dev/console) 2>&1
@@ -1665,7 +1700,7 @@ mod tests {
         let runner = b64(serde_json::json!({ "ServerUrl": "https://pipelinesghubeus5.actions.githubusercontent.com/AbC123/", "ServerUrlV2": "https://broker.actions.githubusercontent.com/" }));
         let jit = b64(serde_json::json!({ ".runner": runner, ".credentials": "A".repeat(7_280) }));
         assert!((9_900..10_100).contains(&jit.len()), "{}", jit.len());
-        let script = runner_user_data_for(&crate::io::Work::GitHub { jit }, 360, "linux", Some("https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/interrupted?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken")).unwrap();
+        let script = runner_user_data_for(&crate::io::Work::GitHub { jit, check: None }, 360, "linux", Some("https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/interrupted?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken")).unwrap();
         let script = with_hello(with_scratch(script, false), "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/hello?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken").unwrap();
         let script = with_cache(script, "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/cache/tokentokentokentokentoken").unwrap();
         let script = with_layers(script).unwrap();
@@ -1820,7 +1855,7 @@ mod tests {
 
     #[test]
     fn a_windows_machine_starts_the_cache_before_its_runner() {
-        let script = runner_user_data_for(&crate::io::Work::GitHub { jit: "A".repeat(10_000) }, 360, "windows", Some("https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/interrupted?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken")).unwrap();
+        let script = runner_user_data_for(&crate::io::Work::GitHub { jit: "A".repeat(10_000), check: None }, 360, "windows", Some("https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/interrupted?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken")).unwrap();
         let script = with_cache_windows(script, "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws/cache/tokentokentokentokentoken").unwrap();
         let at = |s: &str| script.find(s).unwrap_or_else(|| panic!("{s}"));
         assert!(at("Invoke-WebRequest -UseBasicParsing \"$c/program\"") < at("& $f wrap \"$dir\\externals\"") && at("& $f wrap") < at("Set-Location $dir") && at("Set-Location $dir") < at("& .\\run.cmd"));
@@ -1872,10 +1907,10 @@ mod tests {
         let b64 = |v: serde_json::Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
         let jit = b64(serde_json::json!({ ".runner": b64(serde_json::json!({ "AgentId": 5, "ServerUrl": "https://pipelinesghubeus5.actions.githubusercontent.com/AbC123/", "ServerUrlV2": "https://broker.actions.githubusercontent.com/", "UseV2Flow": true })), ".credentials": "x" }));
         assert_eq!(runner_hosts(&jit), ["broker.actions.githubusercontent.com", "pipelinesghubeus5.actions.githubusercontent.com"]);
-        let script = runner_user_data(&crate::io::Work::GitHub { jit: jit.clone() }, 60).unwrap();
+        let script = runner_user_data(&crate::io::Work::GitHub { jit: jit.clone(), check: None }, 60).unwrap();
         assert!(script.contains("for h in broker.actions.githubusercontent.com pipelinesghubeus5.actions.githubusercontent.com;do until curl") && script.contains("[ $w -ge 30 ]"), "{script}");
         assert!(script.find("&g=$!").unwrap() < script.find("xargs -0").unwrap() && script.find("xargs -0").unwrap() < script.find("wait $g").unwrap() && script.find("wait $g").unwrap() < script.find("./run.sh").unwrap());
-        assert!(runner_hosts("not-base64!").is_empty() && !runner_user_data(&crate::io::Work::GitHub { jit: "abc".into() }, 60).unwrap().contains("wait $g"));
+        assert!(runner_hosts("not-base64!").is_empty() && !runner_user_data(&crate::io::Work::GitHub { jit: "abc".into(), check: None }, 60).unwrap().contains("wait $g"));
         // An address with characters a script should not run, and one said twice: each passed over.
         let odd = b64(serde_json::json!({ ".runner": b64(serde_json::json!({ "ServerUrl": "https://a_b.example/", "serverUrl": "https://c.example/", "ServerUrlV2": "https://c.example/" })) }));
         assert_eq!(runner_hosts(&odd), ["c.example"]);
@@ -1886,7 +1921,7 @@ mod tests {
         use base64::Engine;
         let b64 = |v: serde_json::Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
         let jit = b64(serde_json::json!({ ".runner": b64(serde_json::json!({ "ServerUrl": "https://pipelinesghubeus5.actions.githubusercontent.com/AbC123/", "ServerUrlV2": "https://broker.actions.githubusercontent.com/" })), ".credentials": "A".repeat(7_280) }));
-        let script = runner_user_data_for(&crate::io::Work::GitHub { jit }, 360, "windows", Some("https://plane.example/interrupted?runner=acmeci-abc-1&t=tokentokentokentoken")).unwrap();
+        let script = runner_user_data_for(&crate::io::Work::GitHub { jit, check: None }, 360, "windows", Some("https://plane.example/interrupted?runner=acmeci-abc-1&t=tokentokentokentoken")).unwrap();
         assert!(script.contains("foreach ($h in @('broker.actions.githubusercontent.com','pipelinesghubeus5.actions.githubusercontent.com'))") && script.contains("TcpClient($h, 443)"), "{script}");
         let said = with_hello_windows(script, "https://plane.example/hello?runner=acmeci-abc-1&t=tokentokentokentoken").unwrap();
         let runner = said.find("& .\\run.cmd --jitconfig").unwrap();
@@ -1899,7 +1934,7 @@ mod tests {
     fn xml_and_user_data() {
         assert_eq!(xml_tag("<a><instanceId>i-9</instanceId></a>", "instanceId"), Some("i-9"));
         assert_eq!(xml_tag("<a/>", "instanceId"), None);
-        let gh = |jit: &str| crate::io::Work::GitHub { jit: jit.into() };
+        let gh = |jit: &str| crate::io::Work::GitHub { jit: jit.into(), check: None };
         let script = runner_user_data(&gh("abc+/="), 70).unwrap();
         assert!(script.contains("--jitconfig abc+/=") && script.contains("( sleep 4200; poweroff )") && script.contains("shutdown -P +71"));
         assert!(runner_user_data(&gh("abc; rm -rf /"), 70).is_err());
@@ -1948,7 +1983,7 @@ mod tests {
 
     #[test]
     fn a_spot_machine_of_each_kind_watches_for_its_notice_before_its_runner_starts() {
-        let gh = crate::io::Work::GitHub { jit: "abc".into() };
+        let gh = crate::io::Work::GitHub { jit: "abc".into(), check: None };
         let link = "https://plane.example/interrupted?runner=r-1&t=tok";
         // Windows: a background job of the start-up script; the job's process is ended, then the runner; and the
         // machine powers off whatever shutdown was scheduled before.
@@ -2002,7 +2037,7 @@ mod tests {
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes());
             String::from_utf8_lossy(&asked[..n]).to_string()
         });
-        let script = runner_user_data_for(&crate::io::Work::GitHub { jit: "abc".into() }, 70, "linux", Some(&link)).unwrap();
+        let script = runner_user_data_for(&crate::io::Work::GitHub { jit: "abc".into(), check: None }, 70, "linux", Some(&link)).unwrap();
         let (from, to) = (script.find("( while sleep 5; do").unwrap(), script.find("done ) &\n").unwrap() + "done ) &\n".len());
         let name = format!("Runner.Listener-{}", crate::crypto::random_id(8));
         let notice = dir.join("superci-interrupted");

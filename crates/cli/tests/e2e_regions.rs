@@ -22,13 +22,13 @@ fn spot_in(regions: &[&str]) -> Served {
     served
 }
 
-/// A page's part (`page`) once the account was looked at and it says all of `says`: its words and its markup.
+/// A page's part (`page`: the AWS account's, under Providers) once the account was looked at and it says all of `says`: its words and its markup.
 fn page_saying(link: &str, page: &str, says: &[&str]) -> (String, String) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let (_, html) = common::part(link, &format!("/?p={page}&fragment=1"));
         let words = common::words(&html);
-        if words.contains("AWS account") && !words.contains("Asking AWS") && says.iter().all(|s| words.contains(s)) { return (words, html) }
+        if words.contains("What AWS allows it") && !words.contains("Asking AWS") && says.iter().all(|s| words.contains(s)) { return (words, html) }
         assert!(std::time::Instant::now() < end, "{page}: not all of {says:?} in\n{words}");
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
@@ -41,18 +41,18 @@ fn a_region_in_use_without_the_runner_image_says_so_on_its_line_and_its_copy_on_
     let served = spot_in(&["us-east-1", "ca-central-1"]);
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let (words, html) = page_saying(&link, "planes", &["N. Virginia us-east-1 Spot, favoured 96 spot CPUs", "Canada ca-central-1 Spot when cheaper · the runner image is not here Copy into Canada"]);
+    let (words, html) = page_saying(&link, "provider&id=aws", &["N. Virginia us-east-1 Spot, favoured 96 spot CPUs", "Canada ca-central-1 Spot when cheaper · the runner image is not here Copy into Canada"]);
     // (On-demand is off: no line says it.)
     assert!(!words.contains("on-demand first") && !words.contains("· on-demand"), "{words}");
-    assert!(!html.contains("<dt>Runner image</dt>"), "each region's line says where the image is: {words}");
+    assert!(!html.contains("<strong>Runner image</strong>"), "each region's line says where the image is: {words}");
     // Copy into Canada pressed, as AWS answered such a copy.
     served.aws.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[]);
     let (status, _, said) = common::post(&link, "/aws/image", &[("account", "111111111111"), ("region", "ca-central-1"), ("next", "?p=planes")]);
     assert!(status < 400, "{status} {}", common::words(&said));
     // (The account looked at again then, as AWS answered with that copy on its way.)
     served.aws.replaying(include_str!("../fixtures/aws/images/03-list-pending.jsonl"), &[]);
-    let (_, html) = page_saying(&link, "planes", &["Runner image", "It is being copied into Canada: about ten minutes. Then it can be added as a region on Runners."]);
-    assert!(html.contains("<dt>Runner image</dt>"), "{html}");
+    let (_, html) = page_saying(&link, "provider&id=aws", &["Runner image", "It is being copied into Canada: about ten minutes. Then it can be added as a region to a runner on Routing."]);
+    assert!(html.contains("<strong>Runner image</strong>"), "{html}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -67,8 +67,8 @@ fn an_older_copy_of_the_runner_image_is_said_beside_the_regions_in_use() {
     served.aws.replaying(include_str!("../fixtures/aws/images/05-update-newest.jsonl"), &[("20261006080844", "20250101000000"), ("ca-central-1", "us-east-1")]);
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let (words, html) = page_saying(&link, "planes", &["N. Virginia us-east-1 Spot, favoured", "Your copy in N. Virginia is the build of 1 January 2025. This SuperCI uses the build of"]);
-    assert!(html.contains("<dt>Runner image</dt>") && words.contains("Copy the new one in"), "{words}");
+    let (words, html) = page_saying(&link, "provider&id=aws", &["N. Virginia us-east-1 Spot, favoured", "Your copy in N. Virginia is the build of 1 January 2025. This SuperCI uses the build of"]);
+    assert!(html.contains("<strong>Runner image</strong>") && words.contains("Copy the new one in"), "{words}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -81,11 +81,11 @@ fn a_region_aws_gave_no_clear_answer_for_is_said_beside_the_regions_and_not_offe
     served.aws.fail("DescribeVpcs|ec2.eu-west-1.", 500, &superci_testkit::ec2_error("InternalError", "An internal error has occurred"), None);
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let (words, _) = page_saying(&link, "planes", &["Ohio us-east-2 Spot when cheaper", "AWS did not say for Ireland: Refresh asks again."]);
-    assert!(!words.contains("are allowed: add more on Runners"), "{words}");
+    let (words, _) = page_saying(&link, "provider&id=aws", &["Ohio us-east-2 Spot when cheaper", "AWS did not say for Ireland: Refresh asks again."]);
+    assert!(!words.contains("are allowed: a runner starts machines"), "{words}");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+        let (_, html) = common::part(&link, "/?p=routing&fragment=1");
         if html.contains(r#"<option value="eu-west-1" disabled>Europe (Ireland) · eu-west-1 · AWS did not say: Refresh under Control plane</option>"#) { break }
         assert!(std::time::Instant::now() < end, "{}", common::words(&html));
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -103,7 +103,7 @@ fn regions_in_use_where_the_account_allows_none_are_said_as_none_allowed() {
     for r in superci_core::page::REGIONS { served.aws.fail(&format!("DescribeVpcs|ec2.{r}."), 403, &scp, None) }
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let (words, html) = page_saying(&link, "planes", &["Regions None of those SuperCI works in", "By its AWS organization"]);
+    let (words, html) = page_saying(&link, "provider&id=aws", &["Regions None of those SuperCI works in", "By its AWS organization"]);
     assert!(!html.contains(r#"class="acct-regions""#), "{words}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -120,14 +120,14 @@ fn the_spot_cpus_of_two_regions_in_use_are_added_up_only_when_aws_said_both() {
     for r in ["us-east-1", "us-east-2"] { served.aws.fail(&format!("L-34B43A08|servicequotas.{r}."), 400, &unsaid, None) }
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let (words, _) = page_saying(&link, "planes", &["N. Virginia us-east-1 Spot, favoured", "CPUs at once 64 on-demand · ? spot"]);
+    let (words, _) = page_saying(&link, "provider&id=aws", &["N. Virginia us-east-1 Spot, favoured", "CPUs at once 64 on-demand · ? spot"]);
     assert!(!words.contains("96 spot CPUs"), "{words}");
     // N. Virginia's said again, at Refresh; Ohio's still not.
     served.aws.fail_none();
     served.aws.fail("L-34B43A08|servicequotas.us-east-2.", 400, &unsaid, None);
     let (status, _, said) = common::post(&link, "/aws/look", &[("next", "?p=planes")]);
     assert!(status < 400, "{status} {}", common::words(&said));
-    let (words, _) = page_saying(&link, "planes", &["N. Virginia us-east-1 Spot, favoured 96 spot CPUs", "CPUs at once 64 on-demand · 96 spot", "in N. Virginia."]);
+    let (words, _) = page_saying(&link, "provider&id=aws", &["N. Virginia us-east-1 Spot, favoured 96 spot CPUs", "CPUs at once 64 on-demand · 96 spot", "in N. Virginia."]);
     assert!(words.contains("Ohio us-east-2 Spot when cheaper Canada") && !words.contains("across N. Virginia, Ohio"), "{words}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -141,8 +141,8 @@ fn regions_are_still_offered_on_runners_when_aws_answered_for_none_of_them() {
     for r in superci_core::page::REGIONS { served.aws.fail(&format!("DescribeVpcs|ec2.{r}."), 500, &superci_testkit::ec2_error("InternalError", "An internal error has occurred"), None) }
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    page_saying(&link, "planes", &["Not known", "AWS did not answer when asked what this account allows"]);
-    let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+    page_saying(&link, "provider&id=aws", &["Not known", "AWS did not answer when asked what this account allows"]);
+    let (_, html) = common::part(&link, "/?p=routing&fragment=1");
     assert!(html.contains(r#"<option value="eu-west-1">Europe (Ireland) · eu-west-1</option>"#) && !html.contains("AWS did not say: Refresh under Control plane"), "{}", common::words(&html));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -162,10 +162,10 @@ fn the_regions_offered_are_the_ones_aws_lists_for_the_account() {
     served.aws.replaying(&format!("{spain}{regions}\n"), &[]);
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    page_saying(&link, "planes", &["Spain eu-south-2 Not used: the runner image is not here Copy into Spain"]);
+    page_saying(&link, "provider&id=aws", &["Spain eu-south-2 Not used: the runner image is not here Copy into Spain"]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let (_, html) = common::part(&link, "/?p=runners&fragment=1");
+        let (_, html) = common::part(&link, "/?p=routing&fragment=1");
         if html.contains(r#"<option value="eu-south-2">Europe (Spain) · eu-south-2 · its runner image is copied in</option>"#)
             && html.contains(r#"<option value="eu-south-1" disabled>Europe (Milan) · eu-south-1 · not turned on in this AWS account</option>"#) { break }
         assert!(std::time::Instant::now() < end, "{}", common::words(&html));

@@ -180,6 +180,114 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Queues from the CLI: `standard` is today's settings (its machine alone changed as the control plane's machine was,
+/// nothing kept); the first queue made is kept beside it; one made the default takes jobs that name none, and the
+/// default cannot be deleted; what a queue cannot be is refused before anything is written.
+#[test]
+fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let ok = |args: &[&str]| { let (code, v) = json(&home, args); assert_eq!(code, 0, "{args:?}: {v}"); v };
+    let refused = |args: &[&str]| { let (code, v) = json(&home, args); assert_ne!(code, 0, "{args:?}: {v}"); v["error"].as_str().unwrap_or_default().to_string() };
+    let names = |v: &serde_json::Value| v["queues"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // None kept: standard, the order's and the machine's.
+    let list = ok(&["queues", "list"]);
+    assert_eq!((names(&list), list["default"].as_str(), list["kept"].as_bool()), (vec!["standard".to_string()], Some("standard"), Some(false)), "{list}");
+    // Its machine alone: the control plane's machine, as it always was; still nothing kept.
+    let changed = ok(&["machine", "update", "--cpu=8"]);
+    assert_eq!(changed["machine"]["cpu"], 8, "{changed}");
+    assert_eq!((ok(&["machine", "retrieve"])["machine"]["cpu"].as_u64(), ok(&["queues", "list"])["kept"].as_bool()), (Some(8), Some(false)));
+    // A first queue: kept beside standard, with what was given.
+    let made = ok(&["queues", "create", "release", "--branches=main,release/*", "--max-jobs=2", "--daily-usd=20", "--forks=refuse"]);
+    assert_eq!((&made["queue"]["order"], &made["queue"]["allow"]["branches"], made["queue"]["max_jobs"].as_u64(), made["queue"]["daily_usd"].as_f64()), (&serde_json::Value::Null, &serde_json::json!(["main", "release/*"]), Some(2), Some(20.0)), "{made}");
+    // Its runners, by the runners' own command.
+    assert_eq!(ok(&["runners", "order", "cloudflare", "--queue=release"])["order"][0]["cloud"], "cloudflare");
+    let list = ok(&["queues", "list"]);
+    assert_eq!((names(&list), list["kept"].as_bool(), list["queues"][0]["machine"]["cpu"].as_u64()), (vec!["standard".to_string(), "release".into()], Some(true), Some(8)), "{list}");
+    let one = ok(&["queues", "retrieve", "release"]);
+    assert!(one["default"] == false && one["queue"]["allow"]["forks"].is_null(), "{one}");
+    // Forks' pull requests allowed, and refused again.
+    assert_eq!(ok(&["queues", "update", "release", "--forks=allow"])["queue"]["allow"]["forks"], true);
+    assert!(ok(&["queues", "update", "release", "--forks=refuse"])["queue"]["allow"]["forks"].is_null());
+    // Pinned: said, and cleared with none.
+    assert_eq!(ok(&["queues", "update", "release", "--pins=acme/eu-app,acme/eu-*"])["queue"]["pins"], serde_json::json!(["acme/eu-app", "acme/eu-*"]));
+    assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "release"]).stdout).contains("Pinned here, and run nowhere else: acme/eu-app, acme/eu-*."));
+    assert!(ok(&["queues", "update", "release", "--pins=none"])["queue"]["pins"].is_null());
+    // The default by that word; rules and runners cleared with none; a key given back to the provider with default.
+    assert_eq!(ok(&["queues", "retrieve", "default"])["queue"]["name"], "standard");
+    let cleared = ok(&["queues", "update", "release", "--branches=none", "--max-jobs=none"]);
+    assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["max_jobs"].is_null(), "{cleared}");
+    let emptied = ok(&["runners", "order", "none", "--queue=release"]);
+    assert!(emptied["order"].as_array().is_some_and(Vec::is_empty) && ok(&["queues", "retrieve", "release"])["queue"]["order"].is_null(), "{emptied}");
+    assert!(refused(&["runners", "order", "none"]).contains("none is not one of your runner providers"));
+    ok(&["runners", "order", "cloudflare", "--queue=release"]);
+    // Its runners and its machine from `runners` and `machine`, by --queue; the default queue's without it, or with
+    // the default named; a queue there is none of, refused.
+    let listed = ok(&["runners", "list", "--queue=release"]);
+    assert_eq!((listed["queue"].as_str(), listed["order"][0]["cloud"].as_str(), listed["order"].as_array().map(Vec::len)), (Some("release"), Some("cloudflare"), Some(1)), "{listed}");
+    assert!(String::from_utf8_lossy(&superci(&home, &["runners", "list", "--queue=release"]).stdout).contains("1. cloudflare"));
+    assert_eq!(ok(&["machine", "update", "--cpu=4", "--queue=release"])["machine"]["cpu"], 4);
+    assert_eq!((ok(&["machine", "retrieve", "--queue=release"])["machine"]["cpu"].as_u64(), ok(&["machine", "retrieve"])["machine"]["cpu"].as_u64()), (Some(4), Some(8)));
+    assert!(String::from_utf8_lossy(&superci(&home, &["machine", "retrieve", "--queue=release"]).stdout).contains("/queue=release` gets: ") && String::from_utf8_lossy(&superci(&home, &["machine", "retrieve", "--queue=release"]).stdout).contains("(cpu=4)"));
+    assert!(ok(&["machine", "update", "--cpu=default", "--queue=release"])["machine"]["cpu"].is_null());
+    assert_eq!(ok(&["runners", "order", "cloudflare", "--queue=release"])["queue"], "release");
+    assert!(ok(&["runners", "list", "--queue=standard"])["queue"].is_null() && ok(&["machine", "retrieve", "--queue=standard"])["queue"].is_null());
+    assert!(refused(&["runners", "list", "--queue=nope"]).contains("nope is no queue of this CI") && refused(&["machine", "retrieve", "--queue=nope"]).contains("nope is no queue of this CI")
+        && refused(&["runners", "order", "cloudflare", "--queue=nope"]).contains("nope is no queue of this CI"));
+    // Renamed (its former name kept, and refused to a new queue), and back; a name taken, or none a queue could have,
+    // refused.
+    let renamed = ok(&["queues", "update", "release", "--name=deploy"]);
+    assert_eq!((renamed["queue"]["name"].as_str(), renamed["queue"]["was"].clone(), renamed["default"].as_bool()), (Some("deploy"), serde_json::json!(["release"]), Some(false)), "{renamed}");
+    assert!(refused(&["queues", "create", "release"]).contains("release was what deploy was called"));
+    assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "deploy"]).stdout).contains("Formerly release: a label naming one fails, saying its name now."));
+    assert!(refused(&["queues", "update", "deploy", "--name=standard"]).contains("standard is another queue of this CI"));
+    assert_eq!(ok(&["queues", "update", "deploy", "--name=release", "--max-jobs=3"])["queue"]["was"], serde_json::json!(["deploy"]));
+    // The default renamed: still the default, by its new name.
+    let base = ok(&["queues", "update", "standard", "--name=base"]);
+    assert_eq!((base["default"].as_bool(), ok(&["queues", "list"])["default"].as_str()), (Some(true), Some("base")), "{base}");
+    ok(&["queues", "update", "base", "--name=standard"]);
+    // Made the default: listed first; the default cannot be deleted; standard again, then release goes.
+    assert_eq!(ok(&["queues", "update", "release", "--default"])["default"], true);
+    assert_eq!(ok(&["queues", "list"])["default"], "release");
+    assert!(refused(&["queues", "delete", "release", "--confirm"]).contains("release is the default queue"));
+    ok(&["queues", "update", "standard", "--default"]);
+    // Already the default, with a change: the change alone.
+    assert_eq!(ok(&["queues", "update", "standard", "--default", "--max-jobs=9"])["queue"]["max_jobs"], 9);
+    assert_eq!(ok(&["queues", "delete", "release", "--confirm"])["deleted"], "release");
+    assert_eq!(names(&ok(&["queues", "list"])), vec!["standard".to_string()]);
+    // Refused before anything is written.
+    let before = served.aws.asked.lock().unwrap().len();
+    for (args, said) in [
+        (&["queues", "create", "default"][..], "default cannot name a queue"),
+        (&["queues", "create", "standard"][..], "standard is a queue of this CI already"),
+        (&["queues", "update", "nowhere", "--max-jobs=2"][..], "nowhere is no queue of this CI (its queues: standard)"),
+        (&["queues", "update", "standard"][..], "Say what to change"),
+        (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
+        (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),
+        (&["queues", "delete", "standard"][..], "Add --confirm"),
+        (&["queues", "retrieve"][..], "Say which: `superci queues retrieve standard`"),
+        (&["queues", "update"][..], "Say which: `superci queues update release`"),
+        (&["queues", "update", "standard", "--cpu=4"][..], "A queue's machine is set with `superci machine update --cpu=… --queue=standard`."),
+        (&["queues", "create", "gpu", "--rows=aws"][..], "A queue's runners are set with `superci runners order aws aws-on-demand --queue=gpu`."),
+        (&["machine", "update", "--cpu=lots", "--queue=standard"][..], "CPUs"),
+        (&["queues", "update", "standard", "--name=Not_A_Name"][..], "Not_A_Name cannot name a queue"),
+        (&["queues", "create", "gpu", "--name=cuda"][..], "A new queue is named by its own word"),
+        (&["queues", "update", "standard", "--name=standard"][..], "Say what to change"),
+    ] {
+        let e = refused(args);
+        assert!(e.contains(said), "{args:?}: {e}");
+    }
+    // What an update would do: a rename said as one, a change alone not.
+    let would = |args: &[&str]| json(&home, args).1["would"].as_str().unwrap_or_default().to_string();
+    assert_eq!(would(&["queues", "update", "standard", "--max-jobs=2", "--dry-run"]), "change the queue standard");
+    assert_eq!(would(&["queues", "update", "standard", "--name=base", "--dry-run"]), "change the queue standard, renaming it base: jobs labelled queue=standard fail from then on, saying its new name");
+    let (code, would) = json(&home, &["queues", "create", "gpu", "--dry-run"]);
+    assert_eq!((code, would["form"]["to"].as_str(), would["form"]["fields"]["action"].as_str()), (0, Some("/queues"), Some("create")), "{would}");
+    // (Reading is all the refusals and the dry run did: nothing was written.)
+    assert!(served.aws.asked.lock().unwrap()[before..].iter().all(|a| !a.to_string().contains("PutParameter")), "{:?}", &served.aws.asked.lock().unwrap()[before..]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let served = serve(|_| {});
@@ -889,7 +997,7 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     let routing = || served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v);
     let before = routing();
     for (version, args, said) in [("0.15.3", &["limits", "update", "--monthly-usd=50", "--daily-usd=5"][..], "A limit for a day, and a budget in AWS itself, need a newer control plane"),
-        ("0.14.0", &["limits", "update", "--monthly-usd=50"], "A limit for the whole CI or for a cloud account needs a newer control plane")] {
+        ("0.14.0", &["limits", "update", "--monthly-usd=50"], "A limit for the whole CI or for a provider needs a newer control plane")] {
         *served.aws.old_version.lock().unwrap() = Some(version.into());
         let o = superci(&home, args);
         let e = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
@@ -1478,7 +1586,8 @@ fn a_ci_whose_app_is_installed_nowhere_with_two_gitlabs_and_no_runner_provider_s
     served.aws.params.lock().unwrap().remove(&format!("/superci/{}/CONTAINERS", served.plane));
     let home = home(&served);
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)) };
-    assert_eq!(said(&["connections", "list"]), (Some(0), "github  acme  its App is not installed yet\ngitlab  https://gitlab.com\ngitlab  https://gitlab.example.com  (other)\n".to_string()));
+    // (Each GitLab's token as GitLab says it: gitlab.com's last day; the other, a GitLab the test has none of, not asked.)
+    assert_eq!(said(&["connections", "list"]), (Some(0), "github  acme  its App is not installed yet\ngitlab  https://gitlab.com  · Its token ends 2099-10-01\ngitlab  https://gitlab.example.com  (other)  · Its token was not looked at: GitLab answered 404 when asked of its token\n".to_string()));
     let (code, runners) = said(&["runners", "list"]);
     assert!(code == Some(0) && runners.starts_with("No runner provider yet: `superci runners create aws` (or cloudflare, or modal).\n"), "{runners}");
     let _ = std::fs::remove_dir_all(&home);

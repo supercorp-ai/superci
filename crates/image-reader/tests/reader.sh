@@ -41,6 +41,8 @@ ok "each piece checked" "$(grep -c 'each checked' /mnt/a/log)" 1
 # (The hot list's pieces that reads have not asked for already: some, or none left.)
 ok "hot list used" "$(grep -cE 'hot: [0-3] pieces' /mnt/a/log)" 1
 ok "nothing failed" "$(stat_of a failed)" 0
+# (Its folder shows the image alone: any other name is not there.)
+ok "no other file is there" "$( [ -e /mnt/a/file/nothing-else ] && echo there || echo not)" not
 
 # 2. A changed piece: only what lies in it fails to read; the rest reads; nothing wrong is ever handed out.
 start badroot b

@@ -131,6 +131,11 @@ fn the_default_machine_set_holds_with_each_call_and_store_operation_failing() {
 }
 
 #[test]
+fn the_default_queues_machine_set_on_its_page_holds_with_each_call_and_store_operation_failing() {
+    sweep_with_outages("the default queue's machine", |f| form(f, none, "/queue", &[("action", "update"), ("name", "standard"), ("part", "machine"), ("cpu", "8")], |s| setting(s, "MACHINE").is_some_and(|m| m.contains('8'))));
+}
+
+#[test]
 fn the_largest_machine_set_holds_with_each_call_and_store_operation_failing() {
     sweep_with_outages("the largest machine", |f| form(f, none, "/routing", &[("action", "max_cpu"), ("max_cpu", "16")], |s| setting(s, "ROUTING").is_some_and(|r| r.contains("16"))));
 }
@@ -168,11 +173,11 @@ macro_rules! pages {
 
 pages! {
     the_repositories_page_holds_with_each_call_and_store_operation_failing: "the repositories page", none, "/?p=repos&fragment=1", "Repositories";
-    the_runners_page_holds_with_each_call_and_store_operation_failing: "the runners page", none, "/?p=runners&fragment=1", "Runners";
-    the_add_runners_page_holds_with_each_call_and_store_operation_failing: "the add runners page", none, "/?p=add-runners&fragment=1", "Add a provider";
+    the_runners_page_holds_with_each_call_and_store_operation_failing: "the runners page", none, "/?p=routing&fragment=1", "Routing";
+    the_add_runners_page_holds_with_each_call_and_store_operation_failing: "the add runners page", none, "/?p=providers&fragment=1", "Providers";
     the_workflows_page_holds_with_each_call_and_store_operation_failing: "the workflows page", none, "/?p=workflows&fragment=1", "Workflows";
     the_runs_page_holds_with_each_call_and_store_operation_failing: "the runs page", with_run, "/?p=runs&fragment=1", "Runs";
-    the_jobs_page_holds_with_each_call_and_store_operation_failing: "the jobs page", with_run, "/?p=jobs&fragment=1", "Jobs";
+    the_jobs_page_holds_with_each_call_and_store_operation_failing: "the jobs page", with_run, "/?p=jobs&fragment=1", "Recent jobs";
     a_filtered_runs_page_holds_with_each_call_and_store_operation_failing: "a filtered runs page", with_run, "/?p=runs&filter=status%3Apassed&fragment=1", "Runs";
     a_filtered_jobs_page_holds_with_each_call_and_store_operation_failing: "a filtered jobs page", with_run, "/?p=jobs&filter=status%3Apassed&after=1&fragment=1", "Jobs";
     the_control_planes_page_holds_with_each_call_and_store_operation_failing: "the control planes page", none, "/?p=planes&fragment=1", "Control plane";

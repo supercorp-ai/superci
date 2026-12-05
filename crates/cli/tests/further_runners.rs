@@ -55,7 +55,7 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     }
     // Offered on the dashboard's Add page, with the word it would have.
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=add-runners&fragment=1").1) }).find(|p| p.contains("as the runner")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("as the runner")).unwrap_or_default();
     assert!(page.contains("in the Modal workspace acme-two, as the runner modal-acme-two"), "{page}");
     let _ = child.kill();
     // Its launcher in its own workspace, under the provider and the workspace's name.
@@ -88,15 +88,16 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     }
     // The dashboard: its row, under its word, with Modal's logo and its workspace; nothing left to add.
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&fragment=1").1) }).find(|p| p.contains("modal-acme-two")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&fragment=1").1) }).find(|p| p.contains("modal-acme-two")).unwrap_or_default();
     assert!(page.contains("Sandboxes in the Modal workspace acme-two"), "{page}");
-    let settings = words(&part(&link, "/?p=runners&fragment=1").1);
-    assert!(settings.contains("Its runners together") && settings.contains("Modal account"), "{settings}");
+    // Its limit on its page under Providers.
+    let settings = words(&part(&link, "/?p=provider&id=modal-acme-two&fragment=1").1);
+    assert!(settings.contains("jobs go to the providers of other accounts") && settings.contains("Spending limit"), "{settings}");
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account_usd"), ("account", "globex"), ("usd", "5")]);
     assert!(status == 400 && words(&said).contains("Which account?"), "{status}");
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account_usd"), ("account", "modal"), ("usd", "5"), ("budget", "emails")]);
     assert!(status == 400 && words(&said).contains("A budget in the account itself is AWS's"), "{status}");
-    assert!(!words(&part(&link, "/?p=add-runners&fragment=1").1).contains("as the runner"));
+    assert!(!words(&part(&link, "/?p=providers&fragment=1").1).contains("as the runner"));
     let _ = child.kill();
     // Asked for again under another word, or its word asked for by another workspace: a word is for good.
     let (ok, said) = run(&["runners", "create", "modal", "--account=acme-two", "--name=modal-staging"]);
@@ -689,6 +690,8 @@ fn a_second_aws_account_gets_its_runners_with_its_own_sign_in() {
     assert_eq!(record["runners"], serde_json::json!([{ "name": "aws-acme", "account": "aws-acme" }, { "name": "aws-acme-on-demand", "account": "aws-acme", "on_demand": true }]), "{record}");
     let (ok, said) = run(&["runners", "list"]);
     assert!(ok && said.contains("aws-acme") && said.contains("aws-acme-on-demand") && said.contains("eu-west-1"), "{said}");
+    // (None set for its jobs at once: as many as its account allows, on a control plane that keeps queues.)
+    assert!(said.contains("jobs at once: as many as its account allows"), "{said}");
     // Its networks only: a bucket's name is the same in every account, and the CI's one cache is in the first.
     let buckets: Vec<(String, String)> = served.aws.asked.lock().unwrap().iter().filter(|x| x["method"] == "PUT" && x["url"].as_str().is_some_and(|u| u.contains(".s3.") && u.contains("lifecycle"))).map(|x| (x["url"].as_str().unwrap().to_string(), x["target"].as_str().unwrap_or_default().to_string())).collect();
     assert!(buckets.iter().all(|(u, _)| u.contains(&format!("superci-plane-{PLANE}-eu-"))), "{buckets:?}");
@@ -702,7 +705,8 @@ fn a_second_aws_account_gets_its_runners_with_its_own_sign_in() {
     let connection: serde_json::Value = serde_json::from_str(&served.store.0.lock().unwrap()["aws:connection:aws-acme"]).unwrap();
     assert!(connection["regions"].as_array().unwrap().iter().any(|r| r == "eu-west-2") && connection["account_id"] == "222222222222", "{connection}");
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=runners&fragment=1").1) }).find(|p| p.contains("AWS account 222222222222")).unwrap_or_default();
+    // Its page under Providers: the account, and both its runners.
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=aws-acme&fragment=1").1) }).find(|p| p.contains("Account 222222222222")).unwrap_or_default();
     assert!(page.contains("aws-acme-on-demand"), "{page}");
     let _ = child.kill();
     // Removed by its word, its on-demand one with it; its record kept.
@@ -1060,9 +1064,9 @@ fn a_second_cloudflare_accounts_refusals_are_each_said() {
     assert!(ok && said.contains("cf-globex"), "{said}");
     // The dashboard offers what is left; none for the account it runs on.
     let (mut child, link) = common::dashboard(&home);
-    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=add-runners&fragment=1").1) }).find(|p| p.contains("Cloudflare account Initech")).unwrap_or_default();
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("Cloudflare account Initech")).unwrap_or_default();
     assert!(page.contains("Cloudflare account Initech") && !page.contains("Cloudflare account Globex"), "{page}");
-    let runners = words(&part(&link, "/?p=runners&fragment=1").1);
+    let runners = words(&part(&link, "/?p=routing&fragment=1").1);
     assert!(runners.contains("cf-globex") && runners.contains("Containers sized per job, in a Cloudflare account of its own"), "{runners}");
     let _ = child.kill();
     // Deleted, a job's word kept; added again it comes back as it was, under its own account.
@@ -1370,6 +1374,14 @@ fn every_further_runner_command_holds_with_each_call_and_store_operation_failing
             (served, home)
         }), vec!["planes", "update"]),
         ("modal create", Box::new(|| { let (served, home) = two_workspaces(); deploy_answers(&served); (served, home) }), vec!["runners", "create", "modal", "--account=acme-two"]),
+        // (Into a queue: joined to it, then taken out of the default queue's order, each a write of its own.)
+        ("modal into a queue", Box::new(|| {
+            let (served, home) = two_workspaces();
+            let o = common::command(&home).args(["queues", "create", "release"]).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            deploy_answers(&served);
+            (served, home)
+        }), vec!["runners", "create", "modal", "--account=acme-two", "--queue=release"]),
         // (Moved: its role made for the new control plane in the further account; the new one lives on with it.)
         ("aws move", Box::new(|| {
             let (served, home) = aws(true);
@@ -1596,16 +1608,20 @@ fn every_page_says_further_runners_of_each_cloud_as_it_said_before() {
         }).collect::<Vec<_>>().join(" ").replace("just now", "N seconds ago").replace("a minute ago", "N minutes ago");
         out.split(". ").collect::<Vec<_>>().join(".\n")
     };
-    for page in ["runners", "add-runners", "planes", "settings", "overview"] {
+    // (Every page read before any is judged: a change shows each page it reaches, as said now, at once.)
+    let mut differ = vec![];
+    for page in ["routing", "providers", "planes", "settings", "overview"] {
         // (Read until it has read the clouds: the first look takes a moment.)
         let said = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); plain(&words(&part(&link, &format!("/?p={page}&fragment=1")).1)) })
             .find(|p| !p.contains("Reading your control plane")).unwrap_or_default();
         let at = format!("{}/fixtures/further/pages/{page}.txt", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("SUPERCI_WRITE_FIXTURES").is_some() { std::fs::create_dir_all(std::path::Path::new(&at).parent().unwrap()).unwrap(); std::fs::write(&at, &said).unwrap() }
         let want = std::fs::read_to_string(&at).unwrap_or_default();
-        for (n, (w, g)) in want.lines().zip(said.lines()).enumerate() { assert_eq!(w, g, "{page}, line {} (the page as said now, for fixtures/further/pages/{page}.txt:)\n{said}", n + 1) }
-        assert_eq!(want.lines().count(), said.lines().count(), "{page}");
+        if let Some(n) = want.lines().zip(said.lines()).position(|(w, g)| w != g).or((want.lines().count() != said.lines().count()).then(|| want.lines().count().min(said.lines().count()))) {
+            differ.push(format!("{page}, line {} (the page as said now, for fixtures/further/pages/{page}.txt:)\n{said}\n(end of {page})", n + 1));
+        }
     }
+    assert!(differ.is_empty(), "{}", differ.join("\n\n"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -388,6 +388,9 @@ pub struct JobEvent {
     pub attempt: u32,
     /// When GitHub made the job (ms), as it says: how long it took to tell of it is seen by this.
     pub created_ms: Option<u64>,
+    /// When it began (ms), as GitHub says once it has: a job's start when its own event of beginning comes after its
+    /// end (GitHub sends its events in no set order), or not at all.
+    pub started_ms: Option<u64>,
     pub repo: String,
     pub installation_id: u64,
     pub runner_name: Option<String>,
@@ -431,6 +434,7 @@ pub fn our_job_among(payload: &serde_json::Value, bases: &[String], owner_login:
         run_id: job["run_id"].as_u64().unwrap_or_default(),
         attempt: job["run_attempt"].as_u64().unwrap_or_default() as u32,
         created_ms: job["created_at"].as_str().and_then(crate::aws::parse_iso_ms),
+        started_ms: job["started_at"].as_str().and_then(crate::aws::parse_iso_ms),
         repo: repo.to_string(),
         installation_id,
         runner_name: job["runner_name"].as_str().map(str::to_string),
@@ -449,12 +453,25 @@ pub fn our_job_among(payload: &serde_json::Value, bases: &[String], owner_login:
 /// Whether a workflow run's code may come from outside the repository: a pull request from a fork, or a
 /// `pull_request_target` run (started by a pull request, with the repository's secrets). Asked of GitHub (Actions: read).
 pub async fn run_from_outside(http: &dyn Http, api: &str, token: &str, repo: &str, run_id: u64) -> Result<Option<String>> {
+    let f = run_facts(http, api, token, repo, run_id).await?;
+    if f.fork { return Ok(Some("a pull request from a fork".into())) }
+    if f.event == "pull_request_target" { return Ok(Some("a pull_request_target run".into())) }
+    Ok(None)
+}
+
+/// What GitHub says of a run, as a queue's rules read it (`workflow_job` events say none of it): what started it, the
+/// branch or tag it is of (a merge queue's: its temporary branch), its commit, its workflow's file, and whether it came
+/// from a fork.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunFacts { pub event: String, pub branch: String, pub sha: String, pub path: String, pub fork: bool }
+
+/// A run's facts, from GitHub's own record of it.
+pub async fn run_facts(http: &dyn Http, api: &str, token: &str, repo: &str, run_id: u64) -> Result<RunFacts> {
     let r = gh(http, api, "GET", &format!("/repos/{repo}/actions/runs/{run_id}"), token, None).await?;
     let (base, head) = (r["repository"]["id"].as_u64(), r["head_repository"]["id"].as_u64());
     if base.is_none() { return Err("GitHub did not say where the run came from".into()) }
-    if head != base { return Ok(Some("a pull request from a fork".into())) }
-    if r["event"] == "pull_request_target" { return Ok(Some("a pull_request_target run".into())) }
-    Ok(None)
+    let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+    Ok(RunFacts { event: s("event"), branch: s("head_branch"), sha: s("head_sha"), path: s("path"), fork: head != base })
 }
 
 #[cfg(test)]

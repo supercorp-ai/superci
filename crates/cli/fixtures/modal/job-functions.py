@@ -149,7 +149,7 @@ if kind == "jobs":
     told_at = []
     ns["urllib"] = mock.Mock(); ns["urllib"].request.urlopen.side_effect = lambda r, timeout: told_at.append(real_time.time()) or mock.Mock()
     ns["subprocess"], ns["time"], ns["threading"], ns["os"] = RealProcesses, real_time, real_threading, real_os
-    ns["runner_command"] = lambda jit, fail: [run_sh]
+    ns["runner_command"] = lambda jit, fail, check=None: [run_sh]
     # (Only this test's listener: the computer running the test may run GitHub's own runner, never to be interrupted.)
     def ours():
         found = []
@@ -208,6 +208,14 @@ modal.Function.from_name.assert_called_once_with("superci-functions-abc", name("
 modal.Function.from_name.return_value.with_options.assert_called_once_with(cpu=(4.0, 4.0), memory=(16384, 16384), timeout=3600, gpu="T4")
 modal.Function.from_name.return_value.with_options.return_value.spawn.aio.assert_called_once_with("J", None, "https://plane.example/interrupted?runner=r&t=t")
 modal.Sandbox.create.aio.assert_not_called()
+# A queue's check (base64 of its hook): passed on to the Function; its runner's hook asks before the job's steps.
+asyncio.run(started(check="Q0hFQ0s="))
+modal.Function.from_name.return_value.with_options.return_value.spawn.aio.assert_called_once_with("J", None, "https://plane.example/interrupted?runner=r&t=t", "Q0hFQ0s=")
+checked = ns["runner_command"]("J", None, "Q0hFQ0s=")
+assert checked[:2] == ["bash", "-c"] and "echo Q0hFQ0s= | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh exec /home/runner/run.sh --jitconfig J" == checked[2], checked
+failing = ns["runner_command"]("J", "V0hZ", "Q0hFQ0s=")
+assert "superci-fail.sh" in failing[2] and "superci-check.sh" not in failing[2], failing
+assert ns["runner_command"]("J") == ["/home/runner/run.sh", "--jitconfig", "J"]
 # A Function not deployed: the job is told how to deploy it.
 said = asyncio.run(started(NotFoundError("Function not found")))
 assert said["error"].startswith("Modal refused: no Function run in the app superci-functions-abc") and "`superci runners create modal`" in said["error"] and said.get("status", 400) == 400, said

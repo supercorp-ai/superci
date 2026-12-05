@@ -94,10 +94,9 @@ fn started() -> (u16, Ends, Arc<Mutex<HashMap<String, Vec<u8>>>>, std::path::Pat
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("superci-cache-serve-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = superci_testkit::free_port();
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
-        .env("SUPERCI_CACHE_PLANE", format!("http://127.0.0.1:{plane}/cache/t")).env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", port.to_string()).spawn().unwrap();
-    for _ in 0..100 { if TcpStream::connect(("127.0.0.1", port)).is_ok() { break } std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
+        .env("SUPERCI_CACHE_PLANE", format!("http://127.0.0.1:{plane}/cache/t")).env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0").stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let port = superci_testkit::said_port(&mut child, "serving GitHub's cache at ");
     (port, Ends(child), objects, dir)
 }
 
@@ -179,10 +178,10 @@ fn artifacts_the_control_plane_refuses_are_said_as_twirp_errors() {
     for (plane_port, reached) in [(plane, true), (gone, false)] {
         let dir = std::env::temp_dir().join(format!("superci-cache-refused-{}-{plane_port}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let port = superci_testkit::free_port();
-        let _ends = Ends(std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
-            .env("SUPERCI_CACHE_PLANE", format!("http://127.0.0.1:{plane_port}/cache/t")).env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", port.to_string()).spawn().unwrap());
-        for _ in 0..100 { if TcpStream::connect(("127.0.0.1", port)).is_ok() { break } std::thread::sleep(std::time::Duration::from_millis(20)) }
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
+            .env("SUPERCI_CACHE_PLANE", format!("http://127.0.0.1:{plane_port}/cache/t")).env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0").stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let port = superci_testkit::said_port(&mut child, "serving GitHub's cache at ");
+        let _ends = Ends(child);
         let twirp = |op: &str| { let (s, b) = call(port, "POST", &format!("/twirp/github.actions.results.api.v1.ArtifactService/{op}"), br#"{"name":"coverage"}"#); (s, serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default()) };
         let expect = |op: &str, status: u16, code: &str| {
             let (s, b) = twirp(op);

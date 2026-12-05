@@ -139,13 +139,13 @@ fn command() -> std::process::Command {
 /// `superci-cache serve` against the stand-in (GitHub's service and Vercel's too), with `env` besides: its port.
 fn serve(stand: &Stand, env: &[(&str, &str)]) -> (u16, Ends) {
     let dir = folder("serve");
-    let port = superci_testkit::free_port();
     let mut c = command();
-    c.args(["serve", dir.to_str().unwrap()]).env("SUPERCI_CACHE_PLANE", format!("{}/cache/t", stand.url())).env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", port.to_string())
-        .env("SUPERCI_CACHE_GITHUB", format!("{}/github", stand.url())).env("SUPERCI_CACHE_VERCEL", format!("{}/vercel", stand.url()));
+    c.args(["serve", dir.to_str().unwrap()]).env("SUPERCI_CACHE_PLANE", format!("{}/cache/t", stand.url())).env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0")
+        .env("SUPERCI_CACHE_GITHUB", format!("{}/github", stand.url())).env("SUPERCI_CACHE_VERCEL", format!("{}/vercel", stand.url())).stderr(std::process::Stdio::piped());
     for (k, v) in env { c.env(k, v); }
-    let child = c.spawn().unwrap();
-    for _ in 0..200 { if TcpStream::connect(("127.0.0.1", port)).is_ok() { break } std::thread::sleep(Duration::from_millis(20)) }
+    let mut child = c.spawn().unwrap();
+    // (On a port it chose, as it says once it listens.)
+    let port = superci_testkit::said_port(&mut child, "serving GitHub's cache at ");
     (port, Ends(child))
 }
 

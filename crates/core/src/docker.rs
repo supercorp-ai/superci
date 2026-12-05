@@ -130,9 +130,12 @@ const FULL_IMAGE: &str = r#"full_image() {
     printf '%s' "$SUPERCI_DOCKER" | sudo tee $root/usr/local/bin/docker >/dev/null && sudo chmod 755 $root/usr/local/bin/docker
     # The runner's files here are this machine's runner's: the image's must be the same one.
     [ "$(sudo chroot $root /usr/bin/id -u runner 2>/dev/null)" = "$(id -u)" ] || { why="its user runner is not this machine's (id $(id -u))"; return 1; }
+    # A queue with rules: the job-started hook that asks whether the job may use it (see SUPERCI_CHECK below), inside.
+    if [ -n "$SUPERCI_CHECK" ]; then echo "$SUPERCI_CHECK" | base64 -d | sudo tee $root/tmp/superci-check.sh >/dev/null && sudo chmod 755 $root/tmp/superci-check.sh || { why="it could not be set up"; return 1; }; hook=/tmp/superci-check.sh; fi
   }
+  local hook=""
   if up; then
-    exec sudo chroot $root /usr/bin/sudo -u runner -H bash -c 'while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; v=${v#\"}; v=${v%\"}; case "$k" in ""|[0-9]*|*[!A-Za-z0-9_]*) ;; *) [ "$k" != "$l" ] && export "$k=$v" ;; esac; done < /etc/environment; cd /opt/actions-runner && exec ./run.sh --jitconfig "$0"' "$SUPERCI_JIT"
+    exec sudo chroot $root /usr/bin/sudo -u runner -H bash -c 'while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; v=${v#\"}; v=${v%\"}; case "$k" in ""|[0-9]*|*[!A-Za-z0-9_]*) ;; *) [ "$k" != "$l" ] && export "$k=$v" ;; esac; done < /etc/environment; [ -n "$1" ] && export ACTIONS_RUNNER_HOOK_JOB_STARTED=$1; cd /opt/actions-runner && exec ./run.sh --jitconfig "$0"' "$SUPERCI_JIT" "$hook"
   fi
   sudo umount -R -l $root >/dev/null 2>&1; sudo umount -l $img/lower >/dev/null 2>&1
   sudo kill "$(cat /tmp/image-reader.pid 2>/dev/null)" >/dev/null 2>&1; sudo umount -l $img/file >/dev/null 2>&1
@@ -144,10 +147,13 @@ const FULL_IMAGE: &str = r#"full_image() {
 
 /// What starts GitHub's runner in a Cloudflare container: inside GitHub's full image when one is set (`SUPERCI_IMAGE`; see
 /// `FULL_IMAGE`; a job whose image cannot be had fails saying so), else as the container's own image has it: the wrapper first (from SUPERCI_DOCKER), then the runner with
-/// its just-in-time configuration (from SUPERCI_JIT, kept off the command line).
+/// its just-in-time configuration (from SUPERCI_JIT, kept off the command line). A queue with rules gives its runner a
+/// job-started hook (`SUPERCI_CHECK`, base64 of `aws::check_hook`'s script) that asks whether the job may use it.
 pub fn start() -> String { format!("{FULL_IMAGE}{PLAIN}") }
 
-const PLAIN: &str = r#"if [ -n "$SUPERCI_FAIL" ]; then printf '#!/bin/bash\necho %s | base64 -d\nexit 1\n' "$SUPERCI_FAIL" > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh; fi
+const PLAIN: &str = r#"if [ -n "$SUPERCI_FAIL" ]; then printf '#!/bin/bash\necho %s | base64 -d\nexit 1\n' "$SUPERCI_FAIL" > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh
+elif [ -n "$SUPERCI_CHECK" ]; then echo "$SUPERCI_CHECK" | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh || exit 1; fi
+unset SUPERCI_CHECK
 printf '%s' "$SUPERCI_DOCKER" | sudo tee /usr/local/bin/docker >/dev/null && sudo chmod 755 /usr/local/bin/docker
 unset SUPERCI_DOCKER
 exec /home/runner/run.sh --jitconfig "$SUPERCI_JIT""#;

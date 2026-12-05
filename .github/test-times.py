@@ -46,6 +46,9 @@ def deal(times_path, tests_path, n):
     # code of the programs it runs, and the parts' runs merge only when each measured the same.
     programs = {}
     for prog, x in rows: programs.setdefault(prog, []).append(x)
+    # (Every test under no program, or one: the programs were not read from cargo's list, and the parts would measure
+    # different code. Stopped here, not found out when their runs will not merge.)
+    if len(programs) < 2 or "" in programs: sys.exit(f"the tests' programs were not read ({len(programs)} found): list them with `cargo test --color never -- --list`")
     added = 0
     for prog, tests in sorted(programs.items()):
         quickest = min(tests, key=lambda x: (cost[x], x))

@@ -33,6 +33,9 @@ struct Lab {
     maintains_none: bool,
     /// What each runner's token ends with (`runner_tokens_end_with`).
     token_end: String,
+    /// The token's last day as GitLab says it (`token_ends`; none set: years on), and whether it is revoked (`revoke`).
+    last_day: Option<String>,
+    revoked: bool,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +55,12 @@ impl GitLab {
     pub fn fail(&self, method: &str, part: &str, status: u16) { self.lab.lock().unwrap().failing.push((method.into(), part.into(), status)) }
 
     pub fn fail_none(&self) { self.lab.lock().unwrap().failing.clear() }
+
+    /// The connection's token's last day (`YYYY-MM-DD`), as GitLab says it from now on.
+    pub fn token_ends(&self, last_day: &str) { self.lab.lock().unwrap().last_day = Some(last_day.into()) }
+
+    /// The connection's token revoked: GitLab refuses it from now on.
+    pub fn revoke(&self) { self.lab.lock().unwrap().revoked = true }
 
     /// The token's scopes as GitLab says them from now on (a token made with fewer than SuperCI asks for).
     pub fn scopes(&self, scopes: &[&str]) { self.lab.lock().unwrap().scopes = Some(scopes.iter().map(|s| s.to_string()).collect()) }
@@ -132,7 +141,7 @@ impl GitLab {
         let url = url::Url::parse(&r.url).ok()?;
         if url.host_str() != Some("gitlab.com") { return None }
         self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
-        if r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("private-token")).map(|(_, v)| v.as_str()) != Some(TOKEN) {
+        if r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("private-token")).map(|(_, v)| v.as_str()) != Some(TOKEN) || self.lab.lock().unwrap().revoked {
             return Some(Response::new(401, "application/json", json!({ "message": "401 Unauthorized" }).to_string()))
         }
         let ok = |status: u16, v: Value| Some(Response::new(status, "application/json", v.to_string()));
@@ -149,7 +158,7 @@ impl GitLab {
             ("GET", ["user"]) => ok(200, json!({ "id": 1, "username": "mona", "name": "Mona Lisa", "state": "active", "locked": false, "avatar_url": "https://www.gravatar.com/avatar/00000000000000000000000000000000?s=80&d=identicon",
                 "web_url": format!("{URL}/mona"), "created_at": "2026-01-01T00:00:00.000Z", "bot": false, "public_email": null, "email": "mona@example.com", "is_admin": false })),
             ("GET", ["personal_access_tokens", "self"]) => ok(200, json!({ "id": 4, "name": "SuperCI", "revoked": false, "created_at": "2026-10-01T10:00:00.000Z", "description": "",
-                "scopes": lab.scopes.clone().unwrap_or_else(|| vec!["api".into(), "create_runner".into(), "manage_runner".into()]), "user_id": 1, "last_used_at": "2026-10-15T10:00:00.000Z", "active": true, "expires_at": "2027-10-01" })),
+                "scopes": lab.scopes.clone().unwrap_or_else(|| vec!["api".into(), "create_runner".into(), "manage_runner".into()]), "user_id": 1, "last_used_at": "2026-10-15T10:00:00.000Z", "active": true, "expires_at": lab.last_day.clone().unwrap_or_else(|| "2099-10-01".into()) })),
             ("GET", ["projects"]) if lab.no_project => ok(200, json!([])),
             ("GET", ["projects"]) if lab.maintains_none => ok(200, json!([])),
             ("GET", ["projects"]) => {

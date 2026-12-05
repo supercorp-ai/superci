@@ -202,7 +202,9 @@ impl<S: Store> Store for Ending<S> {
 /// project runner's token (the next job with its tags), see `gitlab::RUNNER_SCRIPT`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Work {
-    GitHub { jit: String },
+    /// `check`: where its runner asks, before any of a job's steps, whether the job it was given may use its queue (a
+    /// queue with rules: GitHub hands a runner any job with its label, see `plane::Allow`); None: any job may.
+    GitHub { jit: String, check: Option<String> },
     GitLab { url: String, token: String },
     /// A runner that takes a job and fails it at once, before any of its steps: `why` is the line it prints (base64,
     /// so any text is safe on a command line), a GitHub `::error::` saying why SuperCI could not run it.
@@ -213,7 +215,12 @@ impl Work {
     /// As machines are told it: `{"jit": …}` or `{"gitlab": {"url": …, "token": …}}`.
     pub fn json(&self) -> serde_json::Value {
         match self {
-            Work::GitHub { jit } => serde_json::json!({ "jit": jit }),
+            Work::GitHub { jit, check: None } => serde_json::json!({ "jit": jit }),
+            // (`check`: base64 of the hook script itself; an address that cannot be one fails the job rather than run it.)
+            Work::GitHub { jit, check: Some(link) } => match crate::aws::check_hook(link) {
+                Ok(script) => serde_json::json!({ "jit": jit, "check": script }),
+                Err(e) => { use base64::Engine; serde_json::json!({ "jit": jit, "fail": base64::engine::general_purpose::STANDARD.encode(format!("::error title=SuperCI did not run this job::{e}")) }) }
+            },
             Work::GitLab { url, token } => serde_json::json!({ "gitlab": { "url": url, "token": token } }),
             Work::Fail { jit, why } => serde_json::json!({ "jit": jit, "fail": why }),
         }

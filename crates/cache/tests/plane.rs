@@ -62,11 +62,11 @@ fn githubs_cache_client_and_turbo_save_and_restore_through_the_control_plane_and
     let (github, forwarded) = githubs_results();
     let dir = std::env::temp_dir().join(format!("superci-cache-plane-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = superci_testkit::free_port();
-    let _ends = Ends(std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
         .env("SUPERCI_CACHE_PLANE", format!("{}/cache/{link}", served.url)).env("SUPERCI_STAND_IN", &served.aws.url).env("SUPERCI_CACHE_GITHUB", &github).env("SUPERCI_CACHE_VERCEL", &github)
-        .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", port.to_string()).stderr(std::process::Stdio::null()).spawn().unwrap());
-    for _ in 0..100 { if TcpStream::connect(("127.0.0.1", port)).is_ok() { break } std::thread::sleep(std::time::Duration::from_millis(20)) }
+        .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0").stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let port = superci_testkit::said_port(&mut child, "serving GitHub's cache at ");
+    let _ends = Ends(child);
 
     // GitHub's tokens: a push to main, and a job that only reads.
     let token = |ac: serde_json::Value| GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "ac": ac.to_string(), "exp": 4_102_444_800u64 }));
@@ -139,11 +139,11 @@ fn a_run_from_a_computers_artifacts_and_nx_and_bazels_outputs_go_through_the_con
     served.store.0.lock().unwrap().insert(format!("cachem:{link}"), serde_json::json!({ "region": "us-east-1", "arch": "x86_64", "until": u64::MAX / 4, "runner": runner }).to_string());
     let dir = std::env::temp_dir().join(format!("superci-cache-plane-local-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = superci_testkit::free_port();
-    let _ends = Ends(std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
         .env("SUPERCI_CACHE_PLANE", format!("{}/cache/{link}", served.url)).env("SUPERCI_STAND_IN", &served.aws.url)
-        .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", port.to_string()).stderr(std::process::Stdio::null()).spawn().unwrap());
-    for _ in 0..100 { if TcpStream::connect(("127.0.0.1", port)).is_ok() { break } std::thread::sleep(std::time::Duration::from_millis(20)) }
+        .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0").stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let port = superci_testkit::said_port(&mut child, "serving GitHub's cache at ");
+    let _ends = Ends(child);
     let path = |url: &str| url.split_once(&format!(":{port}")).unwrap().1.to_string();
     let artifacts = |op: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
         let (status, _, b) = call(port, "POST", &format!("/twirp/github.actions.results.api.v1.ArtifactService/{op}"), &[("authorization", &format!("Bearer {token}")), ("content-type", "application/json")], body.to_string().as_bytes());
@@ -194,17 +194,19 @@ fn gitlabs_runner_cache_is_kept_for_the_job_its_runner_runs_and_read_by_its_bran
     // A GitLab job of acme/app, its runner made for it, running (as GitLab told).
     let (id, pending) = served.gitlab.pending("test", &["superci"], served.now_ms());
     assert!(served.gitlab_webhook(pending) < 300);
-    let port = superci_testkit::free_port();
     let dir = std::env::temp_dir().join(format!("superci-cache-plane-gl-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let start = |link: &str| Ends(std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
-        .env("SUPERCI_CACHE_PLANE", format!("{}/cache/{link}", served.url)).env("SUPERCI_STAND_IN", &served.aws.url)
-        .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", port.to_string()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    // (On a port it chose, as it says once it listens.)
+    let start = |link: &str| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
+            .env("SUPERCI_CACHE_PLANE", format!("{}/cache/{link}", served.url)).env("SUPERCI_STAND_IN", &served.aws.url)
+            .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0").stderr(std::process::Stdio::piped()).spawn().unwrap();
+        (superci_testkit::said_port(&mut child, "serving GitHub's cache at "), Ends(child))
+    };
     let runner = served.store.under("glrunner:").into_iter().next().map(|(k, _)| k.trim_start_matches("glrunner:").to_string()).expect("its runner");
     let link = "machine-cache-link-000000000005";
     served.store.0.lock().unwrap().insert(format!("cachem:{link}"), serde_json::json!({ "region": "us-east-1", "arch": "x86_64", "until": u64::MAX / 4, "runner": format!("gl:{runner}") }).to_string());
-    let _ends = start(link);
-    for _ in 0..100 { if TcpStream::connect(("127.0.0.1", port)).is_ok() { break } std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let (port, _ends) = start(link);
     let key = "/superci/gl/project/380/deps-protected/cache.zip?X-Amz-Signature=x";
     // Before its job has begun on the runner: GitLab is asked which job it runs (none yet): nothing kept.
     assert_eq!(call(port, "PUT", key, &[], b"zip bytes").0, 500);

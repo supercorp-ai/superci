@@ -91,6 +91,9 @@ fn what_the_program_is_told_amiss_is_said_and_its_service_says_it_is_ready() {
     // systemd's socket at a path too long for one: not told, up all the same; stopped as a terminal stops it.
     let dir = folder("longnotify");
     let s = serve(&dir, &[], &[("NOTIFY_SOCKET", &format!("/{}", "n".repeat(200)))]);
+    // (Up, and past telling systemd, before it is stopped.)
+    let until = Instant::now() + Duration::from_secs(10);
+    while !s.log().contains("answering on") { assert!(Instant::now() < until, "{}", s.log()); std::thread::sleep(Duration::from_millis(20)) }
     unsafe { libc::kill(s.0.id() as i32, libc::SIGINT); }
     let mut s = s;
     let until = Instant::now() + Duration::from_secs(10);

@@ -53,6 +53,11 @@ impl Store for Mem {
         m.insert(k.into(), v);
         Ok(true)
     }
+    async fn swap_until(&self, k: &str, was: Option<&str>, v: String, until_ms: Option<u64>) -> io::Result<bool> {
+        let swapped = self.swap(k, was, v).await?;
+        if swapped { match until_ms { Some(t) => { self.3.borrow_mut().insert(k.into(), t); } None => { self.3.borrow_mut().remove(k); } } }
+        Ok(swapped)
+    }
     async fn delete(&self, k: &str) -> io::Result<()> { self.before("delete", k)?; self.0.borrow_mut().remove(k); Ok(()) }
     async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.before("list", p)?; Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
 }
@@ -732,7 +737,7 @@ struct OwnContainers(RefCell<Vec<String>>);
 impl Containers for OwnContainers {
     async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size) -> io::Result<String> {
         faults::container(name)?;
-        let what = match work { superci_core::io::Work::GitHub { jit } => jit.clone(), superci_core::io::Work::GitLab { url, token } => format!("gitlab {url} {token}"),
+        let what = match work { superci_core::io::Work::GitHub { jit, .. } => jit.clone(), superci_core::io::Work::GitLab { url, token } => format!("gitlab {url} {token}"),
             superci_core::io::Work::Fail { jit, why } => format!("fail {jit} {why}") };
         self.0.borrow_mut().push(format!("start {name} {what} {}cpu {}gb {}disk", size.cpu, size.ram_gb, size.disk_gb));
         Ok(name.to_string())
@@ -744,7 +749,7 @@ impl Containers for OwnContainers {
     }
     async fn start_function(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size, image: Option<(&str, Option<&str>)>, notice: &str) -> io::Result<String> {
         faults::container(name)?;
-        let superci_core::io::Work::GitHub { jit } = work else { return Err("not a GitHub job".into()) };
+        let superci_core::io::Work::GitHub { jit, check: None } = work else { return Err("not a GitHub job".into()) };
         self.0.borrow_mut().push(format!("function {name} {jit} {}cpu {}gb {} {notice}", size.cpu, size.ram_gb, image.map_or("github".into(), |(r, s)| format!("{r}|{}", s.unwrap_or("public")))));
         Ok(format!("fc-{name}"))
     }
@@ -1021,6 +1026,58 @@ fn how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it() {
     block_on(plane.handle(concluded(8, &nine, "failure")));
     assert_eq!((job(&store, 8)["conclusion"].as_str(), job(&store, 9)["conclusion"].as_str()), (Some("failure"), Some("success")), "{} {}", job(&store, 8), job(&store, 9));
     assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 9)["state"].as_str()), (Some("done"), Some("done")));
+}
+
+/// GitHub sends a job's events in no set order: a job that ends at once may be told of as ended before it is told of
+/// as begun. Its start is then when GitHub says it began (its time on the job's page and in the lists), and the
+/// beginning told late changes nothing. One told in order keeps the moment it was told.
+#[test]
+fn a_job_whose_end_is_told_before_its_beginning_has_the_time_github_says_it_began() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let signed = |payload: serde_json::Value| {
+        let payload = payload.to_string();
+        let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+        Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
+    };
+    let ended = |job: u64, runner: &str| signed(serde_json::json!({ "action": "completed", "workflow_job": { "id": job, "run_id": 3, "labels": ["superci"], "runner_name": runner, "conclusion": "success",
+        "started_at": "2026-09-21T12:00:00Z" }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }));
+    let began_at = 1_789_992_000_000u64;
+    let (seven, eight) = (format!("superci-{PLANE_ID}-7"), format!("superci-{PLANE_ID}-8"));
+    block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+    block_on(plane.handle(ended(7, &seven)));
+    assert_eq!((job(&store, 7)["started_ms"].as_u64(), job(&store, 7)["conclusion"].as_str(), job(&store, 7)["state"].as_str()), (Some(began_at), Some("success"), Some("done")), "{}", job(&store, 7));
+    block_on(plane.handle(job_event("in_progress", 7, "acme/app", Some(&seven))));
+    assert_eq!((job(&store, 7)["started_ms"].as_u64(), job(&store, 7)["state"].as_str()), (Some(began_at), Some("done")));
+    // Told in order: begun when told, whatever the end says.
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&eight))));
+    block_on(plane.handle(ended(8, &eight)));
+    assert_eq!(job(&store, 8)["started_ms"].as_u64(), Some(FixedClock.now_ms()));
+}
+
+#[test]
+fn a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let (eight, nine) = (format!("superci-{PLANE_ID}-8"), format!("superci-{PLANE_ID}-9"));
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+    // Job 9 runs on job 8's machine and is over (a refused job fails at once) while job 8 still waits...
+    block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&eight))));
+    assert_eq!(job(&store, 8)["ran"].as_u64(), Some(9));
+    block_on(plane.handle(concluded(9, &eight, "failure")));
+    // ...then job 8 begins on job 9's machine: that machine's row is job 8's own, no longer named by job 9.
+    block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&nine))));
+    assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 8).get("ran")), (Some("running"), None), "{}", job(&store, 8));
+    block_on(plane.handle(concluded(8, &nine, "success")));
+    assert_eq!((job(&store, 8)["conclusion"].as_str(), job(&store, 9)["conclusion"].as_str(), job(&store, 8).get("ran")), (Some("success"), Some("failure"), None));
 }
 
 /// The fake clouds, with the App renamed on GitHub since it was made: GitHub says its address as it is now.
@@ -1390,7 +1447,7 @@ fn an_image_of_ones_own_goes_to_a_further_modal_workspaces_launcher_too() {
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal-acme-two".into(), url: "https://acme-two--superci-runners.modal.run".into() }];
     config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal-acme-two".into(), max_jobs: None, monthly_usd: None }];
-    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }] };
+    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }], ..Default::default() };
     config.routing.images = [("rust-ci".to_string(), RunnerImage { reference: "ghcr.io/acme/ci:2".into(), modal_secret: Some("ghcr-read".into()) })].into_iter().collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/image=rust-ci")));
@@ -1459,10 +1516,11 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     assert_eq!(launches(&clouds).len(), 3);
 }
 
-/// With no number set, a provider runs 20 jobs at once (what the dashboard and the CLI show for it); a number set
-/// above that is taken as it is: the 21st job starts.
+/// With no number set, Cloudflare runs 20 jobs at once (what the dashboard and the CLI show for it); a number set
+/// above that is taken as it is: the 21st job starts. AWS and Modal have no number of SuperCI's: as many as the account
+/// allows (AWS refusing a machine sends the job on down the order).
 #[test]
-fn jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken() {
+fn jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_allows_elsewhere() {
     for (max_jobs, last) in [(None, "waiting"), (Some(25), "launched")] {
         let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
         let mut config = Config::new(PLANE_ID.into());
@@ -1475,7 +1533,16 @@ fn jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken() {
         assert_eq!(job(&store, 21)["state"], last, "{max_jobs:?}");
         if max_jobs.is_none() { assert_eq!(job(&store, 21)["error"], "waiting: Cloudflare runs 20 at once") }
     }
-    assert_eq!((superci_core::plane::jobs_at_once("cloudflare"), superci_core::plane::jobs_at_once("aws"), superci_core::plane::jobs_at_once("modal")), (20, 20, 20));
+    assert_eq!((superci_core::plane::jobs_at_once("cloudflare"), superci_core::plane::jobs_at_once("aws"), superci_core::plane::jobs_at_once("modal")), (Some(20), None, None));
+    // AWS with no number set: the 21st and the 30th start too.
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for id in 1..=30 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
+    assert!((1..=30).all(|id| job(&store, id)["state"] == "launched"), "{:?}", (1..=30).map(|id| job(&store, id)["error"].clone()).collect::<Vec<_>>());
 }
 
 /// A sweep with many jobs waiting for room reads the live jobs and the spend once, not again for each job it tries
@@ -1601,9 +1668,18 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
         "installation_id": 42, "cloud": "aws", "usd_per_hour": 50.0, "seen_in_progress": true }).to_string());
     config.routing.account_daily_usd.insert("aws".into(), 4.0);
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    // (Its longest job short: what it could cost fits in the fifty cents left of the day's $3.50.)
+    config.routing.max_minutes = Some(10);
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 61, "acme/app", None)));
     assert_eq!(job(&store, 61)["state"], "launched", "{}", job(&store, 61));
+    // Six hours, the most a job may run unless set: what its machine could cost then does not fit, and it is not
+    // started (one start never crosses a day's limit), saying what makes room.
+    config.routing.max_minutes = None;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 62, "acme/app", None)));
+    let e = job(&store, 62)["error"].as_str().unwrap_or_default().to_string();
+    assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or `superci limits update --daily-usd=N` makes room"), "{e}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert!(status["daily_limits"] == true && status["spend_today"]["aws"].as_f64().is_some_and(|t| t < 4.0) && status["spend"]["aws"].as_f64().is_some_and(|m| m > 50.0), "{}", status["spend_today"]);
 }
@@ -1715,7 +1791,7 @@ fn a_failing_runner_that_would_not_start_is_started_by_the_next_sweep() {
     assert_eq!((j["failed_fast"].as_bool(), j.get("fail_pending")), (Some(true), None));
     assert_eq!(flaky.starts.get(), 2);
     // Containers other than Modal's start no image of one's own and no Function (placement sends them none).
-    let (work, size) = (superci_core::io::Work::GitHub { jit: "j".into() }, superci_core::spec::Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None });
+    let (work, size) = (superci_core::io::Work::GitHub { jit: "j".into(), check: None }, superci_core::spec::Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None });
     assert!(block_on(flaky.start_from("n", &work, 10, size.clone(), "ghcr.io/acme/ci:1", None)).is_err_and(|e| e.contains("no image of your own")));
     assert!(block_on(flaky.start_function("n", &work, 10, size, None, "https://plane.example/interrupted")).is_err_and(|e| e.contains("no Modal Functions")));
 }
@@ -2269,7 +2345,7 @@ fn a_modal_launcher_in_function_mode_starts_a_function_or_says_to_update_it() {
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal-acme-two".into(), url: "https://runners.acme.workers.dev".into() }];
     config.routing.order = vec![Pool::of("modal-acme-two-functions"), Pool { off: true, ..Pool::of("modal-acme-two") }];
-    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "modal-acme-two-functions".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: true }] };
+    config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "modal-acme-two-functions".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: true }], ..Default::default() };
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let calls = |url: &str| clouds.0.calls.borrow().iter().filter(|c| c.1 == url).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap_or_default()).collect::<Vec<_>>();
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/cpu=4")));
@@ -2867,6 +2943,571 @@ fn each_place_of_awss_starts_its_machines_in_its_own_regions() {
     assert!(regions.iter().any(|(_, kind)| kind == "on-demand") && !regions.iter().any(|(r, _)| r == "eu-north-1"));
 }
 
+/// A job goes to its queue (none named: the default one): its rows exactly, in its order (a row taken out of the
+/// default order is in a queue all the same), its machine where the label says nothing, its largest machine; the job
+/// keeps which queue it went to. A queue there is none of, one with no rows, one without the provider a label names, or
+/// one a newer SuperCI kept with what this one does not know: the job fails at once, saying so.
+#[test]
+fn a_job_runs_in_its_queue_on_its_rows_with_its_machine() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = FakeClouds::default();
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let spot_false = superci_core::spec::Spec { spot: Some(false), ..Default::default() };
+    // (Each takes every run, forks too: who may use one is `a_queue_takes_the_runs_its_rules_allow…`'s.)
+    let every = || Allow { forks: true, ..Default::default() };
+    let mut newer = Queue { name: "newer".into(), order: vec!["aws".into()], allow: every(), ..Default::default() };
+    newer.other.insert("budget_usd".into(), 5.into());
+    config.records.queues = vec![
+        Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws-on-demand".into()], machine: spot_false, max_cpu: Some(8), allow: every(), ..Default::default() },
+        Queue { name: "empty".into(), allow: every(), ..Default::default() },
+        newer,
+    ];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let queued = |id: u64, label: &str| { block_on(plane.handle(labelled("queued", id, "acme/app", None, label))); job(&store, id) };
+    // None named: the default queue, on its spot machines.
+    let j = queued(1, "superci");
+    assert_eq!((j["state"].as_str(), j["queue"].as_str(), j.get("on_demand")), (Some("launched"), Some("standard"), None), "{j}");
+    // release: its on-demand machines (taken out of the default order, in release all the same), its machine's spot=false.
+    let j = queued(2, "superci/queue=release");
+    assert_eq!((j["state"].as_str(), j["queue"].as_str(), j["on_demand"].as_bool()), (Some("launched"), Some("release"), Some(true)), "{j}");
+    // What fails at once, and why.
+    for (id, label, said) in [(3, "superci/queue=release/cpu=16", "the most allowed is 8"), (4, "superci/queue=nope", "queue=nope is no queue of"),
+        (5, "superci/queue=empty", "the queue empty has no runners yet"), (6, "superci/queue=release/provider=modal", "the queue release has no Modal runner"),
+        (8, "superci/queue=newer", "settings a newer SuperCI made")] {
+        let j = queued(id, label);
+        assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains(said), "{label}: {j}");
+    }
+}
+
+/// Who may use a queue: GitHub's own record of the job's run is read (never its label): a release from main by its
+/// workflow is taken; a fork's pull request asking for the same queue fails, saying why, and no machine starts for it.
+#[test]
+fn a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let record = |event: &str, branch: &str, path: &str, head: u64| Some(Response::new(200, "application/json", serde_json::json!({ "event": event, "head_branch": branch, "head_sha": "abc", "path": path, "repository": { "id": 1 }, "head_repository": { "id": head } }).to_string()));
+        match r.url.as_str() {
+            "https://api.github.com/repos/acme/app/actions/runs/3" => record("push", "main", ".github/workflows/release.yml", 1),
+            "https://api.github.com/repos/acme/web/actions/runs/3" => record("pull_request", "main", ".github/workflows/release.yml", 99),
+            "https://api.github.com/repos/acme/web/actions/runs/3/cancel" => Some(Response::new(202, "application/json", "{}")),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let allow = Allow { branches: vec!["main".into()], events: vec!["push".into()], workflows: vec![".github/workflows/release.yml".into()], ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws-on-demand".into()], allow, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/queue=release")));
+    assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 1)["on_demand"].as_bool()), (Some("launched"), Some(true)), "{}", job(&store, 1));
+    // A fork's: refused. GitHub keeps it queued for any runner with its label, so a machine of the queue's is started
+    // whose runner checks the job it is given: it fails this one at GitHub at once (or runs one the queue takes).
+    let before = launches(&clouds.0).len();
+    block_on(plane.handle(labelled("queued", 2, "acme/web", None, "superci/queue=release")));
+    let j = job(&store, 2);
+    assert!(j["state"] == "launched" && j["refused"].as_str().unwrap_or_default().contains("release takes no pull request from a fork") && j["check"].is_string(), "{j}");
+    assert_eq!(launches(&clouds.0).len(), before + 1);
+    // (Counted by the hour, kept an hour past the next.)
+    let hour = FixedClock.now_ms() / 3_600_000;
+    let counted = format!("refused:acme/web:{hour}");
+    assert_eq!((store.0.borrow().get(&counted).cloned(), store.3.borrow().get(&counted).copied()), (Some("1".to_string()), Some((hour + 2) * 3_600_000)));
+    // At most ten such an hour for a repository: past them, no machine, said so.
+    for id in 20..29 { block_on(plane.handle(labelled("queued", id, "acme/web", None, "superci/queue=release"))); }
+    assert_eq!(launches(&clouds.0).len(), before + 10);
+    block_on(plane.handle(labelled("queued", 29, "acme/web", None, "superci/queue=release")));
+    let j = job(&store, 29);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().ends_with("; acme/web had 10 refused jobs this hour, the most a runner is started for: its run was cancelled at GitHub"), "{j}");
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1 == "https://api.github.com/repos/acme/web/actions/runs/3/cancel").count(), 1);
+    // With GitHub giving no token: not read, refused, past the cap; its run cannot be cancelled, said so.
+    let failing = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/app/installations/42/access_tokens").then(|| Response::new(500, "application/json", "{}")));
+    let cache2 = Cache::default();
+    let plane2 = ControlPlane { store: &store, http: &failing, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache2, containers: None };
+    block_on(plane2.handle(labelled("queued", 30, "acme/web", None, "superci/queue=release")));
+    let e = job(&store, 30)["error"].as_str().unwrap_or_default().to_string();
+    assert!(e.starts_with("could not read its run from GitHub (GitHub is not connected)") && e.ends_with("the most a runner is started for: GitHub drops it after a day"), "{e}");
+    assert_eq!(launches(&clouds.0).len(), before + 10);
+    // A queue with rules that takes forks still holds its rules; one that refuses forks and has no rules has its runner
+    // check its job all the same.
+    let mut more = config.clone();
+    more.records.queues.push(Queue { name: "ours".into(), order: vec!["aws".into()], allow: Allow { repos: vec!["other/*".into()], forks: true, ..Default::default() }, ..Default::default() });
+    more.records.queues.push(Queue { name: "forkless".into(), order: vec!["aws".into()], ..Default::default() });
+    let plane2 = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
+    block_on(plane2.handle(labelled("queued", 40, "acme/app", None, "superci/queue=ours")));
+    assert!(job(&store, 40)["refused"].as_str().unwrap_or_default().contains("ours takes jobs of other/* only, and this is acme/app"), "{}", job(&store, 40));
+    block_on(plane2.handle(labelled("queued", 41, "acme/app", None, "superci/queue=forkless")));
+    assert!(job(&store, 41)["check"].is_string() && job(&store, 41)["refused"].is_null(), "{}", job(&store, 41));
+    // The default queue here takes forks, as it did.
+    block_on(plane.handle(labelled("queued", 3, "acme/web", None, "superci")));
+    assert_eq!(job(&store, 3)["state"].as_str(), Some("launched"));
+}
+
+/// A runner deleted is taken out of every queue it was in (its word there is no reason to refuse every later change);
+/// a word for a runner there is none of, new in a queue, is refused.
+#[test]
+fn a_deleted_runner_leaves_the_queues_it_was_in() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://first.modal.example".into() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let write = |changes: serde_json::Value| { let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/settings")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "changes": changes }).to_string()))); (r.status, String::from_utf8_lossy(&r.body).to_string()) };
+    let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!(write(serde_json::json!([
+        set(&["accounts", "modal-gpu"], serde_json::json!({ "name": "modal-gpu", "provider": "modal" }), None),
+        set(&["runners", "modal-gpu"], serde_json::json!({ "name": "modal-gpu", "account": "modal-gpu" }), None),
+        set(&["launchers", "modal-gpu"], serde_json::json!({ "cloud": "modal-gpu", "url": "https://second.modal.example" }), None),
+        set(&["routing", "order", "modal"], serde_json::json!({ "cloud": "modal" }), None),
+        set(&["routing", "order", "modal-gpu"], serde_json::json!({ "cloud": "modal-gpu" }), None),
+        set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["modal-gpu", "modal"], "allow": { "forks": true } }), None),
+    ])).0, 200);
+    let gpu = || status()["queues"].as_array().unwrap().iter().find(|q| q["name"] == "gpu").map(|q| q["order"].clone()).unwrap();
+    assert_eq!(gpu(), serde_json::json!(["modal-gpu", "modal"]));
+    // Deleted (its record kept, marked gone; out of the order): out of gpu too, the change taken.
+    let (code, said) = write(serde_json::json!([set(&["runners", "modal-gpu", "gone"], true.into(), None), set(&["routing", "order", "modal-gpu"], serde_json::Value::Null, None), set(&["launchers", "modal-gpu"], serde_json::Value::Null, None)]));
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(gpu(), serde_json::json!(["modal"]));
+    // A later change of anything is taken; a word for no runner, new in a queue, is not.
+    assert_eq!(write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).0, 200);
+    let (code, said) = write(serde_json::json!([set(&["queues", "gpu", "order"], serde_json::json!(["modal", "modal-gpu"]), None)]));
+    assert!(code == 400 && said == "gpu: no runner called modal-gpu", "{code} {said}");
+}
+
+/// A queue's own limits: jobs at once (the next waits), its longest job (its machines' time bound), what it may spend in
+/// a month and a day (its jobs fail, saying what raises it), what one more machine could cost over its longest job
+/// against what is left of its day. Its spend is kept by queue beside the places'. A row's jobs at once are shared by
+/// the queues it is in, and a wait says so.
+#[test]
+fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
+    use superci_core::plane::{Allow, Queue};
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let every = || Allow { forks: true, ..Default::default() };
+    let big = Queue { name: "big".into(), order: vec!["aws".into()], max_jobs: Some(1), max_minutes: Some(30), allow: every(), ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() }, big.clone()];
+    let queued = |config: &Config, id: u64, label: &str| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(plane.handle(labelled("queued", id, "acme/app", None, label)));
+        job(&store, id)
+    };
+    // Its longest job: its machine's time bound. One at once: the next waits, saying so.
+    let j = queued(&config, 1, "superci/queue=big");
+    assert_eq!((j["state"].as_str(), j["queue"].as_str()), (Some("launched"), Some("big")), "{j}");
+    assert!(user_data_of(&launches(&clouds)[0]).contains("( sleep 1800; poweroff )"));
+    let j = queued(&config, 2, "superci/queue=big");
+    assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("waiting"), Some("waiting: the queue big runs 1 at once")), "{j}");
+    // (The other queue is not held by it.)
+    assert_eq!(queued(&config, 3, "superci")["state"], "launched");
+    // Each queue's jobs running and waiting now, in the status.
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let counts = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["queue_jobs"].clone();
+    assert_eq!(counts, serde_json::json!({ "big": { "running": 1, "waiting": 1 }, "standard": { "running": 1, "waiting": 0 } }));
+    // Spent: $9 earlier this month and $1.90 today, both by big.
+    for (id, at, usd) in [(90u64, 1_789_900_000_000u64, 9.0), (91, 1_789_996_400_000, 1.9)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": at, "launched_ms": at, "ended_ms": at + 3_600_000,
+            "installation_id": 42, "cloud": "aws", "usd_per_hour": usd, "seen_in_progress": true, "queue": "big" }).to_string());
+    }
+    let with = |f: &dyn Fn(&mut Queue)| { let mut c = config.clone(); c.records.queues[1].max_jobs = None; f(&mut c.records.queues[1]); c };
+    let e = |j: serde_json::Value| { assert_eq!(j["state"], "failed", "{j}"); j["error"].as_str().unwrap_or_default().to_string() };
+    assert_eq!(e(queued(&with(&|q| q.monthly_usd = Some(10.0)), 4, "superci/queue=big")), "the queue big reached its limit of $10 a month ($10.90 spent on machines): none of its jobs starts until next month, or until the limit is raised (`superci queues update big --monthly-usd=N`)");
+    assert_eq!(e(queued(&with(&|q| q.daily_usd = Some(1.5)), 5, "superci/queue=big")), "the queue big reached its limit of $1.50 a day ($1.90 spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update big --daily-usd=N`)");
+    // Under its day's limit, by less than one more machine could cost over half an hour: not started.
+    assert!(e(queued(&with(&|q| q.daily_usd = Some(2.0)), 6, "superci/queue=big")).contains("AWS's machine ($0.21 an hour) could cost $0.10 over the longest job big allows (30 minutes), more than is left of the queue big's $2 a day ($0.10)"));
+    assert_eq!(queued(&with(&|q| { q.daily_usd = Some(2.5); q.monthly_usd = Some(20.0) }), 7, "superci/queue=big")["state"], "launched");
+    // Jobs at once counts its running jobs, not its waiting ones (job 2 waits).
+    let mut two = config.clone();
+    two.records.queues[1].max_jobs = Some(3);
+    assert_eq!(queued(&two, 10, "superci/queue=big")["state"], "launched");
+    // Kept by queue: the status says each queue's month and day.
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert!(status["queue_spend"]["big"].as_f64().is_some_and(|m| (m - 10.9).abs() < 0.01) && status["queue_spend_today"]["big"].as_f64().is_some_and(|d| (d - 1.9).abs() < 0.01), "{} {}", status["queue_spend"], status["queue_spend_today"]);
+    // A row's jobs at once, shared by the queues it is in: the wait says which.
+    let mut shared = config.clone();
+    shared.routing.order[0].max_jobs = Some(3);
+    shared.records.queues[1].max_jobs = None;
+    let j = queued(&shared, 8, "superci");
+    assert_eq!(j["error"].as_str(), Some("waiting: AWS runs 3 at once, shared by standard and big"), "{j}");
+    // Renamed: what it spent and runs under its former name is its own still, said under its name now; a label naming
+    // the former name fails, saying the new one.
+    let mut renamed = config.clone();
+    renamed.records.queues[1] = Queue { monthly_usd: Some(10.0), max_jobs: None, ..superci_core::plane::renamed(&big, "huge") };
+    assert!(e(queued(&renamed, 11, "superci/queue=huge")).starts_with("the queue huge reached its limit of $10 a month ($10.90 spent"));
+    renamed.records.queues[1] = Queue { daily_usd: Some(1.5), max_jobs: None, ..superci_core::plane::renamed(&big, "huge") };
+    assert!(e(queued(&renamed, 12, "superci/queue=huge")).starts_with("the queue huge reached its limit of $1.50 a day ($1.90 spent"));
+    renamed.records.queues[1] = Queue { daily_usd: Some(2.0), max_jobs: None, ..superci_core::plane::renamed(&big, "huge") };
+    assert!(e(queued(&renamed, 13, "superci/queue=huge")).contains("more than is left of the queue huge's $2 a day ($0.10)"));
+    renamed.records.queues[1] = superci_core::plane::renamed(&big, "huge");
+    assert_eq!(queued(&renamed, 14, "superci/queue=huge")["error"].as_str(), Some("waiting: the queue huge runs 1 at once"));
+    assert_eq!(e(queued(&renamed, 15, "superci/queue=big")), "the queue big was renamed huge: label its jobs queue=huge");
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &renamed, cache: &cache, containers: None };
+    let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert!(status["queue_spend"]["huge"].as_f64().is_some_and(|m| (m - 10.9).abs() < 0.01) && status["queue_spend"].get("big").is_none() && status["queue_spend_today"]["huge"].as_f64().is_some_and(|d| (d - 1.9).abs() < 0.01), "{status}");
+    assert!(status["queue_jobs"]["huge"]["waiting"].as_u64() >= Some(2) && status["queue_jobs"].get("big").is_none(), "{}", status["queue_jobs"]);
+}
+
+/// The first queue kept is kept beside `standard`, today's settings as they were (its jobs go where they went). The
+/// default queue's rows are the order: the order changed (a row taken out, put back), it follows; it changed, the order
+/// follows (each row's limits stay); the default moved, the order is the new default's. What a queue cannot be is
+/// refused, saying why, and nothing is written.
+#[test]
+fn queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool { max_jobs: Some(7), ..Pool::of("aws") }, Pool { off: true, ..Pool::of("aws-on-demand") }];
+    config.machine = superci_core::spec::Spec { cpu: Some(4), ..Default::default() };
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let write = |changes: serde_json::Value| { let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/settings")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "changes": changes }).to_string()))); (r.status, String::from_utf8_lossy(&r.body).to_string()) };
+    let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let rows = |q: &serde_json::Value| q["order"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let order = || status()["routing"]["order"].as_array().unwrap().iter().map(|p| format!("{}{}", p["cloud"].as_str().unwrap(), if p["off"] == true { " off" } else { "" })).collect::<Vec<_>>();
+    let queued = |id: u64, label: &str| { block_on(plane.handle(labelled("queued", id, "acme/app", None, label))); job(&store, id) };
+    // None kept: standard, from the order and the machine.
+    let s = status();
+    assert_eq!((s["queues_kept"].as_bool(), s["queues"][0]["name"].as_str(), rows(&s["queues"][0]), s["queues"][0]["machine"]["cpu"].as_u64()), (Some(false), Some("standard"), vec!["aws".to_string()], Some(4)), "{}", s["queues"]);
+    // The first queue: standard kept beside it, as it was; the order as it was.
+    let release = serde_json::json!({ "name": "release", "order": ["aws-on-demand"], "allow": { "forks": true } });
+    assert_eq!(write(serde_json::json!([set(&["queues", "release"], release, None)])).0, 200);
+    let s = status();
+    assert_eq!((s["queues_kept"].as_bool(), s["queues"][0]["name"].as_str(), rows(&s["queues"][0]), s["queues"][1]["name"].as_str()), (Some(true), Some("standard"), vec!["aws".to_string()], Some("release")), "{}", s["queues"]);
+    assert_eq!((order(), &s["routing"]["order"][0]["max_jobs"]), (vec!["aws".to_string(), "aws-on-demand off".into()], &serde_json::json!(7)));
+    assert_eq!(s["queues"][0]["machine"]["cpu"], 4);
+    // Jobs: standard's on spot as before; release's on on-demand machines, taken out of the default order or not.
+    assert_eq!((queued(1, "superci")["on_demand"].as_bool(), queued(2, "superci/queue=release")["on_demand"].as_bool()), (None, Some(true)));
+    // The order changed (on-demand put back): standard follows, its limits where they were.
+    assert_eq!(write(serde_json::json!([set(&["routing", "order", "aws-on-demand", "off"], false.into(), Some(true.into()))])).0, 200);
+    assert_eq!((rows(&status()["queues"][0]), order()), (vec!["aws".to_string(), "aws-on-demand".into()], vec!["aws".to_string(), "aws-on-demand".into()]));
+    // Standard changed: the order follows (aws taken out, kept with its limit).
+    assert_eq!(write(serde_json::json!([set(&["queues", "standard", "order"], serde_json::json!(["aws-on-demand"]), None)])).0, 200);
+    let s = status();
+    assert_eq!((order(), &s["routing"]["order"][1]["max_jobs"]), (vec!["aws-on-demand".to_string(), "aws off".into()], &serde_json::json!(7)));
+    // The default moved to release: the order is release's; a job naming none goes there, queue=default too.
+    assert_eq!(write(serde_json::json!([set(&["queues", "release", "order"], serde_json::json!(["aws"]), None), set(&["routing", "default_queue"], "release".into(), None)])).0, 200);
+    let s = status();
+    assert_eq!((s["queues"][0]["name"].as_str(), order()), (Some("release"), vec!["aws".to_string(), "aws-on-demand off".into()]));
+    assert_eq!((queued(3, "superci")["queue"].as_str(), queued(4, "superci/queue=default")["queue"].as_str(), queued(5, "superci/queue=standard")["queue"].as_str()), (Some("release"), Some("release"), Some("standard")));
+    // Refused, each saying why, nothing written.
+    let before = status()["queues"].clone();
+    for (change, said) in [
+        (set(&["queues", "default"], serde_json::json!({ "name": "default" }), None), "default: a queue's name is 2 to 32 lowercase letters"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["nowhere"] }), None), "gpu: no runner called nowhere"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws", "aws"] }), None), "gpu: aws is in it twice"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "machine": { "queue": "release" } }), None), "gpu: a queue's machine names no queue"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "branches": [" "] } }), None), "gpu: a rule is empty"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws"], "machine": { "cpu": 500 } }), None), "gpu: none of its runners runs its machine (AWS runs at most 192 CPU)"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws"], "machine": { "cpu": 16 }, "max_cpu": 8 }), None), "gpu: its machine has 16 CPUs, more than its largest machine (8)"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "events": ["push", "pull_request_target"] } }), None), "gpu: pull_request_target runs are never taken by a queue with rules"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "allow": { "workflows": [".github/workflows/release.yml"] } }), None), "gpu: workflows hold only with branches or tags"),
+        (set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "pins": [""] }), None), "gpu: a rule is empty"),
+        (set(&["routing", "default_queue"], "gpu".into(), None), "no queue is called gpu"),
+        (set(&["queues", "release"], serde_json::Value::Null, None), "no queue is called release"),
+    ] {
+        let (code, body) = write(serde_json::json!([change]));
+        assert!(code == 400 && body.starts_with(said), "{said}: {code} {body}");
+    }
+    assert_eq!(status()["queues"], before);
+}
+
+/// A repository pinned to a queue runs in no other, whatever its label says: a job of it naming another queue (or none)
+/// fails with no machine, and a runner of another queue that is given one of its jobs fails it before its first step
+/// (while any queue pins, every queue's runners check their job). Other repositories go where they always did.
+#[test]
+fn a_repository_pinned_to_a_queue_runs_in_no_other() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match r.url.as_str() {
+        "https://api.github.com/repos/acme/eu-app/actions/runs/3" | "https://api.github.com/repos/acme/app/actions/runs/3" => Some(Response::new(200, "application/json", serde_json::json!({ "event": "push", "head_branch": "main", "head_sha": "abc", "path": ".github/workflows/ci.yml", "repository": { "id": 1 }, "head_repository": { "id": 1 } }).to_string())),
+        _ => None,
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let every = || Allow { forks: true, ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: every(), ..Default::default() },
+        Queue { name: "eu".into(), order: vec!["aws".into()], allow: every(), pins: vec!["acme/eu-*".into()], ..Default::default() },
+        // (No rules, forks refused: checked, its runs read from GitHub.)
+        Queue { name: "forkless".into(), order: vec!["aws".into()], ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let before = launches(&clouds.0).len();
+    run(labelled("queued", 1, "acme/eu-app", None, "superci"));
+    let j = job(&store, 1);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("acme/eu-app runs only in eu (pinned there), and this job's queue is standard") && launches(&clouds.0).len() == before, "{j}");
+    // In its queue: a machine. Another repository, in standard: a machine whose runner checks its job (pins exist).
+    run(labelled("queued", 2, "acme/eu-app", None, "superci/queue=eu"));
+    run(labelled("queued", 3, "acme/app", None, "superci"));
+    assert_eq!((job(&store, 2)["state"].as_str(), job(&store, 3)["state"].as_str(), job(&store, 3)["check"].is_string()), (Some("launched"), Some("launched"), true));
+    // Job 3's runner given eu-app's job: refused before its first step.
+    let ask = |t: &str, body: &str| String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-3&t={t}")).with_body(body.to_string())).body).unwrap();
+    let token = job(&store, 3)["check"].as_str().unwrap().to_string();
+    assert_eq!(ask(&token, "repo=acme/eu-app&run=3&ref_type=branch"), "acme/eu-app runs only in eu (pinned there), and this job's queue is standard");
+    // A queue that refuses forks alone: its job read from GitHub, a push, taken.
+    run(labelled("queued", 4, "acme/app", None, "superci/queue=forkless"));
+    assert_eq!((job(&store, 4)["state"].as_str(), job(&store, 4)["refused"].is_null()), (Some("launched"), true));
+    // Job 2's runner given another of eu-app's: taken.
+    let token = job(&store, 2)["check"].as_str().unwrap().to_string();
+    assert_eq!(String::from_utf8(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-2&t={token}")).with_body("repo=acme/eu-app&run=3&ref_type=branch".to_string())).body).unwrap(), "ok");
+}
+
+/// A run from a computer says its own branch and event: a queue with rules never takes one, saying so; one without
+/// rules does.
+#[test]
+fn a_run_from_a_computer_never_goes_to_a_queue_with_rules() {
+    use superci_core::plane::{Allow, Queue};
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws".into()], allow: Allow { branches: vec!["main".into()], ..Default::default() }, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let start = |label: &str| {
+        let workflow = format!("jobs:\n  test:\n    runs-on: {label}\n    steps:\n      - run: make test\n");
+        let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
+            .with_body(serde_json::json!({ "workflow": workflow, "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
+        assert_eq!(made.status, 200, "{}", made.body_text());
+    };
+    let local = |label: &str| store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["provider"] == "local" && j["label"] == label).unwrap_or_default();
+    start("superci/queue=release");
+    let j = local("superci/queue=release");
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("release takes runs from GitHub that its rules allow, and this is a run from a computer"), "{j}");
+    start("superci");
+    assert_eq!(local("superci").get("state").and_then(|s| s.as_str()).filter(|s| *s != "failed").is_some(), true, "{}", local("superci"));
+}
+
+/// An older SuperCI's copy of the settings in the cloud, taken over while the default queue is another than standard:
+/// the default stays the one set, and its runners are the order the copy has.
+#[test]
+fn an_older_superci_s_order_taken_over_moves_the_default_queue_set_here() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.routing.order = vec![Pool::of("aws"), Pool::of("aws-on-demand")]; });
+    assert_eq!(p.write(serde_json::json!([set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws-on-demand"], "allow": { "forks": true } }), None), set(&["routing", "default_queue"], "gpu".into(), None)])).status, 200);
+    p.later(61_000);
+    let mut config = p.config.clone();
+    config.routing.order = vec![Pool::of("aws-on-demand"), Pool::of("aws")];
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &p.mem, http: &p.clouds, clock: &p.clock, timer: &p.wakes, config: &config, cache: &cache, containers: None };
+    let s = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let gpu = s["queues"].as_array().unwrap().iter().find(|q| q["name"] == "gpu").cloned().unwrap();
+    // (Made the default here, gpu took aws out of the order; the copy only moved them: aws stays out.)
+    let on: Vec<serde_json::Value> = s["routing"]["order"].as_array().unwrap().iter().filter(|p| p["off"] != true).map(|p| p["cloud"].clone()).collect();
+    assert_eq!((s["routing"]["default_queue"].as_str(), gpu["order"].clone(), serde_json::Value::from(on)), (Some("gpu"), serde_json::json!(["aws-on-demand"]), serde_json::json!(["aws-on-demand"])), "{s}");
+}
+
+/// GitLab's jobs are judged by a queue's rules from GitLab's own record: its pipeline's source as the event, the branch
+/// or tag, and a merge request's fork. A refused job is cancelled at GitLab (that job, exactly). A runner takes any job
+/// with its tags in the project: the job it begins is judged as it begins, and one the queue refuses is cancelled.
+#[test]
+fn a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let job = |id: u64, git_ref: &str, tag: bool, source: &str| Some(Response::new(200, "application/json", serde_json::json!({ "id": id, "status": "pending", "tag_list": ["superci/queue=release"], "ref": git_ref, "tag": tag,
+            "pipeline": { "id": 2366, "project_id": 380, "sha": "abc", "ref": git_ref, "source": source } }).to_string()));
+        match r.url.as_str() {
+            "https://gitlab.example/api/v4/projects/380/jobs/2001" => job(2001, "main", false, "push"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2002" => job(2002, "refs/merge-requests/7/head", false, "merge_request_event"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2003" => job(2003, "feature", false, "push"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2004" => job(2004, "v1.2", true, "push"),
+            "https://gitlab.example/api/v4/projects/380/jobs/2005" => Some(Response::new(200, "application/json", serde_json::json!({ "id": 2005, "status": "pending", "tag_list": ["superci/queue=release"] }).to_string())),
+            "https://gitlab.example/api/v4/projects/380/jobs/2010" => Some(Response::new(200, "application/json", serde_json::json!({ "id": 2010, "status": "pending", "tag_list": ["superci"], "ref": "feature", "tag": false, "pipeline": { "id": 2366, "source": "push" } }).to_string())),
+            "https://gitlab.example/api/v4/projects/380/merge_requests/7" => Some(Response::new(200, "application/json", serde_json::json!({ "iid": 7, "source_project_id": 999, "target_project_id": 380, "source_branch": "main" }).to_string())),
+            u if u.ends_with("/cancel") => Some(Response::new(201, "application/json", "{}")),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.containers = true;
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    let every = Allow { forks: true, ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec![config.own_cloud.clone()], allow: every, ..Default::default() },
+        Queue { name: "release".into(), order: vec![config.own_cloud.clone()], allow: Allow { branches: vec!["main".into()], tags: vec!["v*".into()], events: vec!["push".into()], ..Default::default() }, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let run = |r: Request| block_on(plane.handle(r));
+    let job = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:gl{id}")]).unwrap();
+    let cancelled = |id: u64| clouds.0.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1 == format!("https://gitlab.example/api/v4/projects/380/jobs/{id}/cancel")).count();
+    let secret = "hook-secret-0123456789";
+    // A push to main, and a tag the rules take: machines.
+    run(gitlab_event(2001, "pending", secret));
+    run(gitlab_event(2004, "pending", secret));
+    assert_eq!((job(2001)["state"].as_str(), job(2001)["queue"].as_str(), job(2004)["state"].as_str()), (Some("launched"), Some("release"), Some("launched")), "{} {}", job(2001), job(2004));
+    // (Its rules name branches and tags: GitLab gives its runners protected refs' jobs only.)
+    let made: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).map(|c| c.2.clone()).collect();
+    assert!(made.len() == 2 && made.iter().all(|f| f.contains("access_level=ref_protected")), "{made:?}");
+    // A fork's merge request (to main), a push to another branch, a job GitLab says nothing of: refused, cancelled at
+    // GitLab, no machine.
+    let started = own.0.borrow().len();
+    for (id, said) in [(2002, "release takes no pull request from a fork, and this is one"), (2003, "release takes branches main and tags v* only, and this is of feature"), (2005, "could not read its job from GitLab (GitLab did not say what the job's pipeline runs for), so release cannot tell whether it may take it")] {
+        run(gitlab_event(id, "pending", secret));
+        assert!(job(id)["state"] == "failed" && job(id)["error"].as_str().unwrap_or_default().contains(said), "{id}: {}", job(id));
+        assert_eq!(cancelled(id), 1, "{id}");
+    }
+    assert_eq!(own.0.borrow().len(), started);
+    // 2003 begins on 2001's runner (55) before its cancel lands: judged as it begins, and cancelled.
+    run(gitlab_event_on(2003, "running", secret, Some(55)));
+    assert_eq!(cancelled(2003), 2);
+    assert_eq!(job(2003)["refused"].as_str(), Some("release takes branches main and tags v* only, and this is of feature"));
+    // 2001 begins on its own: it runs.
+    run(gitlab_event_on(2001, "running", secret, Some(55)));
+    assert_eq!((job(2001)["state"].as_str(), cancelled(2001)), (Some("running"), 0));
+    // A job SuperCI never saw (no record) begins on 2004's runner (56): judged, cancelled, nothing written of it.
+    store.0.borrow_mut().remove("job:gl2003");
+    run(gitlab_event_on(2003, "running", secret, Some(56)));
+    assert!(cancelled(2003) >= 3 && !store.0.borrow().contains_key("job:gl2003"));
+    // A job of a queue that takes every run (standard) begins on its runner: nothing is asked of GitLab, it runs.
+    run(gitlab_event(2010, "pending", secret));
+    let r = job(2010)["runner_id"].as_u64().unwrap();
+    let asked = clouds.0.calls.borrow().len();
+    run(gitlab_event_on(2010, "running", secret, Some(r)));
+    assert!(job(2010)["state"] == "running" && cancelled(2010) == 0 && !clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/jobs/2010")), "{}", job(2010));
+    // 2004 begins after release was deleted: cancelled, saying so. With release taking every run but forks (no
+    // rules), its job read from GitLab: a push, it runs.
+    let mut gone = config.clone();
+    gone.records.queues.retain(|q| q.name != "release");
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &gone, cache: &cache, containers: Some(&own) };
+    block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(56))));
+    assert!(cancelled(2004) == 1 && job(2004)["refused"].as_str().unwrap_or_default().starts_with("queue=release is no queue"), "{}", job(2004));
+    let mut forkless = config.clone();
+    forkless.records.queues[1].allow = Allow::default();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &forkless, cache: &cache, containers: Some(&own) };
+    let asked = clouds.0.calls.borrow().len();
+    block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(56))));
+    assert!(cancelled(2004) == 1 && clouds.0.calls.borrow()[asked..].iter().any(|c| c.1.ends_with("/projects/380/jobs/2004")));
+    // A job waiting for room whose GitLab connection was taken away meanwhile: tried again by the sweep, refused.
+    // (As a real one is kept: 2001's record, another job's of a connection now gone, waiting.)
+    let mut waiting = job(2001);
+    (waiting["job_id"], waiting["gitlab"], waiting["state"], waiting["runner_id"], waiting["machine_id"]) = (2030.into(), "gone".into(), "waiting".into(), serde_json::Value::Null, serde_json::Value::Null);
+    store.0.borrow_mut().insert("job:glgone-2030".into(), waiting.to_string());
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) }.alarm()).unwrap();
+    let j: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:glgone-2030"]).unwrap();
+    assert!(j["error"].as_str().unwrap_or_default().contains("could not read its job from GitLab (its GitLab is not connected any more)"), "{j}");
+    // A queue with tags alone: protected refs too. And acme/app pinned to another queue: its jobs cancelled here.
+    // (Branches alone, too.)
+    let mut branched = config.clone();
+    branched.records.queues[1].allow.tags = vec![];
+    store.0.borrow_mut().remove("job:gl2001");
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &branched, cache: &cache, containers: Some(&own) }.handle(gitlab_event(2001, "pending", secret)));
+    let last = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).map(|c| c.2.clone()).last().unwrap_or_default();
+    assert!(job(2001)["state"] == "launched" && last.contains("access_level=ref_protected"), "{last}");
+    let mut tagged = config.clone();
+    tagged.records.queues[1].allow.branches = vec![];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &tagged, cache: &cache, containers: Some(&own) };
+    store.0.borrow_mut().remove("job:gl2004");
+    block_on(plane.handle(gitlab_event(2004, "pending", secret)));
+    let last = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).map(|c| c.2.clone()).last().unwrap_or_default();
+    assert!(job(2004)["state"] == "launched" && last.contains("access_level=ref_protected"), "{last}");
+    let mut pinned = config.clone();
+    pinned.records.queues[0].pins = vec!["acme/*".into()];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &pinned, cache: &cache, containers: Some(&own) };
+    store.0.borrow_mut().remove("job:gl2001");
+    block_on(plane.handle(gitlab_event(2001, "pending", secret)));
+    assert!(job(2001)["state"] == "failed" && job(2001)["error"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there)") && cancelled(2001) == 1, "{}", job(2001));
+    // And one beginning on a release runner, pinned to standard: cancelled as it begins.
+    let r = job(2004)["runner_id"].as_u64().unwrap();
+    block_on(plane.handle(gitlab_event_on(2004, "running", secret, Some(r))));
+    assert!(cancelled(2004) == 2 && job(2004)["refused"].as_str().unwrap_or_default().contains("acme/app runs only in standard (pinned there), and this job's queue is release"), "{}", job(2004));
+}
+
+/// GitHub hands a waiting job to any idle runner with its label: a runner of a queue that does not take every run asks
+/// the control plane, before any step of the job it was given, whether that job may run there (its job-started hook),
+/// with a token of its own; what is judged is GitHub's record of the run it names. A queue's own runs' machines get
+/// the hook; one that takes every run gets none, and a Windows job in such a queue is refused before any machine.
+#[test]
+fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
+    use superci_core::plane::{Allow, Queue};
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let record = |event: &str, branch: &str, head: u64| Some(Response::new(200, "application/json", serde_json::json!({ "event": event, "head_branch": branch, "head_sha": "abc", "path": ".github/workflows/release.yml", "repository": { "id": 1 }, "head_repository": { "id": head } }).to_string()));
+        match r.url.as_str() {
+            "https://api.github.com/repos/acme/app/actions/runs/3" => record("push", "main", 1),
+            "https://api.github.com/repos/acme/app/actions/runs/4" => record("pull_request", "main", 99),
+            "https://api.github.com/repos/acme/app/actions/runs/5" => record("push", "v1.2", 1),
+            "https://api.github.com/repos/acme/web/actions/runs/8" => record("push", "main", 1),
+            "https://api.github.com/repos/acme/web/actions/runs/9" => record("push", "feature", 1),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let allow = Allow { branches: vec!["main".into()], tags: vec!["v*".into()], events: vec!["push".into()], ..Default::default() };
+    config.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+        Queue { name: "release".into(), order: vec!["aws".into()], allow, ..Default::default() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    run(labelled("queued", 1, "acme/app", None, "superci/queue=release"));
+    let (j, runner) = (job(&store, 1), format!("superci-{PLANE_ID}-1"));
+    let token = j["check"].as_str().unwrap_or_default().to_string();
+    assert!(j["state"] == "launched" && token.len() >= 16, "{j}");
+    let link = format!("{PLANE_URL}/runner-check?runner={runner}&t={token}");
+    assert!(user_data_of(&launches(&clouds.0)[0]).contains(&superci_core::aws::check_hook(&link).unwrap()));
+    let ask = |t: &str, body: &str| { let r = run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={t}")).with_body(body.to_string())); (r.status, String::from_utf8(r.body).unwrap()) };
+    assert_eq!(ask(&token, "repo=acme%2Fapp&run=3&ref_type=branch&job=build"), (200, "ok".into()));
+    // A fork's pull request (GitHub gave this runner another job with the same label): refused, saying why.
+    assert_eq!(ask(&token, "repo=acme/app&run=4&ref_type=branch"), (200, "release takes no pull request from a fork, and this is one".into()));
+    // A tag the rules take, and the same name as a branch they do not.
+    assert_eq!(ask(&token, "repo=acme/app&run=5&ref_type=tag").1, "ok");
+    assert!(ask(&token, "repo=acme/app&run=5&ref_type=branch").1.starts_with("release takes branches main and tags v* only"));
+    // Another repository's job (an organization's runner takes any of its repositories' jobs with its label): judged
+    // by GitHub's record of its own run. A repository or a run it does not say, a run GitHub does not know.
+    assert_eq!(ask(&token, "repo=acme/web&run=8&ref_type=branch").1, "ok");
+    assert!(ask(&token, "repo=acme/web&run=9&ref_type=branch").1.starts_with("release takes branches main and tags v* only, and this is of feature"));
+    for bad in ["run=3", "repo=acme&run=3", "repo=acme/app/x&run=3", "repo=acme/a%20b&run=3"] { assert_eq!(ask(&token, bad).1, "its runner did not say the job's repository", "{bad}") }
+    assert_eq!(ask(&token, "repo=acme/app").1, "its runner did not say the job's run");
+    assert!(ask(&token, "repo=acme/app&run=6").1.starts_with("could not read its run from GitHub"));
+    // Asked after its queue was deleted, or with GitHub no longer connected: not taken, saying why.
+    let mut gone = config.clone();
+    gone.records.queues.retain(|q| q.name != "release");
+    let plane2 = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &gone, cache: &cache, containers: None };
+    let said = String::from_utf8(block_on(plane2.handle(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={token}")).with_body("repo=acme/app&run=3".to_string()))).body).unwrap();
+    assert!(said.starts_with("queue=release is no queue of SuperCI"), "{said}");
+    let mut unconnected = config.clone();
+    unconnected.app = None;
+    let cache2 = Cache::default();
+    let plane2 = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &unconnected, cache: &cache2, containers: None };
+    let said = String::from_utf8(block_on(plane2.handle(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={token}")).with_body("repo=acme/app&run=3".to_string()))).body).unwrap();
+    assert_eq!(said, "could not read its run from GitHub (GitHub is not connected), so release cannot tell whether it may take it");
+    // A token too short to be one: nothing here, whatever is asked with it.
+    let mut short = job(&store, 1);
+    short["check"] = "short".into();
+    store.0.borrow_mut().insert("job:1".into(), short.to_string());
+    assert_eq!(ask("short", "repo=acme/app&run=3").0, 404);
+    let mut back = job(&store, 1);
+    back["check"] = token.clone().into();
+    store.0.borrow_mut().insert("job:1".into(), back.to_string());
+    // Without its token, or with another's: nothing here.
+    assert_eq!(ask("x".repeat(24).as_str(), "repo=acme/app&run=3").0, 404);
+    assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=nobody&t={token}"))).status, 404);
+    // A queue that takes every run: no hook, no token.
+    run(labelled("queued", 2, "acme/app", None, "superci"));
+    assert!(job(&store, 2).get("check").is_none() && !user_data_of(&launches(&clouds.0)[1]).contains("superci-check.sh"));
+    // A Windows job: its runner's hook is PowerShell, with a link of its own.
+    run(labelled("queued", 7, "acme/app", None, "superci/queue=release/os=windows"));
+    let (j, launch) = (job(&store, 7), launches(&clouds.0).last().cloned().unwrap());
+    let link = format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-7&t={}", j["check"].as_str().unwrap_or_default());
+    let script = user_data_of(&launch);
+    assert!(j["state"] == "launched" && script.contains(&superci_core::aws::check_hook_windows(&link).unwrap()) && script.contains("$env:ACTIONS_RUNNER_HOOK_JOB_STARTED = 'C:\\superci-check.ps1'"), "{j}");
+    let hook = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(superci_core::aws::check_hook_windows(&link).unwrap()).unwrap()).unwrap();
+    assert!(hook.contains(&format!("-Uri '{link}'")) && hook.contains("if ($a -eq 'ok') { exit 0 }") && hook.contains("::error title=SuperCI did not run this job::$a"), "{hook}");
+    for bad in ["http://plane.example/x", "https://plane.example/x y"] { assert!(superci_core::aws::check_hook_windows(bad).is_err() && superci_core::aws::check_hook(bad).is_err(), "{bad}") }
+}
+
 #[test]
 fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_spot_machine() {
     let no_spot = std::cell::Cell::new(true);
@@ -3115,6 +3756,11 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(ids(&list("/jobs?filter=repo:acme/web")), [1977]);
     assert_eq!(ids(&list("/jobs?filter=-host:gitlab%20created:2026-09-21")), [2, 1]);
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
+    // By queue: the jobs that went to standard (each job placed keeps its queue), none of a queue there is none of.
+    let in_standard: Vec<u64> = list("/jobs")["jobs"].as_array().unwrap().iter().filter(|j| j["queue"] == "standard").map(|j| j["job_id"].as_u64().unwrap()).collect();
+    assert_eq!(ids(&list("/jobs?filter=queue:standard")), in_standard);
+    assert_eq!(ids(&list("/jobs?filter=-queue:standard")).len(), ids(&list("/jobs")).len() - in_standard.len());
+    assert!(ids(&list("/jobs?filter=queue:release")).is_empty());
     let first = list("/jobs?limit=2");
     assert_eq!((ids(&first), first["has_more"].as_bool(), first["next"].as_u64()), (vec![1977, 2], Some(true), Some(2)), "{first}");
     let then = list("/jobs?limit=2&after=2");
@@ -3140,6 +3786,11 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     }
     assert_eq!(ids(&list("/jobs")), [2, 1977, 1]);
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
+    // By queue: the jobs that went to standard (each job placed keeps its queue), none of a queue there is none of.
+    let in_standard: Vec<u64> = list("/jobs")["jobs"].as_array().unwrap().iter().filter(|j| j["queue"] == "standard").map(|j| j["job_id"].as_u64().unwrap()).collect();
+    assert_eq!(ids(&list("/jobs?filter=queue:standard")), in_standard);
+    assert_eq!(ids(&list("/jobs?filter=-queue:standard")).len(), ids(&list("/jobs")).len() - in_standard.len());
+    assert!(ids(&list("/jobs?filter=queue:release")).is_empty());
     assert_eq!(ids(&list("/run?id=1")), [1, 2, 1977], "as the run index has them");
     // A run run again: placed by its first job ever, its attempts together, each a record a filter reads.
     // (And a job of no run, which is no run's: passed over.)
@@ -5183,6 +5834,9 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     // (The cache's part of its start is fetched from the machine's link: AWS takes 16 KB of start-up script.)
     let link = script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap().to_string();
     assert!(script.find("$c/cache|bash").unwrap() < script.find("cd /home/runner && ").unwrap(), "{script}");
+    // (Its link good for the longest a job may run, and half an hour more.)
+    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{link}")]).unwrap();
+    assert_eq!(kept["until"].as_u64(), Some(FixedClock.now_ms() + (360 + 30) * 60_000));
     let cache = String::from_utf8(run(get(&format!("/cache/{link}/cache"))).body).unwrap();
     assert!(cache.starts_with(&format!("c='{PLANE_URL}/cache/{link}'")) && cache.contains(r#"curl -fsSL --retry 2 -m 30 -o $f "$c/program""#) && cache.contains("$f wrap /home/runner/externals") && cache.contains("TURBO_API=%s") && cache.contains("/etc/bazel.bazelrc") && !cache.contains("# "), "{cache}");
     assert_eq!(run(get("/cache/someone-elses-link-here/cache")).status, 404);
@@ -5234,7 +5888,7 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     // text, and from when until when it is good, as numbers. (Without `nbf` it is refused.)
     let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(local.split('.').nth(1).unwrap()).unwrap()).unwrap();
     let secs = FixedClock.now_ms() / 1000;
-    assert!(claims["ac"].is_string() && claims["nbf"] == secs && claims["exp"].as_u64().is_some_and(|exp| exp > secs), "{claims}");
+    assert!(claims["ac"].is_string() && claims["nbf"] == secs && claims["exp"] == secs + (360 + 60) * 60, "{claims}");
     let (status, hit) = call("lookup", serde_json::json!({ "token": local, "key": "deps-1", "version": v }));
     assert_eq!((status, hit["hit"].as_bool(), hit["key"].as_str()), (200, Some(true), Some("deps-1")), "main's, found from the feature branch's run");
     assert_eq!(call("begin", serde_json::json!({ "token": local, "key": "deps-local", "version": v })).0, 200);
@@ -8273,7 +8927,7 @@ fn a_further_aws_accounts_machine_uses_the_one_cache_and_its_refusals_are_its_ow
     config.app = Some(app());
     config.records = superci_core::plane::Records {
         accounts: vec![superci_core::plane::Account { name: "aws-acme".into(), provider: "aws".into(), cloud_id: Some("222222222222".into()) }],
-        runners: vec![superci_core::plane::RunnerRecord { name: "aws-acme".into(), account: "aws-acme".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "aws-acme-on-demand".into(), account: "aws-acme".into(), gone: false, on_demand: true, function: false }] };
+        runners: vec![superci_core::plane::RunnerRecord { name: "aws-acme".into(), account: "aws-acme".into(), gone: false, on_demand: false, function: false }, superci_core::plane::RunnerRecord { name: "aws-acme-on-demand".into(), account: "aws-acme".into(), gone: false, on_demand: true, function: false }], ..Default::default() };
     config.routing.order = vec![Pool::of("aws-acme"), Pool::of("aws-acme-on-demand"), Pool { off: true, ..Pool::of("aws") }, Pool { off: true, ..Pool::of("aws-on-demand") }];
     let connection = |name: &str, id: &str| { let mut c = serde_json::json!({ "account_id": id, "region": "us-east-1", "role_arn": role_arn(id, PLANE_ID), "connected": true, "error": null }); if !name.is_empty() { (c["name"], c["regions"]) = (name.into(), serde_json::json!(["us-east-1"])) } c.to_string() };
     store.0.borrow_mut().insert("aws:connection:aws-acme".into(), connection("aws-acme", "222222222222"));
@@ -8313,7 +8967,7 @@ fn several_aws_accounts_each_case_a_job_at_a_time() {
     let word = |w: &str, a: &str, on_demand: bool| superci_core::plane::RunnerRecord { name: w.into(), account: a.into(), gone: false, on_demand, function: false };
     config.records = superci_core::plane::Records {
         accounts: vec![superci_core::plane::Account { name: "aws-acme".into(), provider: "aws".into(), cloud_id: Some("222222222222".into()) }],
-        runners: vec![word("aws-acme", "aws-acme", false), word("aws-acme-on-demand", "aws-acme", true)] };
+        runners: vec![word("aws-acme", "aws-acme", false), word("aws-acme-on-demand", "aws-acme", true)], ..Default::default() };
     let connection = |name: &str, id: &str, connected: bool| { let mut c = serde_json::json!({ "account_id": id, "region": "us-east-1", "role_arn": role_arn(id, PLANE_ID), "connected": connected, "error": null }); if !name.is_empty() { (c["name"], c["regions"]) = (name.into(), serde_json::json!(["us-east-1"])) } c.to_string() };
     store.0.borrow_mut().insert("aws".into(), connection("", "123456789012", true));
     store.0.borrow_mut().insert("aws:connection:aws-acme".into(), connection("aws-acme", "222222222222", true));
@@ -8540,6 +9194,62 @@ fn a_failing_runner_that_takes_a_job_waiting_for_room_fails_it_and_its_own_job_g
     assert_eq!((job(&store, 2)["state"].as_str(), job(&store, 1)["fail_pending"].as_str()), (Some("failed"), Some("nowhere to run it")));
 }
 
+/// GitLab answering for a token as told, one answer a call (`None`: the connection dropped); the rest of GitLab is
+/// `FakeClouds`'.
+#[derive(Default)]
+struct TokenSays { clouds: FakeClouds, answers: RefCell<Vec<Option<(u16, serde_json::Value)>>>, asked: std::cell::Cell<u32> }
+#[async_trait(?Send)]
+impl Http for TokenSays {
+    async fn send(&self, r: Request) -> io::Result<Response> {
+        let (_outer, failed) = faults::call(&r); if let Some(f) = failed { return f }
+        if !r.url.ends_with("/api/v4/personal_access_tokens/self") { return self.clouds.send(r).await }
+        self.asked.set(self.asked.get() + 1);
+        match self.answers.borrow_mut().remove(0) {
+            Some((status, body)) => Ok(Response::new(status, "application/json", body.to_string())),
+            None => Err("connection to gitlab.example dropped".into()),
+        }
+    }
+}
+
+#[test]
+fn the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it() {
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let gitlab = TokenSays::default();
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &gitlab, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let token = |answer: Option<(u16, serde_json::Value)>| {
+        gitlab.answers.borrow_mut().push(answer);
+        clock.0.set(clock.0.get() + 600_001);
+        let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        (status["gitlabs"][0]["token"].clone(), status["gitlabs"][0]["scopes"].clone())
+    };
+    let made = |expires: serde_json::Value| Some((200, serde_json::json!({ "id": 4, "scopes": ["api", "create_runner", "manage_runner"], "active": true, "expires_at": expires })));
+    // Its last day, and its scopes, as GitLab says them; kept ten minutes (GitLab asked once for two looks).
+    let (said, scopes) = token(made(serde_json::json!("2027-12-01")));
+    assert_eq!((said, scopes), (serde_json::json!({ "ends": "2027-12-01", "dead": false }), serde_json::json!(["api", "create_runner", "manage_runner"])));
+    let asked = gitlab.asked.get();
+    clock.0.set(clock.0.get() - 600_001);
+    let _ = token(None);
+    assert_eq!(gitlab.asked.get(), asked, "kept");
+    gitlab.answers.borrow_mut().clear();
+    // No last day, or none GitLab says as a date: no end said.
+    for expires in [serde_json::Value::Null, serde_json::json!(""), serde_json::json!("soon-ish!!")] {
+        assert_eq!(token(made(expires.clone())).0, serde_json::json!({ "ends": null, "dead": false }), "{expires}");
+    }
+    // Refused (it ended, or was revoked): said so, scopes unknown.
+    assert_eq!(token(Some((401, serde_json::json!({ "message": "401 Unauthorized" })))), (serde_json::json!({ "dead": true }), serde_json::Value::Null));
+    // GitLab's own error, or not reached: said why, and asked again at the next look (nothing kept).
+    assert_eq!(token(Some((502, serde_json::json!({})))).0, serde_json::json!({ "note": "GitLab answered 502 when asked of its token" }));
+    let before = gitlab.asked.get();
+    assert!(token(None).0["note"].as_str().is_some_and(|n| n.starts_with("GitLab could not be reached")));
+    clock.0.set(clock.0.get() - 600_001);
+    assert_eq!(token(made(serde_json::json!("2027-12-01"))).0["ends"], "2027-12-01");
+    assert_eq!(gitlab.asked.get(), before + 2, "asked again at once");
+}
+
 /// A test of this file run under the sweep: its name, and itself.
 type Swept = (&'static str, fn());
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
@@ -8584,6 +9294,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_start_cut_off_midway_is_placed_again_by_the_sweep,
         a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machine,
         how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it,
+        the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it,
+        a_job_that_begins_on_another_machine_after_its_own_ran_another_job_is_listed_as_itself,
+        a_job_whose_end_is_told_before_its_beginning_has_the_time_github_says_it_began,
         an_app_renamed_on_github_is_known_by_its_new_address,
         jobs_boot_the_pinned_build_and_the_oldest_newer_one_once_it_is_gone,
         a_machine_type_the_region_does_not_have_is_not_asked_for_with_every_job,
@@ -8726,7 +9439,20 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_status_says_the_newest_ten,
         the_newest_jobs_are_read_from_one_record_made_once_from_the_index,
         settings_changed_at_the_same_moment_on_two_computers_are_both_kept,
+        a_job_runs_in_its_queue_on_its_rows_with_its_machine,
+        a_queue_takes_the_runs_its_rules_allow_from_githubs_record_not_the_label,
+        a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run,
+        a_queue_judges_gitlab_jobs_from_gitlabs_record_and_cancels_the_ones_it_refuses,
+        a_repository_pinned_to_a_queue_runs_in_no_other,
+        a_run_from_a_computer_never_goes_to_a_queue_with_rules,
+        queues_are_kept_beside_standard_and_the_default_ones_rows_are_the_order,
+        a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue,
+        a_deleted_runner_leaves_the_queues_it_was_in,
         settings_a_newer_superci_keeps_are_kept_through_this_ones_writes,
+        queues_hold_through_an_upgrade_and_an_older_control_plane_put_back,
+        a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days,
+        the_daily_guard_prices_each_provider_and_takes_a_start_that_fits_exactly,
+        an_older_superci_s_order_taken_over_moves_the_default_queue_set_here,
         a_setting_changed_since_it_was_shown_is_refused_for_that_field_alone,
         the_order_launchers_and_lists_change_by_item_and_keep_what_others_changed,
         a_settings_write_that_is_not_one_or_too_long_is_refused,
@@ -8748,7 +9474,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_image_a_region_has_is_asked_for_again_after_six_hours,
         spot_machines_taken_back_keep_jobs_off_their_pool_then_their_region_and_off_spot_only_with_no_region_left,
         a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_spot_and_is_in_another_pool,
-        jobs_at_once_are_twenty_unless_set_and_a_number_set_above_twenty_is_taken,
+        jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_allows_elsewhere,
         jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps,
         runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more,
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
@@ -9174,10 +9900,10 @@ fn settings_a_newer_superci_keeps_are_kept_through_this_ones_writes() {
     assert_eq!(p.write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
     let kept = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap();
     let mut newer = kept();
-    (newer["queues"], newer["routing"]["default_queue"]) = (serde_json::json!([{ "name": "release", "order": [{ "cloud": "aws-on-demand" }] }]), "standard".into());
+    (newer["reservations"], newer["routing"]["burst_usd"]) = (serde_json::json!([{ "name": "nightly", "cpus": 64 }]), 25.into());
     p.mem.0.borrow_mut().insert("settings".into(), newer.to_string());
-    let theirs = |v: &serde_json::Value| (v["queues"][0]["name"].clone(), v["routing"]["default_queue"].clone());
-    let expected = (serde_json::json!("release"), serde_json::json!("standard"));
+    let theirs = |v: &serde_json::Value| (v["reservations"][0]["name"].clone(), v["routing"]["burst_usd"].clone());
+    let expected = (serde_json::json!("nightly"), serde_json::json!(25));
     // A change written through it: what it does not know kept.
     p.later(11_000);
     assert_eq!(p.write(serde_json::json!([set(&["routing", "max_cpu"], 8.into(), None)])).status, 200);
@@ -9190,6 +9916,153 @@ fn settings_a_newer_superci_keeps_are_kept_through_this_ones_writes() {
     let plane = ControlPlane { store: &p.mem, http: &p.clouds, clock: &p.clock, timer: &p.wakes, config: &config, cache: &cache, containers: None };
     let s = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!((theirs(&kept()), s["routing"]["max_cpu"].as_u64()), (expected, Some(4)), "{s}");
+}
+
+/// Queues through an upgrade and a control plane put back to an older version for a while. Settings as 0.21.1 left
+/// them (no queue): `standard` is them, nothing rewritten. A queue kept: `standard` beside it, as they were. An older
+/// control plane that keeps what it does not know (0.21.1) changes the order alone: the default queue is that order
+/// from then on, and a later change here does not undo it. One older than that (0.21.0) drops the queues on its first
+/// write: what is left is `standard` again, the order as it left it, and a job naming another queue fails saying so.
+#[test]
+fn queues_hold_through_an_upgrade_and_an_older_control_plane_put_back() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.machine = superci_core::spec::Spec { cpu: Some(8), ..Default::default() }; });
+    let kept = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap();
+    let put = |v: serde_json::Value| { p.mem.0.borrow_mut().insert("settings".into(), v.to_string()); p.later(11_000) };
+    let rows = |s: &serde_json::Value, name: &str| s["queues"].as_array().unwrap().iter().find(|q| q["name"] == name).map(|q| q["order"].clone()).unwrap_or_default();
+    // As 0.21.1 wrote them: an order with a limit, on-demand taken out, a monthly limit.
+    assert_eq!(p.write(serde_json::json!([set(&["routing", "order", "aws"], serde_json::json!({ "cloud": "aws", "max_jobs": 7 }), None),
+        set(&["routing", "order", "aws-on-demand"], serde_json::json!({ "cloud": "aws-on-demand", "off": true }), None), set(&["routing", "monthly_usd"], 100.into(), None),
+        set(&["routing", "max_cpu"], 16.into(), None), set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
+    let before = kept();
+    let s = p.status();
+    assert_eq!((s["queues_kept"].as_bool(), rows(&s, "standard"), s["queues"][0]["machine"]["cpu"].as_u64()), (Some(false), serde_json::json!(["aws"]), Some(8)), "{}", s["queues"]);
+    assert_eq!(kept(), before, "read, nothing rewritten");
+    // A queue kept: standard beside it as they were; the order, its limit and the CI's limit as they were.
+    p.later(11_000);
+    assert_eq!(p.write(serde_json::json!([set(&["queues", "gpu"], serde_json::json!({ "name": "gpu", "order": ["aws-on-demand"], "allow": { "forks": true } }), None)])).status, 200);
+    let after = kept();
+    assert_eq!((after["routing"]["order"].clone(), after["routing"]["monthly_usd"].clone()), (before["routing"]["order"].clone(), before["routing"]["monthly_usd"].clone()));
+    assert_eq!((after["queues"][0]["name"].as_str(), after["queues"][0]["order"].clone(), after["queues"][0]["machine"]["cpu"].as_u64()), (Some("standard"), serde_json::json!(["aws"]), Some(8)), "{after}");
+    // (Its largest machine and longest job the settings' as written, not its cloud's copy's.)
+    assert_eq!((after["queues"][0]["max_cpu"].as_u64(), after["queues"][0]["max_minutes"].as_u64()), (Some(16), Some(90)), "{after}");
+    // Put back to 0.21.1, which keeps what it does not know: it puts on-demand back in the order, nothing else.
+    let mut older = kept();
+    older["routing"]["order"][1]["off"] = false.into();
+    older["version"] = (older["version"].as_u64().unwrap() + 1).into();
+    put(older);
+    assert_eq!(rows(&p.status(), "standard"), serde_json::json!(["aws", "aws-on-demand"]));
+    // Updated again: a change of anything else leaves the order as it left it, and standard is that order.
+    assert_eq!(p.write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).status, 200);
+    let again = kept();
+    assert_eq!((again["routing"]["order"][1]["off"].as_bool(), again["queues"][0]["order"].clone(), again["routing"]["order"][0]["max_jobs"].as_u64()), (None, serde_json::json!(["aws", "aws-on-demand"]), Some(7)), "{again}");
+    // A job naming none goes to standard; gpu's to its own row.
+    let queued = |id: u64, label: &str| { block_on(p.plane().handle(labelled("queued", id, "acme/app", None, label))); job(&p.mem, id) };
+    assert_eq!((queued(1, "superci")["queue"].as_str(), queued(2, "superci/queue=gpu")["on_demand"].as_bool()), (Some("standard"), Some(true)));
+    // Put back to 0.21.0, which drops what it does not know as it writes: standard again, from the order it left.
+    let mut oldest = kept();
+    oldest.as_object_mut().unwrap().remove("queues");
+    oldest["routing"].as_object_mut().unwrap().remove("default_queue");
+    oldest["version"] = (oldest["version"].as_u64().unwrap() + 1).into();
+    put(oldest);
+    let s = p.status();
+    assert_eq!((s["queues_kept"].as_bool(), rows(&s, "standard")), (Some(false), serde_json::json!(["aws", "aws-on-demand"])));
+    let j = queued(3, "superci/queue=gpu");
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().starts_with("queue=gpu is no queue of SuperCI (its queues: standard)"), "{j}");
+}
+
+/// A job's cost is counted by its queue as it ends, in a record of its own beside its day's (`qday:`), which an older
+/// control plane put back for a while rewrites nothing of; the queue's spend is read from it.
+#[test]
+fn a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days() {
+    use superci_core::plane::{Allow, Queue};
+    let p = Settled::new(|c| {
+        (c.aws_own, c.aws_own_creds) = own_aws();
+        c.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() },
+            Queue { name: "release".into(), order: vec!["aws".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    });
+    p.mem.0.borrow_mut().insert("indexed".into(), "1".into());
+    let run = |r: Request| block_on(p.plane().handle(r));
+    run(labelled("queued", 7, "acme/app", None, "superci/queue=release"));
+    let runner = format!("superci-{PLANE_ID}-7");
+    // (A job of the queue that never got a machine costs nothing: nothing counted by its queue.)
+    run(labelled("queued", 6, "acme/app", None, "superci/queue=release/os=macos"));
+    assert_eq!((job(&p.mem, 6)["state"].as_str(), job(&p.mem, 6)["queue"].as_str()), (Some("failed"), Some("release")));
+    assert!(!p.mem.0.borrow().keys().any(|k| k.starts_with("qday:")), "{:?}", p.mem.0.borrow().keys().collect::<Vec<_>>());
+    run(labelled("in_progress", 7, "acme/app", Some(&runner), "superci/queue=release"));
+    p.later(3_600_000);
+    run(labelled("completed", 7, "acme/app", Some(&runner), "superci/queue=release"));
+    let j = job(&p.mem, 7);
+    let cost = j["counted_usd"].as_f64().unwrap_or_default();
+    assert!(j["state"] == "done" && cost > 0.0, "{j}");
+    let day = superci_core::plane::queue_day_key(j["at_ms"].as_u64().unwrap() / 86_400_000);
+    let kept: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&day]).unwrap();
+    assert!((kept["release"].as_f64().unwrap() - cost).abs() < 1e-9 && kept.get("standard").is_none(), "{kept}");
+    // The day's own record has no queues in it: an older control plane rewriting it loses nothing of them. Both are
+    // kept 400 days past their day; GitHub's runner of its size would have cost its minutes at GitHub's price.
+    let n = j["at_ms"].as_u64().unwrap() / 86_400_000;
+    let days: serde_json::Value = serde_json::from_str(&p.mem.0.borrow()[&superci_core::plane::day_key(n)]).unwrap();
+    assert!(days.get("queues").is_none(), "{days}");
+    let end = (n + 1) * 86_400_000 + 400 * 86_400_000;
+    assert_eq!((p.mem.3.borrow().get(&day).copied(), p.mem.3.borrow().get(&superci_core::plane::day_key(n)).copied()), (Some(end), Some(end)));
+    let host: f64 = days["hours"].as_array().unwrap().iter().filter_map(|h| h["host_usd"].as_f64()).sum();
+    assert!((host - superci_core::plane::github_usd_per_minute(j["cpu"].as_u64().unwrap() as u32, false) * 60.0).abs() < 1e-9, "{days}");
+    p.later(11_000);
+    let s = p.status();
+    assert!((s["queue_spend"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6 && (s["queue_spend_today"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6, "{}", s["queue_spend"]);
+}
+
+/// The daily guard at each provider's price (Cloudflare's container, AWS's machine with its GPU at Modal's list price),
+/// a start whose most fills what is left of the day to the cent taken; on-demand machines right after spot ones for a
+/// job that asks for no spot machine, before a provider connected later; a job still going from before the month not
+/// in its spend.
+#[test]
+fn the_daily_guard_prices_each_provider_and_takes_a_start_that_fits_exactly() {
+    use superci_core::spec::{Capacity, Spec};
+    let (clouds, wakes) = (FakeClouds::default(), Wakes::default());
+    let base = || { let mut c = Config::new(PLANE_ID.into()); c.app = Some(app()); c.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())]; c };
+    let queued = |config: &Config, store: &Mem, id: u64, label: &str| {
+        let cache = Cache::default();
+        block_on(ControlPlane { store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(labelled("queued", id, "acme/app", None, label)));
+        job(store, id)
+    };
+    // Cloudflare's container: its price an hour, over six hours.
+    let mut cf = base();
+    cf.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    (cf.routing.order, cf.routing.daily_usd) = (vec![Pool::of("cloudflare")], Some(0.01));
+    let size = Capacity::cloudflare().fit(&Spec::default()).unwrap();
+    let e = queued(&cf, &Mem::default(), 1, "superci")["error"].as_str().unwrap_or_default().to_string();
+    let per = superci_core::plane::cloudflare_usd_per_hour(size);
+    assert!(e.contains(&format!("Cloudflare's machine (${per:.2} an hour) could cost ${:.2} over", per * 6.0)), "{e}");
+    // AWS's with a GPU.
+    let mut aws = base();
+    (aws.aws_own, aws.aws_own_creds) = own_aws();
+    (aws.routing.order, aws.routing.daily_usd) = (vec![Pool::of("aws")], Some(0.01));
+    let gpu = Capacity::aws().fit(&Spec { gpu: Some("t4".into()), ..Default::default() }).unwrap();
+    let per = superci_core::aws::on_demand_usd_per_hour(gpu.cpu, gpu.ram_gb) + superci_core::plane::modal_gpu_usd_per_hour(Some("t4"));
+    let e = queued(&aws, &Mem::default(), 2, "superci/gpu=t4")["error"].as_str().unwrap_or_default().to_string();
+    assert!(e.contains(&format!("AWS's machine (${per:.2} an hour)")), "{e}");
+    // To the cent: an hour's longest job whose most is what is left of the day, started.
+    let plain = Capacity::aws().fit(&Spec::default()).unwrap();
+    let most = superci_core::aws::on_demand_usd_per_hour(plain.cpu, plain.ram_gb) * 60.0 / 60.0;
+    (aws.routing.daily_usd, aws.routing.max_minutes) = (Some(most), Some(60));
+    assert_eq!(queued(&aws, &Mem::default(), 3, "superci")["state"], "launched");
+    // No spot machine asked for: AWS's on-demand ones (connected, not in the order) right after its spot ones, before
+    // Cloudflare in the order.
+    let mut both = aws.clone();
+    both.launchers = cf.launchers.clone();
+    (both.routing.order, both.routing.daily_usd, both.routing.max_minutes) = (vec![Pool::of("aws"), Pool::of("cloudflare")], None, None);
+    let j = queued(&both, &Mem::default(), 4, "superci/spot=false");
+    assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool()), (Some("aws"), Some(true)), "{j}");
+    // A job still running from forty days ago, not counted yet: none of this month's spend.
+    let store = Mem::default();
+    let at = FixedClock.now_ms() - 40 * 86_400_000;
+    store.0.borrow_mut().insert("job:5".into(), serde_json::json!({ "job_id": 5, "run_id": 1, "repo": "acme/app", "state": "running", "at_ms": at, "launched_ms": at, "installation_id": 42, "cloud": "aws", "usd_per_hour": 1.0, "seen_in_progress": true }).to_string());
+    // (Indexed: the jobs still going read from their index.)
+    store.0.borrow_mut().insert("indexed".into(), "1".into());
+    store.0.borrow_mut().insert("live:5".into(), String::new());
+    let cache = Cache::default();
+    let status = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &aws, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert!(status["spend"]["aws"].as_f64().unwrap_or(0.0) == 0.0, "{}", status["spend"]);
 }
 
 /// A copy taken back a minute ago, to the millisecond, is taken again (59,999 ms on, not); a record from before the copy

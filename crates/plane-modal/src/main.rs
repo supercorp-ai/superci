@@ -106,8 +106,10 @@ impl Sandboxes<'_> {
     /// As a preemptible Modal Function in place of a sandbox when `notice` is given: the link it says a preemption with.
     fn sandbox(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<&str>, secret: Option<&str>, notice: Option<&str>) -> io::Result<String> {
         // Placement keeps GitLab jobs (Docker) away from Modal's sandboxes.
-        let (jit, fail) = match work { Work::GitHub { jit } => (jit, None), Work::Fail { jit, why } => (jit, Some(why)), Work::GitLab { .. } => return Err("Modal runs no Docker for GitLab jobs".into()) };
-        let mut q = json!({ "op": "sandbox_start", "name": name, "jit": jit, "fail": fail, "max_minutes": max_minutes, "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
+        if matches!(work, Work::GitLab { .. }) { return Err("Modal runs no Docker for GitLab jobs".into()) }
+        // (As every machine is told it: the runner's configuration, and why it fails or the hook that checks its job.)
+        let told = work.json();
+        let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
         if let Some(n) = notice { q["function"] = true.into(); q["notice"] = n.into() }
         let a = self.0.ask(q)?;
         a["id"].as_str().map(str::to_string).ok_or_else(|| "no sandbox id".to_string())

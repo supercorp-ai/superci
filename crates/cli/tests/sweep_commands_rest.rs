@@ -682,14 +682,17 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
         &["debug", "rest", "us-east-1", "s3", "GET", "https://bucket.s3.us-east-1.amazonaws.com/"], &["debug", "ec2", "us-east-1", "DescribeVpcs"], &["debug", "cloudflare", "GET", "/accounts"], &["debug", "runner-service", "missing.json", "1", "http://127.0.0.1:9", "0", "jit"]];
     // Nothing kept: no control plane to look at, no sign-in to change one with.
     for args in debug.iter().copied().chain([&["runs", "create", WORKFLOW][..], &["accounts", "update", "aws", "--monthly-usd=5"], &["secrets", "delete", "NPM_TOKEN", "--confirm"],
-        &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"], &["workspaces", "update", "nobody", "--plane=testplane0001"]]) {
+        &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"], &["workspaces", "update", "nobody", "--plane=testplane0001"],
+        &["queues", "list"], &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"],
+        &["runners", "list", "--queue=release"], &["runners", "order", "aws", "--queue=release"], &["machine", "retrieve", "--queue=release"]]) {
         refused(&empty, args, &[]);
     }
     // Only this computer's key: no cloud sign-in to change anything with.
     for args in debug.iter().copied().chain([&["accounts", "update", "aws", "--monthly-usd=5"][..], &["accounts", "retrieve", "aws"], &["images", "list"], &["images", "create", "us-east-1"],
         &["images", "update", "us-east-1"], &["images", "delete", "us-east-1", "--confirm"], &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"],
         &["runners", "order", "cloudflare"], &["runners", "update", "cloudflare", "--max-jobs=3"], &["machine", "update", "--cpu=4"], &["limits", "update", "--monthly-usd=5"],
-        &["connections", "delete", "gitlab", "--confirm"], &["jobs", "retrieve", "99999"]]) {
+        &["connections", "delete", "gitlab", "--confirm"], &["jobs", "retrieve", "99999"],
+        &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"]]) {
         refused(&key_only, args, &[]);
     }
     // A control plane named by the variable alone (no key), one that does not answer, and one the flag names otherwise.
@@ -701,7 +704,10 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
     // What a run from a computer is given that does not read.
     for (args, says) in [(&["runs", "create"][..], "Say which workflow"), (&["runs", "create", WORKFLOW, "--secret=TOKEN"], "--secret is NAME=VALUE"), (&["runs", "create", WORKFLOW, "--input=WHERE"], "--input is NAME=VALUE"),
         (&["projects", "update", "1", "--enabled=maybe"], "--enabled is true or false"), (&["accounts", "update", "aws", "--monthly-usd=lots"], "A limit is dollars"), (&["accounts", "update", "aws", "--daily-usd=lots"], "A limit is dollars"),
-        (&["limits", "update", "--daily-usd=lots"], "A limit is dollars")] {
+        (&["limits", "update", "--daily-usd=lots"], "A limit is dollars"),
+        (&["queues", "update", "standard", "--monthly-usd=lots"], "A limit is dollars"), (&["queues", "update", "standard", "--daily-usd=lots"], "A limit is dollars"),
+        (&["queues", "update", "standard", "--max-cpu=x"], "--max-cpu is a whole number above 0"), (&["queues", "update", "standard", "--max-minutes=x"], "--max-minutes is a whole number above 0"),
+        (&["queues", "retrieve", "nope"], "nope is no queue of this CI (its queues: standard)")] {
         let said = refused(&common::signed_in(&served), args, &[]);
         assert!(said.contains(says), "{args:?}: {said}");
     }

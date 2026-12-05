@@ -88,22 +88,47 @@ pub async fn job(http: &dyn Http, gl: &GitLab, project_id: u64, job_id: u64) -> 
     Ok((v["tag_list"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(), v["status"].as_str().unwrap_or_default().to_string()))
 }
 
+/// A job's facts, from GitLab's own record of it (for who may use a queue, see `plane::Allow`): its pipeline's source
+/// as its event (push, merge_request_event, schedule, web, …), the branch or tag it runs for, its commit, and whether
+/// it is a merge request's from a fork (its pipeline runs in this project: a fork's own pipelines never reach its
+/// runners). A merge request's pipeline is of its source branch. No workflow file (GitLab's jobs come from the
+/// project's CI configuration). And whether its ref is a tag.
+pub async fn job_facts(http: &dyn Http, gl: &GitLab, project_id: u64, job_id: u64) -> Result<(crate::github::RunFacts, bool)> {
+    let v = api(http, gl, "GET", &format!("/projects/{project_id}/jobs/{job_id}"), None).await?;
+    let (Some(source), Some(git_ref)) = (v["pipeline"]["source"].as_str(), v["ref"].as_str()) else { return Err("GitLab did not say what the job's pipeline runs for".into()) };
+    let mut facts = crate::github::RunFacts { event: source.to_string(), branch: git_ref.to_string(), sha: v["pipeline"]["sha"].as_str().unwrap_or_default().to_string(), path: String::new(), fork: false };
+    // (A merge request's pipeline runs for refs/merge-requests/IID/head: its merge request says where it came from.)
+    if let Some(iid) = git_ref.strip_prefix("refs/merge-requests/").and_then(|r| r.split('/').next()).and_then(|i| i.parse::<u64>().ok()) {
+        let mr = api(http, gl, "GET", &format!("/projects/{project_id}/merge_requests/{iid}"), None).await?;
+        let (Some(from), Some(to)) = (mr["source_project_id"].as_u64(), mr["target_project_id"].as_u64()) else { return Err("GitLab did not say where the merge request came from".into()) };
+        facts.fork = from != to;
+        facts.branch = mr["source_branch"].as_str().unwrap_or_default().to_string();
+    }
+    Ok((facts, v["tag"].as_bool() == Some(true)))
+}
+
 /// A project runner for one job's tags (locked to the project, no untagged jobs); its id and token. GitLab has no
 /// runner for exactly one job, so each job gets its own, paused once it takes a job and removed after.
-pub async fn create_runner(http: &dyn Http, gl: &GitLab, project_id: u64, tags: &[String], called: &str, plane_id: &str, job_id: u64) -> Result<(u64, String)> {
+/// `protected`: it takes jobs of protected branches and tags only (a queue whose rules name branches or tags: GitLab
+/// itself then keeps any other job off it).
+pub async fn create_runner(http: &dyn Http, gl: &GitLab, project_id: u64, tags: &[String], called: &str, plane_id: &str, job_id: u64, protected: bool) -> Result<(u64, String)> {
     let tags = tags.join(",");
     let description = format!("{called} {plane_id}: job {job_id} ({tags})");
     let project = project_id.to_string();
-    let v = api(http, gl, "POST", "/user/runners", Some(&[("runner_type", "project_type"), ("project_id", &project), ("tag_list", &tags), ("run_untagged", "false"),
-        ("locked", "true"), ("description", &description)])).await?;
+    let mut form = vec![("runner_type", "project_type"), ("project_id", project.as_str()), ("tag_list", tags.as_str()), ("run_untagged", "false"), ("locked", "true"), ("description", description.as_str())];
+    if protected { form.push(("access_level", "ref_protected")) }
+    let v = api(http, gl, "POST", "/user/runners", Some(&form)).await?;
     Ok((v["id"].as_u64().ok_or("GitLab made no runner")?, v["token"].as_str().ok_or("GitLab gave no runner token")?.to_string()))
 }
 
 /// Removes a runner SuperCI made (stopping SuperCI).
-/// The scopes of the connection's token (GitLab: personal, project and group access tokens alike).
-pub async fn token_scopes(http: &dyn Http, gl: &GitLab) -> Result<Vec<String>> {
-    let v = api(http, gl, "GET", "/personal_access_tokens/self", None).await?;
-    Ok(v["scopes"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect())
+/// What GitLab says of the connection's token (`GET /personal_access_tokens/self`; personal, project and group access
+/// tokens alike): 200 with its scopes and last day (`expires_at`), or 401 for one that has ended or was revoked, as
+/// status and body. Only a failure to reach GitLab is an error.
+pub async fn token_self(http: &dyn Http, gl: &GitLab) -> Result<(u16, serde_json::Value)> {
+    let r = Request::new("GET", &format!("{}/api/v4/personal_access_tokens/self", gl.url.trim_end_matches('/'))).with_header("private-token", &gl.token).with_header("user-agent", "superci");
+    let resp = http.send(r).await?;
+    Ok((resp.status, serde_json::from_slice(&resp.body).unwrap_or_default()))
 }
 
 /// Cancels a pending job (one nothing here can run: GitLab would keep it pending).
@@ -210,13 +235,34 @@ mod tests {
     fn answer(status: u16, body: &str) -> Result<crate::io::Response> { Ok(crate::io::Response::new(status, "application/json", body.to_string())) }
     fn run<T>(f: impl std::future::Future<Output = T>) -> T { futures::executor::block_on(f) }
 
+    /// A job's facts from GitLab's record: a fork's merge request (its source branch), a push to a tag; a pipeline it
+    /// does not say, or a merge request without where it came from, said as that.
+    #[test]
+    fn a_jobs_facts_are_read_from_its_record_and_its_merge_request() {
+        let gl = GitLab { url: "https://gitlab.example".into(), token: "t".into(), hook_secret: "s".into(), id: String::new() };
+        let mr = |r: &Request| match r.url.as_str() {
+            u if u.ends_with("/jobs/1") => answer(200, r#"{"ref":"refs/merge-requests/7/head","tag":false,"pipeline":{"source":"merge_request_event","sha":"abc"}}"#),
+            u if u.ends_with("/merge_requests/7") => answer(200, r#"{"source_project_id":9,"target_project_id":380,"source_branch":"fix"}"#),
+            u if u.ends_with("/jobs/2") => answer(200, r#"{"ref":"v1.2","tag":true,"pipeline":{"source":"push","sha":"def"}}"#),
+            u if u.ends_with("/jobs/3") => answer(200, r#"{"ref":"main"}"#),
+            u if u.ends_with("/jobs/4") => answer(200, r#"{"ref":"refs/merge-requests/8/head","pipeline":{"source":"merge_request_event"}}"#),
+            _ => answer(200, "{}"),
+        };
+        let (f, tag) = run(job_facts(&Answers(mr), &gl, 380, 1)).unwrap();
+        assert_eq!((f.event.as_str(), f.branch.as_str(), f.fork, tag), ("merge_request_event", "fix", true, false));
+        let (f, tag) = run(job_facts(&Answers(mr), &gl, 380, 2)).unwrap();
+        assert_eq!((f.event.as_str(), f.branch.as_str(), f.sha.as_str(), f.fork, tag), ("push", "v1.2", "def", false, true));
+        assert_eq!(run(job_facts(&Answers(mr), &gl, 380, 3)).unwrap_err(), "GitLab did not say what the job's pipeline runs for");
+        assert_eq!(run(job_facts(&Answers(mr), &gl, 380, 4)).unwrap_err(), "GitLab did not say where the merge request came from");
+    }
+
     #[test]
     fn what_gitlab_answers_amiss_is_said_as_that() {
         let gl = GitLab { url: "https://gitlab.example".into(), token: "glpat-x".into(), hook_secret: "s".repeat(20), id: String::new() };
         // An answer that is no JSON; a runner made without its id or token.
         assert!(run(job_json(&Answers(|_| answer(200, "not json")), &gl, 1, 2)).unwrap_err().starts_with("GitLab /projects/1/jobs/2: "));
-        assert_eq!(run(create_runner(&Answers(|_| answer(201, "{}")), &gl, 1, &[], "SuperCI", "p", 2)).unwrap_err(), "GitLab made no runner");
-        assert_eq!(run(create_runner(&Answers(|_| answer(201, r#"{"id":5}"#)), &gl, 1, &[], "SuperCI", "p", 2)).unwrap_err(), "GitLab gave no runner token");
+        assert_eq!(run(create_runner(&Answers(|_| answer(201, "{}")), &gl, 1, &[], "SuperCI", "p", 2, false)).unwrap_err(), "GitLab made no runner");
+        assert_eq!(run(create_runner(&Answers(|_| answer(201, r#"{"id":5}"#)), &gl, 1, &[], "SuperCI", "p", 2, false)).unwrap_err(), "GitLab gave no runner token");
         // A project listed without its id is passed over.
         assert_eq!(run(projects(&Answers(|r| answer(200, if r.url.contains("/hooks") { "[]" } else { r#"[{"path_with_namespace":"a/b"},{"id":3,"path_with_namespace":"a/c"}]"# })), &gl, "https://p/gitlab/webhook")).unwrap().len(), 1);
         // A project's webhook switched on where there is one already (given the secret again), and off where there is none.

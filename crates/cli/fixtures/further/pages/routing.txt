@@ -1,0 +1,49 @@
+Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no answer for it).
+What is there is not shown; it is asked again on the next page.
+Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
+What is there is not shown; it is asked again on the next page.
+Routing $0.00 this month · no limit + New queue Where jobs go.
+A job goes to its queue, which tries its runners in order: the first with room takes it.
+standard Default runs-on: superci Copy Jobs whose label names no queue.
+aws AWS spot Spot machines of any size · x64, arm64 · N.
+Virginia As many as your AWS account allows $0.00 this month · no budget Settings… Take out of the order aws aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Up to 4 jobs at once $0.00 this month · no budget Settings… Take out of the order modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 of $50.00 this month Settings… Take out of the order cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Up to 20 jobs at once $0.00 this month · no budget Settings… Take out of the order Modal Sandboxes · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 this month · no budget Settings… Take out of the order Add a runner Add a runner to standard It goes last in the order; drag it where you want it aws AWS on-demand Taken out: its settings are kept Modal Functions Taken out: its settings are kept modal-acme-two-functions Taken out: its settings are kept aws aws-acme-on-demand Taken out: its settings are kept Connect a provider AWS, Cloudflare, Modal and more aws AWS spot Spot machines of any size · x64, arm64 · N.
+Virginia Jobs at once When this many run, the next job goes to the next provider (or waits).
+Left empty: as many as your AWS account allows.
+Monthly budget $ $0.00 this month.
+At the budget, jobs go to the next provider.
+Regions US East (N.
+Virginia) us-east-1 · up to 96 spot CPUs · closest to GitHub + Add a region… US East (Ohio) · us-east-2 US West (Oregon) · us-west-2 Canada (Central) · ca-central-1 · its runner image is copied in Europe (Ireland) · eu-west-1 Europe (London) · eu-west-2 Europe (Frankfurt) · eu-central-1 Europe (Stockholm) · eu-north-1 · its runner image is copied in Asia Pacific (Mumbai) · ap-south-1 Asia Pacific (Tokyo) · ap-northeast-1 Asia Pacific (Singapore) · ap-southeast-1 Asia Pacific (Sydney) · ap-southeast-2 Spot machines start where a job costs least, the first region counted 15% cheaper (its cache is there); when one has no spot machine left, in the next.
+Drag to reorder.
+Your account may run up to 96 spot CPUs at once in these (24 jobs of 4 CPU).
+The runner image is not published in Canada, Stockholm: adding one copies it into your account with it (about seven minutes, and about $1.50 a month for its storage).
+Take out of the order Cancel Save aws aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Jobs at once When this many run, the next job goes to the next provider (or waits).
+Left empty: as many as your AWS account allows.
+Monthly budget $ $0.00 this month.
+At the budget, jobs go to the next provider.
+Regions Europe (Ireland) eu-west-1 Europe (London) eu-west-2 + Add a region… US East (N.
+Virginia) · us-east-1 · closest to GitHub US East (Ohio) · us-east-2 US West (Oregon) · us-west-2 Canada (Central) · ca-central-1 · its runner image is copied in Europe (Frankfurt) · eu-central-1 Europe (Stockholm) · eu-north-1 · its runner image is copied in Asia Pacific (Mumbai) · ap-south-1 Asia Pacific (Tokyo) · ap-northeast-1 Asia Pacific (Singapore) · ap-southeast-1 Asia Pacific (Sydney) · ap-southeast-2 Machines start in the first; when it has no room, in the next.
+Drag to reorder.
+The runner image is not published in Canada, Stockholm: adding one copies it into your account with it (about seven minutes, and about $1.50 a month for its storage).
+Take out of the order Cancel Save modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
+Left empty: as many as your Modal workspace allows.
+Monthly budget $ $0.00 this month.
+At the budget, jobs go to the next provider.
+Take out of the order Cancel Save cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
+Left empty: 20.
+Monthly budget $ $0.00 this month.
+At the budget, jobs go to the next provider.
+Take out of the order Cancel Save Modal Sandboxes · up to 64 CPU, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
+Left empty: as many as your Modal workspace allows.
+Monthly budget $ $0.00 this month.
+At the budget, jobs go to the next provider.
+Take out of the order Cancel Save New queue Its runners, machine, limits and rules are set on its page Name What a label names it with: queue=release.
+Not default.
+Cancel Make it Everything All providers together.
+At a limit no job starts until it is over.
+Monthly limit $ $0.00 this month.
+At a limit no job starts, until the month (or the day, UTC) is over or the limit is raised.
+Limits count the machines jobs ran on, as estimated here.
+A provider's bill also has storage and small fees, and jobs already running finish.
+Daily limit $ $0.00 today (UTC).
+A day that runs away stops that day.
+Cancel Save D default AWS · 111111111111 · us-east-1 New workspace…
