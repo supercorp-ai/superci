@@ -186,7 +186,7 @@ pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
 
 /// A computer says it is there: when it was last heard from is kept (a minute apart at most).
 pub async fn hello(store: &dyn Store, now: u64, given: &str) -> Result<Response> {
-    let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci hosts serve`")) };
+    let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci-host serve`")) };
     if now >= host.last_ms + 60_000 {
         host.last_ms = now;
         store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;

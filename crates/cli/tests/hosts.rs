@@ -1,34 +1,9 @@
 //! Your own computers: one joins by a code a signed-in person approves (from the CLI or the dashboard), keeps only its
-//! host key (the control plane only its hash), says it is there, and is taken out.
+//! host key (the control plane only its hash), says it is there, and is taken out. (The computer's own side,
+//! `superci-host`, is tested in its crate.)
 mod common;
 use common::{json, part, post, words};
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
 use superci_testkit::{serve, Served};
-
-/// `superci hosts serve` on "this computer" (its own folder), asking every 50 ms, its lines read as they come.
-fn serving(served: &Served, folder: &std::path::Path, more: &[&str]) -> (Child, std::sync::mpsc::Receiver<String>) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_superci"));
-    c.args(["hosts", "serve", &format!("--plane={}", served.url), "--name=office-mini", &format!("--folder={}", folder.display())]).args(more)
-        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
-        let tx = tx.clone();
-        std::thread::spawn(move || for line in BufReader::new(out).lines().map_while(Result::ok) { let _ = tx.send(line); });
-    }
-    (child, rx)
-}
-
-/// The next line that has `what` in it (30 s at most).
-fn line_with(rx: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while let Ok(l) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) { if l.contains(what) { return l } }
-    panic!("no line with {what}")
-}
-
-/// The code a line shows.
-fn code_in(line: &str) -> String { line.split_whitespace().find(|w| w.len() == 10 && w.as_bytes()[4] == b'-').unwrap().trim_end_matches(':').to_string() }
 
 fn ask(served: &Served, path: &str, key: Option<&str>, body: serde_json::Value) -> (u16, serde_json::Value) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
@@ -44,28 +19,31 @@ fn machine() -> serde_json::Value { serde_json::json!({ "name": "build-box", "os
 fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
-    let folder = common::temp("host");
-    let (mut child, rx) = serving(&served, &folder, &[]);
-    let code = code_in(&line_with(&rx, "Approve this computer"));
-
-    // Approved: the CI had no runner of computers, so `computers` is made, and the computer joins it.
+    let (_, j) = ask(&served, "/hosts/join", None, machine());
+    let code = j["code"].as_str().unwrap().to_string();
+    // Listed as waiting, with the command that approves it.
+    let (_, list) = json(&home, &["hosts", "list"]);
+    assert!(list["waiting"][0]["code"] == code.as_str() && list["hosts"] == serde_json::json!([]), "{list}");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    assert!(said.contains("No computers yet. On one: `superci-host serve --plane=") && said.contains(&format!("superci hosts approve {code}")), "{said}");
+    // A code as typed by a person: any case, spaces for its dash. The CI had no runner of computers: `computers` is made.
+    assert_eq!(json(&home, &["hosts", "approve", "nope"]).0, 2);
     let (status, done) = json(&home, &["hosts", "approve", &code.to_lowercase().replace('-', " ")]);
     assert_eq!(status, 0, "{done}");
-    let joined = line_with(&rx, "This computer is");
-    assert!(joined.contains("in computers") && joined.contains(&served.url), "{joined}");
-
-    // Kept on the computer, for its owner only; in the control plane only the key's hash.
-    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("host.json")).unwrap()).unwrap();
-    let key = kept["key"].as_str().unwrap().to_string();
-    assert!(key.starts_with("superci_host_") && kept["runner"] == "computers", "{kept}");
-    #[cfg(unix)] assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(folder.join("host.json")).unwrap().permissions()) & 0o777, 0o600);
+    let (status, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": code, "device": j["device"] }));
+    assert!(status == 200 && got["runner"] == "computers", "{got}");
+    let key = got["key"].as_str().unwrap().to_string();
+    // In the control plane only the key's hash.
     let stored = format!("{:?}", served.store.0.lock().unwrap());
     assert!(!stored.contains(&key) && stored.contains(&superci_core::crypto::sha256_hex(key.as_bytes())));
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({})).0, 200);
 
     // Listed, and retrieved by its id; a code once used is gone.
     let (_, list) = json(&home, &["hosts", "list"]);
     let host = list["hosts"][0].clone();
-    assert!(host["name"] == "office-mini" && host["runner"] == "computers" && host.get("key_hash").is_none() && list["waiting"] == serde_json::json!([]), "{list}");
+    assert!(host["name"] == "build-box" && host["runner"] == "computers" && host.get("key_hash").is_none() && list["waiting"] == serde_json::json!([]), "{list}");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    assert!(said.contains("build-box") && said.contains("Linux x64 · 16 CPU · 64 GB"), "{said}");
     let id = host["id"].as_str().unwrap().to_string();
     let (_, one) = json(&home, &["hosts", "retrieve", &id]);
     assert_eq!(one["id"], id.as_str());
@@ -74,20 +52,12 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let (status, again) = json(&home, &["hosts", "approve", &code]);
     assert!(status != 0 && again["error"].as_str().unwrap().contains("No computer is waiting with this code"), "{again}");
 
-    // Started again, it is the same computer (no new code); for another control plane, refused.
-    let _ = child.kill();
-    let (mut again, rx) = serving(&served, &folder, &[]);
-    assert!(line_with(&rx, "This computer is").contains(&id));
-    let other = Command::new(env!("CARGO_BIN_EXE_superci")).args(["hosts", "serve", "--plane=https://elsewhere.example", &format!("--folder={}", folder.display())]).output().unwrap();
-    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("runs jobs for"), "{other:?}");
-
-    // Taken out: its key ends at once, and the computer forgets it.
+    // Taken out: its key ends at once.
     let (status, unconfirmed) = json(&home, &["hosts", "delete", &id]);
     assert!(status != 0 && unconfirmed["error"].as_str().unwrap().contains("--confirm"), "{unconfirmed}");
+    assert_eq!(json(&home, &["hosts", "delete"]).0, 2);
     let (status, gone) = json(&home, &["hosts", "delete", &id, "--confirm"]);
     assert_eq!(status, 0, "{gone}");
-    assert!(line_with(&rx, "removed from the CI").contains("forgotten"));
-    assert!(!again.wait().unwrap().success() && !folder.join("host.json").exists());
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({})).0, 401);
     let (_, list) = json(&home, &["hosts", "list"]);
     assert_eq!(list["hosts"], serde_json::json!([]));
@@ -175,22 +145,3 @@ fn joins_are_refused_what_they_cannot_be() {
     assert_eq!(ask(&served, "/hosts/hello", Some(&served.key), serde_json::json!({})).0, 401);
 }
 
-#[test]
-fn serve_says_what_it_needs_and_waits_out_a_control_plane_that_does_not_answer() {
-    let served = serve(|_| {});
-    let folder = common::temp("host");
-    // No control plane named, nor kept.
-    let none = Command::new(env!("CARGO_BIN_EXE_superci")).args(["hosts", "serve", &format!("--folder={}", folder.display())]).output().unwrap();
-    assert!(!none.status.success() && String::from_utf8_lossy(&none.stderr).contains("Say which control plane"), "{none:?}");
-    let plain = Command::new(env!("CARGO_BIN_EXE_superci")).args(["hosts", "serve", "--plane=ftp://x", &format!("--folder={}", folder.display())]).output().unwrap();
-    assert!(!plain.status.success() && String::from_utf8_lossy(&plain.stderr).contains("--plane is the control plane's address"), "{plain:?}");
-    // One that is not there.
-    let gone = Command::new(env!("CARGO_BIN_EXE_superci")).args(["hosts", "serve", "--plane=http://127.0.0.1:9", &format!("--folder={}", folder.display())]).output().unwrap();
-    assert!(!gone.status.success() && String::from_utf8_lossy(&gone.stderr).contains("did not answer"), "{gone:?}");
-    // A code whose ten minutes end while it waits.
-    let (mut child, rx) = serving(&served, &folder, &[]);
-    line_with(&rx, "Approve this computer");
-    served.later(10 * 60_000);
-    assert!(line_with(&rx, "ask for another").contains("superci hosts serve"));
-    assert!(!child.wait().unwrap().success());
-}

@@ -6865,7 +6865,7 @@ fn computers_page(v: Option<&PlaneView>, key: &str) -> String {
         format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · seen {}</small></span><form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div></li>"#,
             logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), ago(h["last_ms"].as_u64().unwrap_or(0)), esc(h["id"].as_str().unwrap_or_default()))
     }).collect();
-    let command = format!("superci hosts serve --plane={}", v.plane.url());
+    let command = format!("superci-host serve --plane={}", v.plane.url());
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };
     let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="steps">{joined}</ul>"#) };
     format!(r#"<div class="bar"><h1 class="page-title">Your own computer</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#, esc(&command))

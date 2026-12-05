@@ -13,7 +13,6 @@ mod aws_plane;
 mod cloudflare;
 mod commands;
 mod dashboard;
-mod hosts;
 mod image;
 mod live;
 mod local_run;

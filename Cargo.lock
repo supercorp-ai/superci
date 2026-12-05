@@ -1990,6 +1990,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-host"
+version = "0.21.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "superci-core",
+ "superci-testkit",
+ "ureq",
+]
+
+[[package]]
 name = "superci-layers"
 version = "0.21.1"
 dependencies = [
