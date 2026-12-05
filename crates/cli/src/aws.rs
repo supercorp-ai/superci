@@ -136,6 +136,10 @@ fn uuid_v4() -> String {
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
+/// What to send whoever looks after the AWS account when a sign-in may not be used by developer tools: what is asked
+/// for, why, and the other way, their setting it up themselves.
+pub const AWS_ADMIN_NOTE: &str = "We are setting up our CI to run in our own AWS account with SuperCI (superci.dev). It signs in to AWS the way the AWS CLI's `aws login` does, which needs the AWS managed policy SignInLocalDevelopmentAccess on my user or role. Could you attach it in IAM? Or run `npx @superci/cli dashboard` yourself and put the control plane in our account.";
+
 /// The token endpoint, with a DPoP proof from the key this sign-in is bound to.
 fn token_call(region: &str, key: &SigningKeyStore, body: serde_json::Value) -> Result<serde_json::Value> {
     let url = format!("{}/v1/token", signin_base(region));
@@ -146,7 +150,7 @@ fn token_call(region: &str, key: &SigningKeyStore, body: serde_json::Value) -> R
     if r.status >= 300 {
         let kind = v["error"].as_str().unwrap_or_default();
         if kind == "INSUFFICIENT_PERMISSIONS" {
-            return Err("AWS says this sign-in may not be used by developer tools: your user or role needs the SignInLocalDevelopmentAccess policy (an administrator can add it in IAM).".into());
+            return Err(format!("AWS says this sign-in may not be used by developer tools: your user or role needs the SignInLocalDevelopmentAccess policy (an administrator can add it in IAM). A note to send them: \"{}\"", AWS_ADMIN_NOTE).into());
         }
         return Err(format!("AWS sign-in: {} {}", r.status, if v.is_null() { r.body_text() } else { v.to_string() }));
     }
