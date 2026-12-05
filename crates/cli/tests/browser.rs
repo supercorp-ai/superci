@@ -19908,10 +19908,23 @@ fn jobs_not_this_cis_and_runs_from_outside_a_public_repository_are_left_or_refus
     }
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    for id in ids {
+    for id in &ids {
         b.goto(&format!("{link}&p=job&id={id}"));
         b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
     }
+    // The refused job's page allows its repository with one press, and comes back to the job; a job refused for
+    // another reason (a fork's pull request) has no such button.
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"cloudflare"}],"public_repos":[]}"#);
+    let routing = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or_default();
+    b.goto(&format!("{link}&p=job&id={}", ids[0]));
+    b.wait(&shows("Allow acme/app"));
+    b.eval("document.querySelector('form.why-do button').click()");
+    b.wait(&format!("location.search.includes('p=job&id={}') && {}", ids[0], shows("Status")));
+    assert!(routing().contains(r#""acme/app""#), "{}", routing());
+    let fork = ids[ids.len() - 5];
+    b.goto(&format!("{link}&p=job&id={fork}"));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+    assert_eq!(b.eval("document.querySelectorAll('form.why-do').length").as_u64(), Some(0));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

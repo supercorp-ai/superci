@@ -88,9 +88,11 @@ pub const UBUNTU_26_FROM_MS: u64 = 1_795_046_400_000;
 const HOW: &str = "A label says a machine as key=value pairs after its name, like superci/cpu=8/ram=32. The keys: cpu, ram, disk, disk-speed, disk-iops, arch, os, image, gpu, family, scratch, provider, region, spot, docker-cache, queue";
 
 /// The AWS machine families a label may name: what a job's CPUs come from (compute, general, memory), AMD and arm64,
-/// and those with a local NVMe disk. Each with its memory for each CPU (GB).
-pub const FAMILIES: [(&str, u32); 28] = [("c8a", 2), ("c7a", 2), ("m8a", 4), ("m7a", 4), ("r8a", 8), ("r7a", 8), ("c8i", 2), ("c7i", 2), ("m8i", 4), ("m7i", 4), ("c8g", 2), ("c7g", 2), ("m8g", 4), ("m7g", 4), ("r8g", 8), ("r7g", 8),
-    ("c8id", 2), ("c6id", 2), ("m8id", 4), ("m6id", 4), ("r8id", 8), ("r6id", 8), ("c8gd", 2), ("c7gd", 2), ("m8gd", 4), ("m7gd", 4), ("r8gd", 8), ("r7gd", 8)];
+/// and those with a local NVMe disk. Each with its memory for each CPU (GB). Graviton5's (`c9g`, `m9g`, `r9g` and those
+/// with a local disk) only when a label names them, until they are tried live with the runner image.
+pub const FAMILIES: [(&str, u32); 34] = [("c8a", 2), ("c7a", 2), ("m8a", 4), ("m7a", 4), ("r8a", 8), ("r7a", 8), ("c8i", 2), ("c7i", 2), ("m8i", 4), ("m7i", 4), ("c8g", 2), ("c7g", 2), ("m8g", 4), ("m7g", 4), ("r8g", 8), ("r7g", 8),
+    ("c8id", 2), ("c6id", 2), ("m8id", 4), ("m6id", 4), ("r8id", 8), ("r6id", 8), ("c8gd", 2), ("c7gd", 2), ("m8gd", 4), ("m7gd", 4), ("r8gd", 8), ("r7gd", 8),
+    ("c9g", 2), ("m9g", 4), ("r9g", 8), ("c9gd", 2), ("m9gd", 4), ("r9gd", 8)];
 
 /// What AWS includes with a disk at no extra price: MiB a second, and IOPS.
 pub const DISK_MIBS_INCLUDED: u32 = 125;
@@ -579,6 +581,11 @@ mod tests {
         assert_eq!(aws_instance_types(&Spec::parse("superci/cpu=16/ram=64/family=c8a", "superci").unwrap().unwrap()), ["c8a.8xlarge"], "larger, for the memory asked");
         assert!(Capacity::aws().refuses(&pinned).is_none() && Capacity::modal().refuses(&pinned).is_some());
         // A family says its architecture; what does not go together is said at once.
+        let graviton5 = Spec::parse("superci/family=m9g", "superci").unwrap().unwrap();
+        assert_eq!((graviton5.arch(), aws_instance_types(&graviton5)), ("arm64", vec!["m9g.xlarge".to_string()]));
+        let local = Spec::parse("superci/cpu=8/family=c9gd/scratch=localdisk", "superci").unwrap().unwrap();
+        assert_eq!(aws_instance_types(&local), vec!["c9gd.2xlarge".to_string()]);
+        assert!(!aws_instance_types(&Spec { arch: Some("arm64".into()), ..Default::default() }).iter().any(|t| t.contains("9g")), "Graviton5 only when named");
         let arm = Spec::parse("superci/family=m8g", "superci").unwrap().unwrap();
         assert_eq!((arm.arch(), Capacity::aws().refuses(&arm), aws_instance_types(&arm)), ("arm64", None, vec!["m8g.xlarge".to_string()]));
         assert_eq!(err("superci/arch=x64/family=m8g"), "m8g machines are arm64, and the label says arch=x64 (runs-on: superci/arch=x64/family=m8g)");

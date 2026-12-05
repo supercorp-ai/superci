@@ -76,8 +76,9 @@ pub fn app_manifest(plane_url: &str, owner: &Owner, called: &str, label: &str) -
     };
     serde_json::json!({
         "name": name,
-        "url": plane_url,
-        "description": format!("Runs GitHub Actions jobs labelled `{label}` on your own clouds (plane: {plane_url})."),
+        // The App's page links to SuperCI's site, so an owner reading the organization's Apps can see what it is.
+        "url": "https://superci.dev",
+        "description": format!("Runs GitHub Actions jobs labelled `{label}` on your own clouds (plane: {plane_url}). SuperCI, open source: superci.dev"),
         "hook_attributes": { "url": format!("{plane_url}/webhook"), "active": true },
         "redirect_url": format!("{plane_url}/github/callback"),
         "setup_url": format!("{plane_url}/github/installed"),
@@ -484,6 +485,9 @@ mod tests {
         assert_eq!(org["default_permissions"], serde_json::json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }));
         assert_eq!(org["hook_attributes"]["url"], "https://h.example.workers.dev/webhook");
         assert_eq!(org["public"], false);
+        // Its page says what it is: SuperCI's site, and the control plane it reports to.
+        assert_eq!(org["url"], "https://superci.dev");
+        assert_eq!(org["description"], "Runs GitHub Actions jobs labelled `superci` on your own clouds (plane: https://h.example.workers.dev). SuperCI, open source: superci.dev");
         // Named after the CI and whose jobs it is for, with nothing else: what owners read among their Apps.
         assert_eq!(org["name"], "SuperCI acme-corp");
         let user = app_manifest("https://h", &Owner { org: false, login: "a-very-long-user-name-that-goes-on-and-on".into() }, "Acme CI", "acme");
