@@ -226,22 +226,20 @@ impl<'a> ControlPlane<'a> {
 
     /// What the CI's jobs on a vendor cost past its free amount this month, every organization's together.
     pub(super) async fn vendor_past_free(&self, v: &Vendor) -> Result<f64> {
-        let mut past = 0.0;
-        for app in self.config.apps() {
+        in_turn(self.config.apps().map(|app| async move {
             let owner = app.owner.to_ascii_lowercase();
-            let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
+            let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?;
             let u = self.vendor_usage(&owner, v).await?;
-            past += vendors::past_free_usd(v, &plan, u.used, u.usd);
-        }
-        Ok(past)
+            Ok(vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd))
+        })).await.into_iter().sum()
     }
 
     /// Whether a vendor may be given jobs now for an owner (see `vendors::room`), by its row's spend: free only (as
     /// a runner service's is unless set), or up to its monthly budget past the free amount, or no limit.
     pub(super) async fn has_room(&self, owner: &str, plan: &str, v: &Vendor) -> Result<bool> {
         let u = self.vendor_usage(owner, v).await?;
-        let pool = self.config.routing.pool(v.word).cloned().unwrap_or_else(|| Pool::of(v.word));
-        let (free_only, budget) = (pool.free_only(), pool.monthly_usd);
+        // (Unset: a runner service is free only.)
+        let (free_only, budget) = self.config.routing.pool(v.word).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
         // (What the CI spent past the free amount is read only when that is what decides.)
         let free = vendors::minutes_left(v, plan, u.used).is_some_and(|left| left - u.running > 0.0);
         let past = if free || free_only || u.stalled || budget.is_none() { 0.0 } else { self.vendor_past_free(v).await? };
