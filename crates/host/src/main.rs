@@ -68,21 +68,30 @@ fn keep(folder: &Path, k: &Kept) -> Result<()> {
 /// How long to wait between two asks (`SUPERCI_HOST_EVERY_MS` in tests), else `default_s`.
 fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPERCI_HOST_EVERY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(default_s * 1000)) }
 
-/// What this computer is: its name, system, CPUs and memory, and this program's version.
+/// This computer's system and architecture, as the control plane says them.
+#[cfg(target_os = "macos")] const OS: &str = "macos";
+#[cfg(not(target_os = "macos"))] const OS: &str = "linux";
+#[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
+
+/// What this computer is: its name (`--name`, else its host name), system, CPUs and memory, and this program's version.
 fn machine(name: Option<&str>) -> Value {
-    let host = name.map(str::to_string).or_else(|| std::process::Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())).filter(|n| !n.is_empty()).unwrap_or_else(|| "computer".into());
-    let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
-    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    json!({ "name": host.chars().take(64).collect::<String>(), "os": os, "arch": arch, "cpus": cpus, "memory_mb": memory_mb(), "version": env!("CARGO_PKG_VERSION") })
+    let host = name.map_or_else(hostname, str::to_string);
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    json!({ "name": host.chars().take(64).collect::<String>(), "os": OS, "arch": ARCH, "cpus": cpus, "memory_mb": memory_mb(), "version": env!("CARGO_PKG_VERSION") })
 }
 
+/// The computer's host name (none when it cannot be read: the control plane then refuses to take it, saying so).
+fn hostname() -> String { std::process::Command::new("hostname").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
+
 /// The computer's memory in MB.
+#[cfg(target_os = "macos")]
 fn memory_mb() -> u64 {
-    if cfg!(target_os = "macos") {
-        return std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()).map_or(1024, |b| b >> 20)
-    }
-    std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:").and_then(|r| r.trim().trim_end_matches("kB").trim().parse::<u64>().ok()))).map_or(1024, |kb| kb >> 10)
+    std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()).unwrap_or(1 << 30) >> 20
+}
+#[cfg(not(target_os = "macos"))]
+fn memory_mb() -> u64 {
+    std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().trim_end_matches("kB").trim().parse::<u64>().ok())).unwrap_or(1 << 20) >> 10
 }
 
 /// A request to the control plane: its status and JSON (none when it is not).

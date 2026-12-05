@@ -4091,18 +4091,16 @@ impl Dashboard {
                     wait_for(plane.url(), &self.status_key, move |s| computer_runners(&view::records_in(s)).contains(&word));
                 }
                 match cloudflare::plane_send("POST", plane.url(), &self.status_key, "/hosts/approve", &serde_json::json!({ "code": field("code"), "runner": runner })) {
-                    Ok((200, v)) => { self.flash = Some(format!("{} joins {runner}.", v["name"].as_str().unwrap_or("The computer"))); Ok(Response::redirect("/?p=provider&id=machine")) }
-                    Ok((code, v)) => Ok(message(code, "Not approved", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
-                    Err(e) => Ok(message(503, "Not approved", &esc(&e))),
+                    (200, v) => { self.flash = Some(format!("{} joins {runner}.", v["name"].as_str().unwrap_or("The computer"))); Ok(Response::redirect("/?p=provider&id=machine")) }
+                    (code, v) => Ok(message(code, "Not approved", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
                 }
             }
             ("POST", "/hosts/remove") => {
                 let plane = self.plane()?;
                 let id: String = field("id").chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect();
                 match cloudflare::plane_send("DELETE", plane.url(), &self.status_key, &format!("/hosts/{id}"), &serde_json::json!({})) {
-                    Ok((200, _)) => Ok(Response::redirect("/?p=provider&id=machine")),
-                    Ok((code, v)) => Ok(message(code, "Not removed", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
-                    Err(e) => Ok(message(503, "Not removed", &esc(&e))),
+                    (200, _) => Ok(Response::redirect("/?p=provider&id=machine")),
+                    (code, v) => Ok(message(code, "Not removed", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
                 }
             }
             ("POST", "/keys/remove") => {
@@ -5474,7 +5472,7 @@ impl Dashboard {
     fn provider_page(&self, v: Option<&PlaneView>) -> String {
         let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
         let word = self.provider_shown.clone();
-        if word == superci_core::hosts::PROVIDER { return computers_page(v, &self.status_key) }
+        if let Some(v) = v.filter(|_| word == superci_core::hosts::PROVIDER) { return computers_page(v, &self.status_key) }
         // A runner service connected (in the order): a page of its own.
         if let Some((v, x)) = v.zip(superci_core::vendors::vendor(&word)) {
             if let Some((i, p)) = v.order().into_iter().enumerate().find(|(_, p)| p.cloud == word) { return service_page(v, x, i, &p, &self.quotas, self.aws_look()) }
@@ -6847,9 +6845,8 @@ fn computer_runners(records: &Records) -> Vec<String> {
 }
 
 /// Your own computers: the command that joins one, those waiting for an approval, those joined.
-fn computers_page(v: Option<&PlaneView>, key: &str) -> String {
+fn computers_page(v: &PlaneView, key: &str) -> String {
     let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
-    let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Your own computer</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&logo("machine", 40), "No control plane yet", "Set one up first.", "")) };
     let got = cloudflare::plane_get(v.plane.url(), key, "/hosts").unwrap_or_default();
     let runners = computer_runners(&v.records());
     let size = |h: &serde_json::Value| format!("{} · {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);

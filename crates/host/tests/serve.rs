@@ -121,3 +121,109 @@ fn it_says_its_version_and_help_and_refuses_what_is_no_command() {
     let no = host(&["frobnicate"]);
     assert!(no.status.code() == Some(2) && String::from_utf8_lossy(&no.stderr).contains("No command frobnicate"));
 }
+
+/// A control plane that answers as `script` says, one connection each, in turn (`None`: the connection dropped with
+/// no answer), then no more connections. What each request was is given back, in turn.
+fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let asked = std::thread::spawn(move || {
+        let mut asked = vec![];
+        for answer in script {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut got = vec![];
+            let mut buf = [0u8; 4096];
+            // (The head, then its body as long as it says.)
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 { break }
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if body.len() >= len { break }
+                }
+            }
+            asked.push(String::from_utf8_lossy(&got).to_string());
+            if let Some((status, body)) = answer {
+                let _ = s.write_all(format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        }
+        asked
+    });
+    (url, asked)
+}
+
+/// `superci-host` run to its end, asking every 20 ms: how it ended and what it said.
+fn ended(args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("SUPERCI_HOST_EVERY_MS", "20").envs(envs.iter().copied()).output().unwrap();
+    (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn a_join_waits_through_a_control_plane_that_drops_a_question_and_ends_when_its_code_is_gone() {
+    let (plane, asked) = scripted(vec![Some((200, r#"{"code":"BCDF-GHJK","device":"d1","poll_s":0}"#)), None, Some((202, r#"{"waiting":true}"#)), Some((404, r#"{"error":"This code was used: ask for another."}"#))]);
+    let folder = temp("gone");
+    // (Its address as `localhost`, as a control plane served on this computer may be given.)
+    let plane = plane.replace("127.0.0.1", "localhost");
+    let (code, said) = ended(&["serve", &format!("--plane={plane}"), &format!("--folder={}", folder.display())], &[]);
+    assert!(code == Some(1) && said.contains("Approve this computer with the code BCDF-GHJK") && said.contains("This code was used: ask for another. Run `superci-host serve` again"), "{said}");
+    // Named by its own host name, with what it has.
+    let asked = asked.join().unwrap();
+    let hostname = String::from_utf8_lossy(&Command::new("hostname").output().unwrap().stdout).trim().to_string();
+    assert!(asked[0].starts_with("POST /hosts/join ") && asked[0].contains(&format!(r#""name":"{}""#, hostname.chars().take(64).collect::<String>())) && asked[0].contains(r#""os":"linux""#) || cfg!(target_os = "macos"), "{}", asked[0]);
+    assert!(asked[1..].iter().all(|a| a.starts_with("POST /hosts/join/poll ") && a.contains(r#""device":"d1""#)));
+    assert!(!folder.join("host.json").exists());
+}
+
+#[test]
+fn a_join_refused_says_why_or_what_answered() {
+    for (answer, why) in [((429, r#"{"error":"Too many computers are waiting to be approved: try again in a few minutes"}"#), "Too many computers are waiting"),
+        ((404, "not here"), "answered 404: is it a SuperCI control plane")] {
+        let (plane, _) = scripted(vec![Some(answer)]);
+        let (code, said) = ended(&["serve", &format!("--plane={plane}"), &format!("--folder={}", temp("refused").display())], &[]);
+        assert!(code == Some(1) && said.contains(why), "{said}");
+    }
+}
+
+#[test]
+fn a_key_that_cannot_be_kept_is_said() {
+    let joined = || scripted(vec![Some((200, r#"{"code":"BCDF-GHJK","device":"d1","poll_s":0}"#)), Some((200, r#"{"host":"habc","runner":"computers","key":"superci_host_x"}"#))]).0;
+    // Its folder under a file; its key's file a folder.
+    let file = temp("file").join("plain");
+    std::fs::write(&file, "x").unwrap();
+    let (code, said) = ended(&["serve", &format!("--plane={}", joined()), &format!("--folder={}", file.join("host").display())], &[]);
+    assert!(code == Some(1) && said.contains("plain/host"), "{said}");
+    let folder = temp("dir");
+    std::fs::create_dir_all(folder.join("host.json")).unwrap();
+    let (code, said) = ended(&["serve", &format!("--plane={}", joined()), &format!("--folder={}", folder.display())], &[]);
+    assert!(code == Some(1) && said.contains(&folder.display().to_string()), "{said}");
+}
+
+#[test]
+fn a_joined_computer_says_once_when_the_control_plane_errs_or_does_not_answer_and_stops_when_taken_out() {
+    let (plane, asked) = scripted(vec![Some((500, "{}")), Some((500, "{}")), None, Some((200, "{}")), None, None, Some((200, "{}")), Some((401, r#"{"error":"removed"}"#))]);
+    let folder = temp("hello");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
+    assert!(code == Some(1) && said.contains("This computer was removed from the CI"), "{said}");
+    assert_eq!((said.matches("answered 500; asking again").count(), said.matches("did not answer").count()), (1, 1), "{said}");
+    assert!(asked.join().unwrap().iter().all(|a| a.starts_with("POST /hosts/hello ") && a.contains("authorization: Bearer superci_host_x")));
+    assert!(!folder.join("host.json").exists());
+}
+
+#[test]
+fn its_folder_is_superci_homes_or_the_home_folders_and_without_either_it_is_said() {
+    // (Each stops at once, at an address that is none: past finding its folder.)
+    let home = temp("home");
+    for (envs, kept) in [(vec![("SUPERCI_HOME", home.join("s").display().to_string()), ("HOME", "/nowhere".to_string())], home.join("s/host")),
+        (vec![("SUPERCI_HOME", String::new()), ("HOME", home.display().to_string())], home.join(".superci/host"))] {
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("host.json"), r#"{"plane":"https://a.example","host":"habc","runner":"r","key":"k"}"#).unwrap();
+        let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (code, said) = ended(&["serve", "--plane=https://b.example"], &envs);
+        assert!(code == Some(1) && said.contains("runs jobs for https://a.example already"), "{said}");
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).arg("serve").env_remove("SUPERCI_HOME").env_remove("HOME").output().unwrap();
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("No folder to keep this computer's key in"), "{o:?}");
+}

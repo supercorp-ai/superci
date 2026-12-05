@@ -845,9 +845,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             Ok(Done { said: vec![said], data: json!({ "ok": true, "code": code }) })
         }
         ("hosts", "list") | ("hosts", "retrieve") => {
-            let mut d = signed_in();
-            let v = d.current()?.ok_or(NO_PLANE)?;
-            let got = crate::cloudflare::plane_get(v.plane.url(), &d.status_key_value(), "/hosts")?;
+            let d = signed_in();
+            let plane = in_use(&d)?;
+            let got = crate::cloudflare::plane_get(plane.url(), &d.status_key_value(), "/hosts")?;
             let size = |h: &Value| format!("{} {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
             let hosts = got["hosts"].as_array().cloned().unwrap_or_default();
             if w(1) == "retrieve" {
@@ -855,7 +855,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 return Ok(Done { said: vec![format!("{} ({}) in {}: {}, SuperCI {}.", h["name"].as_str().unwrap_or_default(), w(2), h["runner"].as_str().unwrap_or_default(), size(h), h["version"].as_str().unwrap_or_default())], data: h.clone() })
             }
             let mut said: Vec<String> = hosts.iter().map(|h| format!("{:<14} {:<24} {:<16} {}", h["id"].as_str().unwrap_or_default(), h["name"].as_str().unwrap_or_default(), h["runner"].as_str().unwrap_or_default(), size(h))).collect();
-            if said.is_empty() { said.push(format!("No computers yet. On one: `superci-host serve --plane={}`.", v.plane.url())) }
+            if said.is_empty() { said.push(format!("No computers yet. On one: `superci-host serve --plane={}`.", plane.url())) }
             let waiting = got["waiting"].as_array().cloned().unwrap_or_default();
             said.extend(waiting.iter().map(|j| format!("Waiting: {} with the code {} (`superci hosts approve {1}`)", j["name"].as_str().unwrap_or_default(), j["code"].as_str().unwrap_or_default())));
             Ok(Done { said, data: json!({ "hosts": hosts, "waiting": waiting }) })

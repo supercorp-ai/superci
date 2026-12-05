@@ -145,3 +145,137 @@ fn joins_are_refused_what_they_cannot_be() {
     assert_eq!(ask(&served, "/hosts/hello", Some(&served.key), serde_json::json!({})).0, 401);
 }
 
+
+/// A control plane whose CI has, besides its runner of computers `office`, a deleted one and a Modal account and runner
+/// of other words.
+fn with_records() -> Served {
+    serve(|c| c.records = serde_json::from_value(serde_json::json!({
+        "accounts": [{ "name": "acct-x", "provider": "modal" }, { "name": "office", "provider": "machine" }, { "name": "old-lab", "provider": "machine" }],
+        "runners": [{ "name": "run-y", "account": "acct-x" }, { "name": "office", "account": "office" }, { "name": "old-lab", "account": "old-lab", "gone": true }],
+    })).unwrap())
+}
+
+fn delete(served: &Served, path: &str, key: Option<&str>) -> u16 {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mut r = agent.delete(&format!("{}{path}", served.url));
+    if let Some(k) = key { r = r.header("authorization", &format!("Bearer {k}")) }
+    r.call().unwrap().status().as_u16()
+}
+
+#[test]
+fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_be_one() {
+    let served = with_records();
+    let home = common::signed_in(&served);
+    let mac = serde_json::json!({ "name": "studio", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 32768, "version": "0.23.0-rc.1" });
+    let (_, j) = ask(&served, "/hosts/join", None, mac);
+    let code = j["code"].as_str().unwrap().to_string();
+    // A deleted runner, or another provider's, takes none.
+    for runner in ["old-lab", "run-y"] {
+        let (status, no) = ask(&served, "/hosts/approve", Some(&served.key), serde_json::json!({ "code": code, "runner": runner }));
+        assert!(status == 400 && no["error"] == "Say which runner: office", "{runner}: {no}");
+    }
+    assert_eq!(ask(&served, "/hosts/approve", Some(&served.key), serde_json::json!({ "code": "x", "runner": "office" })).0, 400);
+    // On the page: macOS, and one runner (nothing to choose).
+    let (mut child, link) = common::dashboard(&home);
+    let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); part(&link, "/?p=provider&id=machine&fragment=1").1 }).find(|p| p.contains("Waiting")).unwrap_or_default();
+    assert!(words(&page).contains("macOS · arm64 · 12 CPU · 32 GB") && !page.contains("<select"), "{}", words(&page));
+    // Words a runner of computers cannot be made with: another account's, another runner's, or one the control plane
+    // keeps for its own (refused by it, said).
+    for (word, why) in [("acct-x", "cannot be its runner"), ("run-y", "cannot be its runner"), ("aws-on-demand", "needs no record")] {
+        let (status, _, said) = post(&link, "/hosts/approve", &[("code", &code), ("runner", word)]);
+        assert!(status >= 400 && words(&said).contains(why), "{word}: {status} {}", words(&said));
+    }
+    // From the CLI, into the runner named; listed as macOS.
+    let (status, done) = json(&home, &["hosts", "approve", &code, "--runner=office"]);
+    assert_eq!(status, 0, "{done}");
+    let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": code, "device": j["device"] }));
+    assert_eq!(got["runner"], "office");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    assert!(said.contains("studio") && said.contains("macOS arm64 · 12 CPU · 32 GB"), "{said}");
+    // Nothing waiting: the page says only its computers.
+    let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
+    assert!(!page.contains("Waiting") && page.contains("studio office · macOS"), "{page}");
+    let _ = child.kill();
+
+    // What a computer says of itself: a name with a control character, another architecture, too little memory, a
+    // version too long.
+    for bad in [serde_json::json!({ "name": "a\u{7}b", "os": "linux", "arch": "x64", "cpus": 1, "memory_mb": 1024, "version": "1" }),
+        serde_json::json!({ "name": "a", "os": "linux", "arch": "riscv", "cpus": 1, "memory_mb": 1024, "version": "1" }),
+        serde_json::json!({ "name": "a", "os": "linux", "arch": "x64", "cpus": 1, "memory_mb": 100, "version": "1" }),
+        serde_json::json!({ "name": "a", "os": "linux", "arch": "x64", "cpus": 1, "memory_mb": 1024, "version": "1".repeat(33) })] {
+        assert_eq!(ask(&served, "/hosts/join", None, bad.clone()).0, 400, "{bad}");
+    }
+    // Who may list and take out computers.
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    assert_eq!(agent.get(&format!("{}/hosts", served.url)).call().unwrap().status().as_u16(), 404);
+    assert_eq!(delete(&served, "/hosts/habc", None), 404);
+}
+
+#[test]
+fn a_code_is_approved_once_in_its_ten_minutes_and_its_key_given_once_whatever_else_writes_meanwhile() {
+    let served = with_records();
+    let approve = |code: &serde_json::Value| ask(&served, "/hosts/approve", Some(&served.key), serde_json::json!({ "code": code, "runner": "office" }));
+    // Approved twice: the second is refused; approved as another request approves it: refused too.
+    let (_, j) = ask(&served, "/hosts/join", None, machine());
+    assert_eq!(approve(&j["code"]).0, 200);
+    let (status, twice) = approve(&j["code"]);
+    assert!(status == 409 && twice["error"] == "This code is approved already", "{twice}");
+    let (_, other) = ask(&served, "/hosts/join", None, machine());
+    served.written_meanwhile("hjoin:", 1, |_| Some("{}".into()));
+    assert_eq!(approve(&other["code"]).0, 409);
+    // Its key asked for by two at once: the one that comes second gets none, and the code is gone for both after.
+    served.written_meanwhile("hjoin:", 1, |_| Some("{}".into()));
+    let (status, used) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
+    assert!(status == 404 && used["error"] == "This code was used: ask for another", "{used}");
+    let (status, gone) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
+    assert!(status == 404 && gone["error"] == "This code is not waiting: ask for another", "{gone}");
+    // A code another join took meanwhile: asked again.
+    served.written_meanwhile("hjoin:", 1, |_| Some("{}".into()));
+    let (status, again) = ask(&served, "/hosts/join", None, machine());
+    assert!(status == 503 && again["error"] == "Try again", "{again}");
+    // Past its ten minutes: not approved.
+    let (_, late) = ask(&served, "/hosts/join", None, machine());
+    served.later(10 * 60_000);
+    let (status, no) = approve(&late["code"]);
+    assert!(status == 404 && no["error"] == "No computer is waiting with this code", "{no}");
+}
+
+/// A workspace that keeps a control plane at an address nothing answers, as `home` keeps the served one.
+fn home_of_a_plane_not_answering(served: &Served) -> std::path::PathBuf {
+    let home = common::signed_in(served);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let kept = std::fs::read_to_string(&file).unwrap().replace(&served.url, "http://127.0.0.1:9");
+    std::fs::write(&file, kept).unwrap();
+    home
+}
+
+#[test]
+fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_and_one_not_answering_is_said() {
+    let served = serve(|_| {});
+    // No control plane yet.
+    let account = superci_testkit::Aws::serve();
+    let alone = common::aws_only(&account);
+    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "list"], &["hosts", "delete", "habc", "--confirm"]] {
+        let (status, v) = json(&alone, args);
+        assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
+    }
+    let (mut child, link) = common::dashboard(&alone);
+    for path in ["/hosts/approve", "/hosts/remove"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
+    let _ = child.kill();
+    // Its key alone, no sign-in to its cloud: nothing changed.
+    let keyed = common::home(&served);
+    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "delete", "habc", "--confirm"]] {
+        let (status, v) = json(&keyed, args);
+        assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
+    }
+    // A control plane that does not answer.
+    let away = home_of_a_plane_not_answering(&served);
+    let (status, v) = json(&away, &["hosts", "list"]);
+    assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{v}");
+    let (mut child, link) = common::dashboard(&away);
+    let (status, _, said) = post(&link, "/hosts/approve", &[("code", "BCDF-GHJK")]);
+    assert!(status == 503 && words(&said).contains("did not answer"), "{status} {}", words(&said));
+    let (status, _, said) = post(&link, "/hosts/remove", &[("id", "habc")]);
+    assert!(status == 503 && words(&said).contains("Not removed") && words(&said).contains("did not answer"), "{status} {}", words(&said));
+    let _ = child.kill();
+}
