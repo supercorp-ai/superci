@@ -9367,7 +9367,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         // A private repository's job on GitHub's own machine is counted; a job that took no time uses nothing.
         run(vendor_job("completed", 506, "acme/app", "ubuntu-24.04", 30));
         run(vendor_job("completed", 507, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
-        assert_eq!(store.0.borrow().keys().filter(|k| k.contains(":github:")).count(), 1);
+        assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("vendor-used:") && k.contains(":github:")).count(), 1);
         assert!(!store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":507")));
         // (Waiting, as GitHub says of a job held for an environment's approval: nothing to count yet.)
         run(vendor_job("waiting", 508, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));

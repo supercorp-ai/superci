@@ -4805,7 +4805,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     assert_eq!(b.eval("/Blacksmith[^\\n]*not added to this control plane/i.test(document.querySelector('main').innerText)"), serde_json::json!(false), "a runner service is no cloud to add");
     // A cloud kept to its free usage from its row's settings: its menu says so.
     b.eval("var d = [...document.querySelectorAll('dialog')].find(d => d.id.startsWith('pool-') && d.innerText.includes('Workers Paid')); d.showModal(); d.querySelector('input[name=spend][value=free]').checked = true; d.querySelector('form').requestSubmit(); true");
-    b.wait(&format!("location.search.includes('p=routing') && {}", reads("this month · free only")));
+    b.wait("location.search.includes('p=routing') && document.querySelector('main') && document.querySelector('main').textContent.includes('this month · free only')");
     // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
     b.goto(&format!("{link}&p=providers"));
     b.wait(&reads("Through its GitHub App"));

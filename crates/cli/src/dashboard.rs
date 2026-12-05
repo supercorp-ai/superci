@@ -10349,9 +10349,9 @@ mod tests {
         let pool = |w: &str| superci_core::plane::Pool::of(w);
         assert_eq!(pool_state(&view, &pool("blacksmith"), "unused".into(), None).0, "2–32 CPU · Linux, Arm · 2,900 of 3,000 free minutes left this month");
         assert_eq!(pool_state(&view, &pool("celesto"), pool_text(&view, &pool("celesto")).2, None).0, "1–2 CPU · Linux · $5 of free credit, once");
-        // Its gear: what holds it and taking it out, nothing to set.
+        // Its gear: what it may spend and its free amount, and taking it out (its settings where there is a dialog).
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
-        assert!(menu.contains("3,000 free minutes a month, its only limit.") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"));
+        assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
         // On Providers: connected, its App to install, taken out of the order; GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
@@ -10376,7 +10376,7 @@ mod tests {
         use superci_core::plane::Pool;
         use superci_core::vendors::vendor;
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let status = serde_json::json!({ "spend_choices": true, "account_limits": true, "daily_limits": true,
+        let status = serde_json::json!({ "spend_choices": true, "account_limits": true, "daily_limits": true, "containers": true, "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }],
             "routing": { "order": [{ "cloud": "cloudflare", "free": true }, { "cloud": "modal", "monthly_usd": 40.0 }, { "cloud": "blacksmith", "free": false, "monthly_usd": 20.0 }, { "cloud": "avrea", "free": false }, { "cloud": "github" }], "account_free": ["cloudflare"] },
             "label_rows": { "owners": [{ "owner": "acme", "vendors": [
                 { "vendor": "blacksmith", "left": -85.0, "running": 0.0, "stalled": false, "installed": true, "app": "https://github.com/apps/blacksmith-sh", "free": "3000 minutes a month", "usd": 12.34, "past_usd": 0.34 },
