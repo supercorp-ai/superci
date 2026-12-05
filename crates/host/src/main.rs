@@ -91,7 +91,8 @@ fn memory_mb() -> u64 {
 }
 #[cfg(not(target_os = "macos"))]
 fn memory_mb() -> u64 {
-    std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().trim_end_matches("kB").trim().parse::<u64>().ok())).unwrap_or(1 << 20) >> 10
+    // (Its first line: `MemTotal:  16384 kB`.)
+    std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok())).unwrap_or(1 << 20) >> 10
 }
 
 /// A request to the control plane: its status and JSON (none when it is not).

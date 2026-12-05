@@ -127,7 +127,8 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     let Some(kept) = store.get(&at).await? else { return Ok(error(404, "This code is not waiting: ask for another")) };
     let Ok(join) = serde_json::from_str::<Join>(&kept) else { return Ok(error(404, "This code is not waiting: ask for another")) };
     if !safe_eq(sha256_hex(device.as_bytes()).as_bytes(), join.device_hash.as_bytes()) { return Ok(error(404, "This code is not waiting: ask for another")) }
-    if now >= join.at_ms + JOIN_MS { store.delete(&at).await?; return Ok(error(404, "This code's ten minutes are up: ask for another")) }
+    // (Its record goes by itself: it was kept with its end.)
+    if now >= join.at_ms + JOIN_MS { return Ok(error(404, "This code's ten minutes are up: ask for another")) }
     let Some(approval) = join.approved.clone() else { return Ok(Response::json(&json!({ "waiting": true, "poll_s": POLL_S })).with_status(202)) };
     // (Taken once: a second ask, at the same moment, finds it gone.)
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
