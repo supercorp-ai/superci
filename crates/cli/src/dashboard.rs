@@ -10369,7 +10369,7 @@ mod tests {
         // `superci runners list` says the same.
         let words = crate::commands::free_minutes_words(&status);
         assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
-        assert!(words[1].ends_with("its App is not installed: https://github.com/apps/groundbox-app") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
+        assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
     }
 

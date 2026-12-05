@@ -4822,9 +4822,11 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
     // Removed from its page: out of the CI.
     b.eval("window.confirm = () => true; [...document.querySelectorAll('main form')].find(f => f.querySelector('input[value=vendor_remove]')).querySelector('button').click(); true");
-    b.wait(&format!("location.search.includes('p=providers') && {} && !{}", reads("runners come from"), reads("Through its GitHub App · ")));
+    b.wait("!location.search.includes('id=blacksmith')");
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&format!("{} && !({})", reads("runners come from"), reads("Through its GitHub App · ")));
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !{}", reads("Add a runner"), reads("Blacksmith")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Add a runner"), reads("Blacksmith")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

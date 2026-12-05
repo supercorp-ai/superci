@@ -3847,7 +3847,9 @@ impl<'a> ControlPlane<'a> {
             }
             // Free only (the runner, or its account): within what its cloud gives for free this month.
             if (pool.is_some_and(|p| p.free_only()) || routing.account_free.iter().any(|a| a == account)) && self.past_free(account, &spend).await? {
-                let said = format!("{} takes jobs only within its free usage, and this month's is used (`superci runners update {cloud} --monthly-usd=N` lets it spend)", if pool.is_some_and(|p| p.free_only()) { name.to_string() } else { format!("the {} account", cloud_name(account)) });
+                // (The runner's own, or its account's: said once for the account, with its own command.)
+                let said = if pool.is_some_and(|p| p.free_only()) { format!("{name} takes jobs only within its free usage, and this month's is used (`superci runners update {cloud} --monthly-usd=N` lets it spend)") }
+                    else { format!("the {} account takes jobs only within its free usage, and this month's is used (`superci accounts update {account} --monthly-usd=N` lets it spend)", cloud_name(account)) };
                 if !never.contains(&said) { never.push(said) }
                 continue
             }
