@@ -98,7 +98,9 @@ jobs:
           [ -z "$exe" ] && exe=$(ls -d /home/runner/actions-runner/cached/bin/Runner.Listener /home/runner/actions-runner/bin/Runner.Listener 2>/dev/null | head -1 || true)
           root=$([ -n "$exe" ] && dirname "$(dirname "$exe")" || true)
           mkdir -p "$RUNNER_TEMP/carried"
-          if [ -n "$root" ] && [ -x "$root/run.sh" ]; then
+          # (A runner trimmed to what the machine's own .NET has — GitHub's, Monk CI's and Namespace's images since
+          # 2026-12 — cannot run a job on its own: the release's whole runner is fetched instead.)
+          if [ -n "$root" ] && [ -x "$root/run.sh" ] && [ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]; then
             # The whole runner, as it lies (GitHub's own machines keep its parts in versioned folders beside `bin`;
             # its .env keeps the vendor's hooks and cache), without its registration, logs or work.
             (cd "$root" && tar -cf - --exclude=./_work --exclude=./_diag --exclude=./.runner --exclude='./.credentials*' .) | tar -xf - -C "$RUNNER_TEMP/carried"
@@ -492,7 +494,7 @@ mod tests {
         // (Known to GitHub from its branch's first push, which runs nothing: it can be started by hand from then on.)
         assert!(CARRIER_YML.contains("push:\n    branches: [superci]") && CARRIER_YML.contains("if: github.event_name == 'workflow_dispatch'"));
         // The whole runner copied (GitHub's own machines keep its parts in versioned folders), its own output read.
-        assert!(CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$RUNNER_TEMP/carried.log""#));
+        assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$RUNNER_TEMP/carried.log""#));
         assert!(crate::workflow::parse(CARRIER_YML).is_ok());
     }
 }
