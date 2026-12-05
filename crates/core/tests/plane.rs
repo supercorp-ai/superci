@@ -9414,6 +9414,18 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     config.routing.order[0].monthly_usd = None;
     alarm(&config);
     assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
+    // Taken out of the order (label rows off): its jobs still counted, and the map written again, empty; then
+    // nothing more is read or written.
+    config.routing.order[0].off = true;
+    run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 510, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
+    assert!(store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":510")));
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    let n = variables(&clouds.0).len();
+    alarm(&config);
+    run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 511, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
+    assert_eq!(variables(&clouds.0).len(), n);
+    assert!(!store.0.borrow().keys().any(|k| k.ends_with(":511")), "off, with no map naming it: not counted");
     // GitHub's own row on a paid plan: the organization's variable; its minutes as its billing says (Linux 2,990 and
     // a macOS minute, ten: all of Team's 3,000) when more than counted here.
     *plan.borrow_mut() = "team";

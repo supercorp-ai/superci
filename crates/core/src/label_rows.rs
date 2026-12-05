@@ -168,7 +168,7 @@ impl<'a> ControlPlane<'a> {
     /// A `workflow_job` event on a vendor's label (one of GitHub's own on a private repository: public ones are free):
     /// counted as the vendor counts it. The month it ended takes its minutes, rounded up per job.
     pub(super) async fn count_vendor_job(&self, payload: &serde_json::Value) {
-        if !self.label_rows_on() { return }
+        if !self.label_rows_live().await { return }
         let job = &payload["workflow_job"];
         let labels: Vec<&str> = job["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
         let Some((v, m)) = labels.iter().find_map(|l| vendors::of_label(l)) else { return };
@@ -299,12 +299,18 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// Whether a queue has a label row (a vendor's word) among its runners: until one has, nothing here runs.
+    /// Label rows on, or a map written while they were that still sends a label somewhere: a runner service taken out
+    /// or removed keeps its jobs counted, and the maps written again (empty), until no map names one.
+    pub(super) async fn label_rows_live(&self) -> bool {
+        self.label_rows_on() || self.store.list(LABEL_MAP).await.is_ok_and(|maps| maps.iter().any(|(_, m)| m.as_str() != "{}"))
+    }
+
     pub(super) fn label_rows_on(&self) -> bool { self.config.queues().iter().any(|q| q.order.iter().any(|w| vendors::vendor(w).is_some())) }
 
     /// Every owner's map decided and written again when it changed (from the sweep: a vendor taken out of the order,
     /// moved, out of room, a new month).
     pub(super) async fn refresh_label_maps(&self) -> Result<()> {
-        if !self.label_rows_on() { return Ok(()) }
+        if !self.label_rows_live().await { return Ok(()) }
         for app in self.config.apps() {
             for i in github::installations(self.http, app, self.clock.now_ms()).await? { let _ = self.write_label_map(app, i.id).await; }
         }
