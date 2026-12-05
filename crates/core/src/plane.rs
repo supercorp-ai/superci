@@ -1079,7 +1079,7 @@ fn records_refused(records: &Records, before: &Records) -> Option<String> {
     let mut words = std::collections::HashSet::new();
     for a in accounts {
         if !valid_word(&a.name) { return Some(format!("{}: {WORD_RULE}", a.name)) }
-        if !crate::spec::CLOUDS.contains(&a.provider.as_str()) { return Some(format!("{}: no provider called {}", a.name, a.provider)) }
+        if !crate::spec::CLOUDS.contains(&a.provider.as_str()) && a.provider != crate::hosts::PROVIDER { return Some(format!("{}: no provider called {}", a.name, a.provider)) }
         if crate::spec::CLOUDS.contains(&a.name.as_str()) && a.name != a.provider { return Some(format!("{} is that provider's first account", a.name)) }
         if !words.insert(a.name.as_str()) { return Some(format!("{} is named twice", a.name)) }
         if before.accounts.iter().any(|b| b.name == a.name && (b.provider != a.provider || b.cloud_id.is_some() && b.cloud_id != a.cloud_id)) { return Some(format!("{} stays the account it was: a word is for good", a.name)) }
@@ -2058,6 +2058,19 @@ impl<'a> ControlPlane<'a> {
                 Ok(Response::json(&serde_json::json!({ "ok": true })))
             }
             ("GET", "/keys") if self.dashboard(&req) => self.keys().await,
+            // Your own computers: joined by a code a person approves, then asking with their host keys.
+            ("POST", "/hosts/join") => crate::hosts::join(self.store, self.clock.now_ms(), &req.body).await,
+            ("POST", "/hosts/join/poll") => crate::hosts::poll(self.store, self.clock.now_ms(), &req.body).await,
+            ("POST", "/hosts/approve") if self.dashboard(&req) => {
+                let by = self.device_key_name(&req).unwrap_or_default();
+                crate::hosts::approve(self.store, self.clock.now_ms(), &req.body, &by, &self.computer_runners()).await
+            }
+            ("POST", "/hosts/hello") => crate::hosts::hello(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
+            ("GET", "/hosts") if self.reader(&req) => crate::hosts::list(self.store, self.clock.now_ms()).await,
+            ("DELETE", p) if p.starts_with("/hosts/") && self.dashboard(&req) => {
+                let by = self.device_key_name(&req).unwrap_or_default();
+                crate::hosts::delete(self.store, self.clock.now_ms(), &p["/hosts/".len()..], &by).await
+            }
             ("GET", "/secrets") if self.dashboard(&req) => self.secrets().await,
             // Moved: events that still arrive here (sent just before the switch) go on to the new control plane.
             ("POST", "/webhook") => match self.forward(&req, "/webhook").await? { Some(r) => Ok(r), None => self.webhook(&req, &plane_url).await },
@@ -2473,6 +2486,11 @@ impl<'a> ControlPlane<'a> {
         put_json(self.store, "claimed_at", &now).await?;
         self.timer.wake_in(60_000).await?;
         Ok(Response::json(&serde_json::json!({ "github": self.config.app.is_some(), "github_apps": self.config.apps().count(), "github_failed": failed, "gitlab_projects": projects })))
+    }
+
+    /// The CI's runners of people's own computers (not deleted), by word.
+    fn computer_runners(&self) -> Vec<String> {
+        self.config.records.runners.iter().filter(|r| !r.gone && self.config.records.provider_of(&r.name) == crate::hosts::PROVIDER).map(|r| r.name.clone()).collect()
     }
 
     /// Whether a request carries a dashboard session's key that has not expired.

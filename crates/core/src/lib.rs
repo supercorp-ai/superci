@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod docker;
 pub mod github;
 pub mod gitlab;
+pub mod hosts;
 pub mod images;
 pub mod layers;
 pub mod plane;

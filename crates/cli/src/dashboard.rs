@@ -4064,6 +4064,47 @@ impl Dashboard {
                     Err(e) => Ok(message(409, if add { "That secret was not added" } else { "That secret was not taken out" }, &format!("{} Nothing has changed.", esc(&e)))),
                 }
             }
+            // A computer waiting with its code, approved into a runner of computers (made first when the CI has none,
+            // or when one named is new); or a computer taken out.
+            ("POST", "/hosts/approve") => {
+                let plane = self.plane()?;
+                let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(message(503, "The control plane did not answer yet", "Try again in a few seconds.")) };
+                let records = view::records_in(&status);
+                let runners = computer_runners(&records);
+                let runner = match (field("runner").trim().to_string(), runners.as_slice()) {
+                    (r, _) if !r.is_empty() => r,
+                    (_, [one]) => one.clone(),
+                    (_, []) => "computers".to_string(),
+                    (_, several) => return Ok(message(400, "Say which runner", &esc(&format!("This CI's runners of computers: {}.", several.join(", "))))),
+                };
+                if !runners.contains(&runner) {
+                    if !superci_core::plane::valid_word(&runner) || records.accounts.iter().any(|a| a.name == runner) || records.runners.iter().any(|r| r.name == runner) || CLOUDS.contains(&runner.as_str()) {
+                        return Ok(message(400, "That cannot be its runner's word", "Lowercase letters, digits and dashes, 2 to 32, one no account or runner has."))
+                    }
+                    let mut now = records.clone();
+                    now.accounts.push(Account { name: runner.clone(), provider: superci_core::hosts::PROVIDER.into(), cloud_id: None });
+                    now.runners.push(RunnerRecord { name: runner.clone(), account: runner.clone(), gone: false, on_demand: false, function: false });
+                    let before = serde_json::json!({ "accounts": json_value(&records.accounts), "runners": json_value(&records.runners) });
+                    let after = serde_json::json!({ "accounts": json_value(&now.accounts), "runners": json_value(&now.runners) });
+                    self.put_as_said(&plane, &status, before, after)?;
+                    let word = runner.clone();
+                    wait_for(plane.url(), &self.status_key, move |s| computer_runners(&view::records_in(s)).contains(&word));
+                }
+                match cloudflare::plane_send("POST", plane.url(), &self.status_key, "/hosts/approve", &serde_json::json!({ "code": field("code"), "runner": runner })) {
+                    Ok((200, v)) => { self.flash = Some(format!("{} joins {runner}.", v["name"].as_str().unwrap_or("The computer"))); Ok(Response::redirect("/?p=provider&id=machine")) }
+                    Ok((code, v)) => Ok(message(code, "Not approved", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
+                    Err(e) => Ok(message(503, "Not approved", &esc(&e))),
+                }
+            }
+            ("POST", "/hosts/remove") => {
+                let plane = self.plane()?;
+                let id: String = field("id").chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect();
+                match cloudflare::plane_send("DELETE", plane.url(), &self.status_key, &format!("/hosts/{id}"), &serde_json::json!({})) {
+                    Ok((200, _)) => Ok(Response::redirect("/?p=provider&id=machine")),
+                    Ok((code, v)) => Ok(message(code, "Not removed", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
+                    Err(e) => Ok(message(503, "Not removed", &esc(&e))),
+                }
+            }
             ("POST", "/keys/remove") => {
                 if !field("read").is_empty() { self.revoke_key(&field("read"))?; return Ok(Response::redirect("/?p=settings")) }
                 match self.drop_device_key(&field("name")) {
@@ -5433,6 +5474,7 @@ impl Dashboard {
     fn provider_page(&self, v: Option<&PlaneView>) -> String {
         let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
         let word = self.provider_shown.clone();
+        if word == superci_core::hosts::PROVIDER { return computers_page(v, &self.status_key) }
         // A runner service connected (in the order): a page of its own.
         if let Some((v, x)) = v.zip(superci_core::vendors::vendor(&word)) {
             if let Some((i, p)) = v.order().into_iter().enumerate().find(|(_, p)| p.cloud == word) { return service_page(v, x, i, &p, &self.quotas, self.aws_look()) }
@@ -5579,7 +5621,9 @@ impl Dashboard {
             };
             provider_row(x.word, &service_what(x), &end)
         }).collect();
-        let rows = format!("{}{further_cf}{}{further_aws}{}{further}{services}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
+        // People's own computers: joined by a code; their page says how.
+        let computers = provider_row("machine", "Your own Mac or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
+        let rows = format!("{}{further_cf}{}{further_aws}{}{further}{services}{computers}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
             provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&RUNNERS_SOON));
         format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><p class="note" style="margin-bottom:22px">Where runners come from: each account here starts a fresh one for every job. Which jobs go where is Routing.</p><div class="picks page">{rows}</div>"#)
     }
@@ -6795,9 +6839,41 @@ const PLANE_SOON: [(&str, &str); 9] = [
     ("render", "A web service with Key Value."), ("railway", "A service with a volume."), ("digitalocean", "App Platform with a managed database."),
 ];
 
+/// The CI's runners of people's own computers (not deleted), by word.
+fn computer_runners(records: &Records) -> Vec<String> {
+    let mut runners: Vec<String> = records.runners.iter().filter(|r| !r.gone && records.provider_of(&r.name) == superci_core::hosts::PROVIDER).map(|r| r.name.clone()).collect();
+    runners.sort();
+    runners
+}
+
+/// Your own computers: the command that joins one, those waiting for an approval, those joined.
+fn computers_page(v: Option<&PlaneView>, key: &str) -> String {
+    let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
+    let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Your own computer</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&logo("machine", 40), "No control plane yet", "Set one up first.", "")) };
+    let got = cloudflare::plane_get(v.plane.url(), key, "/hosts").unwrap_or_default();
+    let runners = computer_runners(&v.records());
+    let size = |h: &serde_json::Value| format!("{} · {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
+    let pick = match runners.as_slice() {
+        [_, _, ..] => format!(r#"<select name="runner" aria-label="Runner">{}</select>"#, runners.iter().map(|r| format!(r#"<option>{}</option>"#, esc(r))).collect::<String>()),
+        _ => String::new(),
+    };
+    let waiting: String = got["waiting"].as_array().into_iter().flatten().map(|j| {
+        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong> <span class="mono">{}</span></span><small>{}</small></span><form method="post" action="/hosts/approve" class="row-form"><input type="hidden" name="code" value="{2}">{pick}<button class="button primary sm">Approve</button></form></div></li>"#,
+            logo("machine", 28), esc(j["name"].as_str().unwrap_or_default()), esc(j["code"].as_str().unwrap_or_default()), esc(&size(j)))
+    }).collect();
+    let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
+        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · seen {}</small></span><form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div></li>"#,
+            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), ago(h["last_ms"].as_u64().unwrap_or(0)), esc(h["id"].as_str().unwrap_or_default()))
+    }).collect();
+    let command = format!("superci hosts serve --plane={}", v.plane.url());
+    let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };
+    let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="steps">{joined}</ul>"#) };
+    format!(r#"<div class="bar"><h1 class="page-title">Your own computer</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#, esc(&command))
+}
+
 /// Where runners can come from, beyond the available ones.
-const RUNNERS_SOON: [(&str, &str); 10] = [
-    ("machine", "Your own Mac or Linux machine, a clean VM per job."), ("googlecloud", "Compute Engine spot VMs, one per job."), ("azure", "Spot virtual machines, one per job."), ("hetzner", "Cloud servers by the hour, one per job."),
+const RUNNERS_SOON: [(&str, &str); 9] = [
+    ("googlecloud", "Compute Engine spot VMs, one per job."), ("azure", "Spot virtual machines, one per job."), ("hetzner", "Cloud servers by the hour, one per job."),
     ("digitalocean", "Droplets, one per job."), ("flydotio", "Fly Machines, one per job."), ("scaleway", "Instances, one per job."), ("vultr", "Cloud compute, one per job."),
     ("akamai", "Linode instances, one per job."), ("kubernetes", "Pods in your own cluster, one per job."),
 ];
@@ -10022,8 +10098,8 @@ mod tests {
         preview("providers", &html);
         assert!(html.contains(r#"<div class="pick act">"#) && html.contains("Added") && html.contains(r#"action="/aws/signin""#) && html.contains(r#"action="/modal/signin""#));
         assert!(html.contains("More providers") && html.contains("Hetzner") && !html.contains("CloudFormation"));
-        // Your own computers: coming soon, nothing to add yet.
-        assert!(html.contains("Your own Mac or Linux machine, a clean VM per job") && !html.contains("/computers/") && !html.contains("Update available"));
+        // Your own computers: a page of their own, where one joins.
+        assert!(html.contains("Your own Mac or Linux machine, a clean VM per job") && html.contains(r#"href="/?p=provider&id=machine""#) && !html.contains("Update available"));
 
         // A control plane from an earlier SuperCI: updated first.
         let mut old = view.clone();

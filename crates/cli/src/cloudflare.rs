@@ -537,6 +537,20 @@ pub fn plane_post(plane_url: &str, key: &str, path: &str, body: &Value) -> Resul
     serde_json::from_str(&r.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
+/// A request to the control plane with this session's key, answered with its status and JSON (none when it is not).
+pub fn plane_send(method: &str, plane_url: &str, key: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+    let key = &plane_key(key, plane_url);
+    let url = crate::aws::stand_in(&format!("{plane_url}{path}"));
+    let agent = quick();
+    let r = match method {
+        "DELETE" => agent.delete(&url).header("authorization", &format!("Bearer {key}")).call(),
+        _ => agent.post(&url).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json").send(body.to_string()),
+    };
+    let mut r = r.map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    Ok((status, serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()))
+}
+
 /// A write of the control plane's settings (`POST /settings`, see `superci_core::settings`): taken, or the fields it
 /// found changed since they were shown (409), each with what it holds now.
 /// Why a control plane refused a request, from its answer: its JSON's `error`, or its words as they are (a refusal of
