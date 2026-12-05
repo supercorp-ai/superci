@@ -153,15 +153,58 @@ pub async fn installations(http: &dyn Http, app: &App, now_ms: u64) -> Result<Ve
 }
 
 /// The public repositories an installation can see (its jobs come only from repositories it is installed on).
-pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Result<Vec<String>> {
+pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Result<Vec<String>> { repositories(http, api, token, false).await }
+
+/// The public, or private, repositories an installation can see.
+pub async fn repositories(http: &dyn Http, api: &str, token: &str, private: bool) -> Result<Vec<String>> {
     // (Ten pages at most: a thousand repositories.)
     let (mut out, mut page) = (vec![], 0);
     loop {
         page += 1;
         let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
         let repos = r["repositories"].as_array().cloned().unwrap_or_default();
-        out.extend(repos.iter().filter(|x| x["private"] == false).filter_map(|x| x["full_name"].as_str().map(str::to_string)));
+        out.extend(repos.iter().filter(|x| x["private"] == private).filter_map(|x| x["full_name"].as_str().map(str::to_string)));
         if repos.len() < 100 || page == 10 { return Ok(out) }
+    }
+}
+
+/// An organization's plan as GitHub names it ("free", "team", "enterprise"): told to an App with organization
+/// administration (read); None when GitHub does not say.
+pub async fn org_plan(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Option<String>> {
+    Ok(gh(http, api, "GET", &format!("/orgs/{org}"), token, None).await?["plan"]["name"].as_str().map(str::to_string))
+}
+
+/// GitHub's own Actions minutes an organization used in a month, as its included minutes count them (a Linux minute
+/// one, Windows two, macOS ten; larger machines are never included and not counted): from its billing summary, which
+/// needs organization administration (read).
+pub async fn billing_minutes(http: &dyn Http, api: &str, token: &str, org: &str, year: i64, month: u32) -> Result<f64> {
+    let v = gh(http, api, "GET", &format!("/organizations/{org}/settings/billing/usage/summary?year={year}&month={month}"), token, None).await?;
+    Ok(v["usageItems"].as_array().into_iter().flatten().map(|i| {
+        let factor = match i["sku"].as_str().unwrap_or_default() { "actions_linux" => 1.0, "actions_windows" => 2.0, "actions_macos" => 10.0, _ => 0.0 };
+        i["grossQuantity"].as_f64().unwrap_or(0.0) * factor
+    }).sum())
+}
+
+/// The Apps installed on an organization, by slug (a vendor's is how its machines take the organization's jobs):
+/// needs organization administration (read).
+pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<String>> {
+    let v = gh(http, api, "GET", &format!("/orgs/{org}/installations?per_page=100"), token, None).await?;
+    Ok(v["installations"].as_array().into_iter().flatten().filter_map(|i| i["app_slug"].as_str().map(str::to_string)).collect())
+}
+
+/// A workflow started by hand (`workflow_dispatch`) on a branch, with its inputs: needs Actions (write).
+pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workflow: &str, branch: &str, inputs: serde_json::Value) -> Result<()> {
+    gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token, Some(serde_json::json!({ "ref": branch, "inputs": inputs }))).await.map(|_| ())
+}
+
+/// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
+/// organization's is visible to its private repositories alone (public ones never run on label rows).
+pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {
+    let mut body = serde_json::json!({ "name": name, "value": value });
+    if scope.starts_with("orgs/") { body["visibility"] = "private".into() }
+    match gh(http, api, "PATCH", &format!("/{scope}/actions/variables/{name}"), token, Some(body.clone())).await {
+        Err(e) if e.contains(": 404 ") => gh(http, api, "POST", &format!("/{scope}/actions/variables"), token, Some(body)).await.map(|_| ()),
+        r => r.map(|_| ()),
     }
 }
 

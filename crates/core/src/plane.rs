@@ -119,6 +119,10 @@ pub struct Config {
 /// This control plane's version (SuperCI's): the dashboard offers an update when it is older than the dashboard.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[path = "label_rows.rs"]
+mod label_rows;
+pub use label_rows::{month_of, Usage, CARRIER_BRANCH, CARRIER_FILE, CARRIER_YML, MARGIN_MIN, STALL_MS, VARIABLE};
+
 impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
     /// order and not taken out, in order).
@@ -127,7 +131,9 @@ impl Config {
         if !self.records.queues.is_empty() {
             let default = self.default_queue();
             // (And its machine the control plane's, which an older SuperCI sets as it always has.)
-            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(); q.machine = self.machine.clone() } q }).collect()
+            // (A runner service is in another queue while it is connected: in the order, taken out of it or not.)
+            let connected = |w: &String| crate::vendors::vendor(w).is_none() || self.routing.order.iter().any(|p| p.cloud == *w);
+            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(); q.machine = self.machine.clone() } else { q.order.retain(connected) } q }).collect()
         }
         vec![standard_queue(&self.routing, &self.machine)]
     }
@@ -345,6 +351,9 @@ fn aws_notes(account: &str) -> String { if account == "aws" { "aws:".to_string()
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
     pub job_id: u64, pub run_id: u64, pub repo: String, pub state: String, pub at_ms: u64,
+    /// A run from a computer's job kept to SuperCI's own runners (`superci runs create --runners=api`): never carried
+    /// to a vendor's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub api_only: bool,
     pub runner: Option<String>, pub runner_id: Option<u64>, pub installation_id: u64,
     /// The runner it ran on ("aws", "cloudflare", "modal", or a further one's word), the machine's id there, and its kind.
     pub cloud: String, pub machine_id: Option<String>, pub machine_type: Option<String>,
@@ -753,6 +762,24 @@ pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_sec
     cloudflare_measured_usd(over(cpu_secs, 375.0 * 60.0), over(memory_byte_secs, 25.0 * 3600.0 * 1_073_741_824.0), over(disk_byte_secs, 200.0 * 3600.0 * 1e9), over(tx_bytes, 1e12))
 }
 
+/// What Workers Paid includes each month, at list prices: the free usage of a Cloudflare account (see
+/// `cloudflare_billed_usd`), when no bill of it was read.
+pub fn cloudflare_included_usd() -> f64 { cloudflare_measured_usd(375.0 * 60.0, 25.0 * 3600.0 * 1_073_741_824.0, 200.0 * 3600.0 * 1e9, 0.0) }
+
+/// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
+pub const MODAL_CREDITS_USD: f64 = 30.0;
+
+/// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
+/// (`billed`); else SuperCI's own spend there (`spent`) against what the cloud gives. AWS gives nothing for this.
+pub fn free_used(provider: &str, billed: Option<f64>, spent: f64) -> bool {
+    match (billed, provider) {
+        (Some(billed), _) => billed > 0.0,
+        (None, "cloudflare") => spent >= cloudflare_included_usd(),
+        (None, "modal") => spent >= MODAL_CREDITS_USD,
+        (None, _) => true,
+    }
+}
+
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
 pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
 
@@ -1081,6 +1108,7 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
     if before.1.queues.is_empty() && !records.queues.iter().any(|q| q.name == STANDARD) && routing.default_queue.is_none() { records.queues.insert(0, standard) }
     // A runner there is: in the order, one of every CI's, or a further one not deleted. One a queue had whose runner
     // was deleted since is taken out of it (never a reason to refuse every later change); one new must be there.
+    // (A runner service is one while connected: in the order.)
     let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone);
     // (The queue as it was: by its name, or one it had, renamed.)
     let had = |queue: &Queue, w: &str| before.1.queues.iter().any(|q| (q.name == queue.name || queue.was.contains(&q.name)) && q.order.iter().any(|o| o == w));
@@ -1107,12 +1135,14 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         if !a.workflows.is_empty() && a.branches.is_empty() && a.tags.is_empty() { return Some(format!("{}: workflows hold only with branches or tags (a pull request can change a workflow's file)", q.name)) }
         // Its machine: within its largest, and one at least of its runners can run it (else every job of it would fail).
         if let (Some(max), Some(cpu)) = (q.max_cpu, q.machine.cpu) { if cpu > max { return Some(format!("{}: its machine has {cpu} CPUs, more than its largest machine ({max})", q.name)) } }
-        let cannot: Vec<String> = q.order.iter().filter(|w| known(w)).filter_map(|w| {
+        // (A vendor's row runs what it has a machine for: never its whole queue's reason to refuse.)
+        let ours = |w: &&String| known(w) && crate::vendors::vendor(w).is_none();
+        let cannot: Vec<String> = q.order.iter().filter(ours).filter_map(|w| {
             let provider = records.provider_of(w);
             let capacity = if provider == "aws" { Capacity::aws() } else { capacity_of(provider) };
             capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
         }).collect();
-        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(|w| known(w)).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
+        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
         None
     }) { return Some(why) }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
@@ -1185,6 +1215,10 @@ pub struct Routing {
     /// AWS's spot and on-demand machines). At it, jobs go to the providers of other accounts in the order.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_usd: std::collections::BTreeMap<String, f64>,
+    /// Cloud accounts that take jobs only within what the cloud gives for free (Cloudflare's included usage, Modal's
+    /// credits), their providers together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_free: Vec<String>,
     /// The same two for a day (UTC): a runaway day stops that day, not at the month's limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_usd: Option<f64>,
@@ -1202,6 +1236,14 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
+    /// Labels routed through the `SUPERCI` variable from a computer (`superci workflows update`): in the map before
+    /// their first job comes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_labels: Vec<String>,
+    /// Repositories with the carrier (`superci repositories update`: the branch `superci` with `superci.yml`), whose
+    /// runs from a computer can run on vendors' machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carriers: Vec<String>,
     /// The queue a job whose label names none goes to (none set: `standard`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_queue: Option<String>,
@@ -1377,13 +1419,20 @@ pub struct Pool {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub off: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_jobs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub monthly_usd: Option<f64>,
+    /// Free only: it takes jobs only within what its provider gives for free (a runner service's free minutes or
+    /// credit, Cloudflare's included usage, Modal's credits). None: a runner service's are, a cloud's are not (see
+    /// `free_only`). With it off, `monthly_usd` is the most it may spend in a month (a runner service's past its
+    /// free amount), or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub free: Option<bool>,
     /// AWS's: the regions its machines start in, in order (the next when one has no room). None: all of the regions
     /// the control plane is set up in (`Config::aws_regions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub regions: Vec<String>,
 }
 
 impl Pool {
-    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None } }
+    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None, free: None } }
+    /// Whether it takes jobs only within its provider's free amount (`free`; unsaid, a runner service's do).
+    pub fn free_only(&self) -> bool { self.free.unwrap_or(crate::vendors::vendor(&self.cloud).is_some()) }
 }
 
 impl Routing {
@@ -2259,6 +2308,8 @@ impl<'a> ControlPlane<'a> {
             }
             // Runs from a computer: the working tree in parts, a run, how it goes; and its runner's calls.
             ("POST", "/runs/tree") if self.dashboard(&req) || self.run_key(&req).is_some() => self.tree_part(&url, &req, &plane_url).await,
+            // A carrier's job on a vendor's machine, with GitHub's token for it: the runner configuration it carries.
+            ("POST", "/carrier") => self.carrier_config(&req).await,
             ("POST", "/runs") if self.dashboard(&req) => self.create_run(&req, &plane_url, None).await,
             ("POST", "/runs") if self.run_key(&req).is_some() => { let k = self.run_key(&req); self.create_run(&req, &plane_url, k).await }
             ("POST", p) if p.starts_with("/runs/") && p.ends_with("/cancel") && (self.dashboard(&req) || self.run_key(&req).is_some()) => { let github_too = self.dashboard(&req); self.cancel_run(p, &plane_url, github_too).await }
@@ -2861,6 +2912,8 @@ impl<'a> ControlPlane<'a> {
             "account_limits": true,
             // (And for a day; and what the AWS account's own budget does.)
             "daily_limits": true,
+            // (And free only, for a runner and a cloud account, and a runner service's spend past its free amount.)
+            "spend_choices": true,
             // (And its settings kept and written through it, with their version: see `SETTINGS`.)
             "settings": true,
             "settings_version": self.settings_now().await.map(|(s, _)| s.version).unwrap_or(0),
@@ -2894,6 +2947,8 @@ impl<'a> ControlPlane<'a> {
                 "gitlab_scopes": if self.config.gitlab.is_some() { gitlabs[0]["scopes"].clone() } else { serde_json::Value::Null },
                 "denied": self.store.list("denied:").await?.into_iter().filter_map(|(k, v)| Some((k.strip_prefix("denied:")?.to_string(), serde_json::from_str::<serde_json::Value>(&v).ok()?))).collect::<serde_json::Map<_, _>>(),
             },
+            // Label rows: each owner's plan, variable and vendors' free minutes (see `label_rows`).
+            "label_rows": self.label_rows_status().await,
             "jobs": with_machines,
             "usage": usage,
             // Where spot machines are passed over now, for those AWS took back lately (see `spot_out`).
@@ -2964,7 +3019,7 @@ impl<'a> ControlPlane<'a> {
             // (A refusal by the account's organization is no permission this control plane's role lacks: giving the
             // role more would change nothing.)
             Err(e) if aws::refusal(e).is_some_and(|r| matches!(r.by, aws::By::Organization | aws::By::OrganizationResources)) => {}
-            Err(e) if ["AccessDenied", "UnauthorizedOperation", "not authorized"].iter().any(|d| e.contains(d)) => {
+            Err(e) if ["AccessDenied", "UnauthorizedOperation", "not authorized", "Resource not accessible by integration"].iter().any(|d| e.contains(d)) => {
                 let _ = put_json(self.store, &key, &serde_json::json!({ "at_ms": self.clock.now_ms(), "error": e.chars().take(300).collect::<String>() })).await;
             }
             Ok(_) => { if self.store.get(&key).await.ok().flatten().is_some() { let _ = self.store.delete(&key).await; } }
@@ -3185,9 +3240,11 @@ impl<'a> ControlPlane<'a> {
         let payload: serde_json::Value = serde_json::from_slice(&req.body).map_err(|e| e.to_string())?;
         // The sweep keeps running after the first webhook (it asks for failed deliveries again).
         self.timer.wake_in(300_000).await?;
+        // (A vendor's job: counted toward its free minutes.)
+        self.count_vendor_job(&payload).await;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
         match ev.action.as_str() {
-            "queued" => self.launch(plane_url, &ev, app).await?,
+            "queued" => { self.notice_label(&ev, app).await; self.launch(plane_url, &ev, app).await? }
             "in_progress" => self.started(plane_url, ev.job_id, ev.runner_name.as_deref()).await?,
             "completed" => self.completed(plane_url, &ev).await?,
             _ => {}
@@ -3718,6 +3775,11 @@ impl<'a> ControlPlane<'a> {
                 match order.iter().position(|o| o == "aws") { Some(at) if c == AWS_ON_DEMAND => order.insert(at + 1, c.clone()), _ => order.push(c.clone()) }
             }
         }
+        // (A vendor's row is reached by its label, through the SUPERCI variable: a job here kept SuperCI's label, and
+        // goes on to the rows SuperCI starts machines on.)
+        let vendor_rows = order.iter().any(|o| crate::vendors::vendor(o).is_some());
+        order.retain(|o| crate::vendors::vendor(o).is_none());
+        if kept && order.is_empty() && vendor_rows { return Ok(Placement::Fail(format!("the queue {} has only runner services in it, and this job came with SuperCI's label (its first, before the SUPERCI variable said where it goes; or the variable is not read: see `superci workflows list`): add a runner of SuperCI's own to the queue", queue.name))) }
         if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it (`superci runners order aws --queue={}`, or its page in the dashboard)", queue.name, queue.name))) }
         // A label naming a provider means all of its runners, as the order has them.
         let candidates: Vec<String> = match &spec.cloud {
@@ -3783,7 +3845,13 @@ impl<'a> ControlPlane<'a> {
                     continue
                 }
             }
-            if let Some(cap) = pool.and_then(|p| p.monthly_usd) {
+            // Free only (the runner, or its account): within what its cloud gives for free this month.
+            if (pool.is_some_and(|p| p.free_only()) || routing.account_free.iter().any(|a| a == account)) && self.past_free(account, &spend).await? {
+                let said = format!("{} takes jobs only within its free usage, and this month's is used (`superci runners update {cloud} --monthly-usd=N` lets it spend)", if pool.is_some_and(|p| p.free_only()) { name.to_string() } else { format!("the {} account", cloud_name(account)) });
+                if !never.contains(&said) { never.push(said) }
+                continue
+            }
+            if let Some(cap) = pool.and_then(|p| p.monthly_usd).filter(|_| !pool.is_some_and(|p| p.free_only())) {
                 if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
             }
             let max = pool.and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(cloud)));
@@ -4121,6 +4189,14 @@ impl<'a> ControlPlane<'a> {
         Ok((hours, spend, queues))
     }
 
+    /// Whether a cloud account's free usage this month is used: its bill as a computer read it this month (anything
+    /// billed), else SuperCI's own spend there against what the cloud gives (AWS gives nothing for this).
+    async fn past_free(&self, account: &str, spend: &std::collections::HashMap<String, f64>) -> Result<bool> {
+        let bills: serde_json::Map<String, serde_json::Value> = get_json(self.store, BILLS).await?.unwrap_or_default();
+        let billed = bills.get(account).filter(|b| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(self.clock.now_ms()))).map(|b| b["billed"].as_f64().unwrap_or(0.0));
+        Ok(free_used(self.config.records.provider_of(account), billed, self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account)))
+    }
+
     /// What machines cost this month and today, by place (see `place_of`).
     async fn spend(&self) -> Result<Spent> {
         if let Some(spend) = self.cache.sweeping.borrow().as_ref().and_then(|s| s.spend.clone()) { return Ok(spend) }
@@ -4373,6 +4449,25 @@ impl<'a> ControlPlane<'a> {
     /// A job just claimed gets its machine once the event that brought it is answered, where the runtime can do
     /// that (see `Timer::later`): GitHub and GitLab wait ten seconds for the answer and count the event as failed
     /// after, and AWS can take longer to give a machine. Where it cannot, here and now, as before.
+    /// A run from a computer's job handed to a runner named `name`: the configuration its runner starts with (it takes
+    /// the job from this control plane, at its own address), on a machine of SuperCI's or a vendor's (`carry`).
+    async fn hand_local(&self, plane_url: &str, job: &mut Job, name: &str) -> Result<String> {
+        let token = job.local.clone().ok_or("a run from a computer without its address")?;
+        // (What its run kept goes after a day: a job still waiting then has nothing for a runner to take, and gets no
+        // machine. Not tried again.)
+        let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else {
+            job.cloud = String::new();
+            return Err("its run from a computer is gone: what a run keeps is kept a day".into())
+        };
+        let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), name);
+        job.runner = Some(name.to_string());
+        self.keep(&job_key(job), &*job).await?;
+        self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
+        handed.runner = name.to_string();
+        put_json(self.store, &format!("rjob:{token}"), &handed).await?;
+        Ok(jit)
+    }
+
     async fn start_soon(&self, plane_url: &str, job: &mut Job) -> Result<()> {
         let key = job_key(job);
         self.keep(&key, &*job).await?;
@@ -4467,6 +4562,11 @@ impl<'a> ControlPlane<'a> {
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
+            // A run from a computer whose first row with room for its machine is a vendor's: carried there (see
+            // `label_rows::carry`), or refused saying how to set the carrier up.
+            if job.provider == "local" && !job.api_only {
+                if let Some((v, m)) = self.carrier_row(&queue, &spec, &job.repo).await? { return self.carry(plane_url, job, v, m).await }
+            }
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {
@@ -4487,20 +4587,7 @@ impl<'a> ControlPlane<'a> {
             let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else { job.job_id.to_string() }, job.runner_suffix);
             let work = if job.provider == "local" {
                 // A run from a computer: its runner takes the job from this control plane, at its own address.
-                let token = job.local.clone().ok_or("a run from a computer without its address")?;
-                // (What its run kept goes after a day: a job still waiting then has nothing for a runner to take, and
-                // gets no machine. Not tried again.)
-                let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else {
-                    job.cloud = String::new();
-                    return Err("its run from a computer is gone: what a run keeps is kept a day".into())
-                };
-                let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), &name);
-                job.runner = Some(name.clone());
-                self.keep(&key, &*job).await?;
-                self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
-                handed.runner = name.clone();
-                put_json(self.store, &format!("rjob:{token}"), &handed).await?;
-                Work::GitHub { jit, check: None }
+                Work::GitHub { jit: self.hand_local(plane_url, job, &name).await?, check: None }
             } else if gitlab {
                 let gl = self.gitlab_of(job).ok_or("its GitLab is not connected any more")?;
                 let token = self.gitlab_runner(gl, job).await?;
@@ -5576,7 +5663,9 @@ impl<'a> ControlPlane<'a> {
             #[serde(default)] called: std::collections::BTreeMap<String, String>,
             /// Its event's payload, as GitHub would send it (`github.event`), and a manual start's inputs, typed
             /// (`inputs`): made by the command from the working tree and what it was given.
-            #[serde(default)] event: serde_json::Value, #[serde(default)] inputs: serde_json::Value }
+            #[serde(default)] event: serde_json::Value, #[serde(default)] inputs: serde_json::Value,
+            /// `api`: its jobs on SuperCI's own runners only (none carried to a vendor's).
+            #[serde(default)] runners: String }
         let r: NewRun = match serde_json::from_slice(&req.body) { Ok(r) => r, Err(e) => return Ok(Response::text(400, &format!("not a run: {e}"))) };
         // (Kept with the run: a few KB, as GitHub's.)
         if let Some(kb) = event_over(&r.event, &r.inputs) { return Ok(Response::text(400, &format!("its event's payload is {kb} KB; a run takes {} KB at most", RUN_EVENT_BYTES / 1024))) }
@@ -5628,7 +5717,7 @@ impl<'a> ControlPlane<'a> {
         if ns.starts_with("local-") && !r.repository.is_empty() { let _ = self.store.put_if_absent(&format!("cachename:{ns}"), r.repository.clone()).await; }
         let run = serde_json::json!({ "at_ms": now, "workflow": r.workflow, "path": r.path, "repository": r.repository, "ref": r.reference, "sha": r.sha, "actor": r.actor,
             "event_name": r.event_name, "event": if r.event.is_object() { r.event } else { serde_json::json!({}) }, "inputs": if r.inputs.is_object() { r.inputs } else { serde_json::json!({}) }, "secrets": r.secrets, "stored": stored, "vars": r.vars, "tree": r.tree, "parts": r.parts, "layered": r.layered, "by": key.as_ref().map(|k| k.name.clone()), "jobs": instances, "called": r.called,
-            "cache": { "ns": ns, "default_branch": default_branch } });
+            "cache": { "ns": ns, "default_branch": default_branch }, "runners": r.runners });
         put_json(self.store, &format!("run:{run_id}"), &run).await?;
         if let Err(e) = self.advance_run(plane_url, run_id).await {
             // Refused only with nothing of it under way: then nothing is left for the upkeep to start later. A job
@@ -5972,9 +6061,12 @@ impl<'a> ControlPlane<'a> {
             }
         }
         let secrets = &secrets[..];
-        let c = crate::expression::Contexts { values: &values, status: crate::expression::Status::Success };
         // Its machine: the one its label says when it is this control plane's, else the default machine.
-        let runs_on = job.and_then(|j| j.get("runs-on")).and_then(|n| n.text()).map(|t| crate::expression::interpolate(t, &c)).transpose()?.unwrap_or_default();
+        // (Read without the SUPERCI variable, which says where a job at GitHub goes: a run from a computer goes by its
+        // own label, its row decided here, and a `--var` given with it never changes its machine.)
+        let mut own = values.clone();
+        own.get_mut("vars").and_then(|v| v.as_object_mut()).into_iter().for_each(|vars| vars.retain(|k, _| !k.to_ascii_uppercase().starts_with("SUPERCI")));
+        let runs_on = job.and_then(|j| j.get("runs-on")).and_then(|n| n.text()).map(|t| crate::expression::interpolate(t, &crate::expression::Contexts { values: &own, status: crate::expression::Status::Success })).transpose()?.unwrap_or_default();
         let label = if self.config.parse(&runs_on).is_some() { runs_on } else { self.config.label.clone() };
         let now = self.clock.now_ms();
         let repository = run["repository"].as_str().unwrap_or_default().to_string();
@@ -6007,7 +6099,7 @@ impl<'a> ControlPlane<'a> {
         let message = crate::runner_service::job_message(&given).map_err(|e| format!("{JOB_REFUSED}{e}"))?;
         put_json(self.store, &format!("rjob:{token}"), &crate::runner_service::HandedJob { message, tree: run["tree"].as_str().map(str::to_string), parts: run["parts"].as_u64().unwrap_or(0) as u32, layered: run["layered"] == true, at_ms: now, job_id, ..Default::default() }).await?;
         let mut job = Job { job_id, run_id, repo: repository, state: "launching".into(), at_ms: now, label, name: display.as_deref().unwrap_or(key_name).to_string(), workflow: path, provider: "local".into(),
-            local: Some(token.to_string()), queued_ms: Some(now), by: run["by"].as_str().map(str::to_string), no_spot: inst["off_spot"] == true, ..Default::default() };
+            local: Some(token.to_string()), queued_ms: Some(now), by: run["by"].as_str().map(str::to_string), no_spot: inst["off_spot"] == true, api_only: run["runners"] == "api", ..Default::default() };
         // (Its id is new, and the job is this request's alone: taken in the run's record, written over what was read.)
         self.store.put(&job_key(&job), crate::io::json(&job)).await?;
         self.index_claim(&job_key(&job), &job).await?;
@@ -6387,6 +6479,8 @@ impl<'a> ControlPlane<'a> {
             let _ = self.recount_runs(150).await;
             if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
         }
+        // The labels' map, as the order and vendors' room now say.
+        let _ = self.refresh_label_maps().await;
         let kept = self.live_jobs().await?;
         *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs
