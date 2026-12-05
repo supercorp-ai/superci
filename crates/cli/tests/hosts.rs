@@ -84,7 +84,7 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
 
     // The page: the command, the code waiting with a choice of runner, the computers joined.
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) }).find(|p| p.contains("Waiting")).unwrap_or_default();
-    assert!(page.contains(&format!("superci hosts serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
+    assert!(page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".
