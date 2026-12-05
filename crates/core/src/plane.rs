@@ -6481,9 +6481,10 @@ impl<'a> ControlPlane<'a> {
             let _ = self.recount_runs(150).await;
             if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
         }
-        // The labels' map, as the order and vendors' room now say.
-        let _ = self.refresh_label_maps().await;
         let kept = self.live_jobs().await?;
+        // The labels' map, as the order and vendors' room now say (after the jobs are read: a store that cannot list
+        // fails the upkeep there, said, not in this best-effort part).
+        let _ = self.refresh_label_maps().await;
         *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs
         // that machines still coming are for.
