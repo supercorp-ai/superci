@@ -9449,10 +9449,12 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     config.routing.order = vec![Pool::of("github"), Pool::of("cloudflare")];
     run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 11, "acme/app", None, "superci"));
-    let last = variables(&clouds.0).pop().unwrap();
-    assert_eq!((last.0.as_str(), last.1.as_str()), ("PATCH", "https://api.github.com/orgs/acme/actions/variables/SUPERCI"));
-    let sent: serde_json::Value = serde_json::from_str(&last.2).unwrap();
-    assert_eq!((sent["visibility"].as_str(), sent["value"].as_str()), (Some("private"), Some(r#"{"superci":"ubuntu-24.04"}"#)));
+    // (The organization's variable, listing acme/app by its id; acme/app's own, from GitHub Free, deleted after.)
+    let calls = variables(&clouds.0);
+    let org = calls.iter().rev().find(|c| c.1 == "https://api.github.com/orgs/acme/actions/variables/SUPERCI").unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&org.2).unwrap();
+    assert_eq!((org.0.as_str(), sent["visibility"].as_str(), sent["selected_repository_ids"].clone(), sent["value"].as_str()), ("PATCH", Some("selected"), serde_json::json!([1001]), Some(r#"{"superci":"ubuntu-24.04"}"#)));
+    assert_eq!(calls.last().map(|c| (c.0.as_str(), c.1.as_str())), Some(("DELETE", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI")));
     // GitHub's own row has no App of its own to install.
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
