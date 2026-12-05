@@ -4344,13 +4344,24 @@ impl Dashboard {
                         routing.route_labels.extend(labels);
                         routing.route_labels.sort();
                         routing.route_labels.dedup();
+                        // (And its repository, from `superci workflows update` in its checkout: it reads the variable.)
+                        let repo = field("repo");
+                        if !repo.is_empty() {
+                            if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
+                            route_repo(&mut routing, &repo, true);
+                        }
+                    }
+                    // A repository set to read the SUPERCI variable, or kept from it.
+                    "route_repo" => {
+                        let repo = field("repo").trim().to_string();
+                        if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
+                        route_repo(&mut routing, &repo, field("routed") != "no");
                     }
                     // A repository with the carrier (its branch pushed from a computer): its runs from a computer may
                     // go to vendors' machines.
                     "carrier_add" => {
                         let repo = field("repo").trim().to_string();
-                        let ok = { let mut p = repo.split('/'); matches!((p.next(), p.next(), p.next()), (Some(o), Some(r), None) if github::valid_login(o) && !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))) };
-                        if !ok { return Ok(message(400, "A repository is owner/name", "")) }
+                        if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
                         if !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(&repo)) { routing.carriers.push(repo) }
                     }
                     // A vendor's row (its machines reached by their labels): added at the end of the rows in the
@@ -4528,6 +4539,8 @@ impl Dashboard {
                 if !provider.is_empty() { return Ok(Response::redirect(&format!("/?p=provider&id={provider}"))) }
                 // (A runner service connected or removed on Providers: back there.)
                 if field("next") == "providers" { return Ok(Response::redirect("/?p=providers")) }
+                // (A repository routed or kept out on Repositories: back there.)
+                if field("action") == "route_repo" { return Ok(Response::redirect("/?p=repos")) }
                 Ok(Response::redirect(if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
@@ -5661,7 +5674,7 @@ impl Dashboard {
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
             more_rows("More code hosts", &HOSTS_SOON), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
-        format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div><p class="note" style="margin:-4px 0 18px">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p>{note}<div class="prov-list">{github}{gitlab}</div>{dialog}"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div><p class="note" style="margin:-4px 0 18px">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p>{note}<div class="prov-list">{github}{gitlab}</div>{}{dialog}"#, routed_card(v))
     }
 
     /// How workflows use your runners, for the code hosts connected (a switch when both are): the label, the steps
@@ -7345,6 +7358,34 @@ fn spend_said(p: &superci_core::plane::Pool) -> String {
         (false, Some(cap)) => format!("Up to {} a month{past}", superci_core::plane::dollars(cap)),
         (false, None) => format!("No limit{past}"),
     }
+}
+
+/// The repositories whose jobs can go to runner services (they read the SUPERCI variable): each said as seen running
+/// SuperCI's labels or added, with Remove; those kept out, with Add back; one added by name. None without label rows.
+fn routed_card(v: &PlaneView) -> String {
+    let st = v.status.clone().unwrap_or_default();
+    let Some(owners) = st["label_rows"]["owners"].as_array() else { return String::new() };
+    let routing = v.routing();
+    let form = |repo: &str, routed: &str, label: &str, class: &str| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="repo" value="{}"><input type="hidden" name="routed" value="{routed}"><button class="button {class} sm">{label}</button></form>"#, esc(repo));
+    let rows: String = owners.iter().flat_map(|o| o["repos"].as_array().cloned().unwrap_or_default()).filter_map(|r| {
+        let repo = r["repo"].as_str()?.to_string();
+        Some(format!(r#"<div class="pick">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(&repo), if r["added"] == true { "Added" } else { "Seen running SuperCI's labels" }, form(&repo, "no", "Remove", "secondary")))
+    }).chain(routing.route_repos_out.iter().map(|repo| format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>Kept out</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "yes", "Add back", "secondary")))).collect();
+    let rows = if rows.is_empty() { r#"<p class="note">None yet: a repository is added once SuperCI sees one of its jobs, or `superci workflows update` runs in its checkout.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
+    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services: they read the SUPERCI variable.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="routed" value="yes"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add</button></form></section>"#)
+}
+
+/// A repository's full name as GitHub writes it: owner/name.
+fn valid_repo(repo: &str) -> bool {
+    let mut p = repo.split('/');
+    matches!((p.next(), p.next(), p.next()), (Some(o), Some(r), None) if github::valid_login(o) && !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+}
+
+/// A repository set to read the SUPERCI variable (`on`), or kept from it whether seen or not.
+fn route_repo(routing: &mut Routing, repo: &str, on: bool) {
+    routing.route_repos.retain(|r| !r.eq_ignore_ascii_case(repo));
+    routing.route_repos_out.retain(|r| !r.eq_ignore_ascii_case(repo));
+    if on { routing.route_repos.push(repo.to_string()) } else { routing.route_repos_out.push(repo.to_string()) }
 }
 
 /// A count with thousands set apart (3,000).
@@ -10420,6 +10461,14 @@ mod tests {
         assert!(av.contains("Install its App") && av.contains("Nothing this month") && av.contains("Passed over: it takes no carried jobs") && av.contains("$12 of free credit a month, it stops by itself") && av.contains("No limit past its free amount"), "{av}");
         let gh = page("github");
         assert!(gh.contains("Windows") && gh.contains("macOS") && !gh.contains("App installed") && !gh.contains("Install its App"), "{gh}");
+        // Repositories: those reading SUPERCI, said seen or added, with Remove; one kept out, Add back; none without
+        // label rows.
+        let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "route_repos": ["acme/web"], "route_repos_out": ["acme/old"] },
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false }, { "repo": "acme/web", "added": true }] }] } })), ..view.clone() };
+        let card = routed_card(&repos);
+        for said in ["acme/app", "Seen running SuperCI", "acme/web", "Added", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [] }] } })), ..view.clone() };
+        assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), &HashMap::new(), None);

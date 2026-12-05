@@ -14,6 +14,11 @@ use crate::vendors::{self, Machine, Vendor};
 pub(super) const LABEL_SEEN: &str = "label-seen:";
 /// The map last written for an owner (`label-map:<owner>`), so it is written only when it changes.
 pub(super) const LABEL_MAP: &str = "label-map:";
+/// A repository seen running one of SuperCI's labels (`label-repo:<owner>:<owner/name>`, lowercase): it reads `SUPERCI`.
+const LABEL_REPO: &str = "label-repo:";
+/// Where an owner's map was last written (`label-scope:<owner>`): the repositories the organization's variable lists,
+/// and those with a variable of their own (GitHub Free's private ones; a person's).
+const LABEL_SCOPE: &str = "label-scope:";
 /// The variable's name.
 pub const VARIABLE: &str = "SUPERCI";
 /// A vendor's job that ended, in the month it ended (`vendor-used:<owner>:<vendor>:<YYYY-MM>:<job id>`): the vendor's
@@ -161,7 +166,11 @@ impl<'a> ControlPlane<'a> {
     /// job up: what fails is noted (a permission refused shows on the dashboard) and tried again with the next label.
     pub(super) async fn notice_label(&self, ev: &github::JobEvent, app: &App) {
         if !self.label_rows_on() { return }
-        let Ok(true) = self.store.put_if_absent(&format!("{LABEL_SEEN}{}", ev.label), crate::io::json(&self.clock.now_ms())).await else { return };
+        // (A new label, or a repository not seen before: written again.)
+        let now = crate::io::json(&self.clock.now_ms());
+        let label = self.store.put_if_absent(&format!("{LABEL_SEEN}{}", ev.label), now.clone()).await;
+        let repo = self.store.put_if_absent(&format!("{LABEL_REPO}{}:{}", app.owner.to_ascii_lowercase(), ev.repo.to_ascii_lowercase()), now).await;
+        if !(label.unwrap_or(false) || repo.unwrap_or(false)) { return }
         let _ = self.write_label_map(app, ev.installation_id).await;
     }
 
@@ -332,22 +341,55 @@ impl<'a> ControlPlane<'a> {
         if let Some(p) = &plan { let _ = self.store.put(&format!("{VENDOR_PLAN}{}", app.owner.to_ascii_lowercase()), p.clone()).await; }
         let value = vendors::map_value(&self.label_map(&app.owner, plan.as_deref().unwrap_or("free")).await?);
         let key = format!("{LABEL_MAP}{}", app.owner);
-        // (Nothing to say, and nothing said before: no variable is made.)
-        match self.store.get(&key).await? { Some(was) if was == value => return Ok(()), None if value == "{}" => return Ok(()), _ => {} }
-        let written = match plan.as_deref() {
-            Some(p) if p != "free" => github::set_variable(self.http, &api, &token, &format!("orgs/{}", app.owner), VARIABLE, &value).await,
-            _ => {
-                let mut r = Ok(());
-                for repo in github::repositories(self.http, &api, &token, true).await? {
-                    r = github::set_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE, &value).await;
-                    if r.is_err() { break }
-                }
-                r
-            }
-        };
+        // Where: the repositories that use SuperCI and the installation sees. One organization variable lists them
+        // where GitHub lets it reach them (paid plans: all; GitHub Free: the public ones); the others (GitHub Free's
+        // private repositories, a person's) each have their own.
+        let used = self.used_repos(&app.owner).await?;
+        let seen = github::installation_repos(self.http, &api, &token).await?;
+        let here: Vec<&(String, u64, bool)> = seen.iter().filter(|(name, ..)| used.iter().any(|u| u.eq_ignore_ascii_case(name))).collect();
+        let paid = plan.as_deref().is_some_and(|p| p != "free");
+        let listed: Vec<&(String, u64, bool)> = here.iter().copied().filter(|(_, _, private)| app.owner_is_org && (paid || !private)).collect();
+        let own: Vec<String> = here.iter().filter(|r| !listed.contains(r)).map(|(name, ..)| name.clone()).collect();
+        let scope = serde_json::json!({ "listed": listed.iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), "own": own });
+        let was_scope: Option<serde_json::Value> = get_json(self.store, &format!("{LABEL_SCOPE}{}", app.owner)).await?;
+        // (Nothing changed, or nothing to say and nothing said before: nothing written.)
+        let was = self.store.get(&key).await?;
+        if was.as_deref() == Some(value.as_str()) && was_scope.as_ref() == Some(&scope) { return Ok(()) }
+        if was.is_none() && value == "{}" { return Ok(()) }
+        let mut written = Ok(());
+        if app.owner_is_org && (!listed.is_empty() || was_scope.as_ref().is_some_and(|s| s["listed"].as_array().is_some_and(|l| !l.is_empty()))) {
+            written = github::set_variable(self.http, &api, &token, &format!("orgs/{}", app.owner), VARIABLE, &value, &listed.iter().map(|(_, id, _)| *id).collect::<Vec<_>>()).await;
+        }
+        for repo in &own {
+            if written.is_err() { break }
+            written = github::set_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE, &value, &[]).await;
+        }
+        // (A repository no longer using SuperCI, or now on the organization's list: its own variable deleted.)
+        // (One the installation no longer sees but still in use: left, it cannot be reached.)
+        let gone: Vec<String> = was_scope.as_ref().and_then(|s| s["own"].as_array().cloned()).unwrap_or_default().iter().filter_map(|r| r.as_str().map(str::to_string))
+            .filter(|r| !own.contains(r) && (!used.iter().any(|u| u.eq_ignore_ascii_case(r)) || listed.iter().any(|(n, ..)| n == r))).collect();
+        for repo in &gone {
+            if written.is_err() { break }
+            written = github::delete_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE).await;
+        }
         self.note_permission("github", "actions_variables", &written).await;
         written?;
+        put_json(self.store, &format!("{LABEL_SCOPE}{}", app.owner), &scope).await?;
         self.store.put(&key, value).await
+    }
+
+    /// The repositories of an owner that read `SUPERCI`: seen running SuperCI's labels, or set to (`route_repos`),
+    /// less those taken out (`route_repos_out`); lowercase, sorted.
+    pub(super) async fn used_repos(&self, owner: &str) -> Result<Vec<String>> {
+        let owner = owner.to_ascii_lowercase();
+        let prefix = format!("{LABEL_REPO}{owner}:");
+        let routing = &self.config.routing;
+        let mut repos: Vec<String> = self.store.list(&prefix).await?.into_iter().map(|(k, _)| k[prefix.len()..].to_string())
+            .chain(routing.route_repos.iter().map(|r| r.to_ascii_lowercase()).filter(|r| r.split('/').next() == Some(owner.as_str())))
+            .filter(|r| !routing.route_repos_out.iter().any(|o| o.eq_ignore_ascii_case(r))).collect();
+        repos.sort();
+        repos.dedup();
+        Ok(repos)
     }
 
     /// GitHub's own Actions minutes this month as its billing has them (Linux one each, Windows two, macOS ten, as its
@@ -394,7 +436,9 @@ impl<'a> ControlPlane<'a> {
                     "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words() })
             })).await;
             owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "variable": if plan.as_deref().is_some_and(|p| p != "free") { "organization" } else { "repositories" },
-                "map": self.store.get(&format!("{LABEL_MAP}{}", app.owner)).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()), "vendors": each, "month": month_of(self.clock.now_ms()) }));
+                "map": self.store.get(&format!("{LABEL_MAP}{}", app.owner)).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()), "vendors": each, "month": month_of(self.clock.now_ms()),
+                // (The repositories that read it, each said as seen running SuperCI's labels or added.)
+                "repos": self.used_repos(&app.owner).await.unwrap_or_default().iter().map(|r| serde_json::json!({ "repo": r, "added": self.config.routing.route_repos.iter().any(|x| x.eq_ignore_ascii_case(r)) })).collect::<Vec<_>>() }));
         }
         serde_json::json!({ "owners": owners })
     }

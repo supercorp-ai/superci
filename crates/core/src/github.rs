@@ -197,13 +197,33 @@ pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workf
     gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token, Some(serde_json::json!({ "ref": branch, "inputs": inputs }))).await.map(|_| ())
 }
 
+/// The repositories an installation can see: name, GitHub's id, and whether private (ten pages at most).
+pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Result<Vec<(String, u64, bool)>> {
+    let (mut out, mut page) = (vec![], 0);
+    loop {
+        page += 1;
+        let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
+        let repos = r["repositories"].as_array().cloned().unwrap_or_default();
+        out.extend(repos.iter().filter_map(|x| Some((x["full_name"].as_str()?.to_string(), x["id"].as_u64()?, x["private"] == true))));
+        if repos.len() < 100 || page == 10 { return Ok(out) }
+    }
+}
+
 /// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
-/// organization's is visible to its private repositories alone (public ones never run on label rows).
-pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {
+/// organization's is visible to the repositories listed alone (`ids`, GitHub's ids).
+pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str, ids: &[u64]) -> Result<()> {
     let mut body = serde_json::json!({ "name": name, "value": value });
-    if scope.starts_with("orgs/") { body["visibility"] = "private".into() }
+    if scope.starts_with("orgs/") { body["visibility"] = "selected".into(); body["selected_repository_ids"] = ids.into() }
     match gh(http, api, "PATCH", &format!("/{scope}/actions/variables/{name}"), token, Some(body.clone())).await {
         Err(e) if e.contains(": 404 ") => gh(http, api, "POST", &format!("/{scope}/actions/variables"), token, Some(body)).await.map(|_| ()),
+        r => r.map(|_| ()),
+    }
+}
+
+/// An Actions variable deleted (`scope` as `set_variable`'s); one already gone is no error.
+pub async fn delete_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str) -> Result<()> {
+    match gh(http, api, "DELETE", &format!("/{scope}/actions/variables/{name}"), token, None).await {
+        Err(e) if e.contains(": 404 ") => Ok(()),
         r => r.map(|_| ()),
     }
 }

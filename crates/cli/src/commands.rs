@@ -36,8 +36,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Each takes --queue=NAME where a queue has a say (list, create, order): that queue's, instead of the default queue's.\n\nlist      Runner providers in order, with their limits.\ncreate    Lets a cloud you are signed in to run jobs, in the default queue (--queue=NAME: in that queue instead). --region: where AWS machines start, for a control plane that\n          is not in AWS itself.\nupdate    A provider's settings: jobs at once, dollars a month (for a runner service, past its free amount; `free`:\n          only within its free minutes, credit or included usage, as a runner service's are unless set, not AWS's;\n          `none` lifts the limit), and where it starts machines:\n          --regions for aws and aws-on-demand (each its own; aws's spot machines start where a job costs least, the\n          first counted 15% cheaper; aws-on-demand's in order), --location for cloudflare.\n          --networks (AWS's, a\n          network of your own per region; give it once per region) and --image (Cloudflare's) are the account's.\norder     aws (its spot machines), aws-on-demand, cloudflare, modal (its sandboxes), modal-functions (preemptible, a third of a sandbox's price; deployed when put in, taken out until then): the ones named, in that order; any not named is\n          taken out (its settings kept). A job goes to the first that can run it and is within its limits; when one\n          cannot start it, to the next.\ndelete    Takes it out and deletes what SuperCI made for it there. --only-here: forgets it without deleting its\n          part (for when you cannot sign in there). --stop-jobs: also when jobs are running on it."),
     ("workflows", "  superci workflows list\n  superci workflows update [--dry-run]",
         "The workflows of the checkout here (.github/workflows), each job's runs-on read for routing through the SUPERCI\nvariable: a runner service's machines (Blacksmith, GitHub's own, …) while it has room, else your clouds.\n\nlist      Each job: routed, can be routed, pinned to SuperCI's own runners (provider=, a GPU, …), or something\n          else (a list of labels, an expression), with the command that routes it. A job that needs your own network\n          (an address allowed in, a private network) stays there with provider= in its label.\nupdate    Rewrites each job that can be routed to `runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['LABEL'] || 'LABEL' }}`\n          (only that line; GitHub's labels become SuperCI's of the same size) and tells the control plane the labels\n          first, so the variable has them by the time you push. Commit and push the files yourself. Without runners of\n          your own, a job falls back to GitHub's closest label."),
-    ("repositories", "  superci repositories update [--repo=OWNER/NAME] [--dry-run]",
-        "update    Sets a repository up for runs from a computer on runner services' machines (Blacksmith, GitHub's own, …): pushes\n          the branch `superci`, holding only .github/workflows/superci.yml (SuperCI's carrier), to the checkout's origin\n          with your own git login. Once is enough; again changes nothing. Without it, a run from a computer whose job\n          would go to a vendor stops and says so (`superci runs create --runners=api` keeps it on SuperCI's runners)."),
+    ("repositories", "  superci repositories update [--repo=OWNER/NAME] [--dry-run]\n  superci repositories update --repo=OWNER/NAME --routed=true|false",
+        "--routed  Whether the repository reads the SUPERCI variable, which sends its jobs to runner services: a repository\n          does once SuperCI sees one of its jobs or `superci workflows update` runs in its checkout; false keeps it out.\n\nupdate    Sets a repository up for runs from a computer on runner services' machines (Blacksmith, GitHub's own, …): pushes\n          the branch `superci`, holding only .github/workflows/superci.yml (SuperCI's carrier), to the checkout's origin\n          with your own git login. Once is enough; again changes nothing. Without it, a run from a computer whose job\n          would go to a vendor stops and says so (`superci runs create --runners=api` keeps it on SuperCI's runners)."),
     ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm",
         "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays."),
     ("name", "  superci name retrieve\n  superci name update NAME",
@@ -161,7 +161,7 @@ pub struct Args { pub words: Vec<String>, flags: HashMap<String, Vec<String>> }
 
 /// Flags that stand alone; every other flag takes the word after it.
 const SWITCHES: [&str; 15] = ["default", "json", "confirm", "dry-run", "no-browser", "all", "only-here", "stop-jobs", "help", "version", "add", "runs", "quiet", "detach", "tests"];
-const VALUES: [&str; 76] = ["runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
+const VALUES: [&str; 77] = ["routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
 
 impl Args {
     pub fn parse(raw: &[String]) -> Result<Args> {
@@ -1332,6 +1332,17 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
 
         // A vendor's machines (Blacksmith, GitHub's own, …), reached by their labels: a row in the order, nothing to
         // connect here (its App is installed on GitHub from the vendor's own page).
+        // Whether a repository reads the SUPERCI variable: set by hand, no checkout needed.
+        ("repositories", "update") if args.has("routed") => {
+            let repo = args.get("repo").unwrap_or_default().to_string();
+            let routed = match args.get("routed") { Some("true") => "yes", Some("false") => "no", _ => return usage("--routed is true or false.") };
+            if repo.is_empty() { return usage("Say which: --repo=OWNER/NAME.") }
+            let mut d = signed_in();
+            to_set(&mut d)?;
+            let would = if routed == "yes" { format!("let {repo} read the SUPERCI variable") } else { format!("keep {repo} from reading the SUPERCI variable") };
+            apply!(d, args, would, "/routing", &[field("action", "route_repo"), field("repo", repo.clone()), field("routed", routed)]);
+            Ok(Done { said: vec![if routed == "yes" { format!("{repo} reads the SUPERCI variable: its jobs go to runner services while they have room.") } else { format!("{repo} no longer reads the SUPERCI variable: its jobs run on your own runners.") }], data: json!({ "ok": true, "repo": repo, "routed": routed == "yes" }) })
+        }
         ("repositories", "update") => {
             let root = crate::local_run::checkout_root("it pushes the carrier to the repository's origin")?;
             let repo = crate::local_run::repository(&root, args.get("repo"));
@@ -1346,7 +1357,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             Ok(Done { said: vec![format!("{repo} has its carrier (branch {}). Runs from a computer go to a runner service's machines when one is first in the order and has room.", superci_core::plane::CARRIER_BRANCH)], data: json!({ "ok": true, "repo": repo, "commit": commit }) })
         }
         ("workflows", "list" | "update") => {
-            let dir = crate::local_run::checkout_root("it reads .github/workflows there")?.join(".github/workflows");
+            let root = crate::local_run::checkout_root("it reads .github/workflows there")?;
+            let dir = root.join(".github/workflows");
             let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect()).unwrap_or_default();
             files.sort();
             if files.is_empty() { return usage("No workflows here: .github/workflows has no .yml files.") }
@@ -1378,7 +1390,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // The labels first: the control plane has them before the files are pushed.
             to_set(&mut d)?;
             apply!(d, args, format!("route {} label{} through the SUPERCI variable and rewrite {} workflow file{}", labels.len(), if labels.len() == 1 { "" } else { "s" }, changed.len(), if changed.len() == 1 { "" } else { "s" }), "/routing",
-                &[field("action", "route_labels"), field("labels", serde_json::to_string(&labels).unwrap_or_default())]);
+                // (With its repository, when its origin is GitHub's: it reads the variable from its first push.)
+                &[field("action", "route_labels"), field("labels", serde_json::to_string(&labels).unwrap_or_default()), field("repo", Some(crate::local_run::repository(&root, None)).filter(|r| !r.starts_with("local/")).unwrap_or_default())]);
             changed.iter().try_for_each(|(f, text)| std::fs::write(f, text).map_err(|e| format!("{}: {e}", name(f))))?;
             let files: Vec<String> = changed.iter().map(|(f, _)| name(f)).collect();
             let said = if files.is_empty() { vec!["Every job that can be routed is.".to_string()] } else { vec![format!("Rewrote {}. Commit and push them: the SUPERCI variable is written within minutes, and a job before that runs on its fallback.", files.join(", "))] };

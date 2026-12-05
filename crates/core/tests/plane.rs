@@ -9317,8 +9317,8 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
         ("GET", "https://api.github.com/app/installations") if none_installed.get() => Some(Response::new(200, "application/json", "[]")),
-        ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") && public_only.get() => answer(200, serde_json::json!({ "total_count": 1, "repositories": [{ "full_name": "acme/site", "private": false }] })),
-        ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "private": true }, { "full_name": "acme/site", "private": false }] })),
+        ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") && public_only.get() => answer(200, serde_json::json!({ "total_count": 1, "repositories": [{ "full_name": "acme/site", "id": 1002, "private": false }] })),
+        ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "id": 1001, "private": true }, { "full_name": "acme/site", "id": 1002, "private": false }] })),
         ("GET", u) if u.starts_with("https://api.github.com/organizations/acme/settings/billing/usage/summary?year=") => answer(200, serde_json::json!({ "usageItems": [
             { "product": "Actions", "sku": "actions_linux", "grossQuantity": billed.get() }, { "product": "Actions", "sku": "actions_macos", "grossQuantity": 1.0 },
             { "product": "Actions", "sku": "actions_windows", "grossQuantity": 0.0 }, { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
@@ -9326,6 +9326,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI") if !made.get() => answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })),
         ("PATCH", _) => Some(Response::new(204, "application/json", "")),
         ("POST", "https://api.github.com/repos/acme/app/actions/variables") => { made.set(true); answer(201, serde_json::json!({})) }
+        ("DELETE", u) if u.ends_with("/actions/variables/SUPERCI") => Some(Response::new(204, "application/json", "")),
         _ => None,
     });
     // A vendor's job, as GitHub tells of it: its label, when it began and ended.
@@ -9534,6 +9535,40 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let _ = block_on(plane.alarm());
     assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
     assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
+    // Only where SuperCI is used (GitHub Free): a public repository seen running its label, on the organization's
+    // variable (listed, by GitHub's id); a private one, a variable of its own; one taken out, its own deleted and the
+    // list without it. A paid plan lists them all in the one variable.
+    let store = Mem::default();
+    *plan.borrow_mut() = "free";
+    config.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
+    let calls = |c: &FakeClouds, from: usize| c.calls.borrow()[from..].iter().filter(|c| c.1.contains("/actions/variables")).map(|c| (c.0.clone(), c.1.clone(), c.2.clone())).collect::<Vec<_>>();
+    let from = clouds.0.calls.borrow().len();
+    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 30, "acme/site", None, "superci/cpu=2"));
+    let org = calls(&clouds.0, from);
+    assert_eq!(org.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["https://api.github.com/orgs/acme/actions/variables/SUPERCI"], "{org:?}");
+    let body: serde_json::Value = serde_json::from_str(&org[0].2).unwrap();
+    assert_eq!((body["visibility"].as_str(), body["selected_repository_ids"].clone()), (Some("selected"), serde_json::json!([1002])));
+    let from = clouds.0.calls.borrow().len();
+    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 31, "acme/app", None, "superci/cpu=2"));
+    assert!(calls(&clouds.0, from).iter().any(|c| c.1 == "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"));
+    let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([{ "repo": "acme/app", "added": false }, { "repo": "acme/site", "added": false }]));
+    config.routing.route_repos_out = vec!["acme/app".into()];
+    config.routing.route_repos = vec!["acme/other".into()];
+    let from = clouds.0.calls.borrow().len();
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert!(calls(&clouds.0, from).iter().any(|c| c.0 == "DELETE" && c.1 == "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), "{:?}", calls(&clouds.0, from));
+    let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([{ "repo": "acme/other", "added": true }, { "repo": "acme/site", "added": false }]));
+    // A paid plan: both on the one variable's list (acme/other is none of the installation's: left out).
+    *plan.borrow_mut() = "team";
+    config.routing.route_repos_out.clear();
+    let from = clouds.0.calls.borrow().len();
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    let paid = calls(&clouds.0, from);
+    let org = paid.iter().find(|c| c.1 == "https://api.github.com/orgs/acme/actions/variables/SUPERCI").expect("the organization's variable");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&org.2).unwrap()["selected_repository_ids"], serde_json::json!([1001, 1002]));
+    assert!(!paid.iter().any(|c| c.1.contains("/repos/")), "no repository's own on a paid plan: {paid:?}");
 }
 
 /// A queue may list a connected runner service (one in the order, taken out of it or not) beside SuperCI's own

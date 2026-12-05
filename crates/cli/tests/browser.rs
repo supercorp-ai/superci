@@ -4240,6 +4240,9 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
         (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
         (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
+        // A repository routed or kept out, or told with its labels: owner/name.
+        (&[("action", "route_repo"), ("repo", "acme")], "A repository is owner/name"),
+        (&[("action", "route_labels"), ("labels", "[\"superci\"]"), ("repo", "acme/a b")], "A repository is owner/name"),
     ] {
         let before = routing();
         let (status, text) = post(&mut b, "/routing", fields);

@@ -331,8 +331,11 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     assert!(now.contains("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=8'] || 'superci/cpu=8' }} # fast") && now.contains("['superci/cpu=2'] || 'superci/cpu=2'") && now.contains("runs-on: superci/gpu=any"), "{now}");
     let routing = json(&home, &["status"]).1["status"]["routing"].clone();
     assert_eq!(routing["route_labels"], serde_json::json!(["superci/cpu=2", "superci/cpu=8"]), "{routing}");
-    // Again: nothing left to route.
+    assert!(routing["route_repos"].is_null(), "no GitHub origin: no repository told");
+    // Again: nothing left to route; a checkout whose origin is GitHub's tells its repository too.
+    assert!(std::process::Command::new("git").current_dir(&dir).args(["remote", "add", "origin", "https://github.com/acme/app.git"]).status().unwrap().success());
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
+    assert_eq!(json(&home, &["status"]).1["status"]["routing"]["route_repos"], serde_json::json!(["acme/app"]));
     // With a vendor first and SuperCI's own runners taken out: read without runners of its own.
     assert!(common::command(&home).args(["runners", "create", "groundbox"]).output().unwrap().status.success());
     assert!(common::command(&home).args(["runners", "order", "groundbox"]).output().unwrap().status.success());
@@ -457,6 +460,16 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Nothing free there"), "{}", String::from_utf8_lossy(&o.stderr));
     text(&["accounts", "update", "cloudflare", "--monthly-usd=none"]);
     text(&["runners", "update", "cloudflare", "--monthly-usd=none"]);
+    // A repository kept from the SUPERCI variable, and back; said how when asked wrong.
+    let routing = || json(&home, &["status"]).1["status"]["routing"].clone();
+    text(&["repositories", "update", "--repo=acme/app", "--routed=false"]);
+    assert_eq!(routing()["route_repos_out"], serde_json::json!(["acme/app"]));
+    assert!(text(&["repositories", "update", "--repo=acme/app", "--routed=true"]).contains("acme/app reads the SUPERCI variable"));
+    assert_eq!((routing()["route_repos"].clone(), routing()["route_repos_out"].is_null()), (serde_json::json!(["acme/app"]), true));
+    for (args, said) in [(&["repositories", "update", "--repo=acme/app", "--routed=maybe"][..], "--routed is true or false"), (&["repositories", "update", "--routed=true"], "Say which: --repo=OWNER/NAME")] {
+        let o = superci(&home, args);
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(said), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
     // GitHub's own: no App to install.
     assert!(!text(&["runners", "create", "github"]).contains("github.com/apps/"));
     // A word that is no vendor's nor a cloud's: the vendors listed.

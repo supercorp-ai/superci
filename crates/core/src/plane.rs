@@ -1240,6 +1240,12 @@ pub struct Routing {
     /// their first job comes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_labels: Vec<String>,
+    /// Repositories set to read `SUPERCI` (`superci workflows update` in their checkout, or added on the Repositories
+    /// page), beside those seen running SuperCI's labels; and those taken out (never written, seen or not).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_repos_out: Vec<String>,
     /// Repositories with the carrier (`superci repositories update`: the branch `superci` with `superci.yml`), whose
     /// runs from a computer can run on vendors' machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
