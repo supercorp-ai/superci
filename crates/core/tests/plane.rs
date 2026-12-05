@@ -1723,6 +1723,15 @@ fn a_runner_or_account_kept_free_only_takes_jobs_while_its_clouds_free_usage_las
     assert!((0.7..0.75).contains(&cloudflare_included_usd()));
     assert_eq!([free_used("cloudflare", None, 0.5), free_used("cloudflare", None, 0.8), free_used("modal", None, 29.0), free_used("modal", None, MODAL_CREDITS_USD), free_used("aws", None, 0.0), free_used("aws", Some(0.0), 9.0), free_used("modal", Some(0.01), 0.0)],
         [false, true, false, true, true, false, true]);
+    // An account all of whose runners are free only (AWS's spot and on-demand machines; AWS gives nothing for this):
+    // said once, for the account.
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.account_free = vec!["aws".into()];
+    let j = place(&config, 65);
+    let e = j["error"].as_str().unwrap();
+    assert_eq!(e.matches("the AWS account takes jobs only within its free usage").count(), 1, "{e}");
     // A runner service's are free only unless set; a cloud's are not.
     assert!(Pool::of("blacksmith").free_only() && !Pool::of("cloudflare").free_only() && !Pool { free: Some(false), ..Pool::of("blacksmith") }.free_only());
 }
@@ -9408,6 +9417,13 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let status = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     let bs = &status["label_rows"]["owners"][0]["vendors"][0];
     assert!((bs["usd"].as_f64().unwrap() - 12.34).abs() < 1e-9 && (0.33..0.35).contains(&bs["past_usd"].as_f64().unwrap()), "{bs}");
+    // Its jobs stalling: passed over, budget or not.
+    store.0.borrow_mut().insert("vendor-live:acme:blacksmith:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    store.0.borrow_mut().remove("vendor-live:acme:blacksmith:900");
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
     config.routing.order[0].monthly_usd = Some(0.3);
     alarm(&config);
     assert_eq!(value(&clouds.0).as_deref(), Some("{}"));

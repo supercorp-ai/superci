@@ -4806,11 +4806,17 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     // A cloud kept to its free usage from its row's settings: its menu says so.
     b.eval("var d = [...document.querySelectorAll('dialog')].find(d => d.id.startsWith('pool-') && d.innerText.includes('Workers Paid')); d.showModal(); d.querySelector('input[name=spend][value=free]').checked = true; d.querySelector('form').requestSubmit(); true");
     b.wait("location.search.includes('p=routing') && document.querySelector('main') && document.querySelector('main').textContent.includes('this month · free only')");
+    // And its account, from its page: back there, its spending limit says so.
+    b.goto(&format!("{link}&p=provider&id=cloudflare"));
+    b.wait(&reads("Spending limit"));
+    b.eval("var f = [...document.querySelectorAll('main form')].find(f => f.querySelector('input[name=action][value=account_usd]')); f.querySelector('input[name=spend][value=free]').checked = true; f.requestSubmit(); true");
+    b.wait(&format!("location.search.includes('id=cloudflare') && {}", reads("Spending limit")));
+    b.wait(&reads("this month · free only"));
     // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
     b.goto(&format!("{link}&p=providers"));
     b.wait(&reads("Through its GitHub App"));
     b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
-    b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && {}", reads("About it"), reads("blacksmith-16vcpu-ubuntu-2404-arm"), reads("Monthly spend Free only")));
+    b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
     // Up to $20 a month past its free minutes, set there: back on its page, said so.
     b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
@@ -15576,7 +15582,7 @@ mod dashboard_suite_in_browser {
         has(run_link.trim_start_matches("/?p="), &["Run from a computer: it has no page at GitHub.", "Passed", "tests"]);
         let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Status Passed", "Its start", "Its log", "Raw log"]);
         assert!(shown.contains("from queued to running"), "{shown}");
-        has("routing", &["Add a runner", "Jobs at once", "Monthly budget"]);
+        has("routing", &["Add a runner", "Jobs at once", "Monthly spend"]);
         has("providers", &["Providers", "runners come from", "AWS", "Modal", "Cloudflare"]);
         has("workflows", &["Default machine", "Connect GitHub or GitLab first"]);
         has("repos", &["Repositories", "GitHub", "Create its App"]);

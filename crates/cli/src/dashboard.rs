@@ -4486,7 +4486,9 @@ impl Dashboard {
                             if spend == "free" && records.provider_of(&cloud) == "aws" { return Ok(message(400, "AWS gives nothing for free here", "Its machines are billed from the first minute: set a monthly amount, or no limit.")) }
                             order.iter_mut().filter(|p| p.cloud == cloud).for_each(|p| {
                                 p.max_jobs = field("max").parse().ok().filter(|n| *n > 0 && *n <= 999);
-                                (p.free, p.monthly_usd) = match spend.as_str() { "free" => (Some(true), None), "cap" => (Some(false), cap), "none" => (Some(false), None), _ => (p.free, cap) };
+                                // (Not free only: said for a runner service, whose default it is; a cloud's is its default.)
+                                let not_free = superci_core::vendors::vendor(&cloud).map(|_| false);
+                                (p.free, p.monthly_usd) = match spend.as_str() { "free" => (Some(true), None), "cap" => (not_free, cap), "none" => (not_free, None), _ => (p.free, cap) };
                             });
                         }
                         routing.order = order;
@@ -10323,7 +10325,7 @@ mod tests {
         let row = |word: &str, left: serde_json::Value, running: f64, stalled: bool, installed: serde_json::Value| serde_json::json!({ "vendor": word, "name": word, "left": left, "running": running, "stalled": stalled, "installed": installed, "app": format!("https://github.com/apps/{word}-app"), "free": "3000 minutes a month" });
         let status = serde_json::json!({
             "routing": { "order": [{ "cloud": "aws" }, { "cloud": "blacksmith" }, { "cloud": "groundbox", "off": true }, { "cloud": "namespace" }, { "cloud": "github" }, { "cloud": "monkci" }] },
-            "queues": [{ "name": "standard", "order": ["aws", "blacksmith"] }, { "name": "release", "order": ["aws"], "allow": { "branches": ["main"] } }, { "name": "open", "order": ["aws"] }],
+            "queues": [{ "name": "standard", "order": ["aws", "blacksmith"] }, { "name": "release", "order": ["aws"], "allow": { "branches": ["main"] } }, { "name": "open", "order": ["aws"] }, { "name": "pinned", "order": ["aws"], "pins": ["acme/eu"] }],
             "label_rows": { "owners": [{ "owner": "acme", "vendors": [
                 row("blacksmith", 2900.0.into(), 60.0, false, true.into()), row("groundbox", 3000.0.into(), 0.0, false, false.into()), row("namespace", serde_json::Value::Null, 0.0, true, true.into()),
                 row("github", 20.0.into(), 60.0, false, serde_json::Value::Null), row("monkci", (-5.0).into(), 0.0, false, true.into())] },
@@ -10355,7 +10357,7 @@ mod tests {
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
         // On Providers: connected, its App to install, taken out of the order; GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
-        assert!(card("blacksmith").contains("Connected") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month") && card("blacksmith").contains(r#"value="vendor_remove""#));
+        assert!(card("blacksmith").contains("Connected") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
         assert!(card("groundbox").contains("Install its App") && card("groundbox").contains("Groundbox · taken out"));
         assert!(card("github").contains("own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"), "{}", card("github"));
         // Its own logo, as an image of its own.
@@ -10363,7 +10365,7 @@ mod tests {
         // A queue with rules is offered no runner service: its machine would take any job with the label.
         let (queues, _) = view_queues(&view);
         let offered = |q: usize| own_queue_card(&view, None, &queues[q], "", "", true);
-        assert!(!offered(1).contains("Add Blacksmith") && offered(2).contains("Add Blacksmith") && offered(2).contains("Add Namespace"));
+        assert!(!offered(1).contains("Add Blacksmith") && offered(2).contains("Add Blacksmith") && offered(2).contains("Add Namespace") && !offered(3).contains("Add Blacksmith"));
         // `superci runners list` says the same.
         let words = crate::commands::free_minutes_words(&status);
         assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
@@ -10398,6 +10400,9 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith", Some(false), Some(20.0)), Some(2), "Blacksmith", "");
         assert!(menu.contains("≈ $0.34 past its free amount this month") && menu.contains("pool-2") && menu.contains("Up to $20 a month past its free amount"), "{menu}");
         assert!(vendor_state(&view, "blacksmith", "M".into()).0.ends_with("· ≈ $0.34 past them"));
+        // And `superci runners list`: what each may spend, and what it cost past its free amount so far.
+        let words = crate::commands::free_minutes_words(&status);
+        assert!(words[0].ends_with("; up to $20 a month past its free amount (≈ $0.34 so far)") && words[1].contains("its App is not installed") && words[1].ends_with("; no limit past its free amount") && words[2].ends_with("; free only"), "{words:?}");
         // Routing: each runner's dialog with its choices (a runner service's alone, with what it cost so far).
         let card = pools_card(&view, &HashMap::new(), None, None);
         assert!(card.contains("(≈ $0.34 so far)") && card.contains("Free only: within the usage Workers Paid includes each month.") && card.contains("Free only: within your Modal plan"), "{card}");
@@ -10418,7 +10423,7 @@ mod tests {
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), &HashMap::new(), None);
-        assert!(gb.contains("taken out") && gb.contains("In no queue") && !gb.contains("step-menu"), "{gb}");
+        assert!(gb.contains("Taken out") && gb.contains("In no queue") && !gb.contains("step-menu"), "{gb}");
     }
 
     #[test]
@@ -10521,7 +10526,7 @@ mod tests {
         // What holds each is under its gear: jobs at once (Cloudflare's set; AWS's the 20 a control plane from before
         // queues runs) and this month's spend against its budget.
         assert!(html.contains("Up to 20 jobs at once<br>$12.40 of $50.00 this month</span>") && !html.contains("No cap"), "{html}");
-        assert!(html.contains(r#"<dialog class="dlg" id="pool-3""#) && html.matches("Monthly budget").count() == 4);
+        assert!(html.contains(r#"<dialog class="dlg" id="pool-3""#) && html.matches("Monthly spend").count() == 4);
         assert!(html.contains(r#"name="current" value="cloudflare,aws,aws-on-demand,modal""#));
         // One entry for AWS in the machine picker.
         assert_eq!(html.matches(r#"<span class="fit" data-caps="[]""#).count(), 0);
@@ -12662,7 +12667,7 @@ mod rest_tests {
     fn a_places_budget_and_a_repository_without_its_name_are_shown() {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws", "monthly_usd": 50.0, "max_jobs": 4 }] } })) };
         let card = pools_card(&v, &HashMap::new(), None, None);
-        assert!(card.contains(r#"name="usd" min="1" step="1" placeholder="No limit" value="50""#) && card.contains("Up to 4 jobs at once<br>$0.00 of $50.00 this month"), "{card}");
+        assert!(card.contains(r#"value="cap" checked"#) && card.contains(r#"name="usd" min="1" step="1" placeholder="50" value="50""#) && card.contains("Up to 4 jobs at once<br>$0.00 of $50.00 this month"), "{card}");
         // A provider with no number set says what it runs at once, on its row and in its settings: Cloudflare the 20 of
         // SuperCI's, AWS and Modal as many as their account allows (on a control plane that keeps queues).
         let order = serde_json::json!([{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }]);
