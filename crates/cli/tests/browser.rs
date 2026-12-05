@@ -4235,6 +4235,11 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "route_labels"), ("labels", many.as_str())], "Too many labels, or one too long"),
         (&[("action", "carrier_add"), ("repo", "acme")], "A repository is owner/name"),
         (&[("action", "carrier_add"), ("repo", "acme/a b")], "A repository is owner/name"),
+        // What a runner or an account may spend: an amount needs one; nothing is free on AWS.
+        (&[("action", "pool"), ("cloud", "aws"), ("spend", "cap")], "How much a month?"),
+        (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
+        (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
+        (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
     ] {
         let before = routing();
         let (status, text) = post(&mut b, "/routing", fields);
@@ -4784,7 +4789,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     let served = serve(|_| {});
     served.connect_github();
-    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"}]}"#);
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"cloudflare"}]}"#);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=providers"));
@@ -4797,11 +4802,20 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.goto(&format!("{link}&p=routing"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Blacksmith")));
     b.wait(&reads("2–32 CPU · Linux, Arm"));
-    assert_eq!(b.eval("document.querySelector('main').innerText.includes('not added to this control plane')"), serde_json::json!(false), "a runner service is no cloud to add");
-    // Removed from its card: out of the CI.
+    assert_eq!(b.eval("/Blacksmith[^\\n]*not added to this control plane/i.test(document.querySelector('main').innerText)"), serde_json::json!(false), "a runner service is no cloud to add");
+    // A cloud kept to its free usage from its row's settings: its menu says so.
+    b.eval("var d = [...document.querySelectorAll('dialog')].find(d => d.id.startsWith('pool-') && d.innerText.includes('Workers Paid')); d.showModal(); d.querySelector('input[name=spend][value=free]').checked = true; d.querySelector('form').requestSubmit(); true");
+    b.wait(&format!("location.search.includes('p=routing') && {}", reads("this month · free only")));
+    // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
     b.goto(&format!("{link}&p=providers"));
     b.wait(&reads("Through its GitHub App"));
-    b.eval("window.confirm = () => true; [...document.querySelectorAll('main .prov-card')].find(c => c.innerText.includes('Blacksmith')).querySelector('form button').click(); true");
+    b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
+    b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && {}", reads("About it"), reads("blacksmith-16vcpu-ubuntu-2404-arm"), reads("Monthly spend Free only")));
+    // Up to $20 a month past its free minutes, set there: back on its page, said so.
+    b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
+    // Removed from its page: out of the CI.
+    b.eval("window.confirm = () => true; [...document.querySelectorAll('main form')].find(f => f.querySelector('input[value=vendor_remove]')).querySelector('button').click(); true");
     b.wait(&format!("location.search.includes('p=providers') && {} && !{}", reads("runners come from"), reads("Through its GitHub App · ")));
     b.goto(&format!("{link}&p=routing"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !{}", reads("Add a runner"), reads("Blacksmith")));

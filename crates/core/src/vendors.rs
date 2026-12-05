@@ -8,10 +8,11 @@
 
 use crate::spec::Spec;
 
-/// One of a vendor's machines, by its label: what it is, and how many of the vendor's free minutes a minute of it
-/// uses (GitHub: a Windows minute is two; Blacksmith: a 4-CPU minute is two).
+/// One of a vendor's machines, by its label: what it is, how many of the vendor's free minutes a minute of it uses
+/// (GitHub: a Windows minute is two; Blacksmith: a 4-CPU minute is two), and what a minute of it costs past the free
+/// amount, in dollars (each vendor's own pricing page, 2026-12-05; Celesto's hourly rate over 60).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Machine { pub label: &'static str, pub os: &'static str, pub arch: &'static str, pub cpu: u32, pub ram_gb: u32, pub ubuntu: &'static str, pub factor: f64 }
+pub struct Machine { pub label: &'static str, pub os: &'static str, pub arch: &'static str, pub cpu: u32, pub ram_gb: u32, pub ubuntu: &'static str, pub factor: f64, pub usd_min: f64 }
 
 /// How a vendor's free amount comes: minutes each month (GitHub's by the organization's plan), minutes once for some
 /// days, or credit in dollars (each month or once).
@@ -41,58 +42,58 @@ pub struct Vendor {
     pub machines: &'static [Machine],
 }
 
-const fn m(label: &'static str, os: &'static str, arch: &'static str, cpu: u32, ram_gb: u32, ubuntu: &'static str, factor: f64) -> Machine { Machine { label, os, arch, cpu, ram_gb, ubuntu, factor } }
+const fn m(label: &'static str, os: &'static str, arch: &'static str, cpu: u32, ram_gb: u32, ubuntu: &'static str, factor: f64, usd_min: f64) -> Machine { Machine { label, os, arch, cpu, ram_gb, ubuntu, factor, usd_min } }
 
 /// The vendors SuperCI routes to, in no order (the team's order list decides).
 pub const VENDORS: &[Vendor] = &[
     // Private repositories' standard machines (public ones get 4 CPUs and are free). Included minutes by plan; a
     // Windows minute counts two, macOS ten.
     Vendor { word: "github", name: "GitHub", app: None, free: Free::Plan, cap: Cap::Budget, longest_min: 6 * 60, carrier: true, machines: &[
-        m("ubuntu-24.04", "linux", "x64", 2, 7, "ubuntu24", 1.0),
-        m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0),
-        m("windows-2025", "windows", "x64", 2, 7, "", 2.0),
-        m("macos-15", "macos", "arm64", 3, 7, "", 10.0),
+        m("ubuntu-24.04", "linux", "x64", 2, 7, "ubuntu24", 1.0, 0.006),
+        m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0, 0.005),
+        m("windows-2025", "windows", "x64", 2, 7, "", 2.0, 0.01),
+        m("macos-15", "macos", "arm64", 3, 7, "", 10.0, 0.062),
     ] },
     // 2-CPU minutes: a minute counts CPUs / 2, an Arm one 0.625 of that. With a card it bills past the free amount.
     Vendor { word: "blacksmith", name: "Blacksmith", app: Some(("blacksmith-sh", "useblacksmith")), free: Free::Monthly(3000), cap: Cap::Counted, longest_min: 6 * 60, carrier: true, machines: &[
-        m("blacksmith-2vcpu-ubuntu-2404", "linux", "x64", 2, 8, "ubuntu24", 1.0),
-        m("blacksmith-4vcpu-ubuntu-2404", "linux", "x64", 4, 16, "ubuntu24", 2.0),
-        m("blacksmith-8vcpu-ubuntu-2404", "linux", "x64", 8, 32, "ubuntu24", 4.0),
-        m("blacksmith-16vcpu-ubuntu-2404", "linux", "x64", 16, 64, "ubuntu24", 8.0),
-        m("blacksmith-32vcpu-ubuntu-2404", "linux", "x64", 32, 128, "ubuntu24", 16.0),
-        m("blacksmith-2vcpu-ubuntu-2404-arm", "linux", "arm64", 2, 6, "ubuntu24", 0.625),
-        m("blacksmith-4vcpu-ubuntu-2404-arm", "linux", "arm64", 4, 12, "ubuntu24", 1.25),
-        m("blacksmith-8vcpu-ubuntu-2404-arm", "linux", "arm64", 8, 24, "ubuntu24", 2.5),
-        m("blacksmith-16vcpu-ubuntu-2404-arm", "linux", "arm64", 16, 48, "ubuntu24", 5.0),
+        m("blacksmith-2vcpu-ubuntu-2404", "linux", "x64", 2, 8, "ubuntu24", 1.0, 0.004),
+        m("blacksmith-4vcpu-ubuntu-2404", "linux", "x64", 4, 16, "ubuntu24", 2.0, 0.008),
+        m("blacksmith-8vcpu-ubuntu-2404", "linux", "x64", 8, 32, "ubuntu24", 4.0, 0.016),
+        m("blacksmith-16vcpu-ubuntu-2404", "linux", "x64", 16, 64, "ubuntu24", 8.0, 0.032),
+        m("blacksmith-32vcpu-ubuntu-2404", "linux", "x64", 32, 128, "ubuntu24", 16.0, 0.064),
+        m("blacksmith-2vcpu-ubuntu-2404-arm", "linux", "arm64", 2, 6, "ubuntu24", 0.625, 0.0025),
+        m("blacksmith-4vcpu-ubuntu-2404-arm", "linux", "arm64", 4, 12, "ubuntu24", 1.25, 0.005),
+        m("blacksmith-8vcpu-ubuntu-2404-arm", "linux", "arm64", 8, 24, "ubuntu24", 2.5, 0.01),
+        m("blacksmith-16vcpu-ubuntu-2404-arm", "linux", "arm64", 16, 48, "ubuntu24", 5.0, 0.02),
     ] },
     // A 30-day trial; its default profiles run Ubuntu 22.04 (a team's own profiles may differ).
     Vendor { word: "namespace", name: "Namespace", app: Some(("namespace-managed-runners", "namespacelabs")), free: Free::Trial { minutes: 0, days: 30 }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: true, machines: &[
-        m("namespace-profile-default", "linux", "x64", 4, 16, "ubuntu22", 1.0),
-        m("namespace-profile-default-arm64", "linux", "arm64", 4, 16, "ubuntu22", 1.0),
+        m("namespace-profile-default", "linux", "x64", 4, 16, "ubuntu22", 1.0, 0.004),
+        m("namespace-profile-default-arm64", "linux", "arm64", 4, 16, "ubuntu22", 1.0, 0.004),
     ] },
     // 2-CPU minutes; jobs up to an hour on the free tier; no card, so it stops.
     Vendor { word: "groundbox", name: "Groundbox", app: Some(("groundbox-dev", "Ground-box")), free: Free::Monthly(3000), cap: Cap::StopsItself, longest_min: 60, carrier: true, machines: &[
-        m("groundbox-2vcpu-ubuntu-2404", "linux", "x64", 2, 8, "ubuntu24", 1.0),
-        m("groundbox-4vcpu-ubuntu-2404", "linux", "x64", 4, 16, "ubuntu24", 2.0),
-        m("groundbox-8vcpu-ubuntu-2404", "linux", "x64", 8, 32, "ubuntu24", 4.0),
-        m("groundbox-16vcpu-ubuntu-2404", "linux", "x64", 16, 64, "ubuntu24", 8.0),
+        m("groundbox-2vcpu-ubuntu-2404", "linux", "x64", 2, 8, "ubuntu24", 1.0, 0.0035),
+        m("groundbox-4vcpu-ubuntu-2404", "linux", "x64", 4, 16, "ubuntu24", 2.0, 0.007),
+        m("groundbox-8vcpu-ubuntu-2404", "linux", "x64", 8, 32, "ubuntu24", 4.0, 0.013),
+        m("groundbox-16vcpu-ubuntu-2404", "linux", "x64", 16, 64, "ubuntu24", 8.0, 0.0245),
     ] },
     // 5,000 minutes over a 14-day trial; builds stop when it ends.
     Vendor { word: "monkci", name: "Monk CI", app: Some(("monk-ci-runners", "MonkCi-Inc")), free: Free::Trial { minutes: 5000, days: 14 }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: true, machines: &[
-        m("monkci-ubuntu-24.04-2", "linux", "x64", 2, 7, "ubuntu24", 1.0),
-        m("monkci-ubuntu-24.04-8", "linux", "x64", 8, 32, "ubuntu24", 4.0),
+        m("monkci-ubuntu-24.04-2", "linux", "x64", 2, 7, "ubuntu24", 1.0, 0.004),
+        m("monkci-ubuntu-24.04-8", "linux", "x64", 8, 32, "ubuntu24", 4.0, 0.016),
     ] },
     // $5 for 30 days, no card; small machines for their names (standard: 2 CPUs, 4 GB). Starts take 1–2 minutes.
     Vendor { word: "celesto", name: "Celesto", app: Some(("celesto-ci", "CelestoAI")), free: Free::Credit { usd: 5, monthly: false }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: true, machines: &[
-        m("celesto-micro", "linux", "x64", 1, 2, "ubuntu24", 1.0),
-        m("celesto-small", "linux", "x64", 1, 4, "ubuntu24", 1.0),
-        m("celesto-standard", "linux", "x64", 2, 4, "ubuntu24", 1.0),
+        m("celesto-micro", "linux", "x64", 1, 2, "ubuntu24", 1.0, 0.00025),
+        m("celesto-small", "linux", "x64", 1, 4, "ubuntu24", 1.0, 0.000333),
+        m("celesto-standard", "linux", "x64", 2, 4, "ubuntu24", 1.0, 0.0005),
     ] },
     // $12 a month; without a card, two hours a job. Refuses carried jobs.
     Vendor { word: "avrea", name: "Avrea", app: Some(("avrea-organizations", "avrea-com")), free: Free::Credit { usd: 12, monthly: true }, cap: Cap::StopsItself, longest_min: 2 * 60, carrier: false, machines: &[
-        m("avrea-ubuntu-24.04-2-vcpu", "linux", "x64", 2, 8, "ubuntu24", 1.0),
-        m("avrea-ubuntu-24.04-4-vcpu", "linux", "x64", 4, 16, "ubuntu24", 2.0),
-        m("avrea-ubuntu-24.04-8-vcpu", "linux", "x64", 8, 32, "ubuntu24", 4.0),
+        m("avrea-ubuntu-24.04-2-vcpu", "linux", "x64", 2, 8, "ubuntu24", 1.0, 0.004),
+        m("avrea-ubuntu-24.04-4-vcpu", "linux", "x64", 4, 16, "ubuntu24", 2.0, 0.008),
+        m("avrea-ubuntu-24.04-8-vcpu", "linux", "x64", 8, 32, "ubuntu24", 4.0, 0.016),
     ] },
 ];
 
@@ -160,6 +161,33 @@ pub fn minutes_left(v: &Vendor, plan: &str, used: f64) -> Option<f64> {
         Free::Plan => Some(github_free_minutes(plan) as f64 - used),
         Free::Trial { minutes, .. } if minutes > 0 => Some(minutes as f64 - used),
         Free::Trial { .. } | Free::Credit { .. } => None,
+    }
+}
+
+/// What a vendor's jobs this month cost past its free amount, in dollars, from their minutes by its rule (`used`) and
+/// their price (`usd`, each job's whole minutes times its machine's price): minutes past a free count at their
+/// average price; past a credit, what it did not cover; a trial's, all of it (its end is the vendor's to know).
+pub fn past_free_usd(v: &Vendor, plan: &str, used: f64, usd: f64) -> f64 {
+    match (minutes_left(v, plan, used), v.free) {
+        // (Past a free count, it used more than none: its average price is there to take.)
+        (Some(left), _) => if left >= 0.0 { 0.0 } else { usd * (-left / used) },
+        (None, Free::Credit { usd: credit, .. }) => (usd - credit as f64).max(0.0),
+        (None, _) => usd,
+    }
+}
+
+/// Whether a vendor may be given a job now: never while its jobs stall; while its free minutes cover its running
+/// jobs (`running`, in its minutes); free only, while it stops by itself at its free amount (a trial, a credit);
+/// else while what the CI's jobs there cost past the free amount (`past`) and what its running jobs could still
+/// cost (`running_usd`) stay under `budget` (none: no limit).
+#[allow(clippy::too_many_arguments)]
+pub fn room(v: &Vendor, plan: &str, used: f64, running: f64, stalled: bool, free_only: bool, budget: Option<f64>, past: f64, running_usd: f64) -> bool {
+    if stalled { return false }
+    match minutes_left(v, plan, used) {
+        Some(left) if left - running > 0.0 => true,
+        None if free_only => true,
+        _ if free_only => false,
+        _ => budget.is_none_or(|b| past + running_usd < b),
     }
 }
 
@@ -258,6 +286,26 @@ mod tests {
         assert_eq!(decide(&["blacksmith", "groundbox", "aws"], &labels, false, &no_blacksmith).get("superci").map(String::as_str), Some("groundbox-2vcpu-ubuntu-2404"));
         assert!(decide(&["aws", "blacksmith"], &labels, false, &all).is_empty());
         assert!(decide(&[], &labels, false, &all).is_empty());
+    }
+
+    #[test]
+    fn what_a_vendor_cost_past_its_free_amount_and_whether_it_may_take_a_job() {
+        let (bs, ns, celesto, monk) = (vendor("blacksmith").unwrap(), vendor("namespace").unwrap(), vendor("celesto").unwrap(), vendor("monkci").unwrap());
+        // Minutes past the free count at their average price; within it, nothing; past a credit, what it left; a
+        // trial's, all of it.
+        assert_eq!([past_free_usd(bs, "free", 2000.0, 8.0), past_free_usd(bs, "free", 4000.0, 16.0), past_free_usd(celesto, "free", 0.0, 7.5), past_free_usd(celesto, "free", 0.0, 3.0), past_free_usd(ns, "free", 0.0, 2.0)],
+            [0.0, 4.0, 2.5, 0.0, 2.0]);
+        assert_eq!(past_free_usd(monk, "free", 6000.0, 24.0), 4.0);
+        // Never while its jobs stall; while its free minutes cover what runs, whatever its spend.
+        assert!(!room(bs, "free", 0.0, 0.0, true, false, None, 0.0, 0.0));
+        assert!(room(bs, "free", 2000.0, 60.0, false, true, Some(1.0), 99.0, 9.0));
+        // Free only: one that stops by itself may; one counted by minutes, past them, may not.
+        assert!(room(ns, "free", 0.0, 0.0, false, true, None, 0.0, 0.0));
+        assert!(!room(bs, "free", 2990.0, 60.0, false, true, None, 0.0, 0.0));
+        // Past them: while what it cost and what runs stay under the budget; no budget, always.
+        assert!(room(bs, "free", 3100.0, 60.0, false, false, Some(10.0), 2.0, 0.24));
+        assert!(!room(bs, "free", 3100.0, 60.0, false, false, Some(10.0), 9.9, 0.24));
+        assert!(room(ns, "free", 0.0, 0.0, false, false, None, 500.0, 1.0));
     }
 
     #[test]

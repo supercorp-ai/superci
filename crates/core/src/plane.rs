@@ -762,6 +762,24 @@ pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_sec
     cloudflare_measured_usd(over(cpu_secs, 375.0 * 60.0), over(memory_byte_secs, 25.0 * 3600.0 * 1_073_741_824.0), over(disk_byte_secs, 200.0 * 3600.0 * 1e9), over(tx_bytes, 1e12))
 }
 
+/// What Workers Paid includes each month, at list prices: the free usage of a Cloudflare account (see
+/// `cloudflare_billed_usd`), when no bill of it was read.
+pub fn cloudflare_included_usd() -> f64 { cloudflare_measured_usd(375.0 * 60.0, 25.0 * 3600.0 * 1_073_741_824.0, 200.0 * 3600.0 * 1e9, 0.0) }
+
+/// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
+pub const MODAL_CREDITS_USD: f64 = 30.0;
+
+/// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
+/// (`billed`); else SuperCI's own spend there (`spent`) against what the cloud gives. AWS gives nothing for this.
+pub fn free_used(provider: &str, billed: Option<f64>, spent: f64) -> bool {
+    match (billed, provider) {
+        (Some(billed), _) => billed > 0.0,
+        (None, "cloudflare") => spent >= cloudflare_included_usd(),
+        (None, "modal") => spent >= MODAL_CREDITS_USD,
+        (None, _) => true,
+    }
+}
+
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
 pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
 
@@ -1197,6 +1215,10 @@ pub struct Routing {
     /// AWS's spot and on-demand machines). At it, jobs go to the providers of other accounts in the order.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_usd: std::collections::BTreeMap<String, f64>,
+    /// Cloud accounts that take jobs only within what the cloud gives for free (Cloudflare's included usage, Modal's
+    /// credits), their providers together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_free: Vec<String>,
     /// The same two for a day (UTC): a runaway day stops that day, not at the month's limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_usd: Option<f64>,
@@ -1397,13 +1419,20 @@ pub struct Pool {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub off: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_jobs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub monthly_usd: Option<f64>,
+    /// Free only: it takes jobs only within what its provider gives for free (a runner service's free minutes or
+    /// credit, Cloudflare's included usage, Modal's credits). None: a runner service's are, a cloud's are not (see
+    /// `free_only`). With it off, `monthly_usd` is the most it may spend in a month (a runner service's past its
+    /// free amount), or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub free: Option<bool>,
     /// AWS's: the regions its machines start in, in order (the next when one has no room). None: all of the regions
     /// the control plane is set up in (`Config::aws_regions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub regions: Vec<String>,
 }
 
 impl Pool {
-    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None } }
+    pub fn of(cloud: &str) -> Pool { Pool { regions: vec![], off: false, cloud: cloud.to_string(), max_jobs: None, monthly_usd: None, free: None } }
+    /// Whether it takes jobs only within its provider's free amount (`free`; unsaid, a runner service's do).
+    pub fn free_only(&self) -> bool { self.free.unwrap_or(crate::vendors::vendor(&self.cloud).is_some()) }
 }
 
 impl Routing {
@@ -2883,6 +2912,8 @@ impl<'a> ControlPlane<'a> {
             "account_limits": true,
             // (And for a day; and what the AWS account's own budget does.)
             "daily_limits": true,
+            // (And free only, for a runner and a cloud account, and a runner service's spend past its free amount.)
+            "spend_choices": true,
             // (And its settings kept and written through it, with their version: see `SETTINGS`.)
             "settings": true,
             "settings_version": self.settings_now().await.map(|(s, _)| s.version).unwrap_or(0),
@@ -3814,7 +3845,13 @@ impl<'a> ControlPlane<'a> {
                     continue
                 }
             }
-            if let Some(cap) = pool.and_then(|p| p.monthly_usd) {
+            // Free only (the runner, or its account): within what its cloud gives for free this month.
+            if (pool.is_some_and(|p| p.free_only()) || routing.account_free.iter().any(|a| a == account)) && self.past_free(account, &spend).await? {
+                let said = format!("{} takes jobs only within its free usage, and this month's is used (`superci runners update {cloud} --monthly-usd=N` lets it spend)", if pool.is_some_and(|p| p.free_only()) { name.to_string() } else { format!("the {} account", cloud_name(account)) });
+                if !never.contains(&said) { never.push(said) }
+                continue
+            }
+            if let Some(cap) = pool.and_then(|p| p.monthly_usd).filter(|_| !pool.is_some_and(|p| p.free_only())) {
                 if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
             }
             let max = pool.and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(cloud)));
@@ -4150,6 +4187,14 @@ impl<'a> ControlPlane<'a> {
         // (Those not counted yet, whenever queued: what reads these keeps to its own days, the month's or a period's.)
         for (_, j) in live.iter().filter(|(_, j)| j.counted_usd.is_none()) { add(j, &mut hours, &mut spend, &mut queues) }
         Ok((hours, spend, queues))
+    }
+
+    /// Whether a cloud account's free usage this month is used: its bill as a computer read it this month (anything
+    /// billed), else SuperCI's own spend there against what the cloud gives (AWS gives nothing for this).
+    async fn past_free(&self, account: &str, spend: &std::collections::HashMap<String, f64>) -> Result<bool> {
+        let bills: serde_json::Map<String, serde_json::Value> = get_json(self.store, BILLS).await?.unwrap_or_default();
+        let billed = bills.get(account).filter(|b| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(self.clock.now_ms()))).map(|b| b["billed"].as_f64().unwrap_or(0.0));
+        Ok(free_used(self.config.records.provider_of(account), billed, self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account)))
     }
 
     /// What machines cost this month and today, by place (see `place_of`).

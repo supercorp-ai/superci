@@ -1299,7 +1299,7 @@ fn gpus_and_windows_get_their_own_images_types_and_prices() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     // A GPU: the image with NVIDIA's drivers, T4 machines first.
@@ -1360,7 +1360,7 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/gpu=any")));
     let launch = clouds.calls.borrow().iter().find(|c| c.1 == "https://runners.acme.workers.dev/launch").cloned().expect("agent launch");
@@ -1446,7 +1446,7 @@ fn an_image_of_ones_own_goes_to_a_further_modal_workspaces_launcher_too() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.launchers = vec![Launcher { cloud: "modal-acme-two".into(), url: "https://acme-two--superci-runners.modal.run".into() }];
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal-acme-two".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal-acme-two".into(), max_jobs: None, monthly_usd: None, free: None }];
     config.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "modal-acme-two".into(), provider: "modal".into(), cloud_id: Some("acme-two".into()) }], runners: vec![superci_core::plane::RunnerRecord { name: "modal-acme-two".into(), account: "modal-acme-two".into(), gone: false, on_demand: false, function: false }], ..Default::default() };
     config.routing.images = [("rust-ci".to_string(), RunnerImage { reference: "ghcr.io/acme/ci:2".into(), modal_secret: Some("ghcr-read".into()) })].into_iter().collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
@@ -1468,7 +1468,7 @@ fn an_aws_account_with_no_gpu_quota_fails_gpu_jobs_at_once_saying_what_to_raise(
     config.app = Some(app());
     config.containers = true;
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/gpu=l4")));
     let j = job(&store, 1);
@@ -1486,7 +1486,7 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     config.app = Some(app());
     config.containers = true;
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }, Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     let run = |r: Request| block_on(plane.handle(r));
 
@@ -1526,7 +1526,7 @@ fn jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_a
         let mut config = Config::new(PLANE_ID.into());
         config.app = Some(app());
         config.containers = true;
-        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs, monthly_usd: None }];
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs, monthly_usd: None, free: None }];
         let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
         for id in 1..=21 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
         assert!((1..=20).all(|id| job(&store, id)["state"] == "launched"), "{max_jobs:?}");
@@ -1539,7 +1539,7 @@ fn jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_a
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     for id in 1..=30 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
     assert!((1..=30).all(|id| job(&store, id)["state"] == "launched"), "{:?}", (1..=30).map(|id| job(&store, id)["error"].clone()).collect::<Vec<_>>());
@@ -1554,7 +1554,7 @@ fn a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_r
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.containers = true;
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(5), monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(5), monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     for id in 1..=45 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
     let state = |id: u64| job(&store, id)["state"].as_str().unwrap_or_default().to_string();
@@ -1578,7 +1578,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     config.containers = true;
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(1), monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(1), monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     let run = |r: Request| block_on(plane.handle(r));
 
@@ -1602,7 +1602,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: Some(1.0) }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: Some(1.0), free: None }];
     let store = Mem::default();
     store.0.borrow_mut().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
         "installation_id": 42, "cloud": "aws", "usd_per_hour": 2.0, "seen_in_progress": true }).to_string());
@@ -1612,7 +1612,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     assert_eq!((job(&store, 51)["state"].as_str(), job(&store, 51)["on_demand"].as_bool()), (Some("launched"), Some(true)), "{}", job(&store, 51));
     assert_eq!(field(launches(&clouds).last().unwrap(), "InstanceMarketOptions.MarketType"), "");
     // With on-demand turned off there is nothing below: it fails with why.
-    config.routing.order.push(Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None });
+    config.routing.order.push(Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, free: None });
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 52, "acme/app", None)));
     let e = job(&store, 52)["error"].as_str().unwrap().to_string();
@@ -1682,6 +1682,49 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or `superci limits update --daily-usd=N` makes room"), "{e}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert!(status["daily_limits"] == true && status["spend_today"]["aws"].as_f64().is_some_and(|t| t < 4.0) && status["spend"]["aws"].as_f64().is_some_and(|m| m > 50.0), "{}", status["spend_today"]);
+}
+
+/// Free only, for a runner or its cloud account: it takes jobs while its cloud's free usage lasts (its bill as read
+/// this month, else SuperCI's own spend against what the cloud includes); past it, the job goes on down the order, or
+/// fails saying why. An amount set beside it counts for nothing.
+#[test]
+fn a_runner_or_account_kept_free_only_takes_jobs_while_its_clouds_free_usage_lasts() {
+    let (clouds, wakes, cache, own) = (FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let store = Mem::default();
+    // An hour of a dollar's machine on Cloudflare this month: more than Workers Paid includes.
+    store.0.borrow_mut().insert("job:60".into(), serde_json::json!({ "job_id": 60, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
+        "installation_id": 42, "cloud": "cloudflare", "usd_per_hour": 1.0, "seen_in_progress": true }).to_string());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    config.routing.order = vec![Pool { free: Some(true), monthly_usd: Some(0.01), ..Pool::of("cloudflare") }];
+    let place = |config: &Config, id: u64| {
+        block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: Some(&own) }.handle(job_event("queued", id, "acme/app", None)));
+        job(&store, id)
+    };
+    let j = place(&config, 61);
+    assert_eq!(j["state"], "failed");
+    assert!(j["error"].as_str().unwrap().contains("Cloudflare takes jobs only within its free usage, and this month's is used"), "{j}");
+    // Its bill, read this month, says nothing was billed: free still, whatever SuperCI counted (and the amount beside
+    // it counts for nothing).
+    store.0.borrow_mut().insert("bills".into(), serde_json::json!({ "cloudflare": { "metered": 1.0, "billed": 0.0, "at_ms": 1_790_000_000_000u64 } }).to_string());
+    assert_eq!(place(&config, 62)["state"], "launched");
+    // Its account kept free only, with a bill that billed something: the account says so.
+    store.0.borrow_mut().insert("bills".into(), serde_json::json!({ "cloudflare": { "metered": 1.0, "billed": 0.4, "at_ms": 1_790_000_000_000u64 } }).to_string());
+    config.routing.order = vec![Pool::of("cloudflare")];
+    config.routing.account_free = vec!["cloudflare".into()];
+    let j = place(&config, 63);
+    assert!(j["error"].as_str().unwrap().contains("the Cloudflare account takes jobs only within its free usage"), "{j}");
+    // Neither: as before.
+    config.routing.account_free.clear();
+    assert_eq!(place(&config, 64)["state"], "launched");
+    // What each cloud gives: Cloudflare what Workers Paid includes, Modal its credits, AWS nothing; a bill read, its word.
+    use superci_core::plane::{cloudflare_included_usd, free_used, MODAL_CREDITS_USD};
+    assert!((0.7..0.75).contains(&cloudflare_included_usd()));
+    assert_eq!([free_used("cloudflare", None, 0.5), free_used("cloudflare", None, 0.8), free_used("modal", None, 29.0), free_used("modal", None, MODAL_CREDITS_USD), free_used("aws", None, 0.0), free_used("aws", Some(0.0), 9.0), free_used("modal", Some(0.01), 0.0)],
+        [false, true, false, true, true, false, true]);
+    // A runner service's are free only unless set; a cloud's are not.
+    assert!(Pool::of("blacksmith").free_only() && !Pool::of("cloudflare").free_only() && !Pool { free: Some(false), ..Pool::of("blacksmith") }.free_only());
 }
 
 struct MovingClock(std::cell::Cell<u64>);
@@ -2895,7 +2938,7 @@ fn with_no_spot_machine_the_job_goes_to_the_next_place_in_the_order() {
     config.containers = true;
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.aws_regions = vec!["us-east-1".into(), "us-east-2".into()];
-    config.routing.order = ["aws", "cloudflare", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None }).collect();
+    config.routing.order = ["aws", "cloudflare", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, free: None }).collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     let run = |r: Request| block_on(plane.handle(r));
     // The standard machine fits Cloudflare: the job runs there, and no on-demand machine is asked for.
@@ -3516,7 +3559,7 @@ fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_s
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }, Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     // No spot machine, and on-demand is off: the job waits (it does not fail), however many times it is tried.
     block_on(plane.handle(webhook("queued", None)));
@@ -3550,7 +3593,7 @@ fn a_provider_that_cannot_start_the_machine_sends_the_job_to_the_next_in_the_ord
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = ["cloudflare", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None }).collect();
+    config.routing.order = ["cloudflare", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, free: None }).collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     // The job starts on AWS (a spot machine) at once: it does not wait on Cloudflare.
@@ -3588,7 +3631,7 @@ fn a_provider_that_refuses_what_a_job_asks_is_passed_by_and_only_all_refusing_fa
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = ["modal", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None }).collect();
+    config.routing.order = ["modal", "aws", "aws-on-demand"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, free: None }).collect();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 7, "acme/app", None, "superci/gpu=any")));
     let j = job(&store, 7);
@@ -8422,7 +8465,7 @@ fn a_gpu_job_refused_spot_for_the_accounts_limit_with_on_demand_turned_off_says_
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None }, Pool { regions: vec![], off: true, cloud: superci_core::plane::AWS_ON_DEMAND.into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }, Pool { regions: vec![], off: true, cloud: superci_core::plane::AWS_ON_DEMAND.into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/gpu=l4")));
     let e = job(&store, 1)["error"].as_str().unwrap_or_default().to_string();
@@ -9346,7 +9389,31 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         // Blacksmith's job ends: its minutes counted, its running one no longer held against it.
         run(vendor_job("completed", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 5));
         assert!(!store.0.borrow().contains_key("vendor-live:acme:blacksmith:501"));
+        // And what each job cost at its machine's price ($0.008 a minute on 4 CPUs, $0.004 on 2).
+        assert_eq!(store.0.borrow().get(&format!("vendor-usd:acme:blacksmith:{}:501", superci_core::plane::month_of(1_789_900_000_000))).map(String::as_str), Some("0.02"));
     }
+    // Past its free minutes (100 more on 2 CPUs: 3,085 of 3,000): free only, as a runner service is unless set, it
+    // takes no job; with a monthly amount, while what it cost past them (≈ $0.34 of $12.34) stays under it; with no
+    // limit, always.
+    run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 509, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 100));
+    store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
+    let alarm = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
+    let to_blacksmith = Some(r#"{"superci/cpu=4":"blacksmith-4vcpu-ubuntu-2404"}"#);
+    config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    config.routing.order[0] = Pool { free: Some(false), monthly_usd: Some(5.0), ..Pool::of("blacksmith") };
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
+    let status = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let bs = &status["label_rows"]["owners"][0]["vendors"][0];
+    assert!((bs["usd"].as_f64().unwrap() - 12.34).abs() < 1e-9 && (0.33..0.35).contains(&bs["past_usd"].as_f64().unwrap()), "{bs}");
+    config.routing.order[0].monthly_usd = Some(0.3);
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    config.routing.order[0].monthly_usd = None;
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
     // GitHub's own row on a paid plan: the organization's variable; its minutes as its billing says (Linux 2,990 and
     // a macOS minute, ten: all of Team's 3,000) when more than counted here.
     *plan.borrow_mut() = "team";
@@ -9417,7 +9484,8 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         use superci_core::plane::{Allow, Queue};
         let store = Mem::default();
         let mut queued = config.clone();
-        queued.routing.order = vec![Pool::of("cloudflare")];
+        // (Groundbox connected, taken out of the default order: the other queues have it.)
+        queued.routing.order = vec![Pool::of("cloudflare"), Pool { off: true, ..Pool::of("groundbox") }];
         let forks = Allow { forks: true, ..Default::default() };
         queued.records.queues = vec![Queue { name: "standard".into(), order: vec!["cloudflare".into()], allow: forks.clone(), ..Default::default() },
             Queue { name: "release".into(), order: vec!["groundbox".into(), "cloudflare".into()], allow: Allow { branches: vec!["main".into()], ..forks.clone() }, ..Default::default() },
@@ -9637,6 +9705,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_aws_account_with_no_gpu_quota_fails_gpu_jobs_at_once_saying_what_to_raise,
         the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it,
         limits_make_jobs_wait_or_move_down_the_order,
+        a_runner_or_account_kept_free_only_takes_jobs_while_its_clouds_free_usage_lasts,
         gitlab_jobs_with_the_label_in_their_tags_get_a_machine_and_a_project_runner_of_their_own,
         a_failing_runner_that_would_not_start_is_started_by_the_next_sweep,
         a_machine_that_fails_to_start_is_tried_again_and_a_job_with_no_place_fails_at_once,
@@ -9887,7 +9956,7 @@ fn what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_stat
     config.app = Some(app());
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None }];
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "modal".into(), max_jobs: None, monthly_usd: None, free: None }];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let status = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["cloud_says"].clone();
     assert_eq!(status(), serde_json::json!([]), "nothing said yet");

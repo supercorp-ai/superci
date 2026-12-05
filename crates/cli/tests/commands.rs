@@ -438,6 +438,25 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     text(&["runners", "create", "groundbox"]);
     assert_eq!(order().iter().filter(|(c, _)| c == "groundbox").count(), 1);
     assert_eq!(json(&home, &["runners", "order", "groundbox", "cloudflare"]).1["order"], serde_json::json!(["groundbox", "cloudflare"]));
+    // What it may spend: free only unless set; past its free amount, an amount a month, or no limit; free again.
+    let pool = || json(&home, &["status"]).1["status"]["routing"]["order"].as_array().cloned().unwrap_or_default().into_iter().find(|p| p["cloud"] == "groundbox").unwrap_or_default();
+    assert!(pool()["free"].is_null() && pool()["monthly_usd"].is_null());
+    text(&["runners", "update", "groundbox", "--monthly-usd=20"]);
+    assert_eq!((pool()["free"].as_bool(), pool()["monthly_usd"].as_f64()), (Some(false), Some(20.0)));
+    text(&["runners", "update", "groundbox", "--monthly-usd=none"]);
+    assert_eq!((pool()["free"].as_bool(), pool()["monthly_usd"].as_f64()), (Some(false), None));
+    text(&["runners", "update", "groundbox", "--monthly-usd=free"]);
+    assert_eq!((pool()["free"].as_bool(), pool()["monthly_usd"].as_f64()), (Some(true), None));
+    // A cloud and its account free only too (Cloudflare's included usage); AWS gives nothing for it.
+    text(&["runners", "update", "cloudflare", "--monthly-usd=free"]);
+    let said = text(&["accounts", "update", "cloudflare", "--monthly-usd=free"]);
+    assert!(json(&home, &["status"]).1["status"]["routing"]["account_free"] == serde_json::json!(["cloudflare"]), "{said}");
+    let limits = text(&["limits", "retrieve"]);
+    assert!(limits.contains("The account cloudflare takes jobs only within its free usage") && limits.contains("Cloudflare takes jobs only within its free usage"), "{limits}");
+    let o = superci(&home, &["accounts", "update", "aws", "--monthly-usd=free"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Nothing free there"), "{}", String::from_utf8_lossy(&o.stderr));
+    text(&["accounts", "update", "cloudflare", "--monthly-usd=none"]);
+    text(&["runners", "update", "cloudflare", "--monthly-usd=none"]);
     // GitHub's own: no App to install.
     assert!(!text(&["runners", "create", "github"]).contains("github.com/apps/"));
     // A word that is no vendor's nor a cloud's: the vendors listed.

@@ -4208,6 +4208,10 @@ impl Dashboard {
                 }
                 // (A limit for a day, and a budget in AWS itself, need a control plane that keeps them.)
                 let newer = status.as_ref().is_some_and(|s| s["daily_limits"] == true);
+                // (And free only, for a runner or an account, needs one that keeps it.)
+                if field("spend") == "free" && !status.as_ref().is_some_and(|s| s["spend_choices"] == true) {
+                    return Ok(message(409, "Update the control plane first", "Free only needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it."))
+                }
                 if limits && !newer && (money("daily").is_some() || !["", "none"].contains(&field("budget").as_str())) {
                     return Ok(message(409, "Update the control plane first", "A limit for a day, and a budget in AWS itself, need a newer control plane: update it on the Control plane page (or `superci planes update`), then set them."))
                 }
@@ -4219,6 +4223,13 @@ impl Dashboard {
                         // (Every provider's first account, and each further one; AWS's own budget is AWS's.)
                         if !["aws", "cloudflare", "modal"].contains(&account.as_str()) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "An account's limit is for one of its accounts: aws, cloudflare, modal, or a further one by its word. Nothing has changed.")) }
                         let (was, limit) = (routing.account_usd.get(&account).copied(), usd());
+                        // Free only, up to an amount, or no limit (a form without the choice: the amount alone).
+                        let spend = field("spend");
+                        if spend == "cap" && limit.is_none() { return Ok(message(400, "How much a month?", "Up to a monthly amount needs the amount.")) }
+                        if spend == "free" && !["cloudflare", "modal"].contains(&records.accounts.iter().find(|a| a.name == account).map_or(account.as_str(), |a| a.provider.as_str())) { return Ok(message(400, "Nothing free there", "Only Cloudflare (its included usage) and Modal (its credits) give something for free: set a monthly amount, or no limit.")) }
+                        if !spend.is_empty() { routing.account_free.retain(|a| *a != account) }
+                        if spend == "free" { routing.account_free.push(account.clone()) }
+                        let limit = if spend == "free" { None } else { limit };
                         match limit { Some(n) => { routing.account_usd.insert(account.clone(), n); } None => { routing.account_usd.remove(&account); } }
                         if newer { match money("daily") { Some(n) => { routing.account_daily_usd.insert(account.clone(), n); } None => { routing.account_daily_usd.remove(&account); } } }
                         if account != "aws" && !["", "none"].contains(&field("budget").as_str()) { return Ok(message(400, "A budget in the account itself is AWS's", "")) }
@@ -4467,9 +4478,15 @@ impl Dashboard {
                             }
                         }
                         if field("action") == "pool" {
+                            // Its spend: free only, up to a monthly amount, or no limit (a form without the choice: the
+                            // amount alone, as before).
+                            let cap = field("usd").parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                            let spend = field("spend");
+                            if spend == "cap" && cap.is_none() { return Ok(message(400, "How much a month?", "Up to a monthly amount needs the amount: $1 or more.")) }
+                            if spend == "free" && records.provider_of(&cloud) == "aws" { return Ok(message(400, "AWS gives nothing for free here", "Its machines are billed from the first minute: set a monthly amount, or no limit.")) }
                             order.iter_mut().filter(|p| p.cloud == cloud).for_each(|p| {
                                 p.max_jobs = field("max").parse().ok().filter(|n| *n > 0 && *n <= 999);
-                                p.monthly_usd = field("usd").parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                                (p.free, p.monthly_usd) = match spend.as_str() { "free" => (Some(true), None), "cap" => (Some(false), cap), "none" => (Some(false), None), _ => (p.free, cap) };
                             });
                         }
                         routing.order = order;
@@ -5401,6 +5418,8 @@ impl Dashboard {
     fn provider_page(&self, v: Option<&PlaneView>) -> String {
         let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
         let word = self.provider_shown.clone();
+        // A runner service connected (in the order): a page of its own.
+        if let Some((v, x)) = v.zip(superci_core::vendors::vendor(&word)).filter(|(v, _)| v.order().iter().any(|p| p.cloud == word)) { return service_page(v, x, &self.quotas, self.aws_look()) }
         let Some(v) = v.filter(|v| v.clouds().contains(&word)) else { return format!(r#"<div class="bar"><h1 class="page-title">Provider</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such provider", "It is not one of this CI's accounts.", "")) };
         let provider = v.records().provider_of(&word).to_string();
         let (title, sub) = self.provider_said(v, &word);
@@ -5439,6 +5458,7 @@ impl Dashboard {
                 .replacen(r#"<input type="hidden" name="action""#, &format!(r#"<input type="hidden" name="provider" value="{}"><input type="hidden" name="action""#, esc(&word)), 1);
             let routing = v.routing();
             let said = match (routing.account_usd.get(&word), routing.account_daily_usd.get(&word)) {
+                _ if routing.account_free.contains(&word) => format!("{} this month · free only", usd(v.spend_account(&word))),
                 (None, None) => format!("{} this month · no limit", usd(v.spend_account(&word))),
                 (m, d) => [m.map(|m| format!("{} of {} this month", usd(v.spend_account(&word)), usd(*m))), d.map(|d| format!("{} of {} today", usd(v.spend_today_account(&word)), usd(*d)))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
             };
@@ -7210,11 +7230,56 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     let how = if x.app.is_some() { "Through its GitHub App" } else { "GitHub's own machines" };
     let (line, state) = vendor_state(v, x.word, how.to_string());
     let line = if line == how { format!("{how} · {}", vendor_free(x).to_lowercase()) } else { line };
+    // (And what it may spend: free only unless set.)
+    let line = format!("{line} · {}", spend_said(&v.order().into_iter().find(|p| p.cloud == x.word).unwrap_or_else(|| superci_core::plane::Pool::of(x.word))).to_lowercase());
     let state = if state.is_empty() { pill("good", "Connected") } else { state };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
-    let remove = format!(r#"<form method="post" action="/routing" onsubmit="return confirm('Remove {0}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{1}"><input type="hidden" name="next" value="providers"><button class="button secondary sm">Remove</button></form>"#, esc(x.name), x.word);
-    format!(r#"<div class="prov-card still"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}{remove}</span></span><span class="rchips">{chips}</span></div>"#, logo(x.word, 40), esc(x.name), esc(&line))
+    format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
+}
+
+/// A runner service's own page, as a cloud's is: its runner (the queues it is in, its menu), what there is to know of
+/// it (its free amount, each organization's minutes and App, what it cost past its free amount, its machines and
+/// their prices), its spend, and removing it, last.
+fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>) -> String {
+    let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
+    let order = v.order();
+    let (i, p) = order.iter().enumerate().find(|(_, p)| p.cloud == x.word).map(|(i, p)| (i, p.clone())).unwrap_or_else(|| (0, superci_core::plane::Pool::of(x.word)));
+    let current = order.iter().map(|p| p.cloud.clone()).collect::<Vec<_>>().join(",");
+    let (queues, _) = view_queues(v);
+    // Its runner: as its row in Routing shows it, with the queues it is in; its settings in the same dialog.
+    let (logo_key, name, what) = pool_text(v, &p);
+    let (what, state) = if p.off { (what, pill("open", "taken out")) } else { pool_state(v, &p, what, look) };
+    let inq: Vec<&str> = queues.iter().filter(|q| q.order.contains(&p.cloud)).map(|q| q.name.as_str()).collect();
+    let inq = if inq.is_empty() { "In no queue".to_string() } else { format!("In {}", inq.join(", ")) };
+    let gear = if p.off { String::new() } else { step_menu(v, &p, Some(i), &name, "") };
+    let row = format!(r#"<li class="pool step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{} · {}</small></span>{gear}</div></li>"#, logo(&logo_key, 28), esc(&name), esc(&inq), esc(&what));
+    let dialogs = dialogs_in(&pools_card(v, quotas, look, None), &format!(r#"id="pool-{i}""#));
+    // What there is to know: each organization's minutes and App; what it cost past its free amount; its machines.
+    let st = v.status.clone().unwrap_or_default();
+    let orgs: String = st["label_rows"]["owners"].as_array().into_iter().flatten().filter_map(|o| o["vendors"].as_array().and_then(|xs| xs.iter().find(|y| y["vendor"] == x.word)).map(|y| (o["owner"].as_str().unwrap_or_default().to_string(), y.clone()))).map(|(owner, y)| {
+        let left = y["left"].as_f64().map(|l| format!("{} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x).to_lowercase()));
+        let app = match y["installed"].as_bool() { Some(false) => format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(y["app"].as_str().unwrap_or_default())), Some(true) => pill("good", "App installed"), None => String::new() };
+        folded_fact(&owner, &esc(&left), "", &app)
+    }).collect();
+    let past = vendor_past_usd(v, x.word);
+    // Its machines, a row each: its label, size, system and price a minute past the free amount.
+    let machine_rows: String = x.machines.iter().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td><td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch, m.usd_min)).collect();
+    let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th><th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)));
+    let facts = format!(r#"<div class="qsecs">{}{orgs}{}{}{}</div>"#,
+        folded_fact("Free amount", &esc(&vendor_free(x)), "", ""),
+        folded_fact("Past its free amount", &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' whole minutes times each machine's price, as its pricing page says it.", ""),
+        machines,
+        folded_fact("Runs from a computer", if x.carrier { "Through a repository's carrier" } else { "Passed over: it takes no carried jobs" }, "", ""));
+    // Its spend, a line opened in place; removing it, last.
+    let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
+        esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
+    let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="next" value="providers"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
+    let (_, top_state) = vendor_state(v, x.word, String::new());
+    let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
+    format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
+<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=routing">Routing ›</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section><section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
+        logo(x.word, 32), esc(x.name), esc(&service_what(x)))
 }
 
 /// What a runner service gives for free, as a row says it.
@@ -7244,13 +7309,40 @@ fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
     // (A trial or credit it stops by itself at: no count of SuperCI's, its own end said.)
     let left = |x: &serde_json::Value| x["left"].as_f64().map(|l| format!("{}{of} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x0).to_lowercase()));
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();
-    let what = format!("{what} · {}", counts.join(" · "));
+    let past = vendor_past_usd(v, word);
+    let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} past them", usd(past)) } else { String::new() });
     let state = if let Some((_, x)) = each.iter().find(|(_, x)| x["installed"] == false) {
         format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(x["app"].as_str().unwrap_or_default()))
     } else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
     else if each.iter().all(|(_, x)| x["left"].as_f64().is_some_and(|l| l - x["running"].as_f64().unwrap_or(0.0) <= 0.0)) { pill("open", "Used up") }
     else { String::new() };
     (what, state)
+}
+
+/// A runner's or an account's monthly spend, one of three: free only (where its provider gives something for free),
+/// up to an amount, or no limit; `note` says what each means for it.
+fn spend_field(free_choice: bool, free_only: bool, cap: Option<f64>, note: &str) -> String {
+    let on = |yes: bool| if yes { " checked" } else { "" };
+    let free = if free_choice { format!(r#"<label class="check"><input type="radio" name="spend" value="free"{}> Free only</label>"#, on(free_only)) } else { String::new() };
+    format!(r#"<div class="field"><span>Monthly spend</span><div class="spend-pick">{free}<label class="check"><input type="radio" name="spend" value="cap"{}> Up to <span class="money">$<input type="number" name="usd" min="1" step="1" placeholder="50"{} onfocus="this.form.elements.spend.value='cap'"></span> a month</label><label class="check"><input type="radio" name="spend" value="none"{}> No limit</label></div><small>{}</small></div>"#,
+        on(!(free_only && free_choice) && cap.is_some()), cap.map(|n| format!(r#" value="{n:.0}""#)).unwrap_or_default(), on(!(free_only && free_choice) && cap.is_none()), esc(note))
+}
+
+/// What a runner service's jobs cost past its free amount this month, every organization's together (estimated from
+/// their minutes and its prices).
+fn vendor_past_usd(v: &PlaneView, word: &str) -> f64 {
+    v.status.as_ref().map(|s| s["label_rows"]["owners"].as_array().into_iter().flatten().flat_map(|o| o["vendors"].as_array().into_iter().flatten()).filter(|x| x["vendor"] == word).filter_map(|x| x["past_usd"].as_f64()).sum()).unwrap_or(0.0)
+}
+
+/// A runner's spend in a few words: free only, up to an amount a month (past its free amount, for a runner service),
+/// or no limit.
+fn spend_said(p: &superci_core::plane::Pool) -> String {
+    let past = if superci_core::vendors::vendor(&p.cloud).is_some() { " past its free amount" } else { "" };
+    match (p.free_only(), p.monthly_usd) {
+        (true, _) => "Free only".into(),
+        (false, Some(cap)) => format!("Up to {} a month{past}", superci_core::plane::dollars(cap)),
+        (false, None) => format!("No limit{past}"),
+    }
 }
 
 /// A count with thousands set apart (3,000).
@@ -7305,13 +7397,16 @@ fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove:
     // (A vendor's: what holds it is its free minutes, nothing to set.)
     if let Some(x) = superci_core::vendors::vendor(&p.cloud) {
         let remove = if remove.is_empty() { String::new() } else { format!("<hr>{remove}") };
-        return format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}, its only limit.<br>When they run low, jobs go on down the order.</span>{remove}</div></details>"#, esc(name), esc(&vendor_free(x)))
+        let settings = dialog.map(|i| format!(r#"<button type="button" onclick="this.closest('details').open=false;document.getElementById('pool-{i}').showModal()">Settings…</button>"#)).unwrap_or_default();
+        let past = vendor_past_usd(v, x.word);
+        let past = if past > 0.0 { format!("<br>≈ {} past its free amount this month", usd(past)) } else { String::new() };
+        return format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}{past}</span>{settings}{remove}</div></details>"#, esc(name), esc(&spend_said(p)), esc(&vendor_free(x)))
     }
     let spent = v.spend(&p.cloud);
     let at_once = match p.max_jobs.or_else(|| v.default_jobs_at_once(v.records().provider_of(&p.cloud))) {
         Some(n) => format!("Up to {n} jobs at once"), None => capitalized(&as_many_as_allowed(v.records().provider_of(&p.cloud))),
     };
-    let month = match p.monthly_usd { Some(c) => format!("{} of {} this month", usd(spent), usd(c)), None => format!("{} this month · no budget", usd(spent)) };
+    let month = match (p.free_only(), p.monthly_usd) { (true, _) => format!("{} this month · free only", usd(spent)), (false, Some(c)) => format!("{} of {} this month", usd(spent), usd(c)), (false, None) => format!("{} this month · no budget", usd(spent)) };
     let settings = dialog.map(|i| format!(r#"<button type="button" onclick="this.closest('details').open=false;document.getElementById('pool-{i}').showModal()">Settings…</button>"#)).unwrap_or_default();
     let remove = if remove.is_empty() { String::new() } else { format!("<hr>{remove}") };
     format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}</span>{settings}{remove}</div></details>"#, esc(name), esc(&at_once), esc(&month))
@@ -7394,14 +7489,24 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         // its settings under its gear.)
         let remove = format!(r#"<form method="post" action="/routing" class="row-do"><input type="hidden" name="action" value="take_out"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><button class="danger-item">Take out of the order</button></form>"#, esc(&p.cloud), esc(&current));
         // (A vendor's row has no settings of SuperCI's: its free minutes are its limit.)
-        let vendor = superci_core::vendors::vendor(&p.cloud).is_some();
-        rows.push_str(&route_step(v, p, (!vendor).then_some(i), &logo_key, &name, &what, state, remove));
-        if vendor { return }
+        rows.push_str(&route_step(v, p, Some(i), &logo_key, &name, &what, state, remove));
+        // (Taking it out keeps its settings; nothing is deleted anywhere.)
+        let take_out = r#"<button type="button" class="button secondary sm" style="margin-right:auto" onclick="var f=this.form;f.elements.action.value='take_out';f.requestSubmit()">Take out of the order</button>"#;
+        // A runner service's: only what it may spend past its free amount.
+        if let Some(x) = superci_core::vendors::vendor(&p.cloud) {
+            let past = vendor_past_usd(v, x.word);
+            let field = spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month{}.", vendor_free(x).to_lowercase(), if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() }));
+            dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div>{field}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
+                esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what)));
+            return
+        }
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
         let default_jobs = v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
-        let budget = format!(r#"<label class="field"><span>Monthly budget</span><span class="money">$<input type="number" name="usd" min="1" step="1" placeholder="No limit"{}></span><small>{} this month. At the budget, jobs go to the next provider.</small></label>"#,
-            value(p.monthly_usd.map(|n| format!("{n:.0}"))), usd(spent));
+        // (Free only where its cloud gives something for free: Cloudflare's included usage, Modal's credits.)
+        let provider = v.records().provider_of(&p.cloud).to_string();
+        let free_said = match provider.as_str() { "cloudflare" => "Free only: within the usage Workers Paid includes each month. ", "modal" => "Free only: within your Modal plan's credits. ", _ => "" };
+        let budget = spend_field(provider != "aws" && v.spend_choices(), p.free_only(), p.monthly_usd, &format!("{} this month. {free_said}At a limit, jobs go to the next provider.", usd(spent)));
         let place = if v.records().provider_of(&p.cloud) == "aws" && v.status.as_ref().is_some_and(|s| s.get("aws_regions").is_some()) { regions_field(v, p, quotas, look) }
             else if p.cloud == "cloudflare" && v.status.as_ref().is_some_and(|s| s.get("cloudflare_location").is_some()) {
                 // Cloudflare: where its containers start.
@@ -7410,8 +7515,6 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
                 let opts = CF_LOCATIONS.iter().map(|(k, name)| format!(r#"<option value="{k}"{}>{name}{}</option>"#, if *k == current { " selected" } else { "" }, if *k == "enam" { format!(" · {best}") } else { String::new() })).collect::<String>();
                 format!(r#"<label class="field"><span>Location</span><select name="location">{opts}</select><small>Where its containers start. Cloudflare places each one; this is the area it starts in.</small></label>"#)
             } else { String::new() };
-        // (Taking it out keeps its settings; nothing is deleted anywhere.)
-        let take_out = r#"<button type="button" class="button secondary sm" style="margin-right:auto" onclick="var f=this.form;f.elements.action.value='take_out';f.requestSubmit()">Take out of the order</button>"#;
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
             esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
     });
@@ -7749,7 +7852,8 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     // Every other account that runs jobs: its runners together.
     let records = v.records();
     let mut others: Vec<String> = vec![];
-    v.order().iter().map(|p| records.account_of(&p.cloud).to_string()).filter(|a| a != "aws").for_each(|a| if !others.contains(&a) { others.push(a) });
+    // (A runner service's spend is its runner's, set on its row: no account of its own here.)
+    v.order().iter().filter(|p| superci_core::vendors::vendor(&p.cloud).is_none()).map(|p| records.account_of(&p.cloud).to_string()).filter(|a| a != "aws").for_each(|a| if !others.contains(&a) { others.push(a) });
     for account in others {
         let provider = records.accounts.iter().find(|a| a.name == account).map_or(account.as_str(), |a| a.provider.as_str()).to_string();
         rows.push(Row { id: account.clone(), action: "account_usd", account: account.clone(), mark: logo(&provider, 32), name: if account == provider { format!("{} account", cloud_name(&provider)) } else { account.clone() }, what: "Its runners together. At a limit, jobs go to other providers.",
@@ -7778,10 +7882,20 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
             } else { String::new() };
         }
         let value = |n: Option<f64>| n.map(|n| format!(r#" value="{}""#, if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") })).unwrap_or_default();
+        // An account whose cloud gives something for free (Cloudflare's included usage, Modal's credits): free only,
+        // up to an amount, or no limit; the whole CI and AWS: an amount, or none.
+        let provider = records.accounts.iter().find(|a| a.name == r.account).map_or(r.account.as_str(), |a| a.provider.as_str()).to_string();
+        let free_only = routing.account_free.contains(&r.account);
+        let month_field = if r.action == "account_usd" && ["cloudflare", "modal"].contains(&provider.as_str()) && v.spend_choices() {
+            spend_field(true, free_only, r.month.1, &format!("{} this month. Free only: within {}. {} {estimate}", usd(r.month.0), if provider == "modal" { "your Modal plan's credits" } else { "the usage Workers Paid includes each month" }, r.at_limit))
+        } else {
+            format!(r#"<label class="field"><span>Monthly limit</span><span class="money">$<input type="number" name="usd" min="0.01" step="any" placeholder="No limit"{} autofocus></span><small>{} this month. {} {estimate}</small></label>"#, value(r.month.1), usd(r.month.0), r.at_limit)
+        };
+        if free_only { now = format!(r#"<span class="lim">{} this month</span><span class="lim">Free only</span>"#, usd(r.month.0)) }
         let day_field = if daily { format!(r#"<label class="field"><span>Daily limit</span><span class="money">$<input type="number" name="daily" min="0.01" step="any" placeholder="No limit"{}></span><small>{} today (UTC). A day that runs away stops that day.</small></label>"#, value(r.day.1), usd(r.day.0)) } else { String::new() };
         list.push_str(&format!(r#"<li class="pool still">{}<span class="pool-main"><strong>{}</strong><small>{}</small></span><span class="pool-now">{now}</span><button type="button" class="icon-btn" aria-label="{} limits" onclick="document.getElementById('limit-{}').showModal()">{ICON_GEAR}</button></li>"#, r.mark, esc(&r.name), esc(r.what), esc(&r.name), r.id));
-        dialogs.push_str(&format!(r#"<dialog class="dlg" id="limit-{}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="{}"><input type="hidden" name="account" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><label class="field"><span>Monthly limit</span><span class="money">$<input type="number" name="usd" min="0.01" step="any" placeholder="No limit"{} autofocus></span><small>{} this month. {} {estimate}</small></label>{day_field}{in_aws}<div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
-            r.id, r.action, r.account, r.mark, esc(&r.name), esc(r.what), value(r.month.1), usd(r.month.0), r.at_limit));
+        dialogs.push_str(&format!(r#"<dialog class="dlg" id="limit-{}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="{}"><input type="hidden" name="account" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{}{day_field}{in_aws}<div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
+            r.id, r.action, r.account, r.mark, esc(&r.name), esc(r.what), month_field));
     });
     format!(r#"{head}<p class="note">The most {} may spend on machines in a month and in a day, all providers together. Each provider's own limit is on its page in <a href="/?p=providers">Providers</a>.</p><ol class="pools">{list}</ol>{dialogs}</section>"#, esc(&v.name()))
 }
@@ -10243,7 +10357,7 @@ mod tests {
         let card = |w: &str| service_card(&view, x(w));
         assert!(card("blacksmith").contains("Connected") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month") && card("blacksmith").contains(r#"value="vendor_remove""#));
         assert!(card("groundbox").contains("Install its App") && card("groundbox").contains("Groundbox · taken out"));
-        assert!(card("github").contains("GitHub's own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"));
+        assert!(card("github").contains("own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"), "{}", card("github"));
         // Its own logo, as an image of its own.
         assert!(logo("celesto", 36).contains("data:image/png;base64,") && logo("blacksmith", 36).contains("data:image/svg+xml;base64,"));
         // A queue with rules is offered no runner service: its machine would take any job with the label.
@@ -10252,9 +10366,59 @@ mod tests {
         assert!(!offered(1).contains("Add Blacksmith") && offered(2).contains("Add Blacksmith") && offered(2).contains("Add Namespace"));
         // `superci runners list` says the same.
         let words = crate::commands::free_minutes_words(&status);
-        assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month");
+        assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
         assert!(words[1].ends_with("its App is not installed: https://github.com/apps/groundbox-app") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn what_a_runner_or_account_may_spend_is_one_of_three_and_a_runner_service_has_a_page_of_its_own() {
+        use superci_core::plane::Pool;
+        use superci_core::vendors::vendor;
+        let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
+        let status = serde_json::json!({ "spend_choices": true, "account_limits": true, "daily_limits": true,
+            "routing": { "order": [{ "cloud": "cloudflare", "free": true }, { "cloud": "modal", "monthly_usd": 40.0 }, { "cloud": "blacksmith", "free": false, "monthly_usd": 20.0 }, { "cloud": "avrea", "free": false }, { "cloud": "github" }], "account_free": ["cloudflare"] },
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [
+                { "vendor": "blacksmith", "left": -85.0, "running": 0.0, "stalled": false, "installed": true, "app": "https://github.com/apps/blacksmith-sh", "free": "3000 minutes a month", "usd": 12.34, "past_usd": 0.34 },
+                { "vendor": "avrea", "left": null, "running": 0.0, "stalled": false, "installed": false, "app": "https://github.com/apps/avrea-organizations", "free": "$12 a month", "usd": 0.0, "past_usd": 0.0 },
+                { "vendor": "github", "left": 100.0, "running": 0.0, "stalled": false, "installed": null, "free": "the plan's included minutes", "past_usd": 0.0 }] }] } });
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
+        // Three ways: free only (where its provider gives something), up to an amount, no limit.
+        let field = spend_field(true, true, None, "n");
+        assert!(field.contains(r#"value="free" checked"#) && !field.contains(r#"value="cap" checked"#) && !field.contains(r#"value="none" checked"#));
+        let field = spend_field(true, false, Some(20.0), "n");
+        assert!(field.contains(r#"value="cap" checked"#) && field.contains(r#"value="20""#));
+        let field = spend_field(false, true, None, "n");
+        assert!(!field.contains(r#"value="free""#) && field.contains(r#"value="none" checked"#), "AWS: free only is no choice, so none");
+        let pool = |w: &str, free: Option<bool>, usd: Option<f64>| Pool { free, monthly_usd: usd, ..Pool::of(w) };
+        assert_eq!([spend_said(&pool("blacksmith", None, None)), spend_said(&pool("blacksmith", Some(false), Some(20.0))), spend_said(&pool("blacksmith", Some(false), None)), spend_said(&pool("cloudflare", None, Some(5.5))), spend_said(&pool("cloudflare", None, None))],
+            ["Free only", "Up to $20 a month past its free amount", "No limit past its free amount", "Up to $5.50 a month", "No limit"]);
+        // A cloud's menu says free only; a runner service's what it cost past its free amount, and its settings.
+        assert!(step_menu(&view, &pool("cloudflare", Some(true), None), Some(0), "Cloudflare", "").contains("this month · free only"));
+        let menu = step_menu(&view, &pool("blacksmith", Some(false), Some(20.0)), Some(2), "Blacksmith", "");
+        assert!(menu.contains("≈ $0.34 past its free amount this month") && menu.contains("pool-2") && menu.contains("Up to $20 a month past its free amount"), "{menu}");
+        assert!(vendor_state(&view, "blacksmith", "M".into()).0.ends_with("· ≈ $0.34 past them"));
+        // Routing: each runner's dialog with its choices (a runner service's alone, with what it cost so far).
+        let card = pools_card(&view, &HashMap::new(), None, None);
+        assert!(card.contains("(≈ $0.34 so far)") && card.contains("Free only: within the usage Workers Paid includes each month.") && card.contains("Free only: within your Modal plan"), "{card}");
+        // An account kept free only: said on its row and in its dialog, Cloudflare and Modal only.
+        let limits = spending_card(&view, 0, false);
+        assert!(limits.contains(r#"<span class="lim">Free only</span>"#) && limits.contains("Free only: within the usage Workers Paid includes each month") && limits.contains("Free only: within your Modal plan") && !limits.contains("Blacksmith"), "{limits}");
+        // A runner service's own page: its minutes and App in each organization, what it cost past them, its machines
+        // and prices, whether runs from a computer reach it; its spend and removing it.
+        let page = |w: &str| service_page(&view, vendor(w).unwrap(), &HashMap::new(), None);
+        let bs = page("blacksmith");
+        for said in ["Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month", "App installed", "0 free minutes left this month", "≈ $0.34 this month", "<code>blacksmith-16vcpu-ubuntu-2404-arm</code>", "$0.0025", "Through a repository's carrier", r#"value="vendor_remove""#, "Up to $20 a month past its free amount"] {
+            assert!(bs.contains(said), "{said}\n\n{bs}");
+        }
+        let av = page("avrea");
+        assert!(av.contains("Install its App") && av.contains("Nothing this month") && av.contains("Passed over: it takes no carried jobs") && av.contains("$12 of free credit a month, it stops by itself") && av.contains("No limit past its free amount"), "{av}");
+        let gh = page("github");
+        assert!(gh.contains("Windows") && gh.contains("macOS") && !gh.contains("App installed") && !gh.contains("Install its App"), "{gh}");
+        // Taken out of the order: said so, and no menu.
+        let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
+        let gb = service_page(&off, vendor("groundbox").unwrap(), &HashMap::new(), None);
+        assert!(gb.contains("taken out") && gb.contains("In no queue") && !gb.contains("step-menu"), "{gb}");
     }
 
     #[test]
