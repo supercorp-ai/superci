@@ -44,16 +44,20 @@ fn temp(what: &str) -> std::path::PathBuf {
 
 fn host(args: &[&str]) -> std::process::Output { Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).output().unwrap() }
 
-/// Approves a code as a person signed in does: with a device key, into a runner of computers (made first).
+/// Approves a code as a person signed in does: with a device key, into the runner of computers (see `with_computers`).
 fn approve(served: &Served, code: &str) {
-    served.store.0.lock().unwrap().insert("settings".into(), r#"{"version":1,"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#.into());
     let (status, said) = ask(served, "/hosts/approve", Some(&served.key), serde_json::json!({ "code": code, "runner": "computers" }));
     assert_eq!(status, 200, "{said}");
 }
 
+/// A control plane whose CI has a runner of computers, `computers`.
+fn with_computers() -> Served {
+    serve(|c| c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap())
+}
+
 #[test]
 fn a_computer_joins_keeps_its_key_for_its_owner_and_stops_when_taken_out() {
-    let served = serve(|_| {});
+    let served = with_computers();
     let folder = temp("join");
     let (mut child, rx) = serving(&served, &folder, &[]);
     let code = code_in(&line_with(&rx, "Approve this computer"));
