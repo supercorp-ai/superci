@@ -4228,7 +4228,7 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "pool"), ("cloud", "cloudflare"), ("image", "ftp://example.com/image")], "https://"),
         (&[("action", "nothing-of-the-kind")], "Unknown change"),
         // Label rows: a vendor SuperCI knows, labels as a list each of a sensible length, a repository's carrier by owner/name.
-        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown vendor"),
+        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown runner service"),
         (&[("action", "route_labels"), ("labels", "superci")], "Labels are a list"),
         (&[("action", "route_labels"), ("labels", r#"[""]"#)], "Too many labels, or one too long"),
         (&[("action", "route_labels"), ("labels", long.as_str())], "Too many labels, or one too long"),
@@ -4774,6 +4774,39 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
+}
+
+
+/// A runner service is connected where clouds are (Providers), with its own logo and its free amount last; it is then
+/// a runner in the default queue and a card beside the clouds, and removing it there takes it out of the CI.
+#[test]
+fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"}]}"#);
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&page_shows("runners come from"));
+    // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
+    b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
+    b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
+    // Back on Providers: a card of its own; in Routing, a runner of the default queue.
+    b.wait(&format!("location.search.includes('p=providers') && {}", reads("Through its GitHub App")));
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Blacksmith")));
+    b.wait(&reads("2–32 CPU · Linux, Arm"));
+    assert_eq!(b.eval("document.querySelector('main').innerText.includes('not added to this control plane')"), serde_json::json!(false), "a runner service is no cloud to add");
+    // Removed from its card: out of the CI.
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&reads("Through its GitHub App"));
+    b.eval("window.confirm = () => true; [...document.querySelectorAll('main .prov-card')].find(c => c.innerText.includes('Blacksmith')).querySelector('form button').click(); true");
+    b.wait(&format!("location.search.includes('p=providers') && {} && !{}", reads("runners come from"), reads("Through its GitHub App · ")));
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !{}", reads("Add a runner"), reads("Blacksmith")));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 

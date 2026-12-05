@@ -113,7 +113,7 @@ pub fn github_label_rows(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     let mut needs = vec![("actions_variables", "write", Need { id: "actions_variables", what: "Variables (write)", why: "Each job's runs-on line reads the SUPERCI variable: which machine each of your labels runs on now.", since: "0.22.0", writes: true })];
     if org {
         needs.push(("organization_actions_variables", "write", Need { id: "organization_actions_variables", what: "Organization variables (write)", why: "The same variable once for the whole organization, on plans whose organization variables reach private repositories.", since: "0.22.0", writes: true }));
-        needs.push(("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To read the organization's plan, which runner vendors' Apps it has, and GitHub's own minutes used, so free minutes are never gone past.", since: "0.22.0", writes: false }));
+        needs.push(("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To read the organization's plan, which runner services' Apps it has, and GitHub's own minutes used, so free minutes are never gone past.", since: "0.22.0", writes: false }));
     }
     needs
 }

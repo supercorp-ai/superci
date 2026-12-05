@@ -9427,7 +9427,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         for (job, label) in [(16, "superci/queue=release"), (17, "superci/queue=eu"), (18, "superci/queue=vendors")] { run_label(&store, &clouds, &wakes, &cache, &queued, labelled("queued", job, "acme/app", None, label)); }
         assert_eq!((variables(&clouds.0).len(), value(&clouds.0).as_deref()), (before + 1, Some(r#"{"superci/queue=vendors":"groundbox-2vcpu-ubuntu-2404"}"#)));
         let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:18"]).unwrap();
-        assert!(job["error"].as_str().unwrap_or_default().contains("the queue vendors has only vendors' runners"), "{job}");
+        assert!(job["error"].as_str().unwrap_or_default().contains("the queue vendors has only runner services in it"), "{job}");
     }
     // No label row in any queue: nothing noticed, nothing counted, nothing asked of GitHub.
     let (store, quiet) = (Mem::default(), FakeClouds::default());
@@ -9440,12 +9440,20 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
 }
 
-/// A queue may list a vendor's row beside SuperCI's own runners, whether or not the order has it; only SuperCI's own
-/// runners have to run its machine.
+/// A queue may list a connected runner service (one in the order, taken out of it or not) beside SuperCI's own
+/// runners; only SuperCI's own runners have to run its machine. One not connected is no runner of the CI's, and one
+/// removed leaves every queue with it.
 #[test]
-fn a_queue_may_list_a_vendors_row_beside_superci_s_own_runners() {
-    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.routing.order = vec![Pool::of("aws")]; });
+fn a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); c.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("groundbox") }]; });
     assert_eq!(p.write(serde_json::json!([set(&["queues", "vend"], serde_json::json!({ "name": "vend", "order": ["groundbox", "aws"], "machine": { "cpu": 64 }, "allow": { "forks": true } }), None)])).status, 200);
+    assert_ne!(p.write(serde_json::json!([set(&["queues", "other"], serde_json::json!({ "name": "other", "order": ["namespace", "aws"], "allow": { "forks": true } }), None)])).status, 200);
+    let mut config = Config::new(PLANE_ID.into());
+    config.records.queues = serde_json::from_value(serde_json::json!([{ "name": "standard" }, { "name": "vend", "order": ["groundbox", "aws"] }])).unwrap();
+    config.routing.order = vec![Pool::of("aws"), Pool::of("groundbox")];
+    assert_eq!(config.queues()[1].order, ["groundbox", "aws"]);
+    config.routing.order = vec![Pool::of("aws")];
+    assert_eq!(config.queues()[1].order, ["aws"]);
 }
 
 /// The App a request's token is of (its JWT's issuer), when it is an App's own.
@@ -9583,7 +9591,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         online_only_public_documents_and_a_yes_no_health,
         a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_variable,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
-        a_queue_may_list_a_vendors_row_beside_superci_s_own_runners,
+        a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,
         a_provider_in_the_order_that_is_not_connected_is_said,
         bills_are_kept_as_a_computer_read_them_and_said_for_this_month,

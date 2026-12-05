@@ -131,7 +131,9 @@ impl Config {
         if !self.records.queues.is_empty() {
             let default = self.default_queue();
             // (And its machine the control plane's, which an older SuperCI sets as it always has.)
-            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(); q.machine = self.machine.clone() } q }).collect()
+            // (A runner service is in another queue while it is connected: in the order, taken out of it or not.)
+            let connected = |w: &String| crate::vendors::vendor(w).is_none() || self.routing.order.iter().any(|p| p.cloud == *w);
+            return self.records.queues.iter().cloned().map(|mut q| { if q.name == default { q.order = self.routing.order.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect(); q.machine = self.machine.clone() } else { q.order.retain(connected) } q }).collect()
         }
         vec![standard_queue(&self.routing, &self.machine)]
     }
@@ -1088,7 +1090,8 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
     if before.1.queues.is_empty() && !records.queues.iter().any(|q| q.name == STANDARD) && routing.default_queue.is_none() { records.queues.insert(0, standard) }
     // A runner there is: in the order, one of every CI's, or a further one not deleted. One a queue had whose runner
     // was deleted since is taken out of it (never a reason to refuse every later change); one new must be there.
-    let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone) || crate::vendors::vendor(w).is_some();
+    // (A runner service is one while connected: in the order.)
+    let known = |w: &str| routing.order.iter().any(|p| p.cloud == w) || CLOUD_NAMES.iter().any(|(c, _)| *c == w) || records.runners.iter().any(|r| r.name == w && !r.gone);
     // (The queue as it was: by its name, or one it had, renamed.)
     let had = |queue: &Queue, w: &str| before.1.queues.iter().any(|q| (q.name == queue.name || queue.was.contains(&q.name)) && q.order.iter().any(|o| o == w));
     // (The words of runners there are: a word kept in a queue and not among them is a deleted runner's, see below.)
@@ -3745,7 +3748,7 @@ impl<'a> ControlPlane<'a> {
         // goes on to the rows SuperCI starts machines on.)
         let vendor_rows = order.iter().any(|o| crate::vendors::vendor(o).is_some());
         order.retain(|o| crate::vendors::vendor(o).is_none());
-        if kept && order.is_empty() && vendor_rows { return Ok(Placement::Fail(format!("the queue {} has only vendors' runners, and this job came with SuperCI's label (its first, before the SUPERCI variable said where it goes; or the variable is not read: see `superci workflows list`): add a runner of SuperCI's own to the queue", queue.name))) }
+        if kept && order.is_empty() && vendor_rows { return Ok(Placement::Fail(format!("the queue {} has only runner services in it, and this job came with SuperCI's label (its first, before the SUPERCI variable said where it goes; or the variable is not read: see `superci workflows list`): add a runner of SuperCI's own to the queue", queue.name))) }
         if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it (`superci runners order aws --queue={}`, or its page in the dashboard)", queue.name, queue.name))) }
         // A label naming a provider means all of its runners, as the order has them.
         let candidates: Vec<String> = match &spec.cloud {
