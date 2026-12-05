@@ -157,15 +157,7 @@ pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Res
 
 /// The public, or private, repositories an installation can see.
 pub async fn repositories(http: &dyn Http, api: &str, token: &str, private: bool) -> Result<Vec<String>> {
-    // (Ten pages at most: a thousand repositories.)
-    let (mut out, mut page) = (vec![], 0);
-    loop {
-        page += 1;
-        let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
-        let repos = r["repositories"].as_array().cloned().unwrap_or_default();
-        out.extend(repos.iter().filter(|x| x["private"] == private).filter_map(|x| x["full_name"].as_str().map(str::to_string)));
-        if repos.len() < 100 || page == 10 { return Ok(out) }
-    }
+    Ok(installation_repos(http, api, token).await?.into_iter().filter(|r| r.2 == private).map(|r| r.0).collect())
 }
 
 /// An organization's plan as GitHub names it ("free", "team", "enterprise"): told to an App with organization
@@ -197,14 +189,14 @@ pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workf
     gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token, Some(serde_json::json!({ "ref": branch, "inputs": inputs }))).await.map(|_| ())
 }
 
-/// The repositories an installation can see: name, GitHub's id, and whether private (ten pages at most).
+/// The repositories an installation can see: name, GitHub's id, and whether private (ten pages at most: a thousand).
 pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Result<Vec<(String, u64, bool)>> {
     let (mut out, mut page) = (vec![], 0);
     loop {
         page += 1;
         let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
         let repos = r["repositories"].as_array().cloned().unwrap_or_default();
-        out.extend(repos.iter().filter_map(|x| Some((x["full_name"].as_str()?.to_string(), x["id"].as_u64()?, x["private"] == true))));
+        out.extend(repos.iter().map(|x| (x["full_name"].as_str().unwrap_or_default().to_string(), x["id"].as_u64().unwrap_or_default(), x["private"] == true)));
         if repos.len() < 100 || page == 10 { return Ok(out) }
     }
 }

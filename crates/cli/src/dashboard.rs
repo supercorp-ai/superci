@@ -10313,6 +10313,8 @@ mod tests {
         let page = |d: &mut Dashboard, word: &str, v: &PlaneView| { d.provider_shown = word.into(); d.render("provider", &[v.clone()], None) };
         let html: String = ["aws", "cloudflare", "modal"].iter().map(|w| page(&mut d, w, &view)).collect();
         preview("provider-remove", &html);
+        // A runner service not connected (in no order) has no page.
+        assert!(page(&mut d, "blacksmith", &view).contains("No such provider"));
         // Removing is the provider's (on its page, AWS, Cloudflare and Modal each), not a place's in the order: AWS's
         // spot and on-demand rows are only taken out of the order.
         assert!(html.matches(r#"action="/runners/remove""#).count() == 3 && html.matches("<strong>Remove this provider</strong>").count() == 3 && !d.render("runners", &[view.clone()], None).contains(r#"action="/runners/remove""#));
@@ -10469,11 +10471,16 @@ mod tests {
         // Repositories: those reading SUPERCI, said seen or added, with Remove; one kept out, Add back; none without
         // label rows.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "route_repos": ["acme/web"], "route_repos_out": ["acme/old"] },
-            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false }, { "repo": "acme/web", "added": true }] }] } })), ..view.clone() };
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false }, { "repo": "acme/web", "added": true }, { "added": true }] }] } })), ..view.clone() };
         let card = routed_card(&repos);
         for said in ["acme/app", "Seen running SuperCI", "acme/web", "Added", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [] }] } })), ..view.clone() };
         assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
+        // Kept out, then back: in one list only.
+        let mut r = Routing::default();
+        route_repo(&mut r, "acme/app", false);
+        route_repo(&mut r, "Acme/App", true);
+        assert_eq!((r.route_repos, r.route_repos_out), (vec!["Acme/App".to_string()], vec![]));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None);

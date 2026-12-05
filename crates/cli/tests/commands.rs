@@ -417,7 +417,7 @@ fn label_rows_changes_need_a_sign_in_and_reading_needs_a_control_plane() {
     let made = json(&home, &["keys", "create", "reader"]).1;
     let (plane, secret) = (made["env"]["SUPERCI_PLANE"].as_str().unwrap().to_string(), made["env"]["SUPERCI_KEY"].as_str().unwrap().to_string());
     let key = [("SUPERCI_PLANE", plane.as_str()), ("SUPERCI_KEY", secret.as_str())];
-    for args in [&["runners", "create", "groundbox"][..], &["runners", "delete", "groundbox", "--confirm"], &["workflows", "update"], &["repositories", "update", "--repo=acme/app"]] {
+    for args in [&["runners", "create", "groundbox"][..], &["runners", "delete", "groundbox", "--confirm"], &["workflows", "update"], &["repositories", "update", "--repo=acme/app"], &["repositories", "update", "--repo=acme/app", "--routed=true"]] {
         let (ok, said) = with(&key, args);
         assert!(!ok && said.contains("SUPERCI_KEY only reads"), "{args:?}: {said}");
     }

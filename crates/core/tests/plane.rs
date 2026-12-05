@@ -9310,7 +9310,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     // GitHub as it answered (2026-12-03): an organization's plan, the installation's repositories, a variable not
     // there yet (404, then made), one the App may not write (403), and the month's billing summary.
     let (plan, made, refuse, billed) = (Cel::new("free"), Cell::new(false), Cell::new(false), Cell::new(0.0));
-    let (none_installed, public_only) = (Cell::new(false), Cell::new(false));
+    let (none_installed, public_only, deleted) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
@@ -9326,7 +9326,8 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI") if !made.get() => answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })),
         ("PATCH", _) => Some(Response::new(204, "application/json", "")),
         ("POST", "https://api.github.com/repos/acme/app/actions/variables") => { made.set(true); answer(201, serde_json::json!({})) }
-        ("DELETE", u) if u.ends_with("/actions/variables/SUPERCI") => Some(Response::new(204, "application/json", "")),
+        // (acme/app's already gone once, as when someone deleted it by hand: no error.)
+        ("DELETE", u) if u.ends_with("/actions/variables/SUPERCI") => { let first = !deleted.replace(true); if first { answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })) } else { Some(Response::new(204, "application/json", "")) } }
         _ => None,
     });
     // A vendor's job, as GitHub tells of it: its label, when it began and ended.
