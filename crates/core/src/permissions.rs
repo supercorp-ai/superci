@@ -105,10 +105,25 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     ]
 }
 
-/// What GitHub permissions (as an App or an installation has them: name to "read"/"write") lack of what is needed.
-pub fn github_missing(have: &Value, org: bool) -> Vec<Need> {
+/// What label rows (vendors' and GitHub's own machines, reached by their labels) add to the App's permissions, asked
+/// for once the first is in the order: the `SUPERCI` variable each job's line reads (an organization's, or on GitHub
+/// Free each private repository's: organization variables never reach those there), and an organization's plan,
+/// Apps installed and GitHub's own minutes used.
+pub fn github_label_rows(org: bool) -> Vec<(&'static str, &'static str, Need)> {
+    let mut needs = vec![("actions_variables", "write", Need { id: "actions_variables", what: "Variables (write)", why: "Each job's runs-on line reads the SUPERCI variable: which machine each of your labels runs on now.", since: "0.22.0", writes: true })];
+    if org {
+        needs.push(("organization_actions_variables", "write", Need { id: "organization_actions_variables", what: "Organization variables (write)", why: "The same variable once for the whole organization, on plans whose organization variables reach private repositories.", since: "0.22.0", writes: true }));
+        needs.push(("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To read the organization's plan, which runner services' Apps it has, and GitHub's own minutes used, so free minutes are never gone past.", since: "0.22.0", writes: false }));
+    }
+    needs
+}
+
+/// What GitHub permissions (as an App or an installation has them: name to "read"/"write") lack of what is needed;
+/// with `label_rows`, what they add too.
+pub fn github_missing(have: &Value, org: bool, label_rows: bool) -> Vec<Need> {
     let rank = |l: &str| match l { "write" | "admin" => 2, "read" => 1, _ => 0 };
-    github(org).into_iter().filter(|(name, level, _)| rank(have[*name].as_str().unwrap_or("")) < rank(level)).map(|(_, _, n)| n).collect()
+    let extra = if label_rows { github_label_rows(org) } else { vec![] };
+    github(org).into_iter().chain(extra).filter(|(name, level, _)| rank(have[*name].as_str().unwrap_or("")) < rank(level)).map(|(_, _, n)| n).collect()
 }
 
 /// What the dashboard asks Cloudflare for at a sign-in (OAuth scopes). Nothing is kept in the account: a newer
@@ -175,11 +190,18 @@ mod tests {
 
     #[test]
     fn github_and_gitlab_say_what_is_missing() {
-        assert!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }), true).is_empty());
+        assert!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }), true, false).is_empty());
         // An App from before jobs were run again after a spot interruption: Actions (read) only.
-        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "read", "metadata": "read" }), true).iter().map(|n| n.id).collect::<Vec<_>>(), ["actions"]);
-        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "read", "metadata": "read" }), true).iter().map(|n| n.id).collect::<Vec<_>>(), ["organization_self_hosted_runners", "actions"]);
-        assert_eq!(github_missing(&json!({ "administration": "write", "actions": "write", "metadata": "read" }), false).len(), 0);
+        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "read", "metadata": "read" }), true, false).iter().map(|n| n.id).collect::<Vec<_>>(), ["actions"]);
+        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "read", "metadata": "read" }), true, false).iter().map(|n| n.id).collect::<Vec<_>>(), ["organization_self_hosted_runners", "actions"]);
+        assert_eq!(github_missing(&json!({ "administration": "write", "actions": "write", "metadata": "read" }), false, false).len(), 0);
+        // Label rows in the order: the variable, and for an organization its own variable and administration (read).
+        let app = json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" });
+        assert_eq!(github_missing(&app, true, true).iter().map(|n| n.id).collect::<Vec<_>>(), ["actions_variables", "organization_actions_variables", "organization_administration"]);
+        assert_eq!(github_missing(&json!({ "administration": "write", "actions": "write", "metadata": "read", "actions_variables": "read" }), false, true).iter().map(|n| n.id).collect::<Vec<_>>(), ["actions_variables"]);
+        let mut all = app.clone();
+        for (name, level, need) in github_label_rows(true) { all[name] = level.into(); assert_eq!((need.since, need.writes), ("0.22.0", level == "write")) }
+        assert!(github_missing(&all, true, true).is_empty());
         assert_eq!(gitlab_missing(&["api".into(), "create_runner".into()]).iter().map(|n| n.id).collect::<Vec<_>>(), ["manage_runner"]);
     }
 }
