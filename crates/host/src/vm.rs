@@ -64,6 +64,7 @@ pub struct Ended { pub status: String, pub over: bool, pub console: String }
 /// Runs a VM until it powers off (or its time is up).
 #[cfg(target_os = "linux")]
 pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+    use std::os::unix::fs::DirBuilderExt;
     use std::process::{Command, Stdio};
     use std::time::Instant;
     use superci_net::{pair, vhost, Settings, Stack};
@@ -72,8 +73,12 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     let console = boot.dir.join("console.log");
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.config.clone()) });
-    let socket = boot.dir.join("net.sock");
-    let served = vhost::serve(&socket, vm_end).map_err(|e| format!("its network: {e}"))?;
+    // (A socket's path is 107 bytes at most: in a folder of its own under /tmp, only this user's.)
+    let private = std::env::temp_dir().join(format!("superci-vm-{}", random_hex()));
+    std::fs::DirBuilder::new().mode(0o700).create(&private).map_err(|e| format!("{}: {e}", private.display()))?;
+    let socket = private.join("net.sock");
+    let served = vhost::serve(&socket, vm_end).map_err(|e| format!("its network: {e}"));
+    let served = match served { Ok(s) => s, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
     let disks: Vec<String> = boot.disks.iter().map(|(p, ro)| format!("path={}{}", p.display(), if *ro { ",readonly=on" } else { "" })).collect();
     let mut ch = Command::new(kit.0.join("cloud-hypervisor"));
     ch.args(["--kernel", &kit.0.join("vmlinux").to_string_lossy(), "--initramfs", &initrd.to_string_lossy(), "--cmdline", "console=ttyS0 quiet panic=-1"])
@@ -91,7 +96,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let _ = served.join();
     stack.stop();
-    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_dir_all(&private);
     let status = match out.status.success() { true => "ended".to_string(), false => format!("{} ({})", out.status, String::from_utf8_lossy(&out.stderr).trim()) };
     Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
 }
@@ -160,4 +165,13 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     drop(vm_end);
     let status = match failed.borrow().clone() { Some(e) => format!("did not start ({e})"), None if state == VZVirtualMachineState::Error => "failed".to_string(), None => "ended".to_string() };
     Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
+}
+
+/// Eight random hex digits (for a folder's name).
+#[cfg(target_os = "linux")]
+fn random_hex() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 4];
+    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }

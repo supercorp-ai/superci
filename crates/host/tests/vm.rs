@@ -79,7 +79,7 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     // The image's disk, made once (GitHub's runner image, pulled and unpacked in a builder VM): no room said till then.
     line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
     assert!(served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] == 0), "room before its disk is made");
-    line_with(&rx, "The job image's disk is made.", Duration::from_secs(900));
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(900)), "The job image's disk is made.");
     let disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(disks.len() == 1 && disks[0].ends_with(".ext4"), "{disks:?}");
     until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1));
