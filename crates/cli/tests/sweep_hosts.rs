@@ -22,7 +22,7 @@ fn room() -> Value { json!({ "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768,
 fn life(fault: Fault) -> Outcome {
     let served = serve(|c| {
         c.records = serde_json::from_value(json!({ "accounts": [{ "name": "office", "provider": "machine" }], "runners": [{ "name": "office", "account": "office" }] })).unwrap();
-        c.routing.order = vec![superci_core::plane::Pool::of("office")];
+        c.routing.order = vec![superci_core::plane::Pool::of("office"), superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }];
     });
     served.connect_github();
     served.arm(fault);
