@@ -36,9 +36,8 @@ pub struct Vendor {
     pub cap: Cap,
     /// The longest a job may run there, in minutes, on its free tier.
     pub longest_min: u32,
-    /// Whether a job of a run from a computer can be carried there: proven live for Blacksmith and Groundbox. Avrea
-    /// binds each machine to the job GitHub gave it, by design; on machines of GitHub's own image (GitHub's, Monk
-    /// CI's, Namespace's) a runner started inside a job cannot run one (2026-12-05), and Celesto's ends at once.
+    /// Whether a job of a run from a computer can be carried there: proven live for every service but Avrea
+    /// (2026-12-06). Avrea binds each machine to the job GitHub gave it, by design.
     pub carrier: bool,
     pub machines: &'static [Machine],
 }
@@ -49,7 +48,7 @@ const fn m(label: &'static str, os: &'static str, arch: &'static str, cpu: u32, 
 pub const VENDORS: &[Vendor] = &[
     // Private repositories' standard machines (public ones get 4 CPUs and are free). Included minutes by plan; a
     // Windows minute counts two, macOS ten.
-    Vendor { word: "github", name: "GitHub", app: None, free: Free::Plan, cap: Cap::Budget, longest_min: 6 * 60, carrier: false, machines: &[
+    Vendor { word: "github", name: "GitHub", app: None, free: Free::Plan, cap: Cap::Budget, longest_min: 6 * 60, carrier: true, machines: &[
         m("ubuntu-24.04", "linux", "x64", 2, 7, "ubuntu24", 1.0, 0.006),
         m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0, 0.005),
         m("windows-2025", "windows", "x64", 2, 7, "", 2.0, 0.01),
@@ -68,7 +67,7 @@ pub const VENDORS: &[Vendor] = &[
         m("blacksmith-16vcpu-ubuntu-2404-arm", "linux", "arm64", 16, 48, "ubuntu24", 5.0, 0.02),
     ] },
     // A 30-day trial; its default profiles run Ubuntu 22.04 (a team's own profiles may differ).
-    Vendor { word: "namespace", name: "Namespace", app: Some(("namespace-managed-runners", "namespacelabs")), free: Free::Trial { minutes: 0, days: 30 }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: false, machines: &[
+    Vendor { word: "namespace", name: "Namespace", app: Some(("namespace-managed-runners", "namespacelabs")), free: Free::Trial { minutes: 0, days: 30 }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: true, machines: &[
         m("namespace-profile-default", "linux", "x64", 4, 16, "ubuntu22", 1.0, 0.004),
         m("namespace-profile-default-arm64", "linux", "arm64", 4, 16, "ubuntu22", 1.0, 0.004),
     ] },
@@ -80,12 +79,12 @@ pub const VENDORS: &[Vendor] = &[
         m("groundbox-16vcpu-ubuntu-2404", "linux", "x64", 16, 64, "ubuntu24", 8.0, 0.0245),
     ] },
     // 5,000 minutes over a 14-day trial; builds stop when it ends.
-    Vendor { word: "monkci", name: "Monk CI", app: Some(("monk-ci-runners", "MonkCi-Inc")), free: Free::Trial { minutes: 5000, days: 14 }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: false, machines: &[
+    Vendor { word: "monkci", name: "Monk CI", app: Some(("monk-ci-runners", "MonkCi-Inc")), free: Free::Trial { minutes: 5000, days: 14 }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: true, machines: &[
         m("monkci-ubuntu-24.04-2", "linux", "x64", 2, 7, "ubuntu24", 1.0, 0.004),
         m("monkci-ubuntu-24.04-8", "linux", "x64", 8, 32, "ubuntu24", 4.0, 0.016),
     ] },
     // $5 for 30 days, no card; small machines for their names (standard: 2 CPUs, 4 GB). Starts take 1–2 minutes.
-    Vendor { word: "celesto", name: "Celesto", app: Some(("celesto-ci", "CelestoAI")), free: Free::Credit { usd: 5, monthly: false }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: false, machines: &[
+    Vendor { word: "celesto", name: "Celesto", app: Some(("celesto-ci", "CelestoAI")), free: Free::Credit { usd: 5, monthly: false }, cap: Cap::StopsItself, longest_min: 6 * 60, carrier: true, machines: &[
         m("celesto-micro", "linux", "x64", 1, 2, "ubuntu24", 1.0, 0.00025),
         m("celesto-small", "linux", "x64", 1, 4, "ubuntu24", 1.0, 0.000333),
         m("celesto-standard", "linux", "x64", 2, 4, "ubuntu24", 1.0, 0.0005),
@@ -344,7 +343,7 @@ mod tests {
             assert_eq!(v.app.is_none(), v.word == "github");
         }
         // Only Avrea refuses carried jobs; only GitHub's free amount depends on the plan.
-        assert_eq!(VENDORS.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith", "groundbox"]);
+        assert_eq!(VENDORS.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
         assert_eq!(VENDORS.iter().filter(|v| v.free == Free::Plan).count(), 1);
         assert!(matches!(vendor("monkci").unwrap().free, Free::Trial { minutes: 5000, days: 14 }) && vendor("avrea").unwrap().free == Free::Credit { usd: 12, monthly: true });
         assert_eq!(VENDORS.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);

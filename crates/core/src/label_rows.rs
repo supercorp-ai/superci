@@ -97,21 +97,26 @@ jobs:
           exe=$(ps -axo args= | grep -o -m1 '/[^ ]*/bin/Runner.Listener' | head -1 || true)
           [ -z "$exe" ] && exe=$(ls -d /home/runner/actions-runner/cached/bin/Runner.Listener /home/runner/actions-runner/bin/Runner.Listener 2>/dev/null | head -1 || true)
           root=$([ -n "$exe" ] && dirname "$(dirname "$exe")" || true)
-          mkdir -p "$RUNNER_TEMP/carried"
-          # (A runner trimmed to what the machine's own .NET has — GitHub's, Monk CI's and Namespace's images since
-          # 2026-12 — cannot run a job on its own: the release's whole runner is fetched instead.)
+          # (Outside the work folder: the carried job's runner works in /home/runner/work and empties its _temp, this
+          # job's $RUNNER_TEMP on GitHub's image, as it starts.)
+          dest="$HOME/.superci-carried/$GITHUB_RUN_ID"; log="$dest.log"
+          mkdir -p "$dest"
+          # (That work folder, made where the machine's own user may not: Celesto's.)
+          mkdir -p /home/runner/work 2>/dev/null || { sudo -n mkdir -p /home/runner/work && sudo -n chown "$(id -u):$(id -g)" /home/runner/work; }
+          # (A runner without its own .NET, one that leans on the machine's, cannot run a job on its own: the release's
+          # whole runner is fetched instead.)
           if [ -n "$root" ] && [ -x "$root/run.sh" ] && [ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]; then
             # The whole runner, as it lies (GitHub's own machines keep its parts in versioned folders beside `bin`;
             # its .env keeps the vendor's hooks and cache), without its registration, logs or work.
-            (cd "$root" && tar -cf - --exclude=./_work --exclude=./_diag --exclude=./.runner --exclude='./.credentials*' .) | tar -xf - -C "$RUNNER_TEMP/carried"
+            (cd "$root" && tar -cf - --exclude=./_work --exclude=./_diag --exclude=./.runner --exclude='./.credentials*' .) | tar -xf - -C "$dest"
           else
             v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
             os=$([ "$RUNNER_OS" = macOS ] && echo osx || echo linux); arch=$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)
-            curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-$os-$arch-$v.tar.gz" | tar -xz -C "$RUNNER_TEMP/carried"
+            curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-$os-$arch-$v.tar.gz" | tar -xz -C "$dest"
           fi
-          cd "$RUNNER_TEMP/carried"
-          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$RUNNER_TEMP/carried.log" | sed -u 's/^/  /'
-          grep -qs "Listening for Jobs" "$RUNNER_TEMP/carried.log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
+          cd "$dest"
+          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
+          grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
       - name: Carry the job (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -494,7 +499,7 @@ mod tests {
         // (Known to GitHub from its branch's first push, which runs nothing: it can be started by hand from then on.)
         assert!(CARRIER_YML.contains("push:\n    branches: [superci]") && CARRIER_YML.contains("if: github.event_name == 'workflow_dispatch'"));
         // The whole runner copied (GitHub's own machines keep its parts in versioned folders), its own output read.
-        assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$RUNNER_TEMP/carried.log""#));
+        assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$log""#) && CARRIER_YML.contains(r#"dest="$HOME/.superci-carried/$GITHUB_RUN_ID""#) && !CARRIER_YML.contains("$RUNNER_TEMP/carried") && CARRIER_YML.contains("sudo -n mkdir -p /home/runner/work"));
         assert!(crate::workflow::parse(CARRIER_YML).is_ok());
     }
 }
