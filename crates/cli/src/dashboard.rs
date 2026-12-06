@@ -10480,7 +10480,9 @@ mod tests {
         let mut r = Routing::default();
         route_repo(&mut r, "acme/app", false);
         route_repo(&mut r, "Acme/App", true);
-        assert_eq!((r.route_repos, r.route_repos_out), (vec!["Acme/App".to_string()], vec![]));
+        route_repo(&mut r, "acme/web", true);
+        route_repo(&mut r, "acme/web", true);
+        assert_eq!((r.route_repos, r.route_repos_out), (vec!["Acme/App".to_string(), "acme/web".to_string()], vec![]));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None);
