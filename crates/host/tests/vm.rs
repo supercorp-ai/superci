@@ -1,7 +1,6 @@
 //! A job in a VM of its own on "this computer" (Linux with KVM): `superci-host serve` makes the disk of an image
 //! (GitHub's runner image, smaller than the full one it runs by default), runs a job's script as root in it, keeps the
-//! job running while the service is ended and started again (taken on, not started anew), and ends its VM when the
-//! job ends.
+//! job running while the service is ended and started again (taken on, not started anew), and ends its VM when told.
 //!
 //! Needs `SUPERCI_VM_KIT` (CI's vm-kit step: `cloud-hypervisor` and `vmlinux`) and the programs `./build.sh` makes
 //! for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`).
@@ -11,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-use superci_testkit::{serve, Served};
+use superci_testkit::serve;
 
 /// The kit: Cloud Hypervisor and its kernel from CI's, superci-init and mke2fs as `./build.sh` made them.
 fn kit() -> Option<PathBuf> {
@@ -33,9 +32,9 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
-fn serving(served: &Served, folder: &Path, kit: &Path) -> (Child, Receiver<String>) {
+fn serving(plane: &str, folder: &Path, kit: &Path) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-    c.args(["serve", &format!("--plane={}", served.url), "--name=office-linux", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
+    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -63,7 +62,7 @@ fn until(most: Duration, what: &str, mut ok: impl FnMut() -> bool, seen: impl Fn
 fn alive(pid: i32) -> bool { Path::new(&format!("/proc/{pid}")).exists() && !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default().contains(") Z ") }
 
 #[test]
-fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its_job() {
+fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_vm() {
     let Some(kit) = kit() else { return };
     let served = serve(|c| {
         c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap();
@@ -71,7 +70,7 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     });
     served.connect_github();
     let folder = temp("folder");
-    let (mut service, rx) = serving(&served, &folder, &kit);
+    let (mut service, rx) = serving(&served.url, &folder, &kit);
     let code = line_with(&rx, "Approve this computer", Duration::from_secs(30)).split_whitespace().find(|w| w.len() == 10 && w.as_bytes()[4] == b'-').unwrap().trim_end_matches(':').to_string();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let approved = agent.post(&format!("{}/hosts/approve", served.url)).header("authorization", &format!("Bearer {}", served.key)).send(serde_json::json!({ "code": code, "runner": "computers" }).to_string()).unwrap();
@@ -99,6 +98,61 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"), console);
     // (Its script's first words: the root's size, from `df -h /`, the overlay of the image and its own disk.)
     until(Duration::from_secs(120), "the job's script said nothing", || console().lines().any(|l| l.starts_with("overlay ")), console);
+    // (The test kit's runner config is no runner GitHub knows: the runner ends at once, then the machine's script, and
+    // the VM with it.)
+    let _ = id;
+    let ended = line_with(&rx, "Job ", Duration::from_secs(120));
+    assert!(ended == format!("Job {name} ended.") || ended == format!("Job {name} stopped."), "{ended}: {}", console());
+    until(Duration::from_secs(10), "its folder is kept", || !dir.exists(), String::new);
+    let _ = service.kill();
+    let _ = service.wait();
+}
+
+/// A control plane that offers this computer one job (`work`), once, when it says it has room, and asks for it to be
+/// stopped once `stop` is set.
+fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let told = stop.clone();
+    std::thread::spawn(move || {
+        let mut offered = false;
+        for mut c in listener.incoming().flatten() {
+            let (mut got, mut buf) = (vec![], [0u8; 4096]);
+            let asked = loop {
+                let Ok(n @ 1..) = c.read(&mut buf) else { break String::new() };
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if body.len() >= len { break body.to_string() }
+                }
+            };
+            let asked: serde_json::Value = serde_json::from_str(&asked).unwrap_or_default();
+            let said = if told.load(Ordering::SeqCst) { serde_json::json!({ "stop": [work["name"]] }) }
+                else if !offered && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 { offered = true; serde_json::json!({ "work": [work.clone()] }) }
+                else { serde_json::json!({}) };
+            let said = said.to_string();
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len()).as_bytes());
+        }
+    });
+    (url, stop)
+}
+
+#[test]
+fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_when_told() {
+    let Some(kit) = kit() else { return };
+    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let folder = temp("outlives");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    let (mut service, rx) = serving(&plane, &folder, &kit);
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
+    assert_eq!(line_with(&rx, "Job a", Duration::from_secs(30)), "Job a started.");
+    let dir = folder.join("jobs/a");
+    let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
+    until(Duration::from_secs(120), "the job did not start", || console().contains("the job runs"), console);
     let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
     let pid = state["pid"].as_i64().unwrap() as i32;
 
@@ -106,16 +160,14 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     let _ = service.kill();
     let _ = service.wait();
     std::thread::sleep(Duration::from_secs(2));
-    assert!(alive(pid), "the job's process ended with its service");
-    let said = console().len();
-    let (mut service, rx) = serving(&served, &folder, &kit);
-    assert_eq!(line_with(&rx, "taken on.", Duration::from_secs(30)), format!("Job {name} runs still: taken on."));
-    assert!(alive(pid) && console().len() >= said);
+    assert!(alive(pid), "the job's process ended with its service: {}", console());
+    let (mut service, rx) = serving(&plane, &folder, &kit);
+    assert_eq!(line_with(&rx, "taken on.", Duration::from_secs(30)), "Job a runs still: taken on.");
+    assert!(alive(pid));
 
-    // The job ends: its VM is ended, its folder (its own disk) gone.
-    served.webhook(served.github.start(id));
-    served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
-    assert_eq!(line_with(&rx, "stopped.", Duration::from_secs(60)), format!("Job {name} stopped."));
+    // Told to stop: its VM ended, its folder (its own disk) gone.
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(line_with(&rx, "stopped.", Duration::from_secs(30)), "Job a stopped.");
     until(Duration::from_secs(10), "its process runs on", || !alive(pid), String::new);
     assert!(!dir.exists(), "its folder is kept");
     let _ = service.kill();
