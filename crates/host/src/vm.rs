@@ -79,7 +79,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     let socket = private.join("net.sock");
     let served = vhost::serve(&socket, vm_end).map_err(|e| format!("its network: {e}"));
     let served = match served { Ok(s) => s, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
-    let disks: Vec<String> = boot.disks.iter().map(|(p, ro)| format!("path={}{}", p.display(), if *ro { ",readonly=on" } else { "" })).collect();
+    let disks: Vec<String> = boot.disks.iter().map(|(p, ro)| format!("path={},image_type=raw{}", p.display(), if *ro { ",readonly=on" } else { "" })).collect();
     let mut ch = Command::new(kit.0.join("cloud-hypervisor"));
     ch.args(["--kernel", &kit.0.join("vmlinux").to_string_lossy(), "--initramfs", &initrd.to_string_lossy(), "--cmdline", "console=ttyS0 quiet panic=-1"])
         .args(["--cpus", &format!("boot={}", boot.cpus), "--memory", &format!("size={}M,shared=on", boot.memory_mb)])
@@ -97,7 +97,9 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         std::thread::sleep(Duration::from_millis(100));
     };
     let out = child.wait().map_err(|e| e.to_string())?;
-    let _ = served.join();
+    // (Its network's thread ends once the VM let go of it; a VM that never took it leaves it waiting, for this
+    // process's end.)
+    if served.is_finished() { let _ = served.join(); }
     stack.stop();
     let _ = std::fs::remove_dir_all(&private);
     let status = match out.success() { true => "ended".to_string(), false => format!("{out} ({})", std::fs::read_to_string(&said).unwrap_or_default().trim()) };
