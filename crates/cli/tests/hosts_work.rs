@@ -97,6 +97,24 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     served.upkeep();
     let j = job(&served, again);
     assert!(j["cloud"] == "cloudflare" && j["error"].is_null(), "{j}");
+
+    // Its only runner, whose computer takes it and does not run it three times (its VM ends at once each time): it
+    // fails, saying why, rather than being placed there again for good.
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(2), &[]);
+    let id = queued(&served, "superci");
+    for time in 1..=3 {
+        let name = job(&served, id)["runner"].as_str().unwrap().to_string();
+        assert_eq!(hello(&served, &key, room(2), &[])["work"][0]["name"], name.as_str(), "taken, time {time}");
+        served.later(16_000);
+        hello(&served, &key, room(2), &[]);
+        served.upkeep();
+        let j = job(&served, id);
+        if time < 3 { assert!(j["cloud"] == "computers" && j["state"] != "failed", "{j}") }
+        else { assert!(j["state"] == "failed" && j["error"] == "computers: its computer did not run it, three times", "{j}") }
+    }
+    assert_eq!(hello(&served, &key, room(2), &[])["work"], json!([]));
 }
 
 /// The computers' list, as the CLI reads it.

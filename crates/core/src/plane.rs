@@ -6645,10 +6645,26 @@ impl<'a> ControlPlane<'a> {
                 let standing = crate::hosts::standing(self.store, now, j.machine_id.as_deref().unwrap_or_default()).await?;
                 if standing != crate::hosts::Standing::Fine && !j.seen_in_progress {
                     self.stop_machine(&plane_url, &j).await;
-                    // (Its start cleared what failed it before: this runner is the one.)
-                    j.failed_at.push(j.cloud.clone());
                     let why = if standing == crate::hosts::Standing::Lost { "its computer stopped answering" } else { "its computer did not run it" };
                     let runner = j.cloud.clone();
+                    // Three times (where this runner is the only one, it is placed there again each time): failed, with
+                    // why, and failed on GitHub (or GitLab) too while it still waits there, rather than queued for a day.
+                    if j.retries >= 2 {
+                        self.withdraw_runner(&j).await;
+                        let failed = format!("{runner}: {why}, three times");
+                        (j.state, j.error) = ("failed".into(), Some(failed.clone()));
+                        j.ended_ms.get_or_insert(now);
+                        self.keep(&key, &j).await?;
+                        let waits = j.on_gitlab() || match self.github_for(&j).await {
+                            Some((app, t)) => github::job_state(self.http, &app.api(), &t, &j.repo, j.job_id).await.is_ok_and(|(status, _)| status == "queued"),
+                            None => false,
+                        };
+                        if waits && j.for_job.is_none() { self.fail_fast(&plane_url, &mut j, &failed).await }
+                        continue;
+                    }
+                    j.retries += 1;
+                    // (Its start cleared what failed it before: this runner is the one.)
+                    j.failed_at.push(j.cloud.clone());
                     self.unplace(&key, &mut j, &format!("{runner}: {why}; placed again")).await?;
                     self.start(&plane_url, &mut j).await?;
                     active += 1;
