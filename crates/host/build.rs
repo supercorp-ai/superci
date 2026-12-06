@@ -1,5 +1,6 @@
 //! Finds the programs a job's VM starts with, built by `./build.sh` for this computer's architecture (`target/vm/`):
-//! superci-init and mke2fs (with its licenses), and superci-cache for the job's cache node. In the crate published to
+//! superci-init and mke2fs (with its licenses), superci-cache for the job's cache node, and for a Mac the kernel its VMs
+//! boot (`scripts/kernel/build.sh target/vm/aarch64`). In the crate published to
 //! crates.io they are in `embedded/`; in a copy of the repository built elsewhere (a coverage tool's isolated copy), in
 //! the one `SUPERCI_BUILT` names. A build without them carries none (its computer is told so when it would make a VM).
 use std::path::{Path, PathBuf};
@@ -9,7 +10,11 @@ fn main() {
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-env-changed=SUPERCI_BUILT");
-    for (name, file) in [("VM_INIT", "superci-init"), ("VM_MKE2FS", "mke2fs"), ("VM_MKE2FS_LICENSES", "mke2fs.LICENSES"), ("VM_CACHE", "superci-cache")] {
+    let mac = std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
+    let files = [("VM_INIT", "superci-init"), ("VM_MKE2FS", "mke2fs"), ("VM_MKE2FS_LICENSES", "mke2fs.LICENSES"), ("VM_CACHE", "superci-cache"), ("VM_KERNEL", "vmlinux")];
+    for (name, file) in files {
+        // (The kernel only on a Mac: Linux gets Cloud Hypervisor's.)
+        let file = if file == "vmlinux" && !mac { "none" } else { file };
         let built = here.join("../../target/vm").join(&arch).join(file);
         let packed = here.join("embedded").join(&arch).join(file);
         let elsewhere = std::env::var("SUPERCI_BUILT").ok().map(|root| Path::new(&root).join("target/vm").join(&arch).join(file));

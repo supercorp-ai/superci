@@ -161,6 +161,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: programs
+      - uses: actions/download-artifact@v4
+        if: ${{ !matrix.zig }}
+        with:
+          name: kernel
+          path: target/vm/aarch64
       - uses: mlugg/setup-zig@v2
         if: matrix.zig
         with:
@@ -180,11 +185,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  kernel:
+    # The Linux kernel a Mac's VMs boot (the Mac's superci-host carries it), built again only when its version or
+    # config changes.
+    needs: trust
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: kernel
+          key: kernel-${{ hashFiles('scripts/kernel/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq build-essential flex bison bc libelf-dev libssl-dev
+          scripts/kernel/build.sh kernel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: kernel/vmlinux
+          if-no-files-found: error
+          retention-days: 7
+
   host:
     # `superci-host`, the program for your own computer, each system's on its own: Linux static (it carries the job
     # VM's first programs from target/vm), and on a Mac signed with the virtualization entitlement (ad hoc until the
     # Developer ID is set up). Put on the release beside each one's SHA-256, where computers update themselves from.
-    needs: programs
+    needs: [programs, kernel]
     strategy:
       fail-fast: true
       matrix:
@@ -206,6 +235,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: programs
+      - uses: actions/download-artifact@v4
+        if: ${{ !matrix.zig }}
+        with:
+          name: kernel
+          path: target/vm/aarch64
       - uses: mlugg/setup-zig@v2
         if: matrix.zig
         with:
@@ -222,7 +256,7 @@ jobs:
           if [ "${{ matrix.zig }}" != true ]; then codesign --force -s - --entitlements crates/host/virtualization.entitlements host/${{ matrix.file }}; fi
           # (It carries the VM's programs: a build without them would say so on every computer.)
           arch=$(echo ${{ matrix.target }} | cut -d- -f1)
-          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs | wc -c)
+          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs $([ "${{ matrix.zig }}" = true ] || echo target/vm/$arch/vmlinux) | wc -c)
           size=$(wc -c < host/${{ matrix.file }}); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried of target/vm/$arch it carries" >&2; exit 1; }
           (cd host && shasum -a 256 ${{ matrix.file }} > ${{ matrix.file }}.sha256 && cat ${{ matrix.file }}.sha256)
       - name: It runs and says its version

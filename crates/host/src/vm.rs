@@ -2,7 +2,7 @@
 //! (superci-net: the internet and nothing else), its console kept in a file. On Linux with KVM, Cloud Hypervisor runs
 //! it (its network device over vhost-user); on a Mac, Apple's Virtualization framework, in this process (its network
 //! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_HOST_KIT`): the kernel
-//! `vmlinux` (on a Mac, an arm64 `Image`), `superci-init` and `mke2fs` (static Linux programs), and on Linux
+//! `vmlinux` (on a Mac, SuperCI's own arm64 `Image`, from scripts/kernel), `superci-init` and `mke2fs` (static Linux programs), and on Linux
 //! `cloud-hypervisor`.
 use std::io::Write;
 use std::net::SocketAddr;
@@ -17,12 +17,19 @@ const FILES: [&str; 3] = ["vmlinux", "superci-init", "mke2fs"];
 /// The kit's folder.
 pub struct Kit(PathBuf);
 
-/// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses (empty in a build made
-/// without them).
-const CARRIED: [(&str, &[u8]); 3] = [("superci-init", include_bytes!(env!("VM_INIT"))), ("mke2fs", include_bytes!(env!("VM_MKE2FS"))), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")))];
+/// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses, and on a Mac the kernel
+/// with where its source is (empty in a build made without them).
+#[cfg(target_os = "linux")]
+const CARRIED: &[(&str, &[u8])] = &[("superci-init", include_bytes!(env!("VM_INIT"))), ("mke2fs", include_bytes!(env!("VM_MKE2FS"))), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")))];
+#[cfg(not(target_os = "linux"))]
+const CARRIED: &[(&str, &[u8])] = &[("superci-init", include_bytes!(env!("VM_INIT"))), ("mke2fs", include_bytes!(env!("VM_MKE2FS"))), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES"))), ("vmlinux", include_bytes!(env!("VM_KERNEL"))), ("vmlinux.SOURCE", KERNEL_SOURCE.as_bytes())];
+
+/// Where the Mac's kernel comes from (GPL-2.0): Linux's own source and SuperCI's config and script for it.
+#[cfg(not(target_os = "linux"))]
+const KERNEL_SOURCE: &str = "Linux (GPL-2.0), built by scripts/kernel/build.sh with scripts/kernel/config-arm64 (Apple's, from\ngithub.com/apple/containerization, Apache License 2.0) in github.com/supercorp-ai/superci; its version and\nthe address of its source are in that script.\n";
 
 /// What a kit gets from where it is published, each pinned by its SHA-256: Cloud Hypervisor 55.0 (static), and its
-/// guest kernel (ch-release-v7.2.8-20261125; on arm64 its `Image`, which a Mac's framework boots too).
+/// guest kernel (ch-release-v7.2.8-20261125). (A Mac's framework does not start that kernel: it carries its own.)
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const FETCHED: &[(&str, &str, &str)] = &[
     ("cloud-hypervisor", "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static", "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59"),
@@ -34,9 +41,7 @@ const FETCHED: &[(&str, &str, &str)] = &[
     ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-arm64", "9f213bdf7f5d7e92db5e0b81639f373084cb364a78cabef38bc01e7f4ecec3fb"),
 ];
 #[cfg(not(target_os = "linux"))]
-const FETCHED: &[(&str, &str, &str)] = &[
-    ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-arm64", "9f213bdf7f5d7e92db5e0b81639f373084cb364a78cabef38bc01e7f4ecec3fb"),
-];
+const FETCHED: &[(&str, &str, &str)] = &[];
 
 impl Kit {
     /// The folder of this version's kit in a computer's folder (its own per version: a job keeps the kit it started
@@ -50,7 +55,8 @@ impl Kit {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let executable = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string());
-        for (name, bytes) in CARRIED {
+        for &(name, bytes) in CARRIED {
+            if bytes.is_empty() && name == "vmlinux" { return Err("this build of superci-host carries no kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)".into()) }
             if bytes.is_empty() { return Err("this build of superci-host carries no VM programs (./build.sh makes them)".into()) }
             let at = dir.join(name);
             if std::fs::read(&at).ok().as_deref() != Some(bytes) { std::fs::write(&at, bytes).map_err(|e| e.to_string())?; executable(&at)?; }
