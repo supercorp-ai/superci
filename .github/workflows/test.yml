@@ -65,6 +65,12 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # (Again after the Rust cache: one restored from an older key first empties target/ of what it did not keep.)
+      - uses: actions/cache/restore@v4
+        if: steps.programs.outputs.cache-hit == 'true'
+        with:
+          path: ${{ env.PROGRAMS }}
+          key: ${{ steps.key.outputs.programs }}
       # (No cache of Zig's own: one of 250 MB a run filled the repository's cache, and the Rust cache was evicted.)
       - uses: mlugg/setup-zig@v2
         with:

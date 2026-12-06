@@ -125,7 +125,6 @@ fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
 
 /// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image), kept
 /// in `disks` by their digests; one made already is reused. Its path.
-#[cfg(target_os = "linux")]
 pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path) -> Result<PathBuf, String> {
     let name = format!("{:x}.ext4", Sha256::digest(images.iter().map(|i| format!("{}:{}", i.digest, i.only)).collect::<Vec<_>>().join(" ")));
     let disk = disks.join(&name);

@@ -1,15 +1,18 @@
-//! A VM on this computer (Linux with KVM): Cloud Hypervisor booting SuperCI's init from an initramfs, its disks
-//! given, its network SuperCI's own (superci-net over vhost-user: the internet and nothing else), its console kept in
-//! a file. What it needs is the kit: `cloud-hypervisor`, the kernel `vmlinux`, `superci-init` and `mke2fs` (static
-//! Linux programs), in one folder (`--kit`, or `SUPERCI_HOST_KIT`).
+//! A Linux VM on this computer: SuperCI's init booted from an initramfs, its disks given, its network SuperCI's own
+//! (superci-net: the internet and nothing else), its console kept in a file. On Linux with KVM, Cloud Hypervisor runs
+//! it (its network device over vhost-user); on a Mac, Apple's Virtualization framework, in this process (its network
+//! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_HOST_KIT`): the kernel
+//! `vmlinux` (on a Mac, an arm64 `Image`), `superci-init` and `mke2fs` (static Linux programs), and on Linux
+//! `cloud-hypervisor`.
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-use superci_net::{pair, vhost, Settings, Stack};
+use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 const FILES: [&str; 4] = ["cloud-hypervisor", "vmlinux", "superci-init", "mke2fs"];
+#[cfg(not(target_os = "linux"))]
+const FILES: [&str; 3] = ["vmlinux", "superci-init", "mke2fs"];
 
 /// The kit's folder.
 pub struct Kit(PathBuf);
@@ -59,7 +62,11 @@ pub struct Boot { pub cpus: u32, pub memory_mb: u64, pub disks: Vec<(PathBuf, bo
 pub struct Ended { pub status: String, pub over: bool, pub console: String }
 
 /// Runs a VM until it powers off (or its time is up).
+#[cfg(target_os = "linux")]
 pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    use superci_net::{pair, vhost, Settings, Stack};
     std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
     let initrd = kit.initrd(&boot.dir).map_err(|e| format!("its initramfs: {e}"))?;
     let console = boot.dir.join("console.log");
@@ -86,5 +93,71 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     stack.stop();
     let _ = std::fs::remove_file(&socket);
     let status = match out.status.success() { true => "ended".to_string(), false => format!("{} ({})", out.status, String::from_utf8_lossy(&out.stderr).trim()) };
+    Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
+}
+
+/// Runs a VM until it powers off (or its time is up), on this thread, which must be the program's first: the
+/// framework's VMs are run by the main run loop. (The program is signed with the virtualization entitlement.)
+#[cfg(target_os = "macos")]
+pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+    use objc2::rc::Retained;
+    use objc2::AnyThread;
+    use objc2_foundation::{NSArray, NSDate, NSError, NSFileHandle, NSRunLoop, NSString, NSURL};
+    use objc2_virtualization::*;
+    use std::os::fd::AsRawFd;
+    use std::time::Instant;
+    use superci_net::{pair, Settings, Stack};
+    std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
+    let initrd = kit.initrd(&boot.dir).map_err(|e| format!("its initramfs: {e}"))?;
+    let console = boot.dir.join("console.log");
+    let out = std::fs::File::create(&console).map_err(|e| e.to_string())?;
+    let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
+    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.config.clone()) });
+    let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+    let failed: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+    let (over, state) = unsafe {
+        let loader = VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &url(&kit.0.join("vmlinux")));
+        loader.setInitialRamdiskURL(Some(&url(&initrd)));
+        loader.setCommandLine(&NSString::from_str("console=hvc0 quiet panic=-1"));
+        let config = VZVirtualMachineConfiguration::new();
+        config.setBootLoader(Some(&loader));
+        config.setCPUCount(boot.cpus as usize);
+        config.setMemorySize(boot.memory_mb << 20);
+        let serial = VZVirtioConsoleDeviceSerialPortConfiguration::new();
+        let write = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), out.as_raw_fd(), false);
+        serial.setAttachment(Some(&VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(VZFileHandleSerialPortAttachment::alloc(), None, Some(&write))));
+        config.setSerialPorts(&NSArray::from_slice(&[&**serial]));
+        let nic = VZVirtioNetworkDeviceConfiguration::new();
+        let link = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), vm_end.as_raw_fd(), false);
+        nic.setAttachment(Some(&VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &link)));
+        nic.setMACAddress(&VZMACAddress::randomLocallyAdministeredAddress());
+        config.setNetworkDevices(&NSArray::from_slice(&[&**nic]));
+        config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
+        let mut disks = vec![];
+        for (path, read_only) in &boot.disks {
+            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only).map_err(|e| format!("{}: {}", path.display(), e.localizedDescription()))?;
+            disks.push(VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &a));
+        }
+        let disks: Vec<&VZStorageDeviceConfiguration> = disks.iter().map(|d| &***d).collect();
+        config.setStorageDevices(&NSArray::from_slice(&disks));
+        config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription()))?;
+        let vm: Retained<VZVirtualMachine> = VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config);
+        let said = failed.clone();
+        vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { if let Some(e) = e.as_ref() { *said.borrow_mut() = Some(e.localizedDescription().to_string()) } }));
+        let started = Instant::now();
+        let mut over = false;
+        loop {
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.1));
+            let state = vm.state();
+            if state == VZVirtualMachineState::Stopped || state == VZVirtualMachineState::Error || failed.borrow().is_some() { break (over, state) }
+            if !over && started.elapsed() >= boot.most {
+                over = true;
+                vm.stopWithCompletionHandler(&block2::RcBlock::new(|_: *mut NSError| {}));
+            }
+        }
+    };
+    stack.stop();
+    drop(vm_end);
+    let status = match failed.borrow().clone() { Some(e) => format!("did not start ({e})"), None if state == VZVirtualMachineState::Error => "failed".to_string(), None => "ended".to_string() };
     Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
 }

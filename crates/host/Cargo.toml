@@ -16,9 +16,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 libc = "0.2"
-
-[target.'cfg(target_os = "linux")'.dependencies]
 superci-net = { path = "../net" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-virtualization = "0.3"
+block2 = "0.6"
 
 [dev-dependencies]
 superci-testkit = { path = "../testkit" }

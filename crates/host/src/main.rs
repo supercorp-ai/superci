@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(target_os = "linux")] mod image;
+mod image;
 mod job;
-#[cfg(target_os = "linux")] mod vm;
+mod vm;
 
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
@@ -231,36 +231,51 @@ impl Vms {
     }
 }
 
-/// The job image's disk, made in the background (Linux, with a VM kit): `--image`, else GitHub's full image (as AWS
-/// machines run); the runner's folder from GitHub's runner image over it.
+/// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
+/// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
+/// runner's folder from GitHub's runner image over it.
 fn make_disk(args: &Args, folder: &Path) -> Disk {
     let disk: Disk = Default::default();
-    #[cfg(target_os = "linux")]
-    { match vm::Kit::find(args.get("kit")) {
-        Err(e) if stand_in().is_none() && args.get("kit").is_some() => { *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(e)) }
-        Err(_) => { *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(NO_VM.into())) }
-        Ok(kit) => {
-            let (image, folder, made) = (args.get("image").unwrap_or(FULL_IMAGE).to_string(), folder.to_path_buf(), disk.clone());
+    let set = |d: &Disk, v| *d.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    match vm::Kit::find(args.get("kit")) {
+        Err(e) if stand_in().is_none() && args.get("kit").is_some() => set(&disk, Err(e)),
+        Err(_) => set(&disk, Err(NO_VM.into())),
+        Ok(_) => {
+            let image = args.get("image").unwrap_or(FULL_IMAGE).to_string();
             println!("Making the job image's disk ({image}).");
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
+            command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}")]);
+            if let Some(k) = args.get("kit") { command.arg(format!("--kit={k}")); }
+            let made = disk.clone();
             std::thread::spawn(move || {
-                let blobs = folder.join("blobs");
-                let images = std::iter::once(image::pull(&image, "", &blobs)).chain((image != RUNNER_IMAGE).then(|| image::pull(RUNNER_IMAGE, "home/runner/", &blobs))).collect::<std::result::Result<Vec<_>, _>>();
-                let got = images.and_then(|i| { let d = image::disk(&kit, &i, &blobs, &folder.join("disks"))?; image::tidy(&d, &i, &blobs, &folder.join("jobs")); Ok(d) });
-                match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {e}.") }
-                *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+                let got = command.stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string()).and_then(|o| {
+                    let said = |b: &[u8]| String::from_utf8_lossy(b).trim().lines().last().unwrap_or_default().to_string();
+                    if o.status.success() { Ok(PathBuf::from(said(&o.stdout))) } else { Err(said(&o.stderr)) }
+                });
+                match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {}.", e.trim_end_matches('.')) }
+                set(&made, got);
             });
         }
-    } }
-    #[cfg(not(target_os = "linux"))]
-    { let _ = (args, folder); *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(NO_VM.into())) }
+    }
     disk
+}
+
+/// `disk --folder=DIR --image=REF`: the image's disk, made (or found made) in the folder; its path.
+fn disk(args: &Args) -> Result<()> {
+    let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), args.get("image").unwrap_or(FULL_IMAGE));
+    let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
+    let blobs = folder.join("blobs");
+    let mut images = vec![image::pull(image, "", &blobs).map_err(Fail::Failed)?];
+    if image != RUNNER_IMAGE { images.push(image::pull(RUNNER_IMAGE, "home/runner/", &blobs).map_err(Fail::Failed)?) }
+    let made = image::disk(&kit, &images, &blobs, &folder.join("disks")).map_err(Fail::Failed)?;
+    image::tidy(&made, &images, &blobs, &folder.join("jobs"));
+    println!("{}", made.display());
+    Ok(())
 }
 
 const NO_VM: &str = "this computer has no VM to run it in yet";
 /// GitHub's full image, as the community keeps it (Ubuntu 24.04 with the tools of GitHub's runners).
-#[cfg(target_os = "linux")]
 const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-24.04";
-#[cfg(target_os = "linux")]
 /// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
 const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";
 
@@ -360,15 +375,10 @@ fn serve(args: &Args) -> Result<()> {
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
     let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into()))?);
-    #[cfg(target_os = "linux")]
-    {
-        let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
-        let ended = job::run(&dir, &kit).map_err(Fail::Failed)?;
-        println!("The job's VM {ended}.");
-        Ok(())
-    }
-    #[cfg(not(target_os = "linux"))]
-    { let _ = dir; Err(Fail::Failed(NO_VM.into())) }
+    let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
+    let ended = job::run(&dir, &kit).map_err(Fail::Failed)?;
+    println!("The job's VM {ended}.");
+    Ok(())
 }
 
 fn run(args: &Args) -> Result<()> {
@@ -376,6 +386,7 @@ fn run(args: &Args) -> Result<()> {
     match args.words.first().map(String::as_str) {
         Some("serve") => serve(args),
         Some("job") => job(args),
+        Some("disk") => disk(args),
         Some("help") | None => { println!("{HELP}"); Ok(()) }
         Some(other) => Err(Fail::Usage(format!("No command {other}.\n\n{HELP}"))),
     }

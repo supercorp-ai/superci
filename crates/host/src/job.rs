@@ -13,7 +13,6 @@ pub fn write(dir: &Path, job: &Value) -> std::io::Result<()> {
 
 /// Runs the job in `dir` to its end: the image's disk read-only under a disk of its own (sparse, its size), its
 /// script run as root in that root, ended at its longest time.
-#[cfg(target_os = "linux")]
 pub fn run(dir: &Path, kit: &crate::vm::Kit) -> Result<String, String> {
     use serde_json::json;
     use std::time::Duration;
