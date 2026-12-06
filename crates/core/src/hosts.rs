@@ -250,6 +250,12 @@ pub async fn delete(store: &dyn Store, now: u64, id: &str, by: &str) -> Result<R
     Ok(Response::json(&json!({ "ok": true, "host": id })))
 }
 
+/// A computer takes itself out (`superci-host delete`), by its own key: as `delete`, in the record by its name.
+pub async fn leave(store: &dyn Store, now: u64, key: &str) -> Result<Response> {
+    let Some(host) = of_key(store, key).await? else { return Ok(error(401, "This key is not one of this CI's computers")) };
+    delete(store, now, &host.id, &format!("the computer {}", host.machine.name)).await
+}
+
 /// The computer a host key is, if it is one this CI has.
 pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
     if !given.starts_with(KEY_PREFIX) { return Ok(None) }

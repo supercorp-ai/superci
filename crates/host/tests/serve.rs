@@ -431,3 +431,26 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     assert!(code == Some(1) && said.matches("Not updated to 9.9.9: ").count() == 1 && said.contains("is not the file its checksum names") && said.contains("removed from the CI"), "{said}");
     assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
 }
+
+#[test]
+fn a_computer_deleted_on_itself_leaves_its_ci_by_its_own_key_and_its_folder_goes() {
+    let served = with_computers();
+    let folder = temp("leave");
+    let (mut child, rx) = serving(&served, &folder, &[]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    line_with(&rx, "This computer is");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(served.store.under("host:").len(), 1);
+    let home = temp("leave-home");
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(o.status.success() && said.contains(&format!("This computer is out of the CI at {}.", served.url)) && !said.contains("service"), "{o:?}");
+    // Out of the CI (in its record of changes, by its name), its key ended; nothing of it left here.
+    assert!(served.store.under("host:").is_empty() && served.store.under("hkey:").is_empty());
+    assert!(served.store.under("change:").iter().any(|(_, c)| c["who"] == "the computer office-mini" && c["what"].as_str().unwrap_or_default().contains("removed from computers")), "{:?}", served.store.under("change:"));
+    assert!(!folder.exists());
+    // Asked again (its key gone, or no folder): nothing to take out, said the same.
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Nothing of superci-host is left here"), "{o:?}");
+}

@@ -2073,6 +2073,7 @@ impl<'a> ControlPlane<'a> {
                 let by = self.device_key_name(&req).unwrap_or_default();
                 crate::hosts::approve(self.store, self.clock.now_ms(), &req.body, &by, &self.computer_runners()).await
             }
+            ("POST", "/hosts/leave") => crate::hosts::leave(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
             ("POST", "/hosts/hello") => crate::hosts::hello(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default(), &req.body).await,
             ("GET", "/hosts") if self.reader(&req) => crate::hosts::list(self.store, self.clock.now_ms()).await,
             ("DELETE", p) if p.starts_with("/hosts/") && self.dashboard(&req) => {

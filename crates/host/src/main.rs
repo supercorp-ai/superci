@@ -21,6 +21,7 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
+  superci-host delete --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
@@ -30,6 +31,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
+delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
+        service stopped, its jobs' VMs ended, its folder (key, images, caches) removed.
 
   --version  This program's version.
 
@@ -467,6 +470,33 @@ fn service(args: &Args) -> Result<()> {
     }
 }
 
+/// `delete --confirm`: this computer out of its CI (by its own key), its service stopped, its jobs' VMs ended and its
+/// folder removed.
+fn delete(args: &Args) -> Result<()> {
+    let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder: set --folder or SUPERCI_HOME.".into())) };
+    if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        if service::delete(Path::new(&home)).map_err(Fail::Failed)? { println!("Its service is stopped and removed.") }
+    }
+    for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
+        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0) {
+            unsafe { libc::kill(-s.pid, libc::SIGKILL); }
+            println!("Job {} ended.", s.name);
+        }
+    }
+    if let Some(k) = kept(&folder) {
+        match ask(&k.plane, "/hosts/leave", Some(&k.key), &json!({})) {
+            Ok((200 | 401, _)) => println!("This computer is out of the CI at {}.", k.plane),
+            Ok((status, said)) => println!("The control plane answered {status}{}: take it out there too (`superci hosts delete {} --confirm`).", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default(), k.host),
+            Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
+        }
+    }
+    if folder.exists() { std::fs::remove_dir_all(&folder).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))? }
+    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_else(|_| "superci-host".into());
+    println!("Nothing of superci-host is left here but the program ({exe}).");
+    Ok(())
+}
+
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
     let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into()))?);
@@ -483,6 +513,7 @@ fn run(args: &Args) -> Result<()> {
         Some("job") => job(args),
         Some("disk") => disk(args),
         Some("service") => service(args),
+        Some("delete") => delete(args),
         // (A job's cache node alone, for its tests: its address, then serving till ended.)
         #[cfg(debug_assertions)]
         Some("cache-node") => {

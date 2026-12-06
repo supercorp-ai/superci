@@ -176,3 +176,33 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let _ = service.kill();
     let _ = service.wait();
 }
+
+#[test]
+fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
+    let Some(kit) = kit() else { return };
+    let (plane, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let folder = temp("deleted");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    let (mut service, rx) = serving(&plane, &folder, Some(&kit));
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
+    assert_eq!(line_with(&rx, "Job b", Duration::from_secs(30)), "Job b started.");
+    let dir = folder.join("jobs/b");
+    let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
+    until(Duration::from_secs(120), "the job did not start", || console().contains("the job runs"), console);
+    let pid = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap()["pid"].as_i64().unwrap() as i32;
+    // Its service crashes mid-job; then the computer is deleted.
+    let _ = service.kill();
+    let _ = service.wait();
+    let home = temp("home");
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("Add --confirm."), "{o:?}");
+    assert!(folder.exists() && alive(pid));
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(o.status.success() && said.contains("Job b ended.") && said.contains(&format!("This computer is out of the CI at {plane}.")) && said.contains("Nothing of superci-host is left here but the program"), "{o:?}");
+    // As before: no folder, no job's process (nor its VM's).
+    until(Duration::from_secs(10), "its job's process runs on", || !alive(pid), String::new);
+    assert!(!folder.exists());
+    let ours = || std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("cmdline")).ok()).filter(|c| c.contains(&folder.display().to_string())).count();
+    until(Duration::from_secs(10), "a process of the folder runs on", || ours() == 0, || format!("{}", ours()));
+}
