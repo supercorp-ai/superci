@@ -44,7 +44,8 @@ fn life(fault: Fault) -> Outcome {
     served.webhook(q);
     let mut taken = 0;
     for k in &keys { for _ in 0..2 { taken += ask(&served, "POST", "/hosts/hello", Some(k), room()).1["work"].as_array().map_or(0, Vec::len) } }
-    served.webhook(served.github.start(id));
+    // (It begins only if a runner was registered for it.)
+    if !served.github.runner_names().is_empty() { served.webhook(served.github.start(id)); }
     served.later(16_000);
     for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
     let _ = served.try_upkeep();
