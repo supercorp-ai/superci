@@ -1,0 +1,15 @@
+[package]
+name = "superci-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SuperCI's init in a job's VM: mounts, the network, the job's config read once, the job, then power off."
+
+[[bin]]
+name = "superci-init"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json.workspace = true

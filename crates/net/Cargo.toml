@@ -10,5 +10,13 @@ description = "SuperCI's network for a job's VM: a user-space stack that gives i
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "socket-tcp"] }
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+vhost-user-backend = "0.24"
+vhost = { version = "0.18", features = ["vhost-user-backend"] }
+virtio-queue = "0.18"
+vm-memory = { version = "0.18", features = ["backend-mmap", "backend-atomic"] }
+vmm-sys-util = "0.15"
+
 [dev-dependencies]
+serde_json.workspace = true
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }

@@ -36,6 +36,8 @@ runs:
           crates/plane-modal/build
           target/x86_64-unknown-linux-musl/release/superci-cache
           target/x86_64-unknown-linux-musl/release/superci-layers
+          target/x86_64-unknown-linux-musl/release/superci-init
+          target/x86_64-unknown-linux-musl/release/superci-vm-check
           target/aarch64-unknown-linux-musl/release/superci-cache
           target/aarch64-unknown-linux-musl/release/superci-layers
           target/x86_64-pc-windows-gnu/release/superci-cache.exe
@@ -75,3 +77,5 @@ runs:
       with:
         go-version-file: crates/layers/conformance/go.mod
         cache-dependency-path: crates/layers/conformance/go.sum
+    # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
+    - uses: ./.github/actions/vm-kit

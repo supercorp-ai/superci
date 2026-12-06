@@ -6,6 +6,9 @@
 //!
 //! smoltcp holds the VM's side of each TCP connection; ARP, DHCP, DNS, UDP and pings of the gateway are answered here.
 
+#[cfg(target_os = "linux")]
+pub mod vhost;
+
 use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::{self, ChecksumCapabilities, DeviceCapabilities, Medium};
 use smoltcp::socket::tcp::{self, State};

@@ -1,0 +1,12 @@
+[package]
+name = "superci-vm-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A test job for SuperCI's VMs: what the network gives a job, and what it refuses, said line by line."
+
+[[bin]]
+name = "superci-vm-check"
+path = "src/main.rs"
