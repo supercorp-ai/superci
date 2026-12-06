@@ -126,6 +126,9 @@ pub struct Stack {
 impl Stack {
     /// The stack on this end of the VM's socket pair.
     pub fn start(link: UnixDatagram, settings: Settings) -> Stack {
+        // (A frame the VM has no room for waits a second at most, then is dropped: TCP sends it again, and a VM that
+        // takes no more never holds the stack.)
+        link.set_write_timeout(Some(Duration::from_secs(1))).expect("a socket's timeout set");
         let link = Arc::new(link);
         let (events, taken) = channel();
         let (l, e) = (link.clone(), events.clone());
@@ -328,8 +331,10 @@ impl Net {
                 f.waiting = false;
                 let _ = f.go.send(());
             }
+            // (The far end's end comes after all it sent was given to the VM: its reader reads on only when
+            // nothing is pending.)
             match f.ended {
-                Some(true) if f.pending.is_empty() => s.close(),
+                Some(true) => s.close(),
                 Some(false) => s.abort(),
                 _ => {}
             }

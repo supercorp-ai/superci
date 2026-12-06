@@ -112,11 +112,10 @@ mod linux {
         loop {
             let got = TcpStream::connect_timeout(&CONFIG.parse().unwrap(), Duration::from_secs(1)).ok().and_then(|mut s| {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-                s.write_all(b"GET /superci/config HTTP/1.1\r\nhost: 169.254.169.254\r\nconnection: close\r\n\r\n").ok()?;
                 let mut b = vec![];
-                s.read_to_end(&mut b).ok()?;
+                let _ = s.write_all(b"GET /superci/config HTTP/1.1\r\nhost: 169.254.169.254\r\nconnection: close\r\n\r\n").and_then(|_| s.read_to_end(&mut b));
                 let text = String::from_utf8_lossy(&b).into_owned();
-                text.starts_with("HTTP/1.1 200").then(|| text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()))?
+                text.strip_prefix("HTTP/1.1 200").and_then(|t| t.split_once("\r\n\r\n")).map(|(_, body)| body.to_string())
             });
             if let Some(body) = got { return serde_json::from_str(&body).ok() }
             if start.elapsed() > ASKING { return None }

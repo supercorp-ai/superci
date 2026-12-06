@@ -1,7 +1,6 @@
 //! A job's network for Cloud Hypervisor (Linux): a vhost-user net device whose frames go to and from the VM's end of
 //! the stack's socket pair. The VM's queues live in its own memory, shared with this process; nothing of the job's
 //! network is on the computer's.
-use std::collections::VecDeque;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
@@ -10,25 +9,22 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use vhost::vhost_user::message::{VhostUserProtocolFeatures, VhostUserVirtioFeatures};
 use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringT};
-use virtio_queue::QueueT;
-use vm_memory::{Bytes, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
+use virtio_queue::{DescriptorChain, Queue, QueueOwnedT, QueueT};
+use vm_memory::{Bytes, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryLoadGuard, GuestMemoryMmap};
 use vmm_sys_util::epoll::EventSet;
 use vmm_sys_util::event::{new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier};
 
 const RX: u16 = 0;
 const TX: u16 = 1;
-/// Frames from the stack, waiting.
+/// Frames from the stack, waiting (said once as they come: those left wait for the VM's buffers).
 const FRAMES: u16 = 3;
 /// The virtio-net header ahead of each frame (version 1: with `num_buffers`).
 const HEADER: usize = 12;
-/// Frames held for the VM while it has no buffers; past this, dropped (TCP sends again).
-const HELD: usize = 4096;
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 
 struct Net {
     link: UnixDatagram,
     memory: GuestMemoryAtomic<GuestMemoryMmap>,
-    held: VecDeque<Vec<u8>>,
     exit: (EventConsumer, EventNotifier),
 }
 
@@ -50,22 +46,18 @@ impl Net {
         let _ = v.signal_used_queue();
     }
 
-    /// The stack's frames, into the VM's buffers while it has some.
+    /// The stack's frames, into the VM's buffers while it has some. Those it has no room for yet stay in the socket
+    /// (its buffer is the queue, and the stack's sends wait on it): the VM says when it gives more buffers.
     fn receive(&mut self, vring: &VringRwLock) {
         let mut b = vec![0; 65536];
-        while let Ok(n) = self.link.recv(&mut b) {
-            self.held.push_back(b[..n].to_vec());
-        }
-        while self.held.len() > HELD { self.held.pop_front(); }
         let memory = self.memory.memory();
         let mut v = vring.get_mut();
         let mut given = false;
-        while let Some(chain) = self.held.front().and_then(|_| v.get_queue_mut().pop_descriptor_chain(memory.clone())) {
+        while let Some((chain, n)) = next(v.get_queue_mut(), &memory, &self.link, &mut b) {
             let head = chain.head_index();
-            let frame = self.held.pop_front().unwrap_or_default();
             let mut header = [0u8; HEADER];
             header[10] = 1;
-            let bytes = [&header[..], &frame].concat();
+            let bytes = [&header[..], &b[..n]].concat();
             let mut at = 0;
             for d in chain.writable() {
                 let n = (d.len() as usize).min(bytes.len() - at);
@@ -77,6 +69,11 @@ impl Net {
         }
         let _ = given.then(|| v.signal_used_queue());
     }
+}
+
+/// A buffer of the VM's and a frame for it, while both are there (a buffer taken with no frame is put back).
+fn next(queue: &mut Queue, memory: &GuestMemoryLoadGuard<GuestMemoryMmap>, link: &UnixDatagram, b: &mut [u8]) -> Option<(DescriptorChain<GuestMemoryLoadGuard<GuestMemoryMmap>>, usize)> {
+    queue.pop_descriptor_chain(memory.clone()).and_then(|chain| link.recv(b).ok().map(|n| (chain, n)).or_else(|| { queue.go_to_previous_position(); None }))
 }
 
 impl VhostUserBackendMut for Net {
@@ -114,9 +111,9 @@ pub fn serve(socket: &Path, link: UnixDatagram) -> io::Result<JoinHandle<()>> {
     link.set_nonblocking(true).expect("a socket made non-blocking");
     let fd = link.as_raw_fd();
     let exit = new_event_consumer_and_notifier(EventFlag::NONBLOCK).expect("an event");
-    let net = Net { link, memory: GuestMemoryAtomic::new(GuestMemoryMmap::new()), held: VecDeque::new(), exit };
+    let net = Net { link, memory: GuestMemoryAtomic::new(GuestMemoryMmap::new()), exit };
     let mut daemon = VhostUserDaemon::new("superci-net".into(), Arc::new(RwLock::new(net)), GuestMemoryAtomic::new(GuestMemoryMmap::new())).expect("a vhost-user daemon");
-    daemon.get_epoll_handlers()[0].register_listener(fd, EventSet::IN, FRAMES as u64).expect("the stack's socket watched");
+    daemon.get_epoll_handlers()[0].register_listener(fd, EventSet::IN | EventSet::EDGE_TRIGGERED, FRAMES as u64).expect("the stack's socket watched");
     Ok(thread::spawn(move || {
         let _ = daemon.start(&mut listener).and_then(|_| daemon.wait());
         daemon.get_epoll_handlers()[0].send_exit_event();
