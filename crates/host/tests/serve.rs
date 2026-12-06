@@ -28,6 +28,14 @@ fn line_with(rx: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
     panic!("no line with {what}")
 }
 
+/// The same, saying what the control plane holds when there is none.
+fn line_seen(rx: &std::sync::mpsc::Receiver<String>, what: &str, served: &Served) -> String {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut seen = vec![];
+    while let Ok(l) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) { if l.contains(what) { return l } seen.push(l) }
+    panic!("no line with {what}; said {seen:?}; jobs {:?}; computers {:?}; offers {:?}", served.store.under("job:"), served.store.under("host:"), served.store.under("hwork:"))
+}
+
 /// The code a line shows.
 fn code_in(line: &str) -> String { line.split_whitespace().find(|w| w.len() == 10 && w.as_bytes()[4] == b'-').unwrap().trim_end_matches(':').to_string() }
 
@@ -89,7 +97,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
     let (id, q) = served.github.queue("build", "superci", served.now_ms());
     served.webhook(q);
-    let started = line_with(&rx, "started.");
+    let started = line_seen(&rx, "started.", &served);
     let name = started.trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     // (Once its stand-in has written all it was given.)
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -106,7 +114,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     // Another, whose VM ends by itself.
     let (id, q) = served.github.queue("lint", "superci", served.now_ms());
     served.webhook(q);
-    let name = line_with(&rx, "started.").trim_start_matches("Job ").trim_end_matches(" started.").to_string();
+    let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     std::fs::write(format!("{program}.{name}.done"), "").unwrap();
     assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));
     let _ = id;
