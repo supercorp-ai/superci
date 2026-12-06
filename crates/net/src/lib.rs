@@ -71,12 +71,15 @@ pub struct Settings {
     pub own: Vec<Ipv4Addr>,
     /// Addresses let through though refused: none, but a test's servers on this computer.
     pub allow: Vec<SocketAddrV4>,
+    /// Ports of the metadata address that reach a place on the computer: the VM's connections to
+    /// 169.254.169.254:PORT go to it (what the computer hands the VM, an image's layers say, at its own pace).
+    pub forward: Vec<(u16, SocketAddr)>,
 }
 
 impl Settings {
     /// A job's network with this config, the computer's resolvers and its own addresses.
     pub fn new(config: Vec<u8>) -> Settings {
-        Settings { config, resolvers: resolvers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()), own: own_addresses(), allow: vec![] }
+        Settings { config, resolvers: resolvers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()), own: own_addresses(), allow: vec![], forward: vec![] }
     }
 }
 
@@ -396,7 +399,8 @@ impl Net {
         }
     }
 
-    /// A connection's first SYN: to the metadata address, answered here; elsewhere let through, the far end asked
+    /// A connection's first SYN: to the metadata address, answered here (its forwarded ports go where they are
+    /// forwarded); elsewhere let through, the far end asked
     /// first, the SYN kept until it answers; refused, or anything else, to smoltcp (which resets what it has no
     /// connection for).
     fn tcp(&mut self, ip: Ipv4Repr, segment: &[u8], packet: &[u8]) {
@@ -410,10 +414,10 @@ impl Net {
             let socket = self.listen(METADATA);
             self.asked.insert(key, Asked { socket, said: vec![] });
             self.packets.rx.push_back(packet.to_vec());
-        } else if self.let_through(key.1) {
+        } else if let Some(far) = self.far_end(key.1) {
             let events = self.events.clone();
             self.connecting.entry(key).or_insert_with(|| {
-                thread::spawn(move || { let _ = events.send(Event::Connected(key, TcpStream::connect_timeout(&key.1.into(), CONNECT).ok())); });
+                thread::spawn(move || { let _ = events.send(Event::Connected(key, TcpStream::connect_timeout(&far, CONNECT).ok())); });
                 packet.to_vec()
             });
         } else {
@@ -458,6 +462,15 @@ impl Net {
         s.set_timeout(Some(Span::from_secs(60)));
         s.set_nagle_enabled(false);
         self.sockets.add(s)
+    }
+
+    /// Where a connection to `to` goes on the computer's side: a port of the metadata address forwarded, or `to` itself
+    /// when it is let through; none, refused.
+    fn far_end(&self, to: SocketAddrV4) -> Option<SocketAddr> {
+        match *to.ip() == *METADATA.ip() {
+            true => self.settings.forward.iter().find(|(port, _)| *port == to.port()).map(|(_, at)| *at),
+            false => self.let_through(to).then_some(SocketAddr::V4(to)),
+        }
     }
 
     fn let_through(&self, to: SocketAddrV4) -> bool { self.settings.allow.contains(&to) || !refused(*to.ip(), &self.settings.own) }

@@ -8,15 +8,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")] mod image;
+mod job;
+#[cfg(target_os = "linux")] mod vm;
+
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
-  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N]
+  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
+        --image: the jobs' image (GitHub's runner image); --kit: the VM's programs (SUPERCI_HOST_KIT).
 
   --version  This program's version.
 
@@ -96,51 +101,155 @@ impl Give {
     }
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
-        let (cpus, memory_mb) = vms.0.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
-        json!({ "jobs": self.jobs.saturating_sub(vms.0.len() as u32), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
+        let jobs = if vms.ready() { self.jobs } else { 0 };
+        let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
+        json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb })
     }
 }
 
-/// A job's VM running here: its size, and when it ends at the latest.
-struct Vm { child: std::process::Child, cpu: u32, memory_mb: u64, until: std::time::Instant }
+/// A job's VM running here: its process, its size, its folder (none for a stand-in's), and when it ends at the latest.
+struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant }
 
-/// The jobs' VMs running here, by their runner's name.
-struct Vms(std::collections::BTreeMap<String, Vm>);
+/// A job's process: started by this service, or by one before it (adopted: see `Vms::adopt`).
+enum Proc { Started(std::process::Child), Adopted(i32) }
 
-/// What starts a job's VM. (Each job's VM, on macOS and on Linux, comes in the next steps; until then only a
-/// stand-in's, in a debug build: `SUPERCI_HOST_VM`, a program given the runner's name and its work on its input.)
+impl Proc {
+    fn pid(&self) -> i32 { match self { Proc::Started(c) => c.id() as i32, Proc::Adopted(p) => *p } }
+    fn running(&mut self) -> bool {
+        match self {
+            Proc::Started(c) => matches!(c.try_wait(), Ok(None)),
+            // (Not this service's child: the system's init waits for it.)
+            Proc::Adopted(p) => unsafe { libc::kill(*p, 0) == 0 },
+        }
+    }
+}
+
+/// What jobs' VMs boot from: the job image's disk, being made (`None`), made, or why there is none.
+type Disk = std::sync::Arc<std::sync::Mutex<Option<std::result::Result<PathBuf, String>>>>;
+
+/// The jobs' VMs running here, by their runner's name; the folder their folders are in; and the disk they boot from.
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String> }
+
+/// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
+/// and its work on its input.
 #[cfg(debug_assertions)]
-fn vm_program() -> Option<String> { std::env::var("SUPERCI_HOST_VM").ok().filter(|v| !v.is_empty()) }
+fn stand_in() -> Option<String> { std::env::var("SUPERCI_HOST_VM").ok().filter(|v| !v.is_empty()) }
 #[cfg(not(debug_assertions))]
-fn vm_program() -> Option<String> { None }
+fn stand_in() -> Option<String> { None }
+
+/// What a job's process keeps for the service that adopts it: its runner's name, process, size and end.
+#[derive(Serialize, Deserialize)]
+struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String }
+
+fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    /// Starts a job's VM, with its work; why not, when it could not.
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string) } }
+
+    /// Whether jobs can start here now (none while the image's disk is being made).
+    fn ready(&self) -> bool { stand_in().is_some() || self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
+
+    /// Starts a job's VM, with its work; why not, when it could not. Its process is in a process group of its own, so
+    /// it outlives this service (updated, or started again), and ends with its VM.
     fn start(&mut self, job: &Value) -> std::result::Result<String, String> {
+        use std::os::unix::process::CommandExt;
         let name = job["name"].as_str().unwrap_or_default().to_string();
-        let program = vm_program().ok_or("this computer has no VM to run it in yet")?;
-        let mut child = std::process::Command::new(program).arg(&name).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
-        let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
-        let until = std::time::Instant::now() + Duration::from_secs(job["work"]["max_minutes"].as_u64().unwrap_or(360) * 60);
-        self.0.insert(name.clone(), Vm { child, cpu: job["cpu"].as_u64().unwrap_or(1) as u32, memory_mb: job["ram_gb"].as_u64().unwrap_or(1) * 1024, until });
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
+        let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
+        let minutes = job["work"]["max_minutes"].as_u64().unwrap_or(360);
+        let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
+        let (child, dir) = match stand_in() {
+            Some(program) => {
+                let mut child = std::process::Command::new(program).arg(&name).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+                let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
+                (child, None)
+            }
+            None => {
+                let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
+                let dir = self.jobs.join(&name);
+                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"] })).map_err(|e| e.to_string())?;
+                let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
+                let me = std::env::current_exe().map_err(|e| e.to_string())?;
+                let mut command = std::process::Command::new(me);
+                command.arg("job").arg(format!("--dir={}", dir.display()));
+                if let Some(k) = &self.kit { command.arg(format!("--kit={k}")); }
+                let child = command.process_group(0)
+                    .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log).spawn().map_err(|e| e.to_string())?;
+                let state = State { name: name.clone(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into() };
+                let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
+                (child, Some(dir))
+            }
+        };
+        self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until });
         Ok(name)
     }
-    /// Ends a job's VM and forgets it.
+
+    /// The jobs a service before this one started that still run (by their folders): taken on, the others' folders
+    /// removed. Their names.
+    fn adopt(&mut self) -> Vec<String> {
+        let mut taken = vec![];
+        for dir in std::fs::read_dir(&self.jobs).into_iter().flatten().flatten().map(|e| e.path()) {
+            let state: Option<State> = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+            match state {
+                Some(s) if s.pid > 0 && unsafe { libc::kill(s.pid, 0) } == 0 && !self.running.contains_key(&s.name) => {
+                    let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
+                    taken.push(s.name.clone());
+                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until });
+                }
+                _ => { let _ = std::fs::remove_dir_all(&dir); }
+            }
+        }
+        taken
+    }
+
+    /// Ends a job's VM (its whole process group) and forgets it.
     fn stop(&mut self, name: &str) -> bool {
-        let Some(mut vm) = self.0.remove(name) else { return false };
-        let _ = vm.child.kill();
-        let _ = vm.child.wait();
+        let Some(mut vm) = self.running.remove(name) else { return false };
+        unsafe { libc::kill(-vm.proc.pid(), libc::SIGKILL); }
+        if let Proc::Started(c) = &mut vm.proc { let _ = c.wait(); }
+        if let Some(d) = &vm.dir { let _ = std::fs::remove_dir_all(d); }
         true
     }
+
     /// The VMs that ended by themselves, or are past their job's longest time (ended now): forgotten, by name.
     fn ended(&mut self) -> Vec<String> {
         let now = std::time::Instant::now();
-        let over: Vec<String> = self.0.iter_mut().filter_map(|(n, vm)| (now >= vm.until || !matches!(vm.child.try_wait(), Ok(None))).then(|| n.clone())).collect();
+        let over: Vec<String> = self.running.iter_mut().filter_map(|(n, vm)| (now >= vm.until || !vm.proc.running()).then(|| n.clone())).collect();
         for n in &over { self.stop(n); }
         over
     }
 }
+
+/// The job image's disk, made in the background (Linux, with a VM kit): `--image`, else GitHub's runner image; with
+/// another image, the runner's folder from GitHub's runner image over it.
+fn make_disk(args: &Args, folder: &Path) -> Disk {
+    let disk: Disk = Default::default();
+    #[cfg(target_os = "linux")]
+    { match vm::Kit::find(args.get("kit")) {
+        Err(e) if stand_in().is_none() && args.get("kit").is_some() => { *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(e)) }
+        Err(_) => { *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(NO_VM.into())) }
+        Ok(kit) => {
+            let (image, folder, made) = (args.get("image").unwrap_or(RUNNER_IMAGE).to_string(), folder.to_path_buf(), disk.clone());
+            println!("Making the job image's disk ({image}).");
+            std::thread::spawn(move || {
+                let blobs = folder.join("blobs");
+                let images = std::iter::once(image::pull(&image, "", &blobs)).chain((image != RUNNER_IMAGE).then(|| image::pull(RUNNER_IMAGE, "home/runner/", &blobs))).collect::<std::result::Result<Vec<_>, _>>();
+                let got = images.and_then(|i| image::disk(&kit, &i, &blobs, &folder.join("disks")));
+                match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {e}.") }
+                *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+            });
+        }
+    } }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = (args, folder); *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(NO_VM.into())) }
+    disk
+}
+
+const NO_VM: &str = "this computer has no VM to run it in yet";
+#[cfg(target_os = "linux")]
+/// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
+const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";
 
 /// What this computer is: its name (`--name`, else its host name), system, CPUs and memory, and this program's version.
 fn machine(name: Option<&str>) -> Value {
@@ -206,10 +315,12 @@ fn serve(args: &Args) -> Result<()> {
         }
     };
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
-    let (mut vms, mut down) = (Vms(Default::default()), false);
+    let mut vms = Vms::new(folder.join("jobs"), make_disk(args, &folder), args.get("kit"));
+    for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
+    let mut down = false;
     let ended = loop {
         for name in vms.ended() { println!("Job {name} ended.") }
-        let running: Vec<&String> = vms.0.keys().collect();
+        let running: Vec<&String> = vms.running.keys().collect();
         match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": give.room(&vms), "running": running })) {
             Ok((200, said)) => {
                 down = false;
@@ -229,14 +340,29 @@ fn serve(args: &Args) -> Result<()> {
         std::thread::sleep(every(ASK_S));
     };
     // (Its jobs' VMs end with it.)
-    for name in vms.0.keys().cloned().collect::<Vec<_>>() { vms.stop(&name); }
+    for name in vms.running.keys().cloned().collect::<Vec<_>>() { vms.stop(&name); }
     Err(ended)
+}
+
+/// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
+fn job(args: &Args) -> Result<()> {
+    let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into()))?);
+    #[cfg(target_os = "linux")]
+    {
+        let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
+        let ended = job::run(&dir, &kit).map_err(Fail::Failed)?;
+        println!("The job's VM {ended}.");
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = dir; Err(Fail::Failed(NO_VM.into())) }
 }
 
 fn run(args: &Args) -> Result<()> {
     if args.flags.contains_key("version") { println!("superci-host {}", env!("CARGO_PKG_VERSION")); return Ok(()) }
     match args.words.first().map(String::as_str) {
         Some("serve") => serve(args),
+        Some("job") => job(args),
         Some("help") | None => { println!("{HELP}"); Ok(()) }
         Some(other) => Err(Fail::Usage(format!("No command {other}.\n\n{HELP}"))),
     }

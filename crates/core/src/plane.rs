@@ -4968,8 +4968,12 @@ impl<'a> ControlPlane<'a> {
                     Runner::Hosts => async {
                         job.usd_per_hour = Some(0.0);
                         // (With the longest it may run: its computer ends its VM then.)
+                        let minutes = self.machine_minutes(&place, &job.queue);
                         let mut told = work.json();
-                        told["max_minutes"] = self.machine_minutes(&place, &job.queue).into();
+                        told["max_minutes"] = minutes.into();
+                        // (What its VM runs, as root in the job's image: an AWS machine's start-up script, Docker
+                        // started by it, as a VM has no systemd.)
+                        told["script"] = crate::aws::vm_script(&work, minutes)?.into();
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
                             Some((host, size)) => {
                                 job.cpu = Some(size.cpu);

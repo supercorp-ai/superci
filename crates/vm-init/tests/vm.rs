@@ -154,7 +154,7 @@ fn a_job_in_a_vm_gets_its_config_once_the_internet_and_nothing_else() {
         "run": ["/check", "--exact", "in_the_vm", "--ignored", "--nocapture", "--test-threads=1"],
         "env": { "SUPERCI_VM_SERVER": server_at.to_string() },
     });
-    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![resolver_at], own: vec![here], allow: vec![server_at] });
+    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![resolver_at], own: vec![here], allow: vec![server_at], forward: vec![] });
 
     let start = Instant::now();
     let lines = network.boot(&kit, &dir, &root);

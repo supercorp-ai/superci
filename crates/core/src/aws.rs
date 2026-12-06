@@ -1640,6 +1640,15 @@ exit 1
     Ok(base64::engine::general_purpose::STANDARD.encode(script))
 }
 
+/// What a job's VM on one of your own computers runs, as root in the job's image: what an AWS machine runs at start
+/// (`runner_user_data`), with Docker started by it (the VM's init is SuperCI's, no systemd).
+pub fn vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
+    Ok(runner_user_data(work, max_minutes)?.replace(START_DOCKER, "(dockerd >/var/log/dockerd.log 2>&1 &)"))
+}
+
+/// How an AWS machine's start-up script starts Docker.
+const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";
+
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
     let (jit_config, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),

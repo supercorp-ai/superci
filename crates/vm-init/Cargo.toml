@@ -11,8 +11,10 @@ name = "superci-init"
 path = "src/main.rs"
 
 [dependencies]
+flate2 = "1"
 libc = "0.2"
 serde_json.workspace = true
+tar = "0.4"
 
 [dev-dependencies]
 superci-net = { path = "../net" }
