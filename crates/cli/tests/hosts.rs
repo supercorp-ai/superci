@@ -25,7 +25,7 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let (_, list) = json(&home, &["hosts", "list"]);
     assert!(list["waiting"][0]["code"] == code.as_str() && list["hosts"] == serde_json::json!([]), "{list}");
     let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
-    assert!(said.contains("No computers yet. On one: `superci-host serve --plane=") && said.contains(&format!("superci hosts approve {code}")), "{said}");
+    assert!(said.contains("No computers yet. On one: `curl -fsSL https://superci.dev/install-host.sh | sh`, then `superci-host serve --plane=") && said.contains(&format!("superci hosts approve {code}")), "{said}");
     // A code as typed by a person: any case, spaces for its dash. The CI had no runner of computers: `computers` is made.
     assert_eq!(json(&home, &["hosts", "approve", "nope"]).0, 2);
     let (status, done) = json(&home, &["hosts", "approve", &code.to_lowercase().replace('-', " ")]);
@@ -92,7 +92,7 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
 
     // The page: the command, the code waiting with a choice of runner, the computers joined.
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) }).find(|p| p.contains("Waiting")).unwrap_or_default();
-    assert!(page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
+    assert!(page.contains(&format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".

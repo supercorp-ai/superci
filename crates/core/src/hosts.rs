@@ -282,7 +282,7 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
         (host.last_ms, host.room, host.running) = (now, room, said);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
-    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S })))
+    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION") })))
 }
 
 /// The computers of a runner.

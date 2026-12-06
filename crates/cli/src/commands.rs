@@ -863,7 +863,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
             let state = |h: &Value| match (h["on"].as_bool(), h["running"].as_array().map_or(0, Vec::len)) { (Some(true), 0) => "on".to_string(), (Some(true), n) => format!("{n} running"), _ => "off".to_string() };
             let mut said: Vec<String> = hosts.iter().map(|h| format!("{:<14} {:<24} {:<16} {:<28} {}", h["id"].as_str().unwrap_or_default(), h["name"].as_str().unwrap_or_default(), h["runner"].as_str().unwrap_or_default(), size(h), state(h))).collect();
-            if said.is_empty() { said.push(format!("No computers yet. On one: `superci-host serve --plane={}`.", plane.url())) }
+            if said.is_empty() { said.push(format!("No computers yet. On one: `curl -fsSL https://superci.dev/install-host.sh | sh`, then `superci-host serve --plane={}`.", plane.url())) }
             let waiting = got["waiting"].as_array().cloned().unwrap_or_default();
             said.extend(waiting.iter().map(|j| format!("Waiting: {} with the code {} (`superci hosts approve {1}`)", j["name"].as_str().unwrap_or_default(), j["code"].as_str().unwrap_or_default())));
             Ok(Done { said, data: json!({ "hosts": hosts, "waiting": waiting }) })

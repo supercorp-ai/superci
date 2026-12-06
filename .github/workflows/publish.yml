@@ -126,6 +126,7 @@ jobs:
             target/aarch64-unknown-linux-musl/release/superci-cache
             target/aarch64-unknown-linux-musl/release/superci-layers
             target/x86_64-pc-windows-gnu/release/superci-cache.exe
+            target/vm
       - uses: actions/upload-artifact@v4
         with:
           name: embedded
@@ -176,6 +177,63 @@ jobs:
         with:
           name: bin-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/superci${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 7
+
+  host:
+    # `superci-host`, the program for your own computer, each system's on its own: Linux static (it carries the job
+    # VM's first programs from target/vm), and on a Mac signed with the virtualization entitlement (ad hoc until the
+    # Developer ID is set up). Put on the release beside each one's SHA-256, where computers update themselves from.
+    needs: programs
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, file: superci-host-linux-x64, os: ubuntu-latest, zig: true }
+          - { target: aarch64-unknown-linux-musl, file: superci-host-linux-arm64, os: ubuntu-latest, zig: true }
+          - { target: aarch64-apple-darwin, file: superci-host-darwin-arm64, os: macos-15, zig: false }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: publish-host-${{ matrix.target }}
+      # (After the Rust cache, as the program's own build.)
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zig
+        with:
+          version: 0.16.0
+          use-cache: false
+      - uses: taiki-e/install-action@v2
+        if: matrix.zig
+        with:
+          tool: cargo-zigbuild
+      - name: superci-host for ${{ matrix.target }}
+        run: |
+          if [ "${{ matrix.zig }}" = true ]; then cargo zigbuild --release --target ${{ matrix.target }} -p superci-host; else cargo build --release --target ${{ matrix.target }} -p superci-host; fi
+          mkdir -p host && cp target/${{ matrix.target }}/release/superci-host host/${{ matrix.file }}
+          if [ "${{ matrix.zig }}" != true ]; then codesign --force -s - --entitlements crates/host/virtualization.entitlements host/${{ matrix.file }}; fi
+          # (It carries the VM's programs: a build without them would say so on every computer.)
+          arch=$(echo ${{ matrix.target }} | cut -d- -f1)
+          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs | wc -c)
+          size=$(wc -c < host/${{ matrix.file }}); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried of target/vm/$arch it carries" >&2; exit 1; }
+          (cd host && shasum -a 256 ${{ matrix.file }} > ${{ matrix.file }}.sha256 && cat ${{ matrix.file }}.sha256)
+      - name: It runs and says its version
+        if: matrix.target != 'aarch64-unknown-linux-musl'
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: '[ "$(host/${{ matrix.file }} --version)" = "superci-host $RELEASE_VERSION" ]'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-${{ matrix.target }}
+          path: host/
           if-no-files-found: error
           retention-days: 7
 
@@ -248,7 +306,7 @@ jobs:
           grep -q 'SuperCI' page.html
 
   publish:
-    needs: [pack, windows]
+    needs: [pack, windows, host]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -278,6 +336,16 @@ jobs:
           tag="v$RELEASE_VERSION"
           awk -v v="## $RELEASE_VERSION " 'index($0, v) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: host-*
+          path: host
+          merge-multiple: true
+      - name: superci-host on the release (computers update from there)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: gh release upload "v$RELEASE_VERSION" host/* --clobber
 
   crates:
     # `cargo install superci`: the same source, with what the build job built inside it (superci-programs-*).
@@ -357,3 +425,5 @@ jobs:
         run: |
           SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
           [ "$("$RUNNER_TEMP/bin/superci" --version)" = "superci $RELEASE_VERSION" ]
+          SUPERCI_VERSION="$RELEASE_VERSION" SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install-host.sh
+          [ "$("$RUNNER_TEMP/bin/superci-host" --version)" = "superci-host $RELEASE_VERSION" ]

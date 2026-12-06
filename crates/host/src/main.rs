@@ -10,6 +10,7 @@ use std::time::Duration;
 
 mod image;
 mod job;
+mod update;
 mod service;
 mod vm;
 
@@ -127,7 +128,12 @@ impl Proc {
         match self {
             Proc::Started(c) => matches!(c.try_wait(), Ok(None)),
             // (Not this service's child: the system's init waits for it.)
-            Proc::Adopted(p) => unsafe { libc::kill(*p, 0) == 0 },
+            // (Or one this process started before it was updated in place: ended, it is waited for here.)
+            Proc::Adopted(p) => match unsafe { libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG) } {
+                0 => true,
+                w if w == *p => false,
+                _ => unsafe { libc::kill(*p, 0) == 0 },
+            },
         }
     }
 }
@@ -217,6 +223,9 @@ impl Vms {
         }
         taken
     }
+
+    /// Whether nothing is under way that a restart would cut: the job image's disk is made (or will not be).
+    fn quiet(&self) -> bool { self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
 
     /// Ends a job's VM (its whole process group) and forgets it.
     fn stop(&mut self, name: &str) -> bool {
@@ -381,6 +390,8 @@ fn serve(args: &Args) -> Result<()> {
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);
     let mut down = false;
+    let exe = std::env::current_exe().ok();
+    let mut tried: Option<(String, std::time::Instant)> = None;
     let ended = loop {
         let over = vms.ended();
         for name in &over { println!("Job {name} ended.") }
@@ -392,6 +403,22 @@ fn serve(args: &Args) -> Result<()> {
                 for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(name) { println!("Job {name} stopped.") } }
                 for job in said["work"].as_array().into_iter().flatten() {
                     match vms.start(job) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
+                }
+                // Its control plane's version, at a quiet moment (no disk being made); a version that failed is tried
+                // again after an hour.
+                let version = said["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION"));
+                let again = tried.as_ref().is_none_or(|(v, at)| v != version || at.elapsed() > Duration::from_secs(3600));
+                if let Some(exe) = exe.as_ref().filter(|_| version != env!("CARGO_PKG_VERSION") && again && vms.quiet()) {
+                    println!("Updating to {version}, as the control plane.");
+                    match update::fetch(version, exe) {
+                        Ok(()) => {
+                            use std::os::unix::process::CommandExt;
+                            let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
+                            println!("Not started again on {version}: {e}.");
+                        }
+                        Err(e) => println!("Not updated to {version}: {e}."),
+                    }
+                    tried = Some((version.to_string(), std::time::Instant::now()));
                 }
             }
             Ok((401, _)) => {

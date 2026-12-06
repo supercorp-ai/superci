@@ -397,3 +397,37 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     let kits: std::collections::BTreeSet<String> = std::fs::read_dir(folder.join("kit")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert_eq!(kits, ["0.0.2", env!("CARGO_PKG_VERSION")].map(String::from).into(), "{said}");
 }
+
+#[test]
+fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_its_checksum() {
+    use sha2::Digest;
+    let new: &'static str = "#!/bin/sh\necho \"the new one ran: $*\"\n";
+    let sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(new.as_bytes())).into_boxed_str());
+    let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+    let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    // A copy of this program, which it puts the new one in place of.
+    let run = |plane: &str, releases: &str| {
+        let folder = temp("update");
+        std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+        let exe = folder.join("superci-host");
+        std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
+        let o = Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr), std::fs::read(&exe).unwrap())
+    };
+    let hello = r#"{"work":[],"stop":[],"version":"9.9.9"}"#;
+
+    let (plane, _) = scripted(vec![Some((200, hello))]);
+    let (releases, asked) = scripted(vec![Some((200, sum)), Some((200, new))]);
+    let (code, said, now) = run(&plane, &releases);
+    assert!(code == Some(0) && said.contains("Updating to 9.9.9, as the control plane.") && said.contains("the new one ran: serve --folder="), "{said}");
+    assert_eq!(now, new.as_bytes());
+    let asked = asked.join().unwrap();
+    assert!(asked[0].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu}.sha256 ")) && asked[1].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu} ")), "{asked:?}");
+
+    // A file its checksum does not name: not put in place, said once, and not asked for again soon.
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, "{}"))]);
+    let (releases, _) = scripted(vec![Some((200, "0000  superci-host\n")), Some((200, new))]);
+    let (code, said, now) = run(&plane, &releases);
+    assert!(code == Some(1) && said.matches("Not updated to 9.9.9: ").count() == 1 && said.contains("is not the file its checksum names") && said.contains("removed from the CI"), "{said}");
+    assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
+}
