@@ -50,6 +50,7 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
     // A job that only reads may not write: the control plane refuses, and the node takes nothing it was not given.
     assert_eq!(post("begin", serde_json::json!({ "token": reads, "key": "more", "version": version })).0, 403);
     assert_eq!(agent.put(&pieces[0]).send(&b"over"[..]).unwrap().status(), 403);
+    assert_eq!(agent.put(&urls[0]).send(&b"over"[..]).unwrap().status(), 403, "(written once)");
     assert_eq!(agent.put(&format!("{base}/o/../../etc/x")).send(&b"x"[..]).unwrap().status(), 403);
     // Kept in the computer's own namespace for it.
     let kept: Vec<String> = served.store.0.lock().unwrap().keys().filter(|k| k.starts_with("cache:")).cloned().collect();

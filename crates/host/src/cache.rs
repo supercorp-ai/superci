@@ -125,7 +125,7 @@ impl Node {
         std::io::copy(&mut f.take(len), c).map(|_| ())
     }
 
-    /// An object the job was given to write: kept whole or not at all.
+    /// An object the job was given to write, once: kept whole or not at all.
     fn write(&self, c: &mut TcpStream, name: &str, body: &mut impl Read, length: u64) -> std::io::Result<()> {
         if !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&(false, name.to_string())) { return reply(c, 403, "", b"") }
         let at = self.dir.join(name);
@@ -133,7 +133,8 @@ impl Node {
         std::fs::create_dir_all(at.parent().unwrap_or(&self.dir))?;
         let copied = std::fs::File::create(&part).and_then(|mut f| std::io::copy(body, &mut f));
         match copied {
-            Ok(n) if n == length => { std::fs::rename(&part, &at)?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
+            // (Written once: what is kept is not written over by the job afterwards.)
+            Ok(n) if n == length && self.allowed.lock().unwrap_or_else(|e| e.into_inner()).remove(&(false, name.to_string())) => { std::fs::rename(&part, &at)?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
             _ => { let _ = std::fs::remove_file(&part); reply(c, 400, "", b"not all of it came") }
         }
     }
