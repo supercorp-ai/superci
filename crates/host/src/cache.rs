@@ -65,7 +65,7 @@ impl Node {
             match k.trim().to_ascii_lowercase().as_str() { "content-length" => length = v.trim().parse().unwrap_or(0), "range" => range = Some(v.trim().to_string()), _ => {} }
         }
         let mut body = r.take(length);
-        match (method.as_str(), path.split_once('?').map_or(path.as_str(), |(p, _)| p)) {
+        let done = match (method.as_str(), path.split_once('?').map_or(path.as_str(), |(p, _)| p)) {
             ("GET", p) if p.starts_with("/o/") => self.read(&mut c, &p[3..], range.as_deref()),
             ("PUT", p) if p.starts_with("/o/") => self.write(&mut c, &p[3..], &mut body, length),
             ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => match PROGRAM.is_empty() {
@@ -79,7 +79,11 @@ impl Node {
                 self.ask(&mut c, m, p, sent)
             }
             _ => reply(&mut c, 404, "", b""),
-        }
+        };
+        // What it was sent and did not take, read before the connection is closed (64 MB at most): closed with it
+        // unread, the asker is cut off (a reset) before it reads the answer.
+        let _ = std::io::copy(&mut (&mut body).take(64 << 20), &mut std::io::sink());
+        done
     }
 
     /// A question for the control plane, its answer given back with the objects it names made links to here (a
