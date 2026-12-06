@@ -379,3 +379,21 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     let wrong = run(&["service"]);
     assert_eq!(wrong.status.code(), Some(2));
 }
+
+#[test]
+fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
+    let (plane, _) = scripted(vec![Some((401, "{}"))]);
+    let folder = temp("kits");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    for v in ["0.0.1", "0.0.2", env!("CARGO_PKG_VERSION")] { std::fs::create_dir_all(folder.join("kit").join(v)).unwrap() }
+    // A job an older version started, running still.
+    let mut job = { use std::os::unix::process::CommandExt; Command::new("sleep").arg("30").process_group(0).spawn().unwrap() };
+    std::fs::create_dir_all(folder.join("jobs/old")).unwrap();
+    std::fs::write(folder.join("jobs/old/state.json"), serde_json::json!({ "name": "old", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
+    let _ = job.kill();
+    let _ = job.wait();
+    assert!(code == Some(1) && said.contains("Job old runs still: taken on."), "{said}");
+    let kits: std::collections::BTreeSet<String> = std::fs::read_dir(folder.join("kit")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(kits, ["0.0.2", env!("CARGO_PKG_VERSION")].map(String::from).into(), "{said}");
+}

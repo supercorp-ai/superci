@@ -236,6 +236,16 @@ impl Vms {
     }
 }
 
+/// Removes the kits of other versions that no job running uses (one an older version started keeps its own).
+fn old_kits(folder: &Path) {
+    let used: Vec<String> = std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten()
+        .filter_map(|e| serde_json::from_str::<State>(&std::fs::read_to_string(e.path().join("state.json")).ok()?).ok()).map(|s| s.version).collect();
+    for e in std::fs::read_dir(folder.join("kit")).into_iter().flatten().flatten() {
+        let v = e.file_name().to_string_lossy().to_string();
+        if v != env!("CARGO_PKG_VERSION") && !used.contains(&v) { let _ = std::fs::remove_dir_all(e.path()); }
+    }
+}
+
 /// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
 /// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
 /// runner's folder from GitHub's runner image over it.
@@ -369,9 +379,12 @@ fn serve(args: &Args) -> Result<()> {
     let (disk, kit) = make_disk(args, &folder);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
+    old_kits(&folder);
     let mut down = false;
     let ended = loop {
-        for name in vms.ended() { println!("Job {name} ended.") }
+        let over = vms.ended();
+        for name in &over { println!("Job {name} ended.") }
+        if !over.is_empty() { old_kits(&folder) }
         let running: Vec<&String> = vms.running.keys().collect();
         match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": give.room(&vms), "running": running })) {
             Ok((200, said)) => {
