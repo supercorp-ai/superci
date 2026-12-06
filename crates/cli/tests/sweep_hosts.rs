@@ -1,4 +1,4 @@
-//! A computer's join and life with each of the control plane's store operations failing in turn
+//! A computer's join and life with each call and each of the control plane's store operations failing in turn
 //! (`superci_testkit::sweep`): asked for a code, waiting, approved, its key taken, saying it is there, listed, taken
 //! out. Whatever fails, nothing panics, every refusal says why, a code never gives two keys, and the control plane
 //! never keeps a key itself.
@@ -73,6 +73,6 @@ fn life(fault: Fault) -> Outcome {
 }
 
 #[test]
-fn a_computers_join_and_life_hold_with_each_store_operation_failing() {
+fn a_computers_join_and_life_hold_with_each_call_and_store_operation_failing() {
     sweep("a computer's join and life", life);
 }

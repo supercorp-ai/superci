@@ -472,3 +472,11 @@ fn a_job_network_takes_the_computers_resolvers_and_addresses() {
         [SocketAddr::from((Ipv4Addr::new(1, 1, 1, 1), 53)), SocketAddr::from((Ipv6Addr::LOCALHOST, 53))]
     );
 }
+
+#[test]
+fn a_stack_stopped_before_any_frame_ends() {
+    let (_vm_end, stack_end) = pair().unwrap();
+    let t = Instant::now();
+    Stack::start(stack_end, Settings::default()).stop();
+    assert!(t.elapsed() < Duration::from_secs(5));
+}

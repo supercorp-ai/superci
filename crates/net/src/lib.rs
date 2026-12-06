@@ -121,6 +121,7 @@ pub struct Stack {
     events: Sender<Event>,
     link: Arc<UnixDatagram>,
     thread: JoinHandle<()>,
+    reader: JoinHandle<()>,
 }
 
 impl Stack {
@@ -132,14 +133,14 @@ impl Stack {
         let link = Arc::new(link);
         let (events, taken) = channel();
         let (l, e) = (link.clone(), events.clone());
-        thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let mut buf = vec![0; 65536];
             while let Ok(n @ 1..) = l.recv(&mut buf) {
                 let _ = e.send(Event::Frame(buf[..n].to_vec()));
             }
         });
         let net = Net::new(link.clone(), events.clone(), settings);
-        Stack { events, link, thread: thread::spawn(move || net.run(taken)) }
+        Stack { events, link, thread: thread::spawn(move || net.run(taken)), reader }
     }
 
     /// Every connection ended, the socket closed.
@@ -147,6 +148,7 @@ impl Stack {
         let _ = self.events.send(Event::Stop);
         let _ = self.link.shutdown(Shutdown::Both);
         let _ = self.thread.join();
+        let _ = self.reader.join();
     }
 }
 

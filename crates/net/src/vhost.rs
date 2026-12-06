@@ -58,12 +58,11 @@ impl Net {
             let mut header = [0u8; HEADER];
             header[10] = 1;
             let bytes = [&header[..], &b[..n]].concat();
-            let mut at = 0;
-            for d in chain.writable() {
+            let at = chain.writable().fold(0, |at, d| {
                 let n = (d.len() as usize).min(bytes.len() - at);
                 let _ = memory.write_slice(&bytes[at..at + n], d.addr());
-                at += n;
-            }
+                at + n
+            });
             let _ = v.add_used(head, at as u32);
             given = true;
         }

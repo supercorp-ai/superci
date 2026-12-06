@@ -78,7 +78,7 @@ mod linux {
             let mut said = vec![];
             for name in ["lo", "eth0"] {
                 let mut r: libc::ifreq = std::mem::zeroed();
-                for (i, b) in name.bytes().enumerate() { r.ifr_name[i] = b as libc::c_char }
+                r.ifr_name.iter_mut().zip(name.bytes()).for_each(|(c, b)| *c = b as libc::c_char);
                 if name == "eth0" {
                     r.ifr_ifru.ifru_addr = sockaddr(GUEST);
                     said.push(libc::ioctl(s, libc::SIOCSIFADDR as _, &r));
