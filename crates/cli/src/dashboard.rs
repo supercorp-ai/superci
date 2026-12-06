@@ -7206,6 +7206,7 @@ fn pool_text(v: &PlaneView, pool: &Pool) -> (String, String, String) {
         c if v.records().provider_of(c) == "aws" => (c.to_string(), format!("Spot machines of any size · x64, arm64{}", at(pool))),
         c if v.records().provider_of(c) == "cloudflare" => (c.to_string(), "Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64".into()),
         c if v.records().provider_of(c) == "modal" => (c.to_string(), format!("Sandboxes in the Modal workspace {} · up to 64 CPU, x64", v.launchers().iter().find(|a| a.cloud == c).map_or("", |a| launcher_workspace(&a.url)))),
+        c if v.records().provider_of(c) == superci_core::hosts::PROVIDER => (c.to_string(), "Your own computers, a clean VM per job · Linux, as each computer gives a job".into()),
         c if superci_core::vendors::vendor(c).is_some() => { let x = superci_core::vendors::vendor(c).unwrap_or(&superci_core::vendors::VENDORS[0]); (x.name.to_string(), format!("{} · {}", vendor_machines(x), vendor_free(x))) }
         c => (cloud_name(c).to_string(), String::new()),
     };

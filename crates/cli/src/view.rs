@@ -148,6 +148,9 @@ impl PlaneView {
         let mut c: Vec<String> = self.aws.then(|| "aws".to_string()).into_iter().chain(self.own_containers().then_some(own)).chain(self.launchers().into_iter().map(|a| a.cloud)).collect();
         // (A further AWS account by its word; its on-demand machines come with the order, as AWS's first's.)
         c.extend(self.status.as_ref().and_then(|s| s["aws_further"].as_array().cloned()).unwrap_or_default().iter().filter(|a| a["connected"] == true).filter_map(|a| a["name"].as_str().map(str::to_string)));
+        // (Runners of your own computers: there as they are added, their computers on or not.)
+        let records = self.records();
+        c.extend(records.runners.iter().filter(|r| !r.gone && records.provider_of(&r.name) == superci_core::hosts::PROVIDER).map(|r| r.name.clone()));
         c.dedup();
         c
     }

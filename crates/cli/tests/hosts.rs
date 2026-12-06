@@ -90,6 +90,11 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     // Providers lists it, no longer "Soon".
     let providers = words(&part(&link, "/?p=providers&fragment=1").1);
     assert!(providers.contains("Your own computer Your own Mac or Linux machine, a clean VM per job Set up") && !providers.contains("Your own computer, Google Cloud"), "{providers}");
+    // Its runners are rows of Routing, put in order as any other.
+    let routing = words(&part(&link, "/?p=routing&fragment=1").1);
+    assert!(routing.contains("office Your own computers, a clean VM per job") && routing.contains("lab Your own computers"), "{routing}");
+    let (code, order) = json(&home, &["runners", "order", "office", "cloudflare"]);
+    assert!(code == 0 && order["order"] == serde_json::json!(["office", "cloudflare"]), "{order}");
 
     // Joined once each asks again; their key is given once.
     let (status, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": first["code"], "device": first["device"] }));
