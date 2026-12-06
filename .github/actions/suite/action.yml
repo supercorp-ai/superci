@@ -75,3 +75,5 @@ runs:
       with:
         go-version-file: crates/layers/conformance/go.mod
         cache-dependency-path: crates/layers/conformance/go.sum
+    # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
+    - uses: ./.github/actions/vm-kit

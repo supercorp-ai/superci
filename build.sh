@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds everything the SuperCI binary carries inside it, then the binary: the Cloudflare control plane and runner
 # agent (WebAssembly), the AWS control plane (a Lambda package for arm64, with mkfs.erofs for its converter), the
-# Modal control plane's program (Linux x86_64), the cache program for machines (Linux x86_64 and arm64), and the CLI.
+# Modal control plane's program (Linux x86_64), the cache program for machines (Linux x86_64 and arm64), a
+# job VM's first programs (Linux x86_64 and arm64), and the CLI.
 # Needs: Rust, worker-build (cargo install worker-build), zig with cargo-zigbuild, zip.
 set -e
 cd "$(dirname "$0")"
@@ -24,6 +25,12 @@ cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-layers
 cargo zigbuild --release --target aarch64-unknown-linux-musl -p superci-layers
 # The image reader (Linux x86_64), published beside an image for Cloudflare's containers.
 cargo zigbuild --release --target x86_64-unknown-linux-musl -p image-reader
+# What a job's VM on your own computer starts with (Linux, both architectures): superci-init, and mke2fs for its disks.
+for arch in x86_64 aarch64; do
+  cargo zigbuild --release --target $arch-unknown-linux-musl -p superci-init
+  scripts/mke2fs/build.sh $arch target/vm/$arch
+  cp target/$arch-unknown-linux-musl/release/superci-init target/vm/$arch/superci-init
+done
 # (SUPERCI_PROGRAMS_ONLY=1: what the program carries alone, for a release that builds the program for each system on
 # its own machine.)
 [ "${SUPERCI_PROGRAMS_ONLY:-}" = 1 ] && exit 0

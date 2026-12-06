@@ -1,0 +1,244 @@
+//! Jobs on your own computers, as the control plane places them: a job goes to a computer of a runner in its queue
+//! that is on and has room for it, as an offer that computer takes once, on its next ask, with its runner's
+//! single-use config; one not taken in time goes to the next runner; a computer that stops answering is lost, as a
+//! spot machine taken back, and told to stop the job when it comes back. (The computer's own side, `superci-host`,
+//! is tested in its crate; here it is played by its requests.)
+use serde_json::{json, Value};
+use superci_testkit::{serve, Served};
+
+fn ask(served: &Served, path: &str, key: Option<&str>, body: Value) -> (u16, Value) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mut r = agent.post(&format!("{}{path}", served.url));
+    if let Some(k) = key { r = r.header("authorization", &format!("Bearer {k}")) }
+    let mut r = r.send(body.to_string()).unwrap();
+    (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap_or_default())
+}
+
+/// A control plane whose CI has the runner of computers `computers`, in its order before what is after it (`cloudflare`: its own containers).
+fn with_order(order: &[&str]) -> Served {
+    let order: Vec<String> = order.iter().map(|o| o.to_string()).collect();
+    let served = serve(move |c| {
+        c.records = serde_json::from_value(json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap();
+        // (Cloudflare, its own containers, turned off unless in the order: the default queue would take it after.)
+        c.routing.order = order.iter().map(|o| superci_core::plane::Pool::of(o)).collect();
+        if !order.iter().any(|o| o == "cloudflare") { c.routing.order.push(superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }) }
+    });
+    served.connect_github();
+    served
+}
+
+/// A computer of `arch` joined to `computers`: its key and id.
+fn joined(served: &Served, arch: &str) -> (String, String) {
+    let (_, j) = ask(served, "/hosts/join", None, json!({ "name": "build-box", "os": "linux", "arch": arch, "cpus": 16, "memory_mb": 65536, "version": "0.23.0" }));
+    assert_eq!(ask(served, "/hosts/approve", Some(&served.key), json!({ "code": j["code"], "runner": "computers" })).0, 200);
+    let (_, k) = ask(served, "/hosts/join/poll", None, json!({ "code": j["code"], "device": j["device"] }));
+    (k["key"].as_str().unwrap().to_string(), k["host"].as_str().unwrap().to_string())
+}
+
+/// Room for `jobs` jobs of at most 4 CPUs and 16 GB each, 8 CPUs and 32 GB in all.
+fn room(jobs: u32) -> Value { json!({ "jobs": jobs, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }) }
+
+/// The computer asks, saying its room and what it runs: what it is given.
+fn hello(served: &Served, key: &str, room: Value, running: &[&str]) -> Value {
+    let (status, said) = ask(served, "/hosts/hello", Some(key), json!({ "room": room, "running": running }));
+    assert_eq!(status, 200, "{said}");
+    said
+}
+
+fn job(served: &Served, id: u64) -> Value { served.store.under(&format!("job:{id}")).into_iter().find(|(k, _)| *k == format!("job:{id}")).map(|(_, v)| v).unwrap_or_default() }
+
+/// A job queued with `label`: its id.
+fn queued(served: &Served, label: &str) -> u64 {
+    let (id, q) = served.github.queue("build", label, served.now_ms());
+    assert_eq!(served.webhook(q), 202);
+    id
+}
+
+#[test]
+fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_ends() {
+    let served = with_order(&["computers", "cloudflare"]);
+    let (key, host) = joined(&served, "x64");
+    assert_eq!(hello(&served, &key, room(2), &[])["work"], json!([]));
+    let id = queued(&served, "superci");
+    let j = job(&served, id);
+    let machine = j["machine_id"].as_str().unwrap().to_string();
+    let name = j["runner"].as_str().unwrap().to_string();
+    assert!(j["cloud"] == "computers" && j["state"] == "launched" && machine == format!("{host}/{name}") && j["usd_per_hour"] == 0.0 && j["machine_type"] == "4cpu-16gb", "{j}");
+    assert!(served.machines.0.lock().unwrap().is_empty());
+    // Taken on its next ask, once: its runner's config, its size, the longest it may run.
+    let said = hello(&served, &key, room(2), &[]);
+    let work = &said["work"][0];
+    assert!(work["name"] == name.as_str() && work["work"]["jit"].is_string() && work["work"]["max_minutes"] == 360 && work["cpu"] == 4 && work["ram_gb"] == 16 && said["ask_s"] == 3, "{said}");
+    assert_eq!(hello(&served, &key, room(1), &[&name])["work"], json!([]));
+    // Listed with its room.
+    let (_, list) = common_list(&served);
+    assert!(list["hosts"][0]["room"]["jobs"] == 1, "{list}");
+
+    // It ran and ended: the computer is told to stop its VM, until it has; then it is forgotten.
+    served.webhook(served.github.start(id));
+    served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
+    assert_eq!(hello(&served, &key, room(1), &[&name])["stop"], json!([name]));
+    assert_eq!(hello(&served, &key, room(2), &[])["stop"], json!([]));
+    assert!(served.store.under("hwork:").is_empty());
+    // What it runs that is none of its own (placed again elsewhere while it was not heard from): stopped.
+    assert_eq!(hello(&served, &key, room(1), &["acmeci-elsewhere-1"])["stop"], json!(["acmeci-elsewhere-1"]));
+
+    // A second job, whose VM ended by itself (its runner could not start): forgotten a while after it was taken,
+    // and the job placed again.
+    let again = queued(&served, "superci");
+    let name = job(&served, again)["runner"].as_str().unwrap().to_string();
+    assert_eq!(hello(&served, &key, room(2), &[])["work"][0]["name"], name.as_str());
+    // (Not running yet a moment after it was taken: kept, its VM still starting.)
+    assert_eq!(hello(&served, &key, room(2), &[])["stop"], json!([]));
+    assert_eq!(served.store.under("hwork:").len(), 1);
+    served.later(16_000);
+    hello(&served, &key, room(2), &[]);
+    assert!(served.store.under("hwork:").is_empty());
+    served.upkeep();
+    let j = job(&served, again);
+    assert!(j["cloud"] == "cloudflare" && j["error"].is_null(), "{j}");
+}
+
+/// The computers' list, as the CLI reads it.
+fn common_list(served: &Served) -> (u16, Value) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mut r = agent.get(&format!("{}/hosts", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap();
+    (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap())
+}
+
+#[test]
+fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run_it() {
+    // No computer yet; one off; all busy: the job waits, saying why.
+    let served = with_order(&["computers"]);
+    let id = queued(&served, "superci");
+    assert_eq!(job(&served, id)["error"], "waiting: computers has no computers yet");
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(0), &[]);
+    served.upkeep();
+    assert_eq!(job(&served, id)["error"], "waiting: computers has all of its computers busy");
+    served.later(61_000);
+    served.upkeep();
+    assert_eq!(job(&served, id)["error"], "waiting: computers has none of its computers on");
+    // Room for a job, but not CPUs or memory enough for its machine: busy all the same.
+    for short in [json!({ "jobs": 1, "cpus": 2, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), json!({ "jobs": 1, "cpus": 8, "memory_mb": 8192, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 })] {
+        hello(&served, &key, short, &[]);
+        served.upkeep();
+        assert_eq!(job(&served, id)["error"], "waiting: computers has all of its computers busy");
+    }
+    // Another computer, of another architecture, beside one busy: busy (not one that could never run it).
+    let (arm, _) = joined(&served, "arm64");
+    hello(&served, &arm, room(2), &[]);
+    hello(&served, &key, room(0), &[]);
+    served.upkeep();
+    assert_eq!(job(&served, id)["error"], "waiting: computers has all of its computers busy");
+    // On with room: it goes there.
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert_eq!(job(&served, id)["cloud"], "computers");
+
+    // Larger than any of its computers gives a job: it fails, saying so.
+    for (label, why) in [("superci/cpu=8", "computers runs at most 4 CPU"), ("superci/ram=64", "computers runs at most 16 GB memory")] {
+        let id = queued(&served, label);
+        let j = job(&served, id);
+        assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains(why), "{j}");
+    }
+
+    // Its room taken by another job as it was offered: it waits, as for any runner that is full.
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(1), &[]);
+    served.written_meanwhile("host:", 1, |v| v.map(|h| h.replace(r#""jobs":1"#, r#""jobs":0"#)));
+    let id = queued(&served, "superci");
+    let j = job(&served, id);
+    assert!(j["state"] == "waiting" && j["error"] == "waiting: computers has all of its computers busy", "{j}");
+    // (Then a second job, the room of the first taken by its offer: waits for it.)
+    hello(&served, &key, room(1), &[]);
+    served.upkeep();
+    let second = queued(&served, "superci");
+    assert_eq!(job(&served, second)["error"], "waiting: computers has all of its computers busy");
+    // A computer whose take of its job crossed another request's write: takes it on its next ask.
+    served.written_meanwhile("hwork:", 1, |v| v.map(|o| format!("{o} ")));
+    assert_eq!(hello(&served, &key, room(1), &[])["work"], json!([]));
+    assert_eq!(hello(&served, &key, room(1), &[])["work"][0]["name"], job(&served, id)["runner"]);
+}
+
+#[test]
+fn a_job_not_taken_in_time_goes_to_the_next_runner_and_one_on_a_computer_lost_runs_again() {
+    // Not taken within 15 seconds: placed again, the next runner first; the offer withdrawn.
+    let served = with_order(&["computers", "cloudflare"]);
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(2), &[]);
+    let id = queued(&served, "superci");
+    assert_eq!(job(&served, id)["cloud"], "computers");
+    served.upkeep();
+    assert_eq!(job(&served, id)["cloud"], "computers");
+    // (Its computer with no room for it now: not taken.)
+    assert_eq!(hello(&served, &key, room(0), &[])["work"], json!([]));
+    served.later(16_000);
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    let j = job(&served, id);
+    assert!(j["cloud"] == "cloudflare" && served.store.under("hwork:").is_empty() && served.machines.0.lock().unwrap().len() == 1, "{j}");
+    assert_eq!(hello(&served, &key, room(2), &[])["work"], json!([]));
+
+    // Taken, and the computer stops answering before its job began: placed again elsewhere.
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(2), &[]);
+    let lost = queued(&served, "superci");
+    assert_eq!(job(&served, lost)["cloud"], "computers");
+    hello(&served, &key, room(2), &[]);
+    served.later(181_000);
+    served.upkeep();
+    assert_eq!(job(&served, lost)["cloud"], "cloudflare");
+
+    // Taken, begun, and the computer lost: run again once its run has finished, and told to stop it when it comes back.
+    let served = with_order(&["computers", "cloudflare"]);
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(2), &[]);
+    let id = queued(&served, "superci");
+    let name = hello(&served, &key, room(2), &[])["work"][0]["name"].as_str().unwrap().to_string();
+    served.webhook(served.github.start(id));
+    served.upkeep();
+    assert!(job(&served, id)["interrupted"].is_null());
+    served.later(181_000);
+    served.upkeep();
+    assert_eq!(job(&served, id)["interrupted"], true);
+    served.upkeep();
+    assert_eq!(hello(&served, &key, room(1), &[&name])["stop"], json!([name]));
+    served.webhook(served.github.finish(id, "failure", "lost", served.now_ms()));
+    let j = job(&served, id);
+    assert!(j["error"].as_str().unwrap().starts_with("its computer stopped answering; SuperCI runs the job again by itself, where the order says") && j["rerun"]["state"] == "pending", "{j}");
+
+    // A computer taken out while its job waits to be taken: lost, placed again.
+    let served = with_order(&["computers", "cloudflare"]);
+    let (key, host) = joined(&served, "x64");
+    hello(&served, &key, room(2), &[]);
+    let id = queued(&served, "superci");
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    assert_eq!(agent.delete(&format!("{}/hosts/{host}", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().status().as_u16(), 200);
+    served.upkeep();
+    assert_eq!(job(&served, id)["cloud"], "cloudflare");
+}
+
+#[test]
+fn a_computer_says_its_room_or_is_refused() {
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    // Each of its numbers beyond what a computer has, on its own.
+    let mut bad = vec![json!({}), json!({ "room": { "jobs": 1 } })];
+    for (field, beyond) in [("jobs", 65), ("cpus", 1025), ("memory_mb", (16 << 20) + 1), ("job_cpus", 0), ("job_memory_mb", 512), ("job_disk_gb", 0)] {
+        let mut r = room(1);
+        r[field] = beyond.into();
+        bad.push(json!({ "room": r }));
+    }
+    for bad in bad {
+        let (status, said) = ask(&served, "/hosts/hello", Some(&key), bad);
+        assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
+    }
+    // (Heard from within the minute and with the same room: its record is not written again.)
+    hello(&served, &key, room(2), &[]);
+    let before = served.store.under("host:");
+    served.later(30_000);
+    hello(&served, &key, room(2), &[]);
+    assert_eq!(served.store.under("host:"), before);
+}

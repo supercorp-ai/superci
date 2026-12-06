@@ -54,6 +54,7 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-cache
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
+    target/vm
   # How many parts every test is measured in, side by side (the mutants' shares are listed below). GitHub lets the
   # organization run 120 jobs at once: a pull request's run, a mutants run and the Test workflow together stay under it.
   PARTS: "32"
@@ -119,7 +120,7 @@ jobs:
       # (What the programs are built from: the control planes, the runner agent, the cache program and the layer
       # store, with the core they share.)
       - id: key
-        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: programs
         with:
@@ -131,6 +132,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: coverage-prepare
+      # (Again after the Rust cache: one restored from an older key first empties target/ of what it did not keep.)
+      - uses: actions/cache/restore@v4
+        if: steps.programs.outputs.cache-hit == 'true'
+        with:
+          path: ${{ env.PROGRAMS }}
+          key: ${{ steps.key.outputs.programs }}
       - uses: mlugg/setup-zig@v2
         if: steps.programs.outputs.cache-hit != 'true'
         with:
@@ -182,7 +189,9 @@ jobs:
         id: deal-all
         run: |
           # (Each test with its program: cargo says which program it runs before that program's list.)
-          cargo test --workspace --color never -- --list --format terse 2>&1 | awk '/^ *Running / { prog = $NF; next } /: test$/ { sub(/: test$/, ""); print prog "\t" $0 }' | sort -u > listed.txt
+          # (What cargo said kept: its end shown when it fails.)
+          cargo test --workspace --color never -- --list --format terse > list.out 2>&1 || { tail -n 60 list.out; exit 1; }
+          awk '/^ *Running / { prog = $NF; next } /: test$/ { sub(/: test$/, ""); print prog "\t" $0 }' list.out | sort -u > listed.txt
           cut -f2 listed.txt | sort -u > tests.txt
           wc -l < tests.txt
           [ -f test-times.json ] || cp .github/test-times.json test-times.json
