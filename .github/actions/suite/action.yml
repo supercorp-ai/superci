@@ -39,6 +39,7 @@ runs:
           target/aarch64-unknown-linux-musl/release/superci-cache
           target/aarch64-unknown-linux-musl/release/superci-layers
           target/x86_64-pc-windows-gnu/release/superci-cache.exe
+          target/vm
         key: ${{ inputs.programs }}
         fail-on-cache-miss: true
     # (The Cloudflare Workers' tests, measured: each Worker built again from supercov's copy of its source, with
