@@ -133,13 +133,17 @@ pub struct Host {
     #[serde(default)] pub room: Room,
     /// The jobs it said it runs, by their runners' names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub running: Vec<String>,
+    /// What it keeps, in bytes, as it last said: its jobs' images, their caches, Docker Hub's layers.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub stored: std::collections::BTreeMap<String, u64>,
+    /// Its caches to be cleared, as a person asked: said on its next ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub clear: bool,
 }
 
 impl Host {
     /// As it is shown: never its key's hash.
     pub fn shown(&self) -> Value {
         json!({ "id": self.id, "runner": self.runner, "name": self.machine.name, "os": self.machine.os, "arch": self.machine.arch, "cpus": self.machine.cpus,
-            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running })
+            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running, "stored": self.stored, "clearing": self.clear })
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
@@ -206,7 +210,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![] };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), clear: false };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -247,6 +251,15 @@ pub async fn delete(store: &dyn Store, now: u64, id: &str, by: &str) -> Result<R
     store.delete(&format!("hkey:{}", host.key_hash)).await?;
     store.delete(&format!("host:{id}")).await?;
     change(store, now, by, &format!("host {id} removed from {}", host.runner), host.shown(), Value::Null).await?;
+    Ok(Response::json(&json!({ "ok": true, "host": id })))
+}
+
+/// A computer's caches (its jobs' caches and Docker Hub's layers) to be cleared: on its next ask.
+pub async fn clear(store: &dyn Store, now: u64, id: &str, by: &str) -> Result<Response> {
+    let Some(mut host) = get::<Host>(store, &format!("host:{id}")).await? else { return Ok(error(404, "No such computer")) };
+    host.clear = true;
+    store.put(&format!("host:{id}"), crate::io::json(&host)).await?;
+    change(store, now, by, &format!("host {id}'s caches cleared"), Value::Null, Value::Null).await?;
     Ok(Response::json(&json!({ "ok": true, "host": id })))
 }
 
@@ -293,12 +306,14 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     // What it runs that is none of its own (run again elsewhere while it was not heard from, or taken out): stopped.
     for name in running { if !mine.iter().any(|(_, _, o)| o.name == name) { stop.push(name.to_string()) } }
     let said: Vec<String> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let stored: std::collections::BTreeMap<String, u64> = v["stored"].as_object().map(|o| o.iter().filter(|(k, _)| ["images", "caches", "layers"].contains(&k.as_str())).filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_else(|| host.stored.clone());
+    let clear = std::mem::take(&mut host.clear);
     // (Within half of `ON_MS`: it stays on while it asks.)
-    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running {
-        (host.last_ms, host.room, host.running) = (now, room, said);
+    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running || stored != host.stored || clear {
+        (host.last_ms, host.room, host.running, host.stored) = (now, room, said, stored);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
-    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION") })))
+    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION"), "clear": clear })))
 }
 
 /// The computers of a runner.

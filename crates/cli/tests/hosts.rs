@@ -55,6 +55,14 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     assert!(said.contains("1 running"), "{said}");
     let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("On, running stray; room for 1 more."), "{said}");
+    // What it keeps, said; its caches cleared from the CLI.
+    ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 1_300_000_000u64, "layers": 0 } }));
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
+    assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers 0.0 GB."), "{said}");
+    assert_eq!(json(&home, &["hosts", "update", &id]).0, 2);
+    let (status, cleared) = json(&home, &["hosts", "update", &id, "--clear-caches"]);
+    assert_eq!(status, 0, "{cleared}");
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"] })).1["clear"], true);
     let (status, none) = json(&home, &["hosts", "retrieve", "hnothere"]);
     assert!(status == 1 && none["error"].as_str().unwrap().contains("No computer hnothere"), "{none}");
     let (status, again) = json(&home, &["hosts", "approve", &code]);
@@ -115,6 +123,18 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] }));
     assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · 1 running"));
+    // What it keeps, and its caches cleared on the page: told once on its next ask.
+    ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 2_000_000_000u64, "layers": 500_000_000u64, "other": 1 } }));
+    let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
+    assert!(page.contains("Images 19.0 GB · caches 2.5 GB") && page.contains("Clear caches"), "{page}");
+    let (status, _, _) = post(&link, "/hosts/clear", &[("id", lab["host"].as_str().unwrap())]);
+    assert_eq!(status, 303);
+    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("caches 2.5 GB · clearing"));
+    assert_eq!(ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] })).1["clear"], true);
+    assert_eq!(ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] })).1["clear"], false);
+    assert!(served.store.under("change:").iter().any(|(_, c)| c["what"].as_str().unwrap_or_default().ends_with("'s caches cleared")), "{:?}", served.store.under("change:"));
+    let (status, _, said) = post(&link, "/hosts/clear", &[("id", "hnothere")]);
+    assert!(status == 404 && words(&said).contains("No such computer"), "{}", words(&said));
 
     // Removed on the page.
     let (status, _, _) = post(&link, "/hosts/remove", &[("id", lab["host"].as_str().unwrap())]);

@@ -250,6 +250,19 @@ impl Vms {
     }
 }
 
+/// What the files under a folder take on the disk, in bytes (none: 0).
+fn size_of(dir: &Path) -> u64 {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut size = 0;
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            // (What it takes on the disk: the images' disks are sparse.)
+            match e.metadata() { Ok(m) if m.is_dir() => stack.push(e.path()), Ok(m) => size += std::os::unix::fs::MetadataExt::blocks(&m) * 512, Err(_) => {} }
+        }
+    }
+    size
+}
+
 /// Removes the kits of other versions that no job running uses (one an older version started keeps its own).
 fn old_kits(folder: &Path) {
     let used: Vec<String> = std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten()
@@ -400,14 +413,22 @@ fn serve(args: &Args) -> Result<()> {
     let mut down = false;
     let exe = std::env::current_exe().ok();
     let mut tried: Option<(String, std::time::Instant)> = None;
+    let (mut stored, mut measured) = (json!({}), None::<std::time::Instant>);
     let ended = loop {
+        // What it keeps, measured once a minute (and after its caches are cleared).
+        if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) { stored = json!({ "images": size_of(&folder.join("disks")), "caches": size_of(&folder.join("cache")), "layers": size_of(&folder.join("registry")) }); measured = Some(std::time::Instant::now()) }
         let over = vms.ended();
         for name in &over { println!("Job {name} ended.") }
         if !over.is_empty() { old_kits(&folder) }
         let running: Vec<&String> = vms.running.keys().collect();
-        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": give.room(&vms), "running": running })) {
+        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": give.room(&vms), "running": running, "stored": stored })) {
             Ok((200, said)) => {
                 down = false;
+                if said["clear"] == true {
+                    for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(folder.join(d)); }
+                    println!("Its caches are cleared, as asked.");
+                    measured = None;
+                }
                 for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(name) { println!("Job {name} stopped.") } }
                 for job in said["work"].as_array().into_iter().flatten() {
                     match vms.start(job) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }

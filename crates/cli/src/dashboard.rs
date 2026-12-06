@@ -4103,6 +4103,14 @@ impl Dashboard {
                     (code, v) => Ok(message(code, "Not approved", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
                 }
             }
+            ("POST", "/hosts/clear") => {
+                let plane = self.plane()?;
+                let id: String = field("id").chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect();
+                match cloudflare::plane_send("POST", plane.url(), &self.status_key, &format!("/hosts/{id}/clear"), &serde_json::json!({})) {
+                    (200, _) => Ok(Response::redirect("/?p=provider&id=machine")),
+                    (code, v) => Ok(message(code, "Not cleared", &esc(v["error"].as_str().unwrap_or("The control plane refused it.")))),
+                }
+            }
             ("POST", "/hosts/remove") => {
                 let plane = self.plane()?;
                 let id: String = field("id").chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect();
@@ -6874,9 +6882,18 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         (Some(true), n) => format!("{n} running"),
         _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))),
     };
+    // What it keeps: its images, its jobs' caches and Docker Hub's layers.
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let kept = |h: &serde_json::Value| h["stored"]["caches"].as_u64().unwrap_or(0) + h["stored"]["layers"].as_u64().unwrap_or(0);
+    let stores = |h: &serde_json::Value| match h["stored"].as_object().filter(|o| !o.is_empty()) {
+        None => String::new(),
+        Some(_) => format!(r#"<p class="note">Images {} · caches {}{}</p>"#, gb(h["stored"]["images"].as_u64().unwrap_or(0)), gb(kept(h)), if h["clearing"] == true { " · clearing" } else { "" }),
+    };
     let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
-        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span><form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div></li>"#,
-            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), esc(&state(h)), esc(h["id"].as_str().unwrap_or_default()))
+        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span>{}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div>{}</li>"#,
+            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), esc(&state(h)),
+            if kept(h) == 0 || h["clearing"] == true { String::new() } else { format!(r#"<form method="post" action="/hosts/clear"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Clear caches</button></form>"#, esc(h["id"].as_str().unwrap_or_default())) },
+            esc(h["id"].as_str().unwrap_or_default()), stores(h))
     }).collect();
     let command = format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", v.plane.url());
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };

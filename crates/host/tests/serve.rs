@@ -454,3 +454,24 @@ fn a_computer_deleted_on_itself_leaves_its_ci_by_its_own_key_and_its_folder_goes
     let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Nothing of superci-host is left here"), "{o:?}");
 }
+
+#[test]
+fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
+    let (plane, asked) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"clear":true}"#)), Some((401, "{}"))]);
+    let folder = temp("clear");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    for (d, bytes) in [("cache/c/ns/e1", 10_000), ("registry", 20_000), ("disks", 30_000)] {
+        std::fs::create_dir_all(folder.join(d)).unwrap();
+        std::fs::write(folder.join(d).join("f"), vec![1u8; bytes]).unwrap();
+    }
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
+    assert!(code == Some(1) && said.contains("Its caches are cleared, as asked."), "{said}");
+    assert!(!folder.join("cache").exists() && !folder.join("registry").exists() && folder.join("disks/f").exists());
+    let asked = asked.join().unwrap();
+    let body: serde_json::Value = serde_json::from_str(asked[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    // (What each takes on the disk: at least its bytes.)
+    let s = &body["stored"];
+    assert!(s["caches"].as_u64().unwrap() >= 10_000 && s["layers"].as_u64().unwrap() >= 20_000 && s["images"].as_u64().unwrap() >= 30_000, "{body}");
+    let body: serde_json::Value = serde_json::from_str(asked[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(body["stored"]["caches"] == 0 && body["stored"]["layers"] == 0, "measured again once cleared: {body}");
+}
