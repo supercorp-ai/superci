@@ -10,11 +10,14 @@ use std::time::Duration;
 
 mod image;
 mod job;
+mod service;
 mod vm;
 
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR]
+  superci-host service create [serve's flags]
+  superci-host service delete [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
@@ -22,6 +25,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
         --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT).
+service Once joined: serve started with this computer and kept running (a systemd user unit on
+        Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
 
   --version  This program's version.
 
@@ -248,9 +253,13 @@ fn make_disk(args: &Args, folder: &Path) -> Disk {
             if let Some(k) = args.get("kit") { command.arg(format!("--kit={k}")); }
             let made = disk.clone();
             std::thread::spawn(move || {
-                let got = command.stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string()).and_then(|o| {
-                    let said = |b: &[u8]| String::from_utf8_lossy(b).trim().lines().last().unwrap_or_default().to_string();
-                    if o.status.success() { Ok(PathBuf::from(said(&o.stdout))) } else { Err(said(&o.stderr)) }
+                // (What it says as it goes, said here; its last line, why it failed.)
+                let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
+                    let mut last = String::new();
+                    for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); last = line }
+                    let mut out = String::new();
+                    let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
+                    match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
                 });
                 match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {}.", e.trim_end_matches('.')) }
                 set(&made, got);
@@ -265,8 +274,10 @@ fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), args.get("image").unwrap_or(FULL_IMAGE));
     let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
     let blobs = folder.join("blobs");
-    let mut images = vec![image::pull(image, "", &blobs).map_err(Fail::Failed)?];
-    if image != RUNNER_IMAGE { images.push(image::pull(RUNNER_IMAGE, "home/runner/", &blobs).map_err(Fail::Failed)?) }
+    let pull = |r: &str, only: &str| { eprintln!("Pulling {r}."); image::pull(r, only, &blobs).map_err(Fail::Failed) };
+    let mut images = vec![pull(image, "")?];
+    if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/")?) }
+    eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
     let made = image::disk(&kit, &images, &blobs, &folder.join("disks")).map_err(Fail::Failed)?;
     image::tidy(&made, &images, &blobs, &folder.join("jobs"));
     println!("{}", made.display());
@@ -372,6 +383,32 @@ fn serve(args: &Args) -> Result<()> {
     Err(ended)
 }
 
+/// `service create|delete`: serve started with this computer, or no longer.
+fn service(args: &Args) -> Result<()> {
+    let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
+    let folder = std::path::absolute(&folder).unwrap_or(folder);
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into()))?;
+    match args.words.get(1).map(String::as_str) {
+        Some("create") => {
+            if kept(&folder).is_none() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
+            let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
+            serve.sort();
+            serve.insert(0, format!("--folder={}", folder.display()));
+            let exe = std::env::current_exe().map_err(|e| Fail::Failed(e.to_string()))?;
+            let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed)?;
+            println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
+            if cfg!(target_os = "linux") { println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.") }
+            Ok(())
+        }
+        Some("delete") => {
+            let had = service::delete(&home).map_err(Fail::Failed)?;
+            println!("{}", if had { "Stopped: no longer started with this computer. Jobs running go on to their end." } else { "No service here." });
+            Ok(())
+        }
+        _ => Err(Fail::Usage(format!("superci-host service create|delete.\n\n{HELP}"))),
+    }
+}
+
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
     let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into()))?);
@@ -387,6 +424,7 @@ fn run(args: &Args) -> Result<()> {
         Some("serve") => serve(args),
         Some("job") => job(args),
         Some("disk") => disk(args),
+        Some("service") => service(args),
         Some("help") | None => { println!("{HELP}"); Ok(()) }
         Some(other) => Err(Fail::Usage(format!("No command {other}.\n\n{HELP}"))),
     }

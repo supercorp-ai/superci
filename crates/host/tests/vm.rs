@@ -54,10 +54,10 @@ fn line_with(rx: &Receiver<String>, what: &str, most: Duration) -> String {
     panic!("no line with {what}; said {seen:?}")
 }
 
-/// Waits (within `most`) until `ok`.
-fn until(most: Duration, what: &str, mut ok: impl FnMut() -> bool) {
+/// Waits (within `most`) until `ok`; else says `what`, and `seen` then.
+fn until(most: Duration, what: &str, mut ok: impl FnMut() -> bool, seen: impl Fn() -> String) {
     let end = Instant::now() + most;
-    while !ok() { assert!(Instant::now() < end, "{what}"); std::thread::sleep(Duration::from_millis(200)) }
+    while !ok() { assert!(Instant::now() < end, "{what}; {}", seen()); std::thread::sleep(Duration::from_millis(200)) }
 }
 
 fn alive(pid: i32) -> bool { Path::new(&format!("/proc/{pid}")).exists() && !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default().contains(") Z ") }
@@ -79,10 +79,13 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     // The image's disk, made once (GitHub's runner image, pulled and unpacked in a builder VM): no room said till then.
     line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
     assert!(served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] == 0), "room before its disk is made");
-    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(900)), "The job image's disk is made.");
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(900))));
+    // (Else what its builder VM said.)
+    let builder = || std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<String>();
+    assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "the builder said: {}", builder());
     let disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(disks.len() == 1 && disks[0].ends_with(".ext4"), "{disks:?}");
-    until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1));
+    until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
 
     // A job: its VM boots the image under a disk of its own and runs the machine's script as root there.
     let (id, q) = served.github.queue("build", "superci", served.now_ms());
@@ -90,9 +93,9 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     let name = line_with(&rx, "started.", Duration::from_secs(90)).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     let dir = folder.join("jobs").join(&name);
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
-    until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"));
+    until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"), console);
     // (Its script's first words: the root's size, from `df -h /`, the overlay of the image and its own disk.)
-    until(Duration::from_secs(120), "the job's script said nothing", || console().lines().any(|l| l.starts_with("overlay ")));
+    until(Duration::from_secs(120), "the job's script said nothing", || console().lines().any(|l| l.starts_with("overlay ")), console);
     let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
     let pid = state["pid"].as_i64().unwrap() as i32;
 
@@ -110,7 +113,7 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     served.webhook(served.github.start(id));
     served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
     assert_eq!(line_with(&rx, "stopped.", Duration::from_secs(60)), format!("Job {name} stopped."));
-    until(Duration::from_secs(10), "its process runs on", || !alive(pid));
+    until(Duration::from_secs(10), "its process runs on", || !alive(pid), String::new);
     assert!(!dir.exists(), "its folder is kept");
     let _ = service.kill();
     let _ = service.wait();

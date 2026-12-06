@@ -338,3 +338,44 @@ fn its_folder_is_superci_homes_or_the_home_folders_and_without_either_it_is_said
     let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).arg("serve").env_remove("SUPERCI_HOME").env_remove("HOME").output().unwrap();
     assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("No folder to keep this computer's key in"), "{o:?}");
 }
+
+/// `service create` writes a systemd user unit for `serve` with the flags given (its jobs' VMs outliving it) and
+/// starts it; `delete` stops and removes it; a computer not joined is told to join first. (systemd itself is a
+/// stand-in here that keeps what it was asked.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete() {
+    let dir = temp("service");
+    let (home, bin, folder) = (dir.join("home"), dir.join("bin"), dir.join("folder"));
+    for d in [&home, &bin, &folder] { std::fs::create_dir_all(d).unwrap() }
+    let asked = dir.join("asked");
+    std::fs::write(bin.join("systemctl"), format!("#!/bin/sh\necho \"$*\" >> {}\n", asked.display())).unwrap();
+    std::fs::set_permissions(bin.join("systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("HOME", &home).env_remove("XDG_CONFIG_HOME").env("PATH", &path).output().unwrap();
+    let folder_flag = format!("--folder={}", folder.display());
+
+    let not_joined = run(&["service", "create", &folder_flag]);
+    assert!(not_joined.status.code() == Some(2) && String::from_utf8_lossy(&not_joined.stderr).contains("Join this computer first"), "{not_joined:?}");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": "https://plane.example", "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    let made = run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]);
+    assert!(made.status.success() && String::from_utf8_lossy(&made.stdout).contains("Serving with this computer"), "{made:?}");
+    let unit = std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap();
+    assert!(unit.contains(&format!("ExecStart=\"{}\" \"serve\" \"--folder={}\" \"--image=ghcr.io/acmeci/image:1\" \"--jobs=1\"", env!("CARGO_BIN_EXE_superci-host"), folder.display())), "{unit}");
+    assert!(unit.contains("KillMode=process") && unit.contains("Restart=always") && unit.contains(&format!("append:{}", folder.join("serve.log").display())), "{unit}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--user daemon-reload\n--user enable superci-host.service\n--user restart superci-host.service\n");
+
+    std::fs::remove_file(&asked).unwrap();
+    let gone = run(&["service", "delete", &folder_flag]);
+    assert!(gone.status.success() && String::from_utf8_lossy(&gone.stdout).contains("Stopped"), "{gone:?}");
+    assert!(!home.join(".config/systemd/user/superci-host.service").exists());
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--user disable --now superci-host.service\n--user daemon-reload\n");
+    let none = run(&["service", "delete", &folder_flag]);
+    assert!(none.status.success() && String::from_utf8_lossy(&none.stdout).contains("No service here."));
+    // A tool that fails is said.
+    std::fs::write(bin.join("systemctl"), "#!/bin/sh\necho no user bus >&2\nexit 1\n").unwrap();
+    let failed = run(&["service", "create", &folder_flag]);
+    assert!(failed.status.code() == Some(1) && String::from_utf8_lossy(&failed.stderr).contains("`systemctl --user daemon-reload` failed: no user bus"), "{failed:?}");
+    let wrong = run(&["service"]);
+    assert_eq!(wrong.status.code(), Some(2));
+}
