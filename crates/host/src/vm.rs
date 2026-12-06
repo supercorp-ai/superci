@@ -205,14 +205,16 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         config.setStorageDevices(&NSArray::from_slice(&disks));
         config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription()))?;
         let vm: Retained<VZVirtualMachine> = VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config);
-        let said = failed.clone();
-        vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { if let Some(e) = e.as_ref() { *said.borrow_mut() = Some(e.localizedDescription().to_string()) } }));
+        // (Stopped until its start completes: only then is a stop its end.)
+        let (said, begun) = (failed.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+        let began = begun.clone();
+        vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { began.set(true); if let Some(e) = e.as_ref() { *said.borrow_mut() = Some(e.localizedDescription().to_string()) } }));
         let started = Instant::now();
         let mut over = false;
         loop {
             NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.1));
             let state = vm.state();
-            if state == VZVirtualMachineState::Stopped || state == VZVirtualMachineState::Error || failed.borrow().is_some() { break (over, state) }
+            if begun.get() && (state == VZVirtualMachineState::Stopped || state == VZVirtualMachineState::Error) || failed.borrow().is_some() { break (over, state) }
             if !over && started.elapsed() >= boot.most {
                 over = true;
                 vm.stopWithCompletionHandler(&block2::RcBlock::new(|_: *mut NSError| {}));

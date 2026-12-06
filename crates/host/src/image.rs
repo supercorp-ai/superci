@@ -142,7 +142,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path)
     let _ = std::fs::remove_dir_all(&dir);
     match ended.console.lines().find(|l| l.contains("build: ")) {
         Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).map_err(|e| e.to_string())?; Ok(disk) }
-        said => { let _ = std::fs::remove_file(&part); Err(format!("the image's disk was not made: {}", said.unwrap_or(&ended.console))) }
+        said => { let _ = std::fs::remove_file(&part); Err(format!("the image's disk was not made: {}", said.map(str::to_string).unwrap_or_else(|| format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))))) }
     }
 }
 
