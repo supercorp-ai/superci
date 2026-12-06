@@ -21,7 +21,7 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
-        --image: the jobs' image (GitHub's runner image); --kit: the VM's programs (SUPERCI_HOST_KIT).
+        --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT).
 
   --version  This program's version.
 
@@ -103,7 +103,9 @@ impl Give {
     fn room(&self, vms: &Vms) -> Value {
         let jobs = if vms.ready() { self.jobs } else { 0 };
         let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
-        json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
+        // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
+        let fit = vms.free_gb().map_or(u32::MAX, |free| (free.saturating_sub(10) / self.job_disk_gb.max(1) as u64) as u32);
+        json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb })
     }
 }
@@ -146,6 +148,14 @@ fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX
 
 impl Vms {
     fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string) } }
+
+    /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
+    fn free_gb(&self) -> Option<u64> {
+        if !matches!(*self.disk.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(_))) || stand_in().is_some() { return None }
+        let at = std::ffi::CString::new(self.jobs.parent()?.as_os_str().as_encoded_bytes()).ok()?;
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        (unsafe { libc::statvfs(at.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64) >> 30)
+    }
 
     /// Whether jobs can start here now (none while the image's disk is being made).
     fn ready(&self) -> bool { stand_in().is_some() || self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
@@ -221,8 +231,8 @@ impl Vms {
     }
 }
 
-/// The job image's disk, made in the background (Linux, with a VM kit): `--image`, else GitHub's runner image; with
-/// another image, the runner's folder from GitHub's runner image over it.
+/// The job image's disk, made in the background (Linux, with a VM kit): `--image`, else GitHub's full image (as AWS
+/// machines run); the runner's folder from GitHub's runner image over it.
 fn make_disk(args: &Args, folder: &Path) -> Disk {
     let disk: Disk = Default::default();
     #[cfg(target_os = "linux")]
@@ -230,12 +240,12 @@ fn make_disk(args: &Args, folder: &Path) -> Disk {
         Err(e) if stand_in().is_none() && args.get("kit").is_some() => { *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(e)) }
         Err(_) => { *disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(NO_VM.into())) }
         Ok(kit) => {
-            let (image, folder, made) = (args.get("image").unwrap_or(RUNNER_IMAGE).to_string(), folder.to_path_buf(), disk.clone());
+            let (image, folder, made) = (args.get("image").unwrap_or(FULL_IMAGE).to_string(), folder.to_path_buf(), disk.clone());
             println!("Making the job image's disk ({image}).");
             std::thread::spawn(move || {
                 let blobs = folder.join("blobs");
                 let images = std::iter::once(image::pull(&image, "", &blobs)).chain((image != RUNNER_IMAGE).then(|| image::pull(RUNNER_IMAGE, "home/runner/", &blobs))).collect::<std::result::Result<Vec<_>, _>>();
-                let got = images.and_then(|i| image::disk(&kit, &i, &blobs, &folder.join("disks")));
+                let got = images.and_then(|i| { let d = image::disk(&kit, &i, &blobs, &folder.join("disks"))?; image::tidy(&d, &i, &blobs, &folder.join("jobs")); Ok(d) });
                 match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {e}.") }
                 *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
             });
@@ -247,6 +257,9 @@ fn make_disk(args: &Args, folder: &Path) -> Disk {
 }
 
 const NO_VM: &str = "this computer has no VM to run it in yet";
+/// GitHub's full image, as the community keeps it (Ubuntu 24.04 with the tools of GitHub's runners).
+#[cfg(target_os = "linux")]
+const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-24.04";
 #[cfg(target_os = "linux")]
 /// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
 const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";

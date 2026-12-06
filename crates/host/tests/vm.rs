@@ -1,6 +1,7 @@
-//! A job in a VM of its own on "this computer" (Linux with KVM): `superci-host serve` makes the disk of GitHub's runner
-//! image, runs a job's script as root in it, keeps the job running while the service is ended and started again
-//! (taken on, not started anew), and ends its VM when the job ends.
+//! A job in a VM of its own on "this computer" (Linux with KVM): `superci-host serve` makes the disk of an image
+//! (GitHub's runner image, smaller than the full one it runs by default), runs a job's script as root in it, keeps the
+//! job running while the service is ended and started again (taken on, not started anew), and ends its VM when the
+//! job ends.
 //!
 //! Needs `SUPERCI_VM_KIT` (CI's vm-kit step: `cloud-hypervisor` and `vmlinux`) and the programs `./build.sh` makes
 //! for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`).
@@ -34,7 +35,7 @@ fn temp(what: &str) -> PathBuf {
 /// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
 fn serving(served: &Served, folder: &Path, kit: &Path) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-    c.args(["serve", &format!("--plane={}", served.url), "--name=office-linux", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=20"])
+    c.args(["serve", &format!("--plane={}", served.url), "--name=office-linux", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=20", "--image=ghcr.io/actions/actions-runner:latest"])
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

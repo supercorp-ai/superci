@@ -146,3 +146,19 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path)
         said => { let _ = std::fs::remove_file(&part); Err(format!("the image's disk was not made: {}", said.unwrap_or(&ended.console))) }
     }
 }
+
+/// What an image's disk leaves behind once a newer one is made: the other disks (but those a running job boots from,
+/// named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and the layers of no image in use.
+pub fn tidy(disk: &Path, images: &[Layers], blobs: &Path, jobs: &Path) {
+    let used: Vec<String> = std::fs::read_dir(jobs).into_iter().flatten().flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("job.json")).ok())
+        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok()?["disk"].as_str().map(str::to_string)).collect();
+    let Some(disks) = disk.parent() else { return };
+    for p in std::fs::read_dir(disks).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p != disk && !used.iter().any(|u| Path::new(u) == p) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
+    }
+    let keep: Vec<String> = images.iter().flat_map(|i| &i.layers).map(|d| d.replace(':', "-")).collect();
+    for p in std::fs::read_dir(blobs).into_iter().flatten().flatten().map(|e| e.path()) {
+        if !p.file_name().is_some_and(|n| keep.iter().any(|k| n.to_string_lossy() == *k)) { let _ = std::fs::remove_file(&p); }
+    }
+}
