@@ -53,11 +53,11 @@ fn approve(served: &Served, code: &str) {
     assert_eq!(status, 200, "{said}");
 }
 
-/// A control plane whose CI has a runner of computers, `computers`, the only one in its order.
+/// A control plane whose CI has a runner of computers, `computers`, the only one in its order (its own containers off).
 fn with_computers() -> Served {
     serve(|c| {
         c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap();
-        c.routing.order = vec![superci_core::plane::Pool::of("computers")];
+        c.routing.order = vec![superci_core::plane::Pool::of("computers"), superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }];
     })
 }
 

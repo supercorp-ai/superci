@@ -19,7 +19,9 @@ fn with_order(order: &[&str]) -> Served {
     let order: Vec<String> = order.iter().map(|o| o.to_string()).collect();
     let served = serve(move |c| {
         c.records = serde_json::from_value(json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap();
+        // (Cloudflare, its own containers, turned off unless in the order: the default queue would take it after.)
         c.routing.order = order.iter().map(|o| superci_core::plane::Pool::of(o)).collect();
+        if !order.iter().any(|o| o == "cloudflare") { c.routing.order.push(superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }) }
     });
     served.connect_github();
     served
@@ -197,7 +199,7 @@ fn a_job_not_taken_in_time_goes_to_the_next_runner_and_one_on_a_computer_lost_ru
     let name = hello(&served, &key, room(2), &[])["work"][0]["name"].as_str().unwrap().to_string();
     served.webhook(served.github.start(id));
     served.upkeep();
-    assert_eq!(job(&served, id)["interrupted"], false);
+    assert!(job(&served, id)["interrupted"].is_null());
     served.later(181_000);
     served.upkeep();
     assert_eq!(job(&served, id)["interrupted"], true);
