@@ -186,9 +186,11 @@ mod disks {
         let done = (|| {
             format(disk)?;
             mount(disk, "/image", "ext4", 0, "")?;
-            let mut n = 0;
-            for layer in said["layers"].as_array().into_iter().flatten() {
+            let (mut n, layers) = (0, said["layers"].as_array().cloned().unwrap_or_default());
+            // (Each layer said as it is done: a long build shows how far it is.)
+            for (i, layer) in layers.iter().enumerate() {
                 n += unpack(layer["url"].as_str().unwrap_or_default(), layer["only"].as_str().unwrap_or_default(), Path::new("/image"))?;
+                println!("layer {} of {} unpacked", i + 1, layers.len());
             }
             // SAFETY: sync(2) and umount(2): what was written is on the disk.
             unsafe { libc::sync(); libc::umount(c("/image").as_ptr()) };

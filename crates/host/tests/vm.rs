@@ -81,7 +81,10 @@ fn a_job_runs_as_root_in_the_runner_image_outlives_its_service_and_ends_with_its
     assert!(served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] == 0), "room before its disk is made");
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(420))));
     // (Else what its builder VM said.)
-    let builder = || std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<String>();
+    let builder = || std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| {
+        let files: Vec<String> = std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|f| format!("{} {}", f.file_name().to_string_lossy(), f.metadata().map_or(0, |m| m.len()))).collect();
+        format!("{}: {files:?}\n{}", e.file_name().to_string_lossy(), ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n"))
+    }).collect::<Vec<_>>().join("\n");
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "the builder said: {}", builder());
     let disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(disks.len() == 1 && disks[0].ends_with(".ext4"), "{disks:?}");
