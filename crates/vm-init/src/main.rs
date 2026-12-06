@@ -76,7 +76,8 @@ mod linux {
             let _ = std::fs::create_dir_all(at);
             let c = |s: &str| CString::new(s).unwrap_or_default();
             // SAFETY: mount(2) with valid strings.
-            unsafe { libc::mount(c(what).as_ptr(), c(at).as_ptr(), c(kind).as_ptr(), 0, if data.is_empty() { std::ptr::null() } else { c(data).as_ptr().cast() }) };
+            let data = (!data.is_empty()).then(|| c(data));
+            unsafe { libc::mount(c(what).as_ptr(), c(at).as_ptr(), c(kind).as_ptr(), 0, data.as_ref().map_or(std::ptr::null(), |d| d.as_ptr().cast())) };
         }
         for (link, to) in [("/dev/fd", "/proc/self/fd"), ("/dev/stdin", "/proc/self/fd/0"), ("/dev/stdout", "/proc/self/fd/1"), ("/dev/stderr", "/proc/self/fd/2"), ("/dev/ptmx", "pts/ptmx")] {
             let _ = std::fs::remove_file(link);
@@ -176,6 +177,9 @@ mod disks {
             mount(own, "/upper", "ext4", 0, "")?;
             for d in ["/upper/data", "/upper/work"] { std::fs::create_dir_all(d).map_err(|e| e.to_string())? }
             mount("overlay", "/newroot", "overlay", 0, "lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work")?;
+            // Docker's files on the job's own disk itself (its overlay2 cannot be on an overlay), as on a machine.
+            for d in ["/upper/docker", "/newroot/var/lib/docker"] { std::fs::create_dir_all(d).map_err(|e| e.to_string())? }
+            mount("/upper/docker", "/newroot/var/lib/docker", "", libc::MS_BIND, "")?;
             std::env::set_current_dir("/newroot").map_err(|e| e.to_string())?;
             mount(".", "/", "", libc::MS_MOVE, "")?;
             // SAFETY: chroot(2) into the folder just moved to /.
@@ -244,10 +248,27 @@ mod disks {
             // (A file where a folder was, or the reverse: the later layer's.)
             let at = to.join(&path);
             if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() != entry.header().entry_type().is_dir()) { remove(&at) }
-            entry.unpack_in(to).map_err(|e| format!("{url}: {}: {e}", path.display()))?;
+            // (A hard link to a file of the image, made here: the target named from the image's root.)
+            if entry.header().entry_type() == tar::EntryType::Link {
+                let target = entry.link_name().map_err(|e| format!("{url}: {e}"))?.unwrap_or_default().into_owned();
+                // (Not one to a place outside the image, nor to a file of a part not taken.)
+                if target.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) || !target.starts_with(only) { continue }
+                remove(&at);
+                std::fs::hard_link(to.join(&target), &at).map_err(|e| format!("{url}: {} to {}: {e}", path.display(), target.display()))?;
+            } else {
+                entry.unpack_in(to).map_err(|e| format!("{url}: {}: {}", path.display(), chain(&e)))?;
+            }
             n += 1;
         }
         Ok(n)
+    }
+
+    /// An error and what caused it.
+    fn chain(e: &dyn std::error::Error) -> String {
+        let mut said = e.to_string();
+        let mut at = e.source();
+        while let Some(c) = at { said.push_str(&format!(": {c}")); at = c.source() }
+        said
     }
 
     fn remove(p: &Path) {
