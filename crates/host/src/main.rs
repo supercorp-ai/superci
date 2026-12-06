@@ -24,7 +24,7 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
-        --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT).
+        --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
 
@@ -239,40 +239,52 @@ impl Vms {
 /// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
 /// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
 /// runner's folder from GitHub's runner image over it.
-fn make_disk(args: &Args, folder: &Path) -> Disk {
+fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
     let disk: Disk = Default::default();
     let set = |d: &Disk, v| *d.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
-    match vm::Kit::find(args.get("kit")) {
-        Err(e) if stand_in().is_none() && args.get("kit").is_some() => set(&disk, Err(e)),
-        Err(_) => set(&disk, Err(NO_VM.into())),
-        Ok(_) => {
-            let image = args.get("image").unwrap_or(FULL_IMAGE).to_string();
-            println!("Making the job image's disk ({image}).");
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
-            command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}")]);
-            if let Some(k) = args.get("kit") { command.arg(format!("--kit={k}")); }
-            let made = disk.clone();
-            std::thread::spawn(move || {
-                // (What it says as it goes, said here; its last line, why it failed.)
-                let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
-                    let mut last = String::new();
-                    for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); last = line }
-                    let mut out = String::new();
-                    let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
-                    match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
-                });
-                match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {}.", e.trim_end_matches('.')) }
-                set(&made, got);
-            });
-        }
-    }
-    disk
+    let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty());
+    // (A kit given is used as it is; else this version's own is made in the folder, as the disk's first step.)
+    let kit = match &given {
+        Some(k) => match vm::Kit::find(Some(k)) {
+            Err(e) if stand_in().is_none() && args.get("kit").is_some() => { set(&disk, Err(e)); return (disk, None) }
+            Err(_) => { set(&disk, Err(NO_VM.into())); return (disk, None) }
+            Ok(_) => k.clone(),
+        },
+        None if stand_in().is_some() => { set(&disk, Err(NO_VM.into())); return (disk, None) }
+        None => vm::Kit::dir(folder).display().to_string(),
+    };
+    let image = args.get("image").unwrap_or(FULL_IMAGE).to_string();
+    println!("Making the job image's disk ({image}).");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
+    command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}")]);
+    let made = disk.clone();
+    let fetch = given.is_none().then(|| PathBuf::from(&kit));
+    std::thread::spawn(move || {
+        let ready = match fetch {
+            None => Ok(()),
+            Some(dir) => { println!("  Getting the VM's programs."); vm::Kit::make(&dir).map(|_| ()) }
+        }.and_then(|()| if cfg!(target_os = "linux") && std::fs::metadata("/dev/kvm").is_err() { Err("this computer has no KVM (/dev/kvm)".into()) } else { Ok(()) });
+        // (What it says as it goes, said here; its last line, why it failed.)
+        let got = ready.and_then(|()| command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())).and_then(|mut c| {
+            let mut last = String::new();
+            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); last = line }
+            let mut out = String::new();
+            let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
+            match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
+        });
+        match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {}.", e.trim_end_matches('.')) }
+        set(&made, got);
+    });
+    (disk, Some(kit))
 }
 
 /// `disk --folder=DIR --image=REF`: the image's disk, made (or found made) in the folder; its path.
 fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), args.get("image").unwrap_or(FULL_IMAGE));
-    let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
+    let kit = match args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty()) {
+        Some(k) => vm::Kit::find(Some(&k)),
+        None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&folder)) }
+    }.map_err(Fail::Failed)?;
     let blobs = folder.join("blobs");
     let pull = |r: &str, only: &str| { eprintln!("Pulling {r}."); image::pull(r, only, &blobs).map_err(Fail::Failed) };
     let mut images = vec![pull(image, "")?];
@@ -354,7 +366,8 @@ fn serve(args: &Args) -> Result<()> {
         }
     };
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
-    let mut vms = Vms::new(folder.join("jobs"), make_disk(args, &folder), args.get("kit"));
+    let (disk, kit) = make_disk(args, &folder);
+    let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     let mut down = false;
     let ended = loop {

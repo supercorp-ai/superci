@@ -17,7 +17,60 @@ const FILES: [&str; 3] = ["vmlinux", "superci-init", "mke2fs"];
 /// The kit's folder.
 pub struct Kit(PathBuf);
 
+/// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses (empty in a build made
+/// without them).
+const CARRIED: [(&str, &[u8]); 3] = [("superci-init", include_bytes!(env!("VM_INIT"))), ("mke2fs", include_bytes!(env!("VM_MKE2FS"))), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")))];
+
+/// What a kit gets from where it is published, each pinned by its SHA-256: Cloud Hypervisor 55.0 (static), and its
+/// guest kernel (ch-release-v7.2.8-20261125; on arm64 its `Image`, which a Mac's framework boots too).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const FETCHED: &[(&str, &str, &str)] = &[
+    ("cloud-hypervisor", "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static", "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59"),
+    ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64", "77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4"),
+];
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const FETCHED: &[(&str, &str, &str)] = &[
+    ("cloud-hypervisor", "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static-aarch64", "446de7552dacc83bc86d1137e7ffa7c2d204cdda4850eac4f2d2666d63c0f697"),
+    ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-arm64", "9f213bdf7f5d7e92db5e0b81639f373084cb364a78cabef38bc01e7f4ecec3fb"),
+];
+#[cfg(not(target_os = "linux"))]
+const FETCHED: &[(&str, &str, &str)] = &[
+    ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-arm64", "9f213bdf7f5d7e92db5e0b81639f373084cb364a78cabef38bc01e7f4ecec3fb"),
+];
+
 impl Kit {
+    /// The folder of this version's kit in a computer's folder (its own per version: a job keeps the kit it started
+    /// with while a newer version runs).
+    pub fn dir(folder: &Path) -> PathBuf { folder.join("kit").join(env!("CARGO_PKG_VERSION")) }
+
+    /// This version's kit, made in `dir` where it is not yet: what this program carries written out, the rest fetched
+    /// and checked by its SHA-256.
+    pub fn make(dir: &Path) -> Result<Kit, String> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let executable = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string());
+        for (name, bytes) in CARRIED {
+            if bytes.is_empty() { return Err("this build of superci-host carries no VM programs (./build.sh makes them)".into()) }
+            let at = dir.join(name);
+            if std::fs::read(&at).ok().as_deref() != Some(bytes) { std::fs::write(&at, bytes).map_err(|e| e.to_string())?; executable(&at)?; }
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
+        for (name, url, sha) in FETCHED {
+            let at = dir.join(name);
+            let sum = |p: &Path| std::fs::read(p).map(|b| format!("{:x}", Sha256::digest(&b))).unwrap_or_default();
+            if sum(&at) == *sha { continue }
+            let part = at.with_extension("part");
+            let mut body = agent.get(*url).call().map_err(|e| format!("{url}: {e}"))?;
+            let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+            std::io::copy(&mut body.body_mut().with_config().limit(1 << 30).reader(), &mut out).map_err(|e| format!("{url}: {e}"))?;
+            if sum(&part) != *sha { let _ = std::fs::remove_file(&part); return Err(format!("{url} is not the one pinned")) }
+            std::fs::rename(&part, &at).map_err(|e| e.to_string())?;
+            executable(&at)?;
+        }
+        Kit::find(Some(&dir.to_string_lossy()))
+    }
+
     /// The kit at `given`, else `SUPERCI_HOST_KIT`; why not, when it is not whole.
     pub fn find(given: Option<&str>) -> Result<Kit, String> {
         let dir = given.map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|d| !d.is_empty()).ok_or("no VM kit: set --kit or SUPERCI_HOST_KIT")?;

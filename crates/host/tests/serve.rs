@@ -11,7 +11,7 @@ fn serving(served: &Served, folder: &std::path::Path, more: &[&str]) -> (Child, 
 fn serving_with(served: &Served, folder: &std::path::Path, more: &[&str], envs: &[(&str, &str)]) -> (Child, std::sync::mpsc::Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
     c.args(["serve", &format!("--plane={}", served.url), "--name=office-mini", &format!("--folder={}", folder.display())]).args(more)
-        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).env("SUPERCI_HOST_KIT", "/nowhere").envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -267,7 +267,7 @@ fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::J
 
 /// `superci-host` run to its end, asking every 20 ms: how it ended and what it said.
 fn ended(args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("SUPERCI_HOST_EVERY_MS", "20").envs(envs.iter().copied()).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").envs(envs.iter().copied()).output().unwrap();
     (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
 }
 

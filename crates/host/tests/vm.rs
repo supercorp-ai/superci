@@ -2,8 +2,8 @@
 //! (GitHub's runner image, smaller than the full one it runs by default), runs a job's script as root in it, keeps the
 //! job running while the service is ended and started again (taken on, not started anew), and ends its VM when told.
 //!
-//! Needs `SUPERCI_VM_KIT` (CI's vm-kit step: `cloud-hypervisor` and `vmlinux`) and the programs `./build.sh` makes
-//! for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`).
+//! Needs the programs `./build.sh` makes for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`), which the program
+//! carries: the first test's computer gets the rest of its kit itself; the second's is CI's (`SUPERCI_VM_KIT`).
 #![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -32,10 +32,10 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
-fn serving(plane: &str, folder: &Path, kit: &Path) -> (Child, Receiver<String>) {
+fn serving(plane: &str, folder: &Path, kit: Option<&Path>) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
-        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
+        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -63,14 +63,15 @@ fn alive(pid: i32) -> bool { Path::new(&format!("/proc/{pid}")).exists() && !std
 
 #[test]
 fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_vm() {
-    let Some(kit) = kit() else { return };
+    // (Its kit: the programs it carries, Cloud Hypervisor and its kernel fetched.)
+    if kit().is_none() { return }
     let served = serve(|c| {
         c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap();
         c.routing.order = vec![superci_core::plane::Pool::of("computers"), superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }];
     });
     served.connect_github();
     let folder = temp("folder");
-    let (mut service, rx) = serving(&served.url, &folder, &kit);
+    let (mut service, rx) = serving(&served.url, &folder, None);
     let code = line_with(&rx, "Approve this computer", Duration::from_secs(30)).split_whitespace().find(|w| w.len() == 10 && w.as_bytes()[4] == b'-').unwrap().trim_end_matches(':').to_string();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let approved = agent.post(&format!("{}/hosts/approve", served.url)).header("authorization", &format!("Bearer {}", served.key)).send(serde_json::json!({ "code": code, "runner": "computers" }).to_string()).unwrap();
@@ -87,6 +88,8 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "the builder said: {}", builder());
     let disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(disks.len() == 1 && disks[0].ends_with(".ext4"), "{disks:?}");
+    let kit = folder.join("kit").join(env!("CARGO_PKG_VERSION"));
+    assert!(["cloud-hypervisor", "vmlinux", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| kit.join(f).is_file()), "its kit: {:?}", std::fs::read_dir(&kit).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
     until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
 
     // A job: its VM boots the image under a disk of its own and runs the machine's script as root there.
@@ -147,7 +150,7 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
-    let (mut service, rx) = serving(&plane, &folder, &kit);
+    let (mut service, rx) = serving(&plane, &folder, Some(&kit));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
     assert_eq!(line_with(&rx, "Job a", Duration::from_secs(30)), "Job a started.");
     let dir = folder.join("jobs/a");
@@ -161,7 +164,7 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let _ = service.wait();
     std::thread::sleep(Duration::from_secs(2));
     assert!(alive(pid), "the job's process ended with its service: {}", console());
-    let (mut service, rx) = serving(&plane, &folder, &kit);
+    let (mut service, rx) = serving(&plane, &folder, Some(&kit));
     assert_eq!(line_with(&rx, "taken on.", Duration::from_secs(30)), "Job a runs still: taken on.");
     assert!(alive(pid));
 
