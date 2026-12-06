@@ -89,8 +89,9 @@ fn a_macs_job_runs_its_machines_script_as_root_in_a_linux_vm_of_its_own_and_ends
     assert!(["vmlinux", "vmlinux.SOURCE", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| files.contains(&f.to_string())) && !files.contains(&"cloud-hypervisor".to_string()), "its kit: {files:?}");
     until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
 
-    // A job: its VM boots the image under a disk of its own and runs the machine's script as root there.
-    let (_, q) = served.github.queue("build", "superci", served.now_ms());
+    // A job (arm64, as this computer: a job of the other architecture is not offered it): its VM boots the image under
+    // a disk of its own and runs the machine's script as root there.
+    let (_, q) = served.github.queue("build", "superci/arch=arm64", served.now_ms());
     served.webhook(q);
     let name = line_with(&rx, "started.", Duration::from_secs(90)).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     let dir = folder.join("jobs").join(&name);

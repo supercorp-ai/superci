@@ -28,7 +28,8 @@ permissions:
   actions: write
 
 concurrency:
-  group: test-${{ github.ref }}
+  # (A Mac run is its own: it cancels no other, nor is cancelled by one.)
+  group: test-${{ github.ref }}${{ inputs.mac && '-mac' || '' }}
   cancel-in-progress: true
 
 env:
