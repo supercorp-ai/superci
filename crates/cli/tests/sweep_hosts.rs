@@ -36,13 +36,21 @@ fn life(fault: Fault) -> Outcome {
         for _ in 0..3 { if let (200, k) = poll() { keys.push(k["key"].as_str().unwrap_or_default().to_string()) } }
     }
     for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
-    // A job placed on it, taken (once, however often it asks), and not run: placed again.
+    // Two jobs placed on it, each taken once however often it asks; one begins. Neither runs there: the one not
+    // begun is placed again, and once the computer is lost, the one begun is run again.
     let (id, q) = served.github.queue("build", "superci", served.now_ms());
+    served.webhook(q);
+    let (other, q) = served.github.queue("lint", "superci", served.now_ms());
     served.webhook(q);
     let mut taken = 0;
     for k in &keys { for _ in 0..2 { taken += ask(&served, "POST", "/hosts/hello", Some(k), room()).1["work"].as_array().map_or(0, Vec::len) } }
+    served.webhook(served.github.start(id));
     served.later(16_000);
+    for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
     let _ = served.try_upkeep();
+    served.later(181_000);
+    let _ = served.try_upkeep();
+    let _ = other;
     for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
     let (_, list) = ask(&served, "GET", "/hosts", Some(&served.key), Value::Null);
     for h in list["hosts"].as_array().into_iter().flatten() { ask(&served, "DELETE", &format!("/hosts/{}", h["id"].as_str().unwrap_or_default()), Some(&served.key), Value::Null); }
@@ -52,7 +60,7 @@ fn life(fault: Fault) -> Outcome {
     let out = Outcome::new(served);
     let s = &out.served;
     out.check(keys.len() <= 1, || format!("one code gave {} keys", keys.len()));
-    out.check(taken <= 1, || format!("job {id} was taken {taken} times"));
+    out.check(taken <= 2, || format!("two jobs were taken {taken} times"));
     let stored = format!("{:?}", s.store.0.lock().unwrap());
     out.check(keys.iter().all(|k| !stored.contains(k.as_str())), || "a host key kept as it is".into());
     // A computer taken out says no more; one whose removal failed may still.

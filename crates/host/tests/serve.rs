@@ -313,12 +313,12 @@ fn a_key_that_cannot_be_kept_is_said() {
 
 #[test]
 fn a_joined_computer_says_once_when_the_control_plane_errs_or_does_not_answer_and_stops_when_taken_out() {
-    let (plane, asked) = scripted(vec![Some((500, "{}")), Some((500, "{}")), None, Some((200, "{}")), None, None, Some((200, "{}")), Some((401, r#"{"error":"removed"}"#))]);
+    let (plane, asked) = scripted(vec![Some((500, r#"{"error":"busy"}"#)), Some((500, "{}")), None, Some((200, "{}")), None, None, Some((200, "{}")), Some((401, r#"{"error":"removed"}"#))]);
     let folder = temp("hello");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
     assert!(code == Some(1) && said.contains("This computer was removed from the CI"), "{said}");
-    assert_eq!((said.matches("answered 500; asking again").count(), said.matches("did not answer").count()), (1, 1), "{said}");
+    assert_eq!((said.matches("answered 500: busy; asking again").count(), said.matches("did not answer").count()), (1, 1), "{said}");
     assert!(asked.join().unwrap().iter().all(|a| a.starts_with("POST /hosts/hello ") && a.contains("authorization: Bearer superci_host_x")));
     assert!(!folder.join("host.json").exists());
 }

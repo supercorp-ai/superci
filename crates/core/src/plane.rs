@@ -821,8 +821,8 @@ fn refuses_alike(e: &str) -> bool { e.starts_with(NO_GPU_QUOTA) || e.contains(" 
 /// each region said): the job waits, and is tried again, rather than failing.
 const WAIT_FOR_SPOT: &str = "waiting: AWS has no spot machine for it now, and nothing else in the order can run it (";
 
-/// A runner of your own computers whose room was taken as the job was placed (by another job, a moment before):
-/// the job waits, as for any runner that is full.
+/// A runner of your own computers with none of its computers with room for the job now (all busy, or the room
+/// taken by another job a moment before): the job waits, as for any runner that is full.
 const ROOM_TAKEN: &str = "room taken: ";
 
 /// How a try ends when every place AWS was asked refused for the account's own limits of running CPUs (followed by
@@ -4973,10 +4973,11 @@ impl<'a> ControlPlane<'a> {
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
                             Some((host, size)) => {
                                 job.cpu = Some(size.cpu);
-                                self.timer.wake_in(crate::hosts::OFFER_MS).await?;
+                                // (Not woken: the sweep, each minute, places it again all the same.)
+                                let _ = self.timer.wake_in(crate::hosts::OFFER_MS).await;
                                 Ok(Tried::Started(format!("{host}/{name}"), machine_name(size)))
                             }
-                            // (Its room taken a moment ago by another job.)
+                            // (All its computers busy, or the room taken a moment ago by another job.)
                             None => { last = format!("{ROOM_TAKEN}{place}"); Ok(Tried::NoRoom) }
                         }
                     }.await,
@@ -5131,15 +5132,10 @@ impl<'a> ControlPlane<'a> {
             // without a payment method): every job asking for it fails alike, at once.
             if !e.starts_with(SEVERAL) && refuses_alike(&e) { intrinsic = true; job.cloud = String::new() }
             // No spot machine anywhere and no other place for it: it waits for one, however long (as for a place that is full).
-            if let Some(runner) = e.strip_prefix(ROOM_TAKEN) {
+            // (Or for room on your own computers.)
+            if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) || e.starts_with(ROOM_TAKEN) {
                 job.state = "waiting".into();
-                job.error = Some(format!("waiting: {runner} has all of its computers busy"));
-                self.keep(&key, &*job).await?;
-                return self.timer.wake_in(20_000).await;
-            }
-            if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) {
-                job.state = "waiting".into();
-                job.error = Some(format!("{})", e.chars().take(280).collect::<String>()));
+                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has all of its computers busy"), None => format!("{})", e.chars().take(280).collect::<String>()) });
                 self.keep(&key, &*job).await?;
                 return self.timer.wake_in(30_000).await;
             }

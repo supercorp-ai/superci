@@ -285,25 +285,17 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
     Ok(store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Host>(&v).ok()).filter(|h| h.runner == runner).collect())
 }
 
-/// Where a runner of computers can run a machine for `spec` now: its size (on the computer with the most room
-/// for it), or why not, and whether that is for now only (its computers are off or busy) or for good.
+/// What machine a runner of computers can give `spec`: its size on the first of its computers that are on and could
+/// run it (whether one has room now is for `offer`), or why not, and whether that is for now only (none of its
+/// computers is on) or for good (too large for each, or of another architecture).
 pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (bool, String)> {
-    let on: Vec<&Host> = hosts.iter().filter(|h| h.on(now)).collect();
-    if on.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { "has none of its computers on".into() })) }
-    let mut why = None;
-    let mut busy = false;
-    for h in on {
-        match h.capacity().fit(spec) {
-            Ok(size) if h.room.takes(size) => return Ok(size),
-            Ok(_) => busy = true,
-            Err(e) => { why.get_or_insert(e); }
-        }
-    }
-    Err(match why { Some(e) if !busy => (false, format!("runs {e}")), _ => (true, "has all of its computers busy".into()) })
+    let tried: Vec<std::result::Result<Size, String>> = hosts.iter().filter(|h| h.on(now)).map(|h| h.capacity().fit(spec)).collect();
+    if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { "has none of its computers on".into() })) }
+    tried.iter().find_map(|t| t.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", tried.iter().find_map(|t| t.as_ref().err()).cloned().unwrap_or_default())))
 }
 
 /// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id, or none when
-/// none is on with room now. Its room is taken at once, so that the next job goes elsewhere until it asks again.
+/// none is on with room now (all busy, or the room taken by another job a moment before). Its room is taken at once, so that the next job goes elsewhere until it asks again.
 pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value) -> Result<Option<(String, Size)>> {
     let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s)).map(|s| (h, s))).collect();
     hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
