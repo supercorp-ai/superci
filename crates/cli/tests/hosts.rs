@@ -63,6 +63,13 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let (status, cleared) = json(&home, &["hosts", "update", &id, "--clear-caches"]);
     assert_eq!(status, 0, "{cleared}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"] })).1["clear"], true);
+    // Too little free disk for a job's disk (and the 10 GB it keeps free): said, as why it has no room.
+    ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 30, "free_disk_gb": 13 }, "running": [] }));
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
+    assert!(said.contains("Too little free disk for a job: 13 GB free, and a job's disk is 30 GB with 10 GB kept free"), "{said}");
+    // (Room enough on its disk, none for a further job all the same: nothing said of its disk.)
+    ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 30, "free_disk_gb": 40 }, "running": [] }));
+    assert!(!String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).contains("Too little free disk"));
     let (status, none) = json(&home, &["hosts", "retrieve", "hnothere"]);
     assert!(status == 1 && none["error"].as_str().unwrap().contains("No computer hnothere"), "{none}");
     let (status, again) = json(&home, &["hosts", "approve", &code]);
@@ -123,6 +130,9 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] }));
     assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · 1 running"));
+    let short = serde_json::json!({ "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "free_disk_gb": 20 });
+    ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": short, "running": [] }));
+    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · on · too little free disk"));
     // What it keeps, and its caches cleared on the page: told once on its next ask.
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 2_000_000_000u64, "layers": 500_000_000u64, "other": 1 } }));
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);

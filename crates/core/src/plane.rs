@@ -5000,7 +5000,7 @@ impl<'a> ControlPlane<'a> {
                                 let _ = self.timer.wake_in(crate::hosts::OFFER_MS).await;
                                 Ok(Tried::Started(format!("{host}/{name}"), machine_name(size)))
                             }
-                            // (All its computers busy, or the room taken a moment ago by another job.)
+                            // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => { last = format!("{ROOM_TAKEN}{place}"); Ok(Tried::NoRoom) }
                         }
                     }.await,
@@ -5158,7 +5158,7 @@ impl<'a> ControlPlane<'a> {
             // (Or for room on your own computers.)
             if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) || e.starts_with(ROOM_TAKEN) {
                 job.state = "waiting".into();
-                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has all of its computers busy"), None => format!("{})", e.chars().take(280).collect::<String>()) });
+                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has no computer with room for it now"), None => format!("{})", e.chars().take(280).collect::<String>()) });
                 self.keep(&key, &*job).await?;
                 return self.timer.wake_in(30_000).await;
             }

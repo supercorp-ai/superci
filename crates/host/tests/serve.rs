@@ -456,6 +456,28 @@ fn a_computer_deleted_on_itself_leaves_its_ci_by_its_own_key_and_its_folder_goes
 }
 
 #[test]
+fn a_computer_deleted_in_a_folder_not_its_users_empties_its_own_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    // (Its folder where this user made it in a folder of another's, as /mnt on GitHub's machines: kept, empty.)
+    let parent = temp("not-ours");
+    let folder = parent.join("superci");
+    std::fs::create_dir_all(folder.join("disks")).unwrap();
+    std::fs::write(folder.join("disks/image.ext4"), b"disk").unwrap();
+    std::fs::write(folder.join("host.log"), b"log").unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", temp("not-ours-home")).output().unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(o.status.success() && said.contains("Nothing of superci-host is left here"), "{o:?}");
+    // (Root may change any folder: its folder goes then.)
+    let root = String::from_utf8_lossy(&Command::new("id").arg("-u").output().unwrap().stdout).trim() == "0";
+    if root { assert!(!folder.exists()) } else {
+        assert!(said.contains(&format!("Its folder {} is empty (the folder it is in is not this user's to change).", folder.display())), "{said}");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
     let (plane, asked) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"clear":true}"#)), Some((401, "{}"))]);
     let folder = temp("clear");

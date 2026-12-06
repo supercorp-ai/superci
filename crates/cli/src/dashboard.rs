@@ -6878,6 +6878,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     }).collect();
     // (On: how many jobs it runs; off: when it was last heard from.)
     let state = |h: &serde_json::Value| match (h["on"].as_bool(), h["running"].as_array().map_or(0, Vec::len)) {
+        (Some(true), 0) if superci_core::hosts::short_of_disk(h).is_some() => "on · too little free disk".to_string(),
         (Some(true), 0) => "on".to_string(),
         (Some(true), n) => format!("{n} running"),
         _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))),

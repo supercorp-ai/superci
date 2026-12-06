@@ -43,6 +43,15 @@ pub const ON_MS: u64 = 60_000;
 /// Where a job's VM reaches its computer's cache node (the stack's metadata address; see superci-host's `cache`): it
 /// keeps the job's cache entries on the computer and asks the control plane, with the job's own token, what the job
 /// may read and write, as every machine's `superci-cache` asks.
+/// What a computer keeps free on its disk besides its jobs' disks.
+pub const DISK_KEPT_GB: u64 = 10;
+
+/// Why a computer (as `/hosts` lists it) has no room for a job, when that is its disk: its free GB and a job's.
+pub fn short_of_disk(h: &Value) -> Option<(u64, u64)> {
+    let (free, disk) = (h["room"]["free_disk_gb"].as_u64()?, h["room"]["job_disk_gb"].as_u64()?);
+    (h["room"]["jobs"] == 0 && free < disk + DISK_KEPT_GB).then_some((free, disk))
+}
+
 pub const CACHE_NODE: &str = "http://169.254.169.254:82";
 /// What the control plane gives a computer's job in place of a link to a cache object: this, then the object's name.
 pub const CACHE_OBJECT: &str = "superci-host:";
@@ -105,8 +114,11 @@ pub struct Join {
 pub struct Approval { pub runner: String, pub by: String, pub at_ms: u64 }
 
 /// The room a computer has for jobs, as it says it: free now (jobs, CPUs, memory), and the most one job is given.
+/// (A job's disk is given whole: a computer keeps `DISK_KEPT_GB` free besides.)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus: u32, pub job_memory_mb: u64, pub job_disk_gb: u32 }
+pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus: u32, pub job_memory_mb: u64, pub job_disk_gb: u32,
+    /// Its free disk where its jobs' disks go (GB), when it says it: why it has no room, when that is too little.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub free_disk_gb: Option<u64> }
 
 impl Room {
     /// What it said, if it can be (within what a computer has).

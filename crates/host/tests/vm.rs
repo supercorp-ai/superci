@@ -32,9 +32,12 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
-fn serving(plane: &str, folder: &Path, kit: Option<&Path>) -> (Child, Receiver<String>) {
+fn serving(plane: &str, folder: &Path, kit: Option<&Path>) -> (Child, Receiver<String>) { serving_disks(plane, folder, kit, 4) }
+
+/// The same, each job's disk `disk_gb`.
+fn serving_disks(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
+    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), "--image=ghcr.io/actions/actions-runner:latest"])
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -205,4 +208,30 @@ fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
     assert!(!folder.exists());
     let ours = || std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("cmdline")).ok()).filter(|c| c.contains(&folder.display().to_string())).count();
     until(Duration::from_secs(10), "a process of the folder runs on", || ours() == 0, || format!("{}", ours()));
+}
+
+#[test]
+fn a_computer_with_too_little_free_disk_for_a_jobs_disk_takes_none_and_says_why() {
+    let Some(kit) = kit() else { return };
+    let served = serve(|c| {
+        c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap();
+        c.routing.order = vec![superci_core::plane::Pool::of("computers"), superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }];
+    });
+    served.connect_github();
+    let folder = temp("short");
+    // (A job's disk larger than any disk here.)
+    let (mut service, rx) = serving_disks(&served.url, &folder, Some(&kit), 16_000);
+    let code = line_with(&rx, "Approve this computer", Duration::from_secs(30)).split_whitespace().find(|w| w.len() == 10 && w.as_bytes()[4] == b'-').unwrap().trim_end_matches(':').to_string();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    assert_eq!(agent.post(&format!("{}/hosts/approve", served.url)).header("authorization", &format!("Bearer {}", served.key)).send(serde_json::json!({ "code": code, "runner": "computers" }).to_string()).unwrap().status(), 200);
+    line_with(&rx, "The job image's disk is made.", Duration::from_secs(420));
+    let said = line_with(&rx, "No room for a job", Duration::from_secs(30));
+    assert!(said.contains("GB free here, and a job's disk is 16000 GB with 10 GB kept free (--disk-gb)."), "{said}");
+    until(Duration::from_secs(20), "its free disk not said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 0 && h["room"]["free_disk_gb"].as_u64().is_some_and(|f| f < 16_000)), || format!("{:?}", served.store.under("host:")));
+    // A job waits, and why is said: no computer with room.
+    let (id, q) = served.github.queue("build", "superci", served.now_ms());
+    served.webhook(q);
+    until(Duration::from_secs(30), "the job is not said to wait", || served.store.under(&format!("job:{id}")).iter().any(|(k, j)| *k == format!("job:{id}") && j["error"] == "waiting: computers has no computer with room for it now"), || format!("{:?}", served.store.under(&format!("job:{id}"))));
+    let _ = service.kill();
+    let _ = service.wait();
 }

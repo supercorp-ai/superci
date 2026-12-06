@@ -95,6 +95,9 @@ fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPE
 #[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
 #[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
 
+/// What this computer keeps free on its disk besides its jobs' disks.
+const DISK_KEPT_GB: u64 = 10;
+
 /// The room this computer gives jobs: how many at once, the most one job is given, and the most all are (half of
 /// its CPUs and memory).
 #[derive(Clone, Debug, PartialEq)]
@@ -115,9 +118,17 @@ impl Give {
         let jobs = if vms.ready() { self.jobs } else { 0 };
         let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
         // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
-        let fit = vms.free_gb().map_or(u32::MAX, |free| (free.saturating_sub(10) / self.job_disk_gb.max(1) as u64) as u32);
-        json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
-            "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb })
+        let free = vms.free_gb();
+        let fit = free.map_or(u32::MAX, |free| (free.saturating_sub(DISK_KEPT_GB) / self.job_disk_gb.max(1) as u64) as u32);
+        let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
+            "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
+        if let Some(free) = free { room["free_disk_gb"] = free.into() }
+        room
+    }
+    /// Why it has no room for a further job when that is its disk: what it says once, when that starts.
+    fn short_of_disk(&self, room: &Value) -> Option<String> {
+        let free = room["free_disk_gb"].as_u64()?;
+        (free < self.job_disk_gb as u64 + DISK_KEPT_GB).then(|| format!("No room for a job: {free} GB free here, and a job's disk is {} GB with {DISK_KEPT_GB} GB kept free (--disk-gb).", self.job_disk_gb))
     }
 }
 
@@ -414,6 +425,7 @@ fn serve(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().ok();
     let mut tried: Option<(String, std::time::Instant)> = None;
     let (mut stored, mut measured) = (json!({}), None::<std::time::Instant>);
+    let mut said_short = None::<String>;
     let ended = loop {
         // What it keeps, measured once a minute (and after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) { stored = json!({ "images": size_of(&folder.join("disks")), "caches": size_of(&folder.join("cache")), "layers": size_of(&folder.join("registry")) }); measured = Some(std::time::Instant::now()) }
@@ -421,7 +433,10 @@ fn serve(args: &Args) -> Result<()> {
         for name in &over { println!("Job {name} ended.") }
         if !over.is_empty() { old_kits(&folder) }
         let running: Vec<&String> = vms.running.keys().collect();
-        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": give.room(&vms), "running": running, "stored": stored })) {
+        let room = give.room(&vms);
+        let short = give.short_of_disk(&room);
+        if short != said_short { if let Some(s) = &short { println!("{s}") } said_short = short }
+        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": room, "running": running, "stored": stored })) {
             Ok((200, said)) => {
                 down = false;
                 if said["clear"] == true {
@@ -512,7 +527,17 @@ fn delete(args: &Args) -> Result<()> {
             Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
         }
     }
-    if folder.exists() { std::fs::remove_dir_all(&folder).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))? }
+    // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
+    if folder.exists() {
+        for e in std::fs::read_dir(&folder).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?.flatten() {
+            let p = e.path();
+            if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(|e| Fail::Failed(format!("{}: {e}", p.display())))?;
+        }
+        if let Err(e) = std::fs::remove_dir(&folder) {
+            if e.kind() != std::io::ErrorKind::PermissionDenied { return Err(Fail::Failed(format!("{}: {e}", folder.display()))) }
+            println!("Its folder {} is empty (the folder it is in is not this user's to change).", folder.display());
+        }
+    }
     let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_else(|_| "superci-host".into());
     println!("Nothing of superci-host is left here but the program ({exe}).");
     Ok(())

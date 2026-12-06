@@ -115,7 +115,7 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     let (key, _) = joined(&served, "x64");
     hello(&served, &key, room(0), &[]);
     served.upkeep();
-    assert_eq!(job(&served, id)["error"], "waiting: computers has all of its computers busy");
+    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
     served.later(61_000);
     served.upkeep();
     assert_eq!(job(&served, id)["error"], "waiting: computers has none of its computers on");
@@ -123,14 +123,14 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     for short in [json!({ "jobs": 1, "cpus": 2, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), json!({ "jobs": 1, "cpus": 8, "memory_mb": 8192, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 })] {
         hello(&served, &key, short, &[]);
         served.upkeep();
-        assert_eq!(job(&served, id)["error"], "waiting: computers has all of its computers busy");
+        assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
     }
     // Another computer, of another architecture, beside one busy: busy (not one that could never run it).
     let (arm, _) = joined(&served, "arm64");
     hello(&served, &arm, room(2), &[]);
     hello(&served, &key, room(0), &[]);
     served.upkeep();
-    assert_eq!(job(&served, id)["error"], "waiting: computers has all of its computers busy");
+    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
     // On with room: it goes there.
     hello(&served, &key, room(2), &[]);
     served.upkeep();
@@ -150,12 +150,12 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     served.written_meanwhile("host:", 1, |v| v.map(|h| h.replace(r#""jobs":1"#, r#""jobs":0"#)));
     let id = queued(&served, "superci");
     let j = job(&served, id);
-    assert!(j["state"] == "waiting" && j["error"] == "waiting: computers has all of its computers busy", "{j}");
+    assert!(j["state"] == "waiting" && j["error"] == "waiting: computers has no computer with room for it now", "{j}");
     // (Then a second job, the room of the first taken by its offer: waits for it.)
     hello(&served, &key, room(1), &[]);
     served.upkeep();
     let second = queued(&served, "superci");
-    assert_eq!(job(&served, second)["error"], "waiting: computers has all of its computers busy");
+    assert_eq!(job(&served, second)["error"], "waiting: computers has no computer with room for it now");
     // A computer whose take of its job crossed another request's write: takes it on its next ask.
     served.written_meanwhile("hwork:", 1, |v| v.map(|o| format!("{o} ")));
     assert_eq!(hello(&served, &key, room(1), &[])["work"], json!([]));

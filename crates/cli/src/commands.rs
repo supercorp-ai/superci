@@ -859,6 +859,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     Some(true) => format!("On, running {}; room for {} more.", running.join(", "), h["room"]["jobs"]),
                     _ => "Off.".to_string(),
                 });
+                if let Some((free, disk)) = superci_core::hosts::short_of_disk(h).filter(|_| h["on"] == true) {
+                    said.push(format!("Too little free disk for a job: {free} GB free, and a job's disk is {disk} GB with {} GB kept free (`superci-host serve --disk-gb`).", superci_core::hosts::DISK_KEPT_GB));
+                }
                 if let Some(s) = h["stored"].as_object().filter(|o| !o.is_empty()) {
                     let gb = |k: &str| format!("{:.1} GB", s.get(k).and_then(Value::as_u64).unwrap_or(0) as f64 / 1e9);
                     said.push(format!("Keeps images {}, caches {}, Docker Hub's layers {}.", gb("images"), gb("caches"), gb("layers")));
