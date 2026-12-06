@@ -48,7 +48,7 @@ fn job(served: &Served, id: u64) -> Value { served.store.under(&format!("job:{id
 /// A job queued with `label`: its id.
 fn queued(served: &Served, label: &str) -> u64 {
     let (id, q) = served.github.queue("build", label, served.now_ms());
-    assert_eq!(served.webhook(q), 200);
+    assert_eq!(served.webhook(q), 202);
     id
 }
 

@@ -91,7 +91,13 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     served.webhook(q);
     let started = line_with(&rx, "started.");
     let name = started.trim_start_matches("Job ").trim_end_matches(" started.").to_string();
-    let work: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{program}.{name}.work")).unwrap()).unwrap();
+    // (Once its stand-in has written all it was given.)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let work = loop {
+        if let Some(w) = std::fs::read_to_string(format!("{program}.{name}.work")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) { break w }
+        assert!(std::time::Instant::now() < end, "no work written");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     assert!(work["jit"].is_string() && work["max_minutes"] == 360, "{work}");
     served.webhook(served.github.start(id));
     served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
