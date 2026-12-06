@@ -29,6 +29,11 @@ pub fn run(dir: &Path, kit: &crate::vm::Kit) -> Result<String, String> {
         (Some(plane), Some(cache)) => vec![(crate::cache::PORT, crate::cache::serve(plane, Path::new(cache), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its cache: {e}"))?)],
         _ => vec![],
     };
+    // Its Docker Hub mirror (the layers its jobs pulled, kept by digest).
+    let forward = match job["registry"].as_str() {
+        Some(r) => forward.into_iter().chain([(crate::mirror::PORT, crate::mirror::serve(Path::new(r), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its registry mirror: {e}"))?)]).collect(),
+        None => forward,
+    };
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
         disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],

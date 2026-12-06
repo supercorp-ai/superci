@@ -1642,9 +1642,14 @@ exit 1
 
 /// What a job's VM on one of your own computers runs, as root in the job's image: what an AWS machine runs at start
 /// (`runner_user_data`), with Docker started by it (the VM's init is SuperCI's, no systemd).
+/// Docker is pointed at the computer's Docker Hub mirror (superci-host's `mirror`; the image's own settings kept).
 pub fn vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
-    Ok(runner_user_data(work, max_minutes)?.replace(START_DOCKER, "(dockerd >/var/log/dockerd.log 2>&1 &)"))
+    Ok(runner_user_data(work, max_minutes)?.replace(START_DOCKER, VM_DOCKER))
 }
+
+/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub.
+const VM_DOCKER: &str = r#"jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
+(dockerd >/var/log/dockerd.log 2>&1 &)"#;
 
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";

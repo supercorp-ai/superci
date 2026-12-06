@@ -19,11 +19,11 @@ const LAYERS_PORT: u16 = 81;
 #[derive(Clone, Debug)]
 pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String }
 
-struct Registry { agent: ureq::Agent, base: String, repo: String, bearer: Option<String> }
+pub(crate) struct Registry { agent: ureq::Agent, base: String, repo: String, bearer: Option<String> }
 
 impl Registry {
     /// `host/repo[:tag|@digest]` (Docker Hub's short names as `docker.io/library/…`).
-    fn of(reference: &str) -> (Registry, String) {
+    pub(crate) fn of(reference: &str) -> (Registry, String) {
         let (name, at) = match reference.rsplit_once('@') { Some((n, d)) => (n, d.to_string()), None => match reference.rsplit_once(':').filter(|(_, t)| !t.contains('/')) { Some((n, t)) => (n, t.to_string()), None => (reference, "latest".to_string()) } };
         let (host, repo) = name.split_once('/').filter(|(h, _)| h.contains('.') || h.contains(':')).unwrap_or(("docker.io", name));
         let repo = if host == "docker.io" && !repo.contains('/') { format!("library/{repo}") } else { repo.to_string() };
@@ -32,7 +32,7 @@ impl Registry {
         (Registry { agent, base: format!("https://{host}/v2/{repo}"), repo, bearer: None }, at)
     }
 
-    fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         for _ in 0..2 {
             let mut req = self.agent.get(&format!("{}/{path}", self.base)).header("accept", accept);
             if let Some(t) = &self.bearer { req = req.header("authorization", &format!("Bearer {t}")) }

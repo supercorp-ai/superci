@@ -66,3 +66,39 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
     let _ = node.kill();
     let _ = node.wait();
 }
+
+#[test]
+fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_always_asked_of_docker_hub() {
+    let dir = std::env::temp_dir().join(format!("superci-host-registry-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(node.stdout.take().unwrap());
+    let (mut cache, mut at) = (String::new(), String::new());
+    out.read_line(&mut cache).unwrap();
+    out.read_line(&mut at).unwrap();
+    let base = format!("http://{}", at.trim());
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    // Docker's first question: no sign-in asked.
+    assert_eq!(agent.get(&format!("{base}/v2/")).call().unwrap().status(), 200);
+    // A tag's manifest, as Docker Hub says it (an index), then this computer's image's, then its config (a small blob).
+    let accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+    let manifest = |at: &str| -> serde_json::Value { agent.get(&format!("{base}/v2/library/alpine/manifests/{at}")).header("accept", accept).call().unwrap().body_mut().read_json().unwrap() };
+    let index = manifest("3.20");
+    let amd64 = index["manifests"].as_array().unwrap().iter().find(|m| m["platform"]["architecture"] == "amd64").unwrap()["digest"].as_str().unwrap().to_string();
+    let image = manifest(&amd64);
+    let config = image["config"]["digest"].as_str().unwrap().to_string();
+    let blob = |d: &str| { let mut r = agent.get(&format!("{base}/v2/library/alpine/blobs/{d}")).call().unwrap(); (r.status().as_u16(), r.body_mut().read_to_vec().unwrap()) };
+    let (status, first) = blob(&config);
+    assert_eq!(status, 200);
+    let kept = dir.join("registry").join(config.replace(':', "-"));
+    assert!(kept.is_file(), "kept by its digest");
+    // Again: from the computer (Docker Hub not asked: what is kept is given as it is).
+    std::fs::write(&kept, b"what the computer keeps").unwrap();
+    assert_eq!(blob(&config), (200, b"what the computer keeps".to_vec()));
+    assert!(!first.is_empty());
+    // What is not a digest, or not Docker's question, is not taken.
+    assert_eq!(blob("latest").0, 404);
+    assert_eq!(agent.get(&format!("{base}/v2/library/../x/blobs/{config}")).call().unwrap().status(), 404);
+    assert_eq!(agent.post(&format!("{base}/v2/library/alpine/blobs/uploads/")).send(&b""[..]).unwrap().status(), 405);
+    let _ = node.kill();
+    let _ = node.wait();
+}

@@ -11,6 +11,7 @@ use std::time::Duration;
 mod image;
 mod cache;
 mod job;
+mod mirror;
 mod update;
 mod service;
 mod vm;
@@ -190,7 +191,7 @@ impl Vms {
             None => {
                 let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB })).map_err(|e| e.to_string())?;
+                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).map_err(|e| e.to_string())?;
                 let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
                 let me = std::env::current_exe().map_err(|e| e.to_string())?;
                 let mut command = std::process::Command::new(me);
@@ -487,6 +488,7 @@ fn run(args: &Args) -> Result<()> {
         Some("cache-node") => {
             let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).map_err(|e| Fail::Failed(e.to_string()))?;
             println!("{at}");
+            if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).map_err(|e| Fail::Failed(e.to_string()))?) }
             loop { std::thread::sleep(Duration::from_secs(3600)) }
         }
         Some("help") | None => { println!("{HELP}"); Ok(()) }

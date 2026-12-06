@@ -151,7 +151,7 @@ fn rewrite(v: &mut serde_json::Value, named: &mut Vec<String>) {
 
 /// Removes objects unused past their age, then the least recently used beyond `most` bytes (and pieces never
 /// finished), and folders left empty.
-fn tidy(dir: &Path, most: u64) {
+pub fn tidy(dir: &Path, most: u64) {
     let mut files = vec![];
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
