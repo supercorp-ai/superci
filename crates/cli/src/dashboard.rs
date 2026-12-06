@@ -47,6 +47,9 @@ pub struct Dashboard {
     status_key: String,
     status_secret: String,
     keyed: HashSet<String>,
+    /// The control planes deleted here: never taken back from a cloud's list that still has them (one read a moment
+    /// after the delete may).
+    deleted: HashSet<String>,
     pub(crate) cf: Option<cloudflare::Session>,
     /// A sign-in given by name for this run (SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_MODAL_TOKEN_ID): used, never kept.
     cf_given: bool,
@@ -1186,7 +1189,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), deleted: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -2737,6 +2740,7 @@ impl Dashboard {
             self.views = None;
         }
         if self.preloaded.as_ref().is_some_and(|id| self.planes.iter().find(|p| p.plane_id() == id).is_none_or(|p| looked.contains(&home(p)))) { self.preloaded = None }
+        self.drop_deleted();
         self.learn_found();
         self.key_planes();
         // Nothing to show but that: said as the page (else a note on each page, see `others_ended_notice`).
@@ -2775,6 +2779,10 @@ impl Dashboard {
     pub fn found(&self) -> Vec<(Plane, Option<String>, Option<String>)> {
         self.found.iter().map(|p| { let a = self.found_about.get(p.plane_id()).cloned().unwrap_or_default(); (p.clone(), a.name, a.owners) }).collect()
     }
+
+    /// The control planes deleted here, out of those found (one deleted from beside, or a cloud's list read a moment
+    /// after a delete that still has it).
+    fn drop_deleted(&mut self) { self.found.retain(|p| !self.deleted.contains(p.plane_id())) }
 
     /// What each control plane found and not yet asked says of itself (at once, each in its own thread).
     fn learn_found(&mut self) {
@@ -6197,6 +6205,8 @@ impl Dashboard {
             }
         }
         self.planes.retain(|p| p.plane_id() != plane.plane_id());
+        self.deleted.insert(plane.plane_id().to_string());
+        self.drop_deleted();
         self.seen.remove(plane.plane_id());
         self.keyed.remove(plane.plane_id());
         self.selected = 0;

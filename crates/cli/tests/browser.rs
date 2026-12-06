@@ -4647,6 +4647,16 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
             assert!(std::time::Instant::now() < end, "{row} deleted: {planes}\n{}", b.text("body"));
             std::thread::sleep(std::time::Duration::from_millis(500))
         }
+        // Looked for in Cloudflare again (its sign-in changed by another process) while its list still has the one
+        // deleted, as one read a moment after the delete may: not taken back.
+        if step.ends_with("-cf") {
+            served.aws.replaying(&fixture(step), &[]);
+            let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            kept["cloudflare"]["refresh"] = "cloudflare-refresh-for-tests-again".into();
+            std::fs::write(&file, kept.to_string()).unwrap();
+            let planes = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+            assert!(!planes.contains(row) && planes.contains("modal.run Move here"), "{planes}");
+        }
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
