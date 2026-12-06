@@ -1,9 +1,9 @@
-//! A computer's join and life with each call and each of the control plane's store operations failing in turn
-//! (`superci_testkit::sweep`): asked for a code, waiting, approved, its key taken, saying it is there, listed, taken
+//! A computer's join and life with each call and each of the control plane's store operations failing in turn, and
+//! with outages from each on (`superci_testkit::sweep_with_outages`: a job placed again while the store is down): asked for a code, waiting, approved, its key taken, saying it is there, listed, taken
 //! out. Whatever fails, nothing panics, every refusal says why, a code never gives two keys, and the control plane
 //! never keeps a key itself.
 use serde_json::{json, Value};
-use superci_testkit::{serve, sweep, Fault, Outcome, Served};
+use superci_testkit::{serve, sweep_with_outages, Fault, Outcome, Served};
 
 fn ask(served: &Served, method: &str, path: &str, key: Option<&str>, body: Value) -> (u16, Value) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
@@ -74,5 +74,5 @@ fn life(fault: Fault) -> Outcome {
 
 #[test]
 fn a_computers_join_and_life_hold_with_each_call_and_store_operation_failing() {
-    sweep("a computer's join and life", life);
+    sweep_with_outages("a computer's join and life", life);
 }
