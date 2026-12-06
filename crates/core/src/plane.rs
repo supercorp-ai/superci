@@ -821,6 +821,10 @@ fn refuses_alike(e: &str) -> bool { e.starts_with(NO_GPU_QUOTA) || e.contains(" 
 /// each region said): the job waits, and is tried again, rather than failing.
 const WAIT_FOR_SPOT: &str = "waiting: AWS has no spot machine for it now, and nothing else in the order can run it (";
 
+/// A runner of your own computers whose room was taken as the job was placed (by another job, a moment before):
+/// the job waits, as for any runner that is full.
+const ROOM_TAKEN: &str = "room taken: ";
+
 /// How a try ends when every place AWS was asked refused for the account's own limits of running CPUs (followed by
 /// what each said): the job waits while machines of this control plane's own are using them, as it would for a place
 /// that is full; with none of its own running it is tried again and then fails, saying which limits to raise.
@@ -1463,7 +1467,7 @@ impl Routing {
     }
 }
 
-enum Runner { Aws(AwsConnection), Launcher(Launcher), Own }
+enum Runner { Aws(AwsConnection), Launcher(Launcher), Own, Hosts }
 
 /// Where a job goes: a place now, later (every place that could run it is full, over its limit or offline), or nowhere
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
@@ -1655,7 +1659,11 @@ fn modal_price(size: Size, function: bool) -> f64 {
 /// What a job's runner that was lost is said as, by its cloud: AWS took its spot machine back, or Modal preempted its
 /// Function; and what runs it again (`no_spot`: AWS's on-demand machines, Modal's sandboxes).
 fn lost_said(provider: &str) -> (&'static str, &'static str) {
-    if provider == "modal" { ("Modal preempted its Function", "further down the order") } else { ("AWS took back its spot machine", "off spot machines") }
+    match provider {
+        "modal" => ("Modal preempted its Function", "further down the order"),
+        crate::hosts::PROVIDER => ("its computer stopped answering", "where the order says"),
+        _ => ("AWS took back its spot machine", "off spot machines"),
+    }
 }
 
 fn capacity_of(cloud: &str) -> Capacity { if cloud == "cloudflare" { Capacity::cloudflare() } else { Capacity::modal() } }
@@ -2065,7 +2073,7 @@ impl<'a> ControlPlane<'a> {
                 let by = self.device_key_name(&req).unwrap_or_default();
                 crate::hosts::approve(self.store, self.clock.now_ms(), &req.body, &by, &self.computer_runners()).await
             }
-            ("POST", "/hosts/hello") => crate::hosts::hello(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
+            ("POST", "/hosts/hello") => crate::hosts::hello(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default(), &req.body).await,
             ("GET", "/hosts") if self.reader(&req) => crate::hosts::list(self.store, self.clock.now_ms()).await,
             ("DELETE", p) if p.starts_with("/hosts/") && self.dashboard(&req) => {
                 let by = self.device_key_name(&req).unwrap_or_default();
@@ -3664,7 +3672,7 @@ impl<'a> ControlPlane<'a> {
     /// limit, not for its label), on a spot machine again: `place` passes spot over only for another place.
     async fn again_said(&self, j: &Job) -> &'static str {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
-        if self.config.records.provider_of(&j.cloud) == "modal" { return again }
+        if self.config.records.provider_of(&j.cloud) != "aws" { return again }
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
@@ -3785,6 +3793,8 @@ impl<'a> ControlPlane<'a> {
         for r in self.config.records.runners.iter().filter(|r| !r.gone && further.iter().any(|a| a.name == r.account)) { connected.push(r.name.clone()) }
         if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
         for a in &self.config.launchers { if !connected.contains(&a.cloud) { connected.push(a.cloud.clone()) } }
+        // (Runners of your own computers: connected as they are added, whether or not a computer of theirs is on.)
+        connected.extend(self.computer_runners());
         // The job's queue (none named: the default one). One there is none of, or that a newer SuperCI keeps with what
         // this one does not know: the job fails, saying so.
         // The default queue: the order, as it has always been (the settings keep the two the same, see `keep_default`):
@@ -3845,10 +3855,12 @@ impl<'a> ControlPlane<'a> {
             let Some(cloud) = each.next() else { break };
             let name = cloud_name(cloud);
             let runner = match cloud.as_str() {
-                "aws" | AWS_ON_DEMAND => aws.clone().map(|a| (Capacity::aws(), Runner::Aws(a))),
-                c if self.config.records.provider_of(c) == "aws" => further.iter().find(|a| a.name == self.config.records.account_of(c)).filter(|_| self.config.records.runners.iter().any(|r| r.name == c && !r.gone)).map(|a| (Capacity::aws(), Runner::Aws(a.clone()))),
-                c if self.config.records.launcher_word(c) == self.config.own_cloud && self.own_containers() => Some((capacity_of(self.config.records.provider_of(c)), Runner::Own)),
-                c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (capacity_of(self.config.records.provider_of(c)), Runner::Launcher(a.clone()))),
+                "aws" | AWS_ON_DEMAND => aws.clone().map(|a| (Some(Capacity::aws()), Runner::Aws(a))),
+                c if self.config.records.provider_of(c) == "aws" => further.iter().find(|a| a.name == self.config.records.account_of(c)).filter(|_| self.config.records.runners.iter().any(|r| r.name == c && !r.gone)).map(|a| (Some(Capacity::aws()), Runner::Aws(a.clone()))),
+                // (Your own computers': as its computers say their room, below.)
+                c if self.config.records.provider_of(c) == crate::hosts::PROVIDER => self.computer_runners().iter().any(|r| r == c).then_some((None, Runner::Hosts)),
+                c if self.config.records.launcher_word(c) == self.config.own_cloud && self.own_containers() => Some((Some(capacity_of(self.config.records.provider_of(c))), Runner::Own)),
+                c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (Some(capacity_of(self.config.records.provider_of(c))), Runner::Launcher(a.clone()))),
             };
             // Limits from the order: turned off, jobs at once, spend this month.
             let pool = routing.pool(cloud);
@@ -3895,13 +3907,23 @@ impl<'a> ControlPlane<'a> {
             };
             if gitlab && self.config.records.provider_of(cloud) == "modal" { never.push("Modal runs no Docker (GitLab jobs run in Docker)".into()); continue }
             if gitlab && spec.os() == "windows" { never.push(format!("{name} runs no GitLab jobs on Windows")); continue }
-            let size = match capacity.fit(spec) { Ok(size) => size, Err(why) => { never.push(format!("{name} runs {why}")); continue } };
+            let size = match capacity {
+                Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => { never.push(format!("{name} runs {why}")); continue } },
+                // Your own computers: as one of those that are on, with room for it now, has it; none, it waits for
+                // them (off, or busy), or none ever could (too large for each).
+                None => match crate::hosts::fit(&crate::hosts::of_runner(self.store, cloud).await?, spec, self.clock.now_ms()) {
+                    Ok(size) => size,
+                    Err((true, why)) => { later.push(format!("{name} {why}")); continue }
+                    Err((false, why)) => { never.push(format!("{name} {why}")); continue }
+                },
+            };
             // What its machine could cost over the longest job its queue allows must fit in what is left of each limit
             // for the day (the CI's, its account's, its queue's): one start never crosses one. (AWS's: as on-demand, the
             // most it is; its GPUs at Modal's list prices, near AWS's.)
             let usd_per_hour = match self.config.records.provider_of(cloud) {
                 "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb) + modal_gpu_usd_per_hour(size.gpu),
                 "cloudflare" => cloudflare_usd_per_hour(size),
+                crate::hosts::PROVIDER => 0.0,
                 _ => modal_price(size, self.config.records.modal_function(cloud)),
             };
             let minutes = self.machine_minutes(cloud, &queue.name);
@@ -4037,6 +4059,8 @@ impl<'a> ControlPlane<'a> {
                 let region = j.region.clone().unwrap_or(a.region.clone());
                 if let Ok(c) = self.aws_creds(plane_url, &a).await { let _ = aws::terminate_instance(self.http, &region, &c, id, self.clock.now_ms()).await; }
             }
+        } else if self.config.records.provider_of(&j.cloud) == crate::hosts::PROVIDER {
+            let _ = crate::hosts::stop(self.store, self.clock.now_ms(), id).await;
         } else if let Some(c) = self.containers.filter(|_| self.config.records.launcher_word(&j.cloud) == self.config.own_cloud && self.own_containers()) {
             let _ = c.stop(id).await;
         } else if let Some(launcher) = self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(&j.cloud)) {
@@ -4939,6 +4963,23 @@ impl<'a> ControlPlane<'a> {
                         }
                         Ok(Tried::Started(id, v["kind"].as_str().unwrap_or_default().to_string()))
                     }.await,
+                    // Offered to one of the runner's computers that is on with room for it: taken on its next ask, or
+                    // (not taken in time) placed again, the next runner first (see `sweep`). Its machine costs nothing here.
+                    Runner::Hosts => async {
+                        job.usd_per_hour = Some(0.0);
+                        // (With the longest it may run: its computer ends its VM then.)
+                        let mut told = work.json();
+                        told["max_minutes"] = self.machine_minutes(&place, &job.queue).into();
+                        match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
+                            Some((host, size)) => {
+                                job.cpu = Some(size.cpu);
+                                self.timer.wake_in(crate::hosts::OFFER_MS).await?;
+                                Ok(Tried::Started(format!("{host}/{name}"), machine_name(size)))
+                            }
+                            // (Its room taken a moment ago by another job.)
+                            None => { last = format!("{ROOM_TAKEN}{place}"); Ok(Tried::NoRoom) }
+                        }
+                    }.await,
                 };
                 match tried {
                     Ok(Tried::Started(id, kind)) => { started = Some((id, kind)); break }
@@ -5090,6 +5131,12 @@ impl<'a> ControlPlane<'a> {
             // without a payment method): every job asking for it fails alike, at once.
             if !e.starts_with(SEVERAL) && refuses_alike(&e) { intrinsic = true; job.cloud = String::new() }
             // No spot machine anywhere and no other place for it: it waits for one, however long (as for a place that is full).
+            if let Some(runner) = e.strip_prefix(ROOM_TAKEN) {
+                job.state = "waiting".into();
+                job.error = Some(format!("waiting: {runner} has all of its computers busy"));
+                self.keep(&key, &*job).await?;
+                return self.timer.wake_in(20_000).await;
+            }
             if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) {
                 job.state = "waiting".into();
                 job.error = Some(format!("{})", e.chars().take(280).collect::<String>()));
@@ -6572,6 +6619,28 @@ impl<'a> ControlPlane<'a> {
                 continue;
             }
             if !["launched", "running", "orphan"].contains(&j.state.as_str()) { continue; }
+            // On one of your own computers: one that did not run it (not taken in time, or ended), or stopped answering, before its
+            // job began: placed again, that runner last. Lost while it ran its job: run again once its run has
+            // finished, as a spot machine taken back (see `completed`), and the computer told to stop it if it comes back.
+            if self.config.records.provider_of(&j.cloud) == crate::hosts::PROVIDER {
+                let standing = crate::hosts::standing(self.store, now, j.machine_id.as_deref().unwrap_or_default()).await?;
+                if standing != crate::hosts::Standing::Fine && !j.seen_in_progress {
+                    self.stop_machine(&plane_url, &j).await;
+                    // (Its start cleared what failed it before: this runner is the one.)
+                    j.failed_at.push(j.cloud.clone());
+                    let why = if standing == crate::hosts::Standing::Lost { "its computer stopped answering" } else { "its computer did not run it" };
+                    let runner = j.cloud.clone();
+                    self.unplace(&key, &mut j, &format!("{runner}: {why}; placed again")).await?;
+                    self.start(&plane_url, &mut j).await?;
+                    active += 1;
+                    continue;
+                }
+                if standing == crate::hosts::Standing::Lost && !j.interrupted {
+                    self.stop_machine(&plane_url, &j).await;
+                    j.interrupted = true;
+                    self.keep(&key, &j).await?;
+                }
+            }
             // A machine that never began its job (a container that did not start, a spot machine that did not boot):
             // placed again, twice at most, then the job fails with why (GitHub would otherwise keep it queued for a day).
             if j.state == "launched" && !j.seen_in_progress {

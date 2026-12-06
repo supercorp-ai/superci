@@ -16,8 +16,15 @@ fn ask(served: &Served, method: &str, path: &str, key: Option<&str>, body: Value
     match r { Ok(mut r) => (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()), Err(_) => (0, Value::Null) }
 }
 
+/// The room a computer says it has: two jobs.
+fn room() -> Value { json!({ "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": [] }) }
+
 fn life(fault: Fault) -> Outcome {
-    let served = serve(|c| c.records = serde_json::from_value(json!({ "accounts": [{ "name": "office", "provider": "machine" }], "runners": [{ "name": "office", "account": "office" }] })).unwrap());
+    let served = serve(|c| {
+        c.records = serde_json::from_value(json!({ "accounts": [{ "name": "office", "provider": "machine" }], "runners": [{ "name": "office", "account": "office" }] })).unwrap();
+        c.routing.order = vec![superci_core::plane::Pool::of("office")];
+    });
+    served.connect_github();
     served.arm(fault);
     let machine = json!({ "name": "build-box", "os": "linux", "arch": "x64", "cpus": 16, "memory_mb": 65536, "version": "0.23.0" });
     let (_, j) = ask(&served, "POST", "/hosts/join", None, machine);
@@ -28,17 +35,24 @@ fn life(fault: Fault) -> Outcome {
         ask(&served, "POST", "/hosts/approve", Some(&served.key), json!({ "code": j["code"], "runner": "office" }));
         for _ in 0..3 { if let (200, k) = poll() { keys.push(k["key"].as_str().unwrap_or_default().to_string()) } }
     }
-    for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), json!({})); }
-    served.later(61_000);
-    for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), json!({})); }
+    for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
+    // A job placed on it, taken (once, however often it asks), and not run: placed again.
+    let (id, q) = served.github.queue("build", "superci", served.now_ms());
+    served.webhook(q);
+    let mut taken = 0;
+    for k in &keys { for _ in 0..2 { taken += ask(&served, "POST", "/hosts/hello", Some(k), room()).1["work"].as_array().map_or(0, Vec::len) } }
+    served.later(16_000);
+    let _ = served.try_upkeep();
+    for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
     let (_, list) = ask(&served, "GET", "/hosts", Some(&served.key), Value::Null);
     for h in list["hosts"].as_array().into_iter().flatten() { ask(&served, "DELETE", &format!("/hosts/{}", h["id"].as_str().unwrap_or_default()), Some(&served.key), Value::Null); }
     // (After a long while, one more of each, with nothing failing.)
     served.faults().calm();
-    let after: Vec<u16> = keys.iter().map(|k| ask(&served, "POST", "/hosts/hello", Some(k), json!({})).0).collect();
+    let after: Vec<u16> = keys.iter().map(|k| ask(&served, "POST", "/hosts/hello", Some(k), room()).0).collect();
     let out = Outcome::new(served);
     let s = &out.served;
     out.check(keys.len() <= 1, || format!("one code gave {} keys", keys.len()));
+    out.check(taken <= 1, || format!("job {id} was taken {taken} times"));
     let stored = format!("{:?}", s.store.0.lock().unwrap());
     out.check(keys.iter().all(|k| !stored.contains(k.as_str())), || "a host key kept as it is".into());
     // A computer taken out says no more; one whose removal failed may still.

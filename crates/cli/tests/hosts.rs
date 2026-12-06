@@ -36,7 +36,7 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     // In the control plane only the key's hash.
     let stored = format!("{:?}", served.store.0.lock().unwrap());
     assert!(!stored.contains(&key) && stored.contains(&superci_core::crypto::sha256_hex(key.as_bytes())));
-    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({})).0, 200);
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": [] })).0, 200);
 
     // Listed, and retrieved by its id; a code once used is gone.
     let (_, list) = json(&home, &["hosts", "list"]);

@@ -5,10 +5,13 @@ use std::process::{Child, Command, Stdio};
 use superci_testkit::{serve, Served};
 
 /// `superci-host serve` on "this computer" (its own folder), asking every 50 ms, its lines read as they come.
-fn serving(served: &Served, folder: &std::path::Path, more: &[&str]) -> (Child, std::sync::mpsc::Receiver<String>) {
+fn serving(served: &Served, folder: &std::path::Path, more: &[&str]) -> (Child, std::sync::mpsc::Receiver<String>) { serving_with(served, folder, more, &[]) }
+
+/// The same, with these in its environment.
+fn serving_with(served: &Served, folder: &std::path::Path, more: &[&str], envs: &[(&str, &str)]) -> (Child, std::sync::mpsc::Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
     c.args(["serve", &format!("--plane={}", served.url), "--name=office-mini", &format!("--folder={}", folder.display())]).args(more)
-        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -50,9 +53,98 @@ fn approve(served: &Served, code: &str) {
     assert_eq!(status, 200, "{said}");
 }
 
-/// A control plane whose CI has a runner of computers, `computers`.
+/// A control plane whose CI has a runner of computers, `computers`, the only one in its order.
 fn with_computers() -> Served {
-    serve(|c| c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap())
+    serve(|c| {
+        c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap();
+        c.routing.order = vec![superci_core::plane::Pool::of("computers")];
+    })
+}
+
+/// A stand-in for a job's VM (`SUPERCI_HOST_VM`): it keeps the work it is given beside itself (`<it>.<name>.work`),
+/// and runs until `<it>.<name>.done` is there, or for ever.
+fn vm(dir: &std::path::Path, ends: bool) -> String {
+    let at = dir.join(if ends { "vm" } else { "forever" });
+    let wait = if ends { r#"while [ ! -e "$0.$1.done" ]; do sleep 0.05; done"# } else { "while :; do sleep 0.05; done" };
+    std::fs::write(&at, format!("#!/bin/sh\ncat > \"$0.$1.work\"\n{wait}\n")).unwrap();
+    #[cfg(unix)] std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    at.display().to_string()
+}
+
+#[test]
+fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_its_job_is() {
+    let served = with_computers();
+    served.connect_github();
+    let folder = temp("vms");
+    let program = vm(&folder, true);
+    let (mut child, rx) = serving_with(&served, &folder, &["--jobs=2", "--cpus=1", "--memory-gb=4"], &[("SUPERCI_HOST_VM", &program)]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    line_with(&rx, "This computer is");
+    // Its room said: two jobs, each at most 1 CPU and 4 GB.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] != 2) { assert!(std::time::Instant::now() < end, "no room said"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let room = &served.store.under("host:")[0].1["room"];
+    assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == 4096 && room["job_disk_gb"] == 60, "{room}");
+
+    // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
+    let (id, q) = served.github.queue("build", "superci", served.now_ms());
+    served.webhook(q);
+    let started = line_with(&rx, "started.");
+    let name = started.trim_start_matches("Job ").trim_end_matches(" started.").to_string();
+    let work: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{program}.{name}.work")).unwrap()).unwrap();
+    assert!(work["jit"].is_string() && work["max_minutes"] == 360, "{work}");
+    served.webhook(served.github.start(id));
+    served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
+    assert_eq!(line_with(&rx, "stopped."), format!("Job {name} stopped."));
+
+    // Another, whose VM ends by itself.
+    let (id, q) = served.github.queue("lint", "superci", served.now_ms());
+    served.webhook(q);
+    let name = line_with(&rx, "started.").trim_start_matches("Job ").trim_end_matches(" started.").to_string();
+    std::fs::write(format!("{program}.{name}.done"), "").unwrap();
+    assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));
+    let _ = id;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot_start_and_ends_all_when_taken_out() {
+    let dir = temp("edges");
+    let forever = vm(&dir, false);
+    let (plane, asked) = scripted(vec![
+        Some((200, r#"{"work":[{"name":"a","work":{"jit":"x","max_minutes":0},"cpu":2,"ram_gb":4}],"stop":["nothere"]}"#)),
+        Some((200, r#"{"work":[{"name":"b","work":{"jit":"y"},"cpu":1,"ram_gb":1}]}"#)),
+        Some((200, r#"{"stop":["b"]}"#)),
+        Some((200, r#"{"work":[{"name":"c","work":{}}]}"#)),
+        Some((401, r#"{"error":"removed"}"#))]);
+    let folder = temp("longest");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", &forever)]);
+    assert!(code == Some(1) && said.contains("Job a started.\nJob a ended.\nJob b started.\nJob b stopped.\nJob c started.") && !said.contains("nothere") && said.contains("removed from the CI"), "{said}");
+    let asked = asked.join().unwrap();
+    // What it says it has and runs, each time.
+    let body = |n: usize| -> serde_json::Value { serde_json::from_str(asked[n].split("\r\n\r\n").nth(1).unwrap()).unwrap() };
+    assert!(body(0)["running"] == serde_json::json!([]) && body(0)["room"]["jobs"] == 2 && body(2)["running"] == serde_json::json!(["b"]) && body(2)["room"]["jobs"] == 1, "{asked:?}");
+
+    // No VM to run it in (none yet in this build without a stand-in), or one that cannot start: said, not run.
+    for (envs, why) in [(vec![], "Job a not started: this computer has no VM to run it in yet."), (vec![("SUPERCI_HOST_VM", "/nowhere/vm")], "Job a not started: ")] {
+        let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"a","work":{}}]}"#)), Some((401, "{}"))]);
+        let folder = temp("novm");
+        std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+        let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &envs);
+        assert!(code == Some(1) && said.contains(why) && !said.contains("Job a started"), "{said}");
+    }
+}
+
+#[test]
+fn its_room_is_a_number_of_each_within_what_a_computer_has() {
+    let folder = temp("give");
+    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=https://a.example", &format!("--folder={}", folder.display()), flag]).output().unwrap();
+        let name = flag.trim_start_matches("--").split('=').next().unwrap();
+        assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(&format!("--{name} is a number from 1 to")), "{o:?}");
+    }
 }
 
 #[test]

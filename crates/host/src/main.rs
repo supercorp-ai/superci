@@ -10,11 +10,13 @@ use std::time::Duration;
 
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
-  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR]
+  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
-        `superci hosts approve CODE`), then runs jobs. It keeps only its own key, in --folder (else
-        ~/.superci/host): no cloud or GitHub sign-in.
+        `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
+        own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
+        --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
+        together use half of this computer's CPUs and memory at most.
 
   --version  This program's version.
 
@@ -42,6 +44,9 @@ impl Args {
     }
     fn get(&self, flag: &str) -> Option<&str> { self.flags.get(flag).map(String::as_str).filter(|v| !v.is_empty()) }
 }
+
+/// How often a joined computer asks the control plane, in seconds (as the control plane's `hosts::ASK_S`).
+const ASK_S: u64 = 3;
 
 /// What this computer keeps once joined, in `host.json` in its folder (only its owner may read it).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -73,6 +78,69 @@ fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPE
 #[cfg(not(target_os = "macos"))] const OS: &str = "linux";
 #[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
 #[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
+
+/// The room this computer gives jobs: how many at once, the most one job is given, and the most all are (half of
+/// its CPUs and memory).
+#[derive(Clone, Debug, PartialEq)]
+struct Give { jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, cpus: u32, memory_mb: u64 }
+
+impl Give {
+    fn of(args: &Args, cpus: u32, memory_mb: u64) -> Result<Give> {
+        let number = |flag: &str, default: u64, most: u64| match args.get(flag) {
+            None => Ok(default),
+            Some(v) => v.parse::<u64>().ok().filter(|n| (1..=most).contains(n)).ok_or_else(|| Fail::Usage(format!("--{flag} is a number from 1 to {most}."))),
+        };
+        let (cpus, memory_mb) = ((cpus / 2).max(1), memory_mb / 2);
+        Ok(Give { jobs: number("jobs", 2, 64)? as u32, job_cpus: number("cpus", 4, 1024)?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384)?.saturating_mul(1024).min(memory_mb),
+            job_disk_gb: number("disk-gb", 60, 16_000)? as u32, cpus, memory_mb })
+    }
+    /// What is free with these jobs running.
+    fn room(&self, vms: &Vms) -> Value {
+        let (cpus, memory_mb) = vms.0.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
+        json!({ "jobs": self.jobs.saturating_sub(vms.0.len() as u32), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
+            "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb })
+    }
+}
+
+/// A job's VM running here: its size, and when it ends at the latest.
+struct Vm { child: std::process::Child, cpu: u32, memory_mb: u64, until: std::time::Instant }
+
+/// The jobs' VMs running here, by their runner's name.
+struct Vms(std::collections::BTreeMap<String, Vm>);
+
+/// What starts a job's VM. (Each job's VM, on macOS and on Linux, comes in the next steps; until then only a
+/// stand-in's, in a debug build: `SUPERCI_HOST_VM`, a program given the runner's name and its work on its input.)
+#[cfg(debug_assertions)]
+fn vm_program() -> Option<String> { std::env::var("SUPERCI_HOST_VM").ok().filter(|v| !v.is_empty()) }
+#[cfg(not(debug_assertions))]
+fn vm_program() -> Option<String> { None }
+
+impl Vms {
+    /// Starts a job's VM, with its work; why not, when it could not.
+    fn start(&mut self, job: &Value) -> std::result::Result<String, String> {
+        let name = job["name"].as_str().unwrap_or_default().to_string();
+        let program = vm_program().ok_or("this computer has no VM to run it in yet")?;
+        let mut child = std::process::Command::new(program).arg(&name).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
+        let until = std::time::Instant::now() + Duration::from_secs(job["work"]["max_minutes"].as_u64().unwrap_or(360) * 60);
+        self.0.insert(name.clone(), Vm { child, cpu: job["cpu"].as_u64().unwrap_or(1) as u32, memory_mb: job["ram_gb"].as_u64().unwrap_or(1) * 1024, until });
+        Ok(name)
+    }
+    /// Ends a job's VM and forgets it.
+    fn stop(&mut self, name: &str) -> bool {
+        let Some(mut vm) = self.0.remove(name) else { return false };
+        let _ = vm.child.kill();
+        let _ = vm.child.wait();
+        true
+    }
+    /// The VMs that ended by themselves, or are past their job's longest time (ended now): forgotten, by name.
+    fn ended(&mut self) -> Vec<String> {
+        let now = std::time::Instant::now();
+        let over: Vec<String> = self.0.iter_mut().filter_map(|(n, vm)| (now >= vm.until || !matches!(vm.child.try_wait(), Ok(None))).then(|| n.clone())).collect();
+        for n in &over { self.stop(n); }
+        over
+    }
+}
 
 /// What this computer is: its name (`--name`, else its host name), system, CPUs and memory, and this program's version.
 fn machine(name: Option<&str>) -> Value {
@@ -126,6 +194,7 @@ fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let given = args.get("plane").map(|p| p.trim_end_matches('/').to_string());
     if given.as_deref().is_some_and(|p| !(p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))) { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) }
+    let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb())?;
     let k = match kept(&folder) {
         Some(k) if given.as_ref().is_none_or(|g| *g == k.plane) => k,
         Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
@@ -137,20 +206,31 @@ fn serve(args: &Args) -> Result<()> {
         }
     };
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
-    let mut down = false;
-    loop {
-        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({})) {
-            Ok((200, _)) => down = false,
+    let (mut vms, mut down) = (Vms(Default::default()), false);
+    let ended = loop {
+        for name in vms.ended() { println!("Job {name} ended.") }
+        let running: Vec<&String> = vms.0.keys().collect();
+        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": give.room(&vms), "running": running })) {
+            Ok((200, said)) => {
+                down = false;
+                for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(name) { println!("Job {name} stopped.") } }
+                for job in said["work"].as_array().into_iter().flatten() {
+                    match vms.start(job) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
+                }
+            }
             Ok((401, _)) => {
                 let _ = std::fs::remove_file(folder.join("host.json"));
-                return Err(Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-host serve --plane=…` joins it again.".into()))
+                break Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-host serve --plane=…` joins it again.".into())
             }
-            // (Not reached: said once, and asked again.)
-            Ok((status, _)) => { if !down { println!("The control plane answered {status}; asking again.") } down = true }
+            // (Said once, and asked again.)
+            Ok((status, said)) => { if !down { println!("The control plane answered {status}{}; asking again.", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down = true }
             Err(e) => { if !down { println!("The control plane did not answer ({e}); asking again.") } down = true }
         }
-        std::thread::sleep(every(30));
-    }
+        std::thread::sleep(every(ASK_S));
+    };
+    // (Its jobs' VMs end with it.)
+    for name in vms.0.keys().cloned().collect::<Vec<_>>() { vms.stop(&name); }
+    Err(ended)
 }
 
 fn run(args: &Args) -> Result<()> {

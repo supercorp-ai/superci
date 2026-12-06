@@ -6,10 +6,18 @@
 //! after the CI (`POST /hosts/approve`, the dashboard's or `superci hosts approve CODE`). The first ask after that
 //! gets the key, once.
 //!
+//! Work: a joined computer asks every few seconds (`POST /hosts/hello`), saying the room it has and the jobs it runs.
+//! A job placed on a runner of computers is offered to one of its computers that is on and has room for it
+//! (`hwork:<host>:<runner name>`); that computer's next ask takes it, once, with its runner's single-use config. One
+//! not taken within `OFFER_MS` goes to the next runner in the order; a computer not heard from for `LOST_MS` is lost,
+//! as a spot machine taken back is (its jobs run again), and told to stop them if it comes back.
+//!
 //! Kept in the store: `hjoin:<CODE>` (a join waiting, ten minutes at most), `host:<id>` (a computer joined),
-//! `hkey:<hash>` (which computer a key is), `change:<ms>-<random>` (the record of changes: who, what, before, after).
+//! `hkey:<hash>` (which computer a key is), `hwork:<id>:<name>` (a job offered to it, then its), `change:<ms>-<random>`
+//! (the record of changes: who, what, before, after).
 use crate::crypto::{random_bytes, random_id, safe_eq, sha256_hex};
 use crate::io::{Response, Result, Store};
+use crate::spec::{Capacity, Size, Spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -25,6 +33,16 @@ pub const KEY_PREFIX: &str = "superci_host_";
 const CODE_LETTERS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 /// The provider of runners made of people's own computers.
 pub const PROVIDER: &str = "machine";
+/// How often a joined computer asks.
+pub const ASK_S: u64 = 3;
+/// How long a job offered to a computer waits to be taken before it goes to the next runner.
+pub const OFFER_MS: u64 = 15_000;
+/// A computer heard from this recently is on: jobs are offered to it.
+pub const ON_MS: u64 = 60_000;
+/// A computer not heard from for this long is lost: its jobs run again elsewhere.
+pub const LOST_MS: u64 = 3 * 60_000;
+/// How long a job's record on a computer is kept at most (the longest job, and a day).
+const WORK_KEPT_MS: u64 = crate::plane::MAX_JOB_MINUTES as u64 * 60_000 + 86_400_000;
 
 /// A new code to show: eight letters, `BCDF-GHJK`.
 pub fn new_code() -> String {
@@ -76,7 +94,23 @@ pub struct Join {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Approval { pub runner: String, pub by: String, pub at_ms: u64 }
 
-/// A computer joined: the runner it is in, who approved it and when, when it was last heard from.
+/// The room a computer has for jobs, as it says it: free now (jobs, CPUs, memory), and the most one job is given.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus: u32, pub job_memory_mb: u64, pub job_disk_gb: u32 }
+
+impl Room {
+    /// What it said, if it can be (within what a computer has).
+    pub fn of(v: &Value) -> Option<Room> {
+        let r: Room = serde_json::from_value(v.clone()).ok()?;
+        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb)).then_some(r)
+    }
+    /// Whether a machine of `size` starts in it now.
+    fn takes(&self, size: Size) -> bool { self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024 }
+    /// What is left once a machine of `size` is in it.
+    fn less(&self, size: Size) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, ..self.clone() } }
+}
+
+/// A computer joined: the runner it is in, who approved it and when, when it was last heard from, its room.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Host {
     pub id: String,
@@ -86,15 +120,41 @@ pub struct Host {
     pub by: String,
     pub joined_ms: u64,
     pub last_ms: u64,
+    #[serde(default)] pub room: Room,
 }
 
 impl Host {
     /// As it is shown: never its key's hash.
     pub fn shown(&self) -> Value {
         json!({ "id": self.id, "runner": self.runner, "name": self.machine.name, "os": self.machine.os, "arch": self.machine.arch, "cpus": self.machine.cpus,
-            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms })
+            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room })
+    }
+    /// Whether it is on now (heard from lately).
+    pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
+    /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
+    /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less. (macOS VMs: a later step.)
+    pub fn capacity(&self) -> Capacity {
+        let ram = (self.room.job_memory_mb / 1024) as u32;
+        Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch: vec![self.machine.arch.clone()], os: vec!["linux".into()], on_demand: true,
+            images: vec!["ubuntu24".into(), "ubuntu26".into()], own_images: false, std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
+            ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false }
     }
 }
+
+/// A job offered to a computer (`hwork:<host>:<name>`), then taken by it: its runner's name, its job's key, what it
+/// runs (its runner's single-use config), its machine's size; whether it was told to stop.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub name: String,
+    pub job: String,
+    pub work: Value,
+    pub cpu: u32, pub ram_gb: u32, pub disk_gb: u32,
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub taken_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub stop: bool,
+}
+
+fn work_key(host: &str, name: &str) -> String { format!("hwork:{host}:{name}") }
 
 fn error(status: u16, text: &str) -> Response { Response::json(&json!({ "error": text })).with_status(status) }
 
@@ -134,7 +194,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default() };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -185,14 +245,103 @@ pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
     Ok(get::<Host>(store, &format!("host:{id}")).await?.filter(|h| safe_eq(h.key_hash.as_bytes(), hash.as_bytes())))
 }
 
-/// A computer says it is there: when it was last heard from is kept (a minute apart at most).
-pub async fn hello(store: &dyn Store, now: u64, given: &str) -> Result<Response> {
+/// A computer asks: it says the room it has and the jobs it runs, and is given the jobs offered to it (each once,
+/// with its runner's config) and the ones to stop (told to, or none of its own any more). When it was last heard
+/// from is kept a minute apart at most, and at once when its room changed.
+pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Result<Response> {
     let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci-host serve`")) };
-    if now >= host.last_ms + 60_000 {
-        host.last_ms = now;
-        store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    let Some(mut room) = Room::of(&v["room"]) else { return Ok(error(400, "Say the computer's room (jobs, cpus, memory_mb, job_cpus, job_memory_mb, job_disk_gb) and the jobs it runs")) };
+    let running: Vec<&str> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let (mut work, mut stop) = (vec![], vec![]);
+    let mine: Vec<(String, String, Offer)> = store.list(&format!("hwork:{}:", host.id)).await?.into_iter().filter_map(|(k, v)| serde_json::from_str(&v).ok().map(|o| (k, v, o))).collect();
+    for (key, kept, offer) in &mine {
+        let mut offer = offer.clone();
+        let runs = running.contains(&offer.name.as_str());
+        if offer.stop || offer.taken_ms.is_some_and(|t| !runs && now >= t + OFFER_MS) {
+            // Told to stop: until it stops; then (or ended by itself, a while after it was taken) forgotten.
+            if runs { stop.push(offer.name.clone()) } else { store.delete(key).await? }
+            continue
+        }
+        // Offered, still in time, and with room for it: taken now, once.
+        let size = Size { cpu: offer.cpu, ram_gb: offer.ram_gb, disk_gb: offer.disk_gb, gpu: None };
+        if offer.taken_ms.is_some() || now >= offer.at_ms + OFFER_MS || !room.takes(size) { continue }
+        offer.taken_ms = Some(now);
+        if !store.swap_until(key, Some(kept), crate::io::json(&offer), Some(now + WORK_KEPT_MS)).await? { continue }
+        room = room.less(size);
+        work.push(json!({ "name": offer.name, "work": offer.work, "cpu": offer.cpu, "ram_gb": offer.ram_gb, "disk_gb": offer.disk_gb }));
     }
-    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner })))
+    // What it runs that is none of its own (run again elsewhere while it was not heard from, or taken out): stopped.
+    for name in running { if !mine.iter().any(|(_, _, o)| o.name == name) { stop.push(name.to_string()) } }
+    if now >= host.last_ms + 60_000 || room != host.room {
+        (host.last_ms, host.room) = (now, room);
+        store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
+    }
+    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S })))
+}
+
+/// The computers of a runner.
+pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
+    Ok(store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Host>(&v).ok()).filter(|h| h.runner == runner).collect())
+}
+
+/// Where a runner of computers can run a machine for `spec` now: its size (on the computer with the most room
+/// for it), or why not, and whether that is for now only (its computers are off or busy) or for good.
+pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (bool, String)> {
+    let on: Vec<&Host> = hosts.iter().filter(|h| h.on(now)).collect();
+    if on.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { "has none of its computers on".into() })) }
+    let mut why = None;
+    let mut busy = false;
+    for h in on {
+        match h.capacity().fit(spec) {
+            Ok(size) if h.room.takes(size) => return Ok(size),
+            Ok(_) => busy = true,
+            Err(e) => { why.get_or_insert(e); }
+        }
+    }
+    Err(match why { Some(e) if !busy => (false, format!("runs {e}")), _ => (true, "has all of its computers busy".into()) })
+}
+
+/// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id, or none when
+/// none is on with room now. Its room is taken at once, so that the next job goes elsewhere until it asks again.
+pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value) -> Result<Option<(String, Size)>> {
+    let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s)).map(|s| (h, s))).collect();
+    hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
+    for (h, size) in hosts {
+        let at = format!("host:{}", h.id);
+        let was = crate::io::json(&h);
+        if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less(size), ..h.clone() })).await? { continue }
+        let offer = Offer { name: name.to_string(), job: job.to_string(), work: work.clone(), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false };
+        store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
+        return Ok(Some((h.id, size)))
+    }
+    Ok(None)
+}
+
+/// How a job's machine on a computer (`<host>/<name>`, its machine's id) stands: fine, not run (not taken in time, or
+/// ended by its computer), or lost (its computer stopped answering, or was taken out).
+#[derive(Debug, PartialEq)]
+pub enum Standing { Fine, NotRun, Lost }
+
+pub async fn standing(store: &dyn Store, now: u64, machine: &str) -> Result<Standing> {
+    let (host, name) = machine.split_once('/').unwrap_or((machine, ""));
+    let Some(h) = get::<Host>(store, &format!("host:{host}")).await? else { return Ok(Standing::Lost) };
+    if now >= h.last_ms + LOST_MS { return Ok(Standing::Lost) }
+    // (Gone: its computer ended it, or could not start it.)
+    match get::<Offer>(store, &work_key(host, name)).await? {
+        Some(o) if o.taken_ms.is_some() || now < o.at_ms + OFFER_MS => Ok(Standing::Fine),
+        _ => Ok(Standing::NotRun),
+    }
+}
+
+/// Tells a computer to stop a job's machine (`<host>/<name>`); one not taken yet is withdrawn.
+pub async fn stop(store: &dyn Store, now: u64, machine: &str) -> Result<()> {
+    let (host, name) = machine.split_once('/').unwrap_or((machine, ""));
+    let key = work_key(host, name);
+    let Some(mut o) = get::<Offer>(store, &key).await? else { return Ok(()) };
+    if o.taken_ms.is_none() { return store.delete(&key).await }
+    o.stop = true;
+    store.put_until(&key, crate::io::json(&o), now + WORK_KEPT_MS).await
 }
 
 /// An entry in the record of changes: who (the device that did it), what, when, before and after.
