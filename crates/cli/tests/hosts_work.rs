@@ -235,10 +235,10 @@ fn a_computer_says_its_room_or_is_refused() {
         let (status, said) = ask(&served, "/hosts/hello", Some(&key), bad);
         assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
     }
-    // (Heard from within the minute and with the same room: its record is not written again.)
+    // (Heard from within half a minute and with the same room: its record is not written again.)
     hello(&served, &key, room(2), &[]);
     let before = served.store.under("host:");
-    served.later(30_000);
+    served.later(20_000);
     hello(&served, &key, room(2), &[]);
     assert_eq!(served.store.under("host:"), before);
 }
