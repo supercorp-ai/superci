@@ -24,10 +24,15 @@ pub fn run(dir: &Path, kit: &crate::vm::Kit) -> Result<String, String> {
         "run": ["/bin/bash", "-c", job["script"].as_str().unwrap_or_default()],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
+    // Its cache node, at the metadata address (none without its control plane: the job's cache is GitHub's then).
+    let forward = match (job["plane"].as_str().filter(|p| !p.is_empty()), job["cache"].as_str()) {
+        (Some(plane), Some(cache)) => vec![(crate::cache::PORT, crate::cache::serve(plane, Path::new(cache), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its cache: {e}"))?)],
+        _ => vec![],
+    };
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
         disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],
-        config: config.to_string().into_bytes(), forward: vec![], dir: dir.to_path_buf(),
+        config: config.to_string().into_bytes(), forward, dir: dir.to_path_buf(),
         most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
     };
     let ended = crate::vm::run(kit, boot);

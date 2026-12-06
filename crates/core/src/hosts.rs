@@ -39,6 +39,16 @@ pub const ASK_S: u64 = 3;
 pub const OFFER_MS: u64 = 15_000;
 /// A computer heard from this recently is on: jobs are offered to it.
 pub const ON_MS: u64 = 60_000;
+
+/// Where a job's VM reaches its computer's cache node (the stack's metadata address; see superci-host's `cache`): it
+/// keeps the job's cache entries on the computer and asks the control plane, with the job's own token, what the job
+/// may read and write, as every machine's `superci-cache` asks.
+pub const CACHE_NODE: &str = "http://169.254.169.254:82";
+/// What the control plane gives a computer's job in place of a link to a cache object: this, then the object's name.
+pub const CACHE_OBJECT: &str = "superci-host:";
+/// The cache "region" of a computer's jobs: its own.
+pub fn cache_region(host: &str) -> String { format!("host-{host}") }
+pub fn is_cache_region(region: &str) -> bool { region.starts_with("host-") }
 /// A computer not heard from for this long is lost: its jobs run again elsewhere.
 pub const LOST_MS: u64 = 3 * 60_000;
 /// How long a job's record on a computer is kept at most (the longest job, and a day).

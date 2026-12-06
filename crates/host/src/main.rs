@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod image;
+mod cache;
 mod job;
 mod update;
 mod service;
@@ -142,7 +143,7 @@ impl Proc {
 type Disk = std::sync::Arc<std::sync::Mutex<Option<std::result::Result<PathBuf, String>>>>;
 
 /// The jobs' VMs running here, by their runner's name; the folder their folders are in; and the disk they boot from.
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String> }
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String }
 
 /// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
 /// and its work on its input.
@@ -158,7 +159,7 @@ struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string) } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new() } }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
     fn free_gb(&self) -> Option<u64> {
@@ -189,7 +190,7 @@ impl Vms {
             None => {
                 let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"] })).map_err(|e| e.to_string())?;
+                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB })).map_err(|e| e.to_string())?;
                 let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
                 let me = std::env::current_exe().map_err(|e| e.to_string())?;
                 let mut command = std::process::Command::new(me);
@@ -315,6 +316,8 @@ fn disk(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// The most the jobs' cache keeps on this computer, in GB (the least recently used goes first).
+const CACHE_GB: u64 = 20;
 const NO_VM: &str = "this computer has no VM to run it in yet";
 /// GitHub's full image, as the community keeps it (Ubuntu 24.04 with the tools of GitHub's runners).
 const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-24.04";
@@ -387,6 +390,7 @@ fn serve(args: &Args) -> Result<()> {
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
     let (disk, kit) = make_disk(args, &folder);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
+    vms.plane = k.plane.clone();
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);
     let mut down = false;
@@ -478,6 +482,13 @@ fn run(args: &Args) -> Result<()> {
         Some("job") => job(args),
         Some("disk") => disk(args),
         Some("service") => service(args),
+        // (A job's cache node alone, for its tests: its address, then serving till ended.)
+        #[cfg(debug_assertions)]
+        Some("cache-node") => {
+            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).map_err(|e| Fail::Failed(e.to_string()))?;
+            println!("{at}");
+            loop { std::thread::sleep(Duration::from_secs(3600)) }
+        }
         Some("help") | None => { println!("{HELP}"); Ok(()) }
         Some(other) => Err(Fail::Usage(format!("No command {other}.\n\n{HELP}"))),
     }

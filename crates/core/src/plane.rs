@@ -2352,7 +2352,12 @@ impl<'a> ControlPlane<'a> {
             // The cache's part of a Linux machine's start (its start-up script fetches it: AWS takes 16 KB of that).
             ("GET", p) if p.starts_with("/cache/") && p.ends_with("/cache") => {
                 let token = p.trim_start_matches("/cache/").trim_end_matches("/cache");
-                match cache::machine(self.store, token, self.clock.now_ms()).await? { Some(_) => Ok(Response::new(200, "text/x-shellscript", aws::cache_script(&format!("{plane_url}/cache/{token}")))), None => Ok(nothing_here()) }
+                match cache::machine(self.store, token, self.clock.now_ms()).await? {
+                    // (A computer's job reaches its control plane through the computer's cache node.)
+                    Some(m) if crate::hosts::is_cache_region(&m.region) => Ok(Response::new(200, "text/x-shellscript", aws::cache_script(&format!("{}/cache/{token}", crate::hosts::CACHE_NODE)))),
+                    Some(_) => Ok(Response::new(200, "text/x-shellscript", aws::cache_script(&format!("{plane_url}/cache/{token}")))),
+                    None => Ok(nothing_here()),
+                }
             }
             // Its `superci-layers`: the script that switches Docker to it, the program, the index (and its links again).
             ("GET", p) if p.starts_with("/cache/") && (p.ends_with("/layers") || p.ends_with("/layers-program") || p.ends_with("/layers.json")) => self.layers_route(&plane_url, p, None).await,
@@ -4973,9 +4978,18 @@ impl<'a> ControlPlane<'a> {
                         told["max_minutes"] = minutes.into();
                         // (What its VM runs, as root in the job's image: an AWS machine's start-up script, Docker
                         // started by it, as a VM has no systemd.)
-                        told["script"] = crate::aws::vm_script(&work, minutes)?.into();
+                        let script = crate::aws::vm_script(&work, minutes)?;
+                        // GitHub's cache (and the tools') on the computer itself, through its cache node (see
+                        // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
+                        let cache = (!self.config.routing.cache.off && !gitlab && plane_url.starts_with("https://")).then(|| crate::crypto::random_token(18));
+                        told["script"] = match &cache { Some(t) => aws::with_cache(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
                             Some((host, size)) => {
+                                if let Some(t) = &cache {
+                                    let until = self.clock.now_ms() + (minutes as u64 + 30) * 60_000;
+                                    let arch = if spec.arch() == "arm64" { "aarch64" } else { "x86_64" };
+                                    let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: name.clone(), job: key.clone() }).await;
+                                }
                                 job.cpu = Some(size.cpu);
                                 // (Not woken: the sweep, each minute, places it again all the same.)
                                 let _ = self.timer.wake_in(crate::hosts::OFFER_MS).await;
@@ -7166,7 +7180,8 @@ impl<'a> ControlPlane<'a> {
     async fn cache_program(&self, plane_url: &str, path: &str) -> Result<Response> {
         let now = self.clock.now_ms();
         let token = path.trim_start_matches("/cache/").trim_end_matches("/program");
-        let Some(machine) = cache::machine(self.store, token, now).await? else { return Ok(nothing_here()) };
+        // (A computer's cache node carries the program itself.)
+        let Some(machine) = cache::machine(self.store, token, now).await?.filter(|m| !crate::hosts::is_cache_region(&m.region)) else { return Ok(nothing_here()) };
         let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(nothing_here()) };
         let creds = self.aws_creds(plane_url, &a).await?;
         let url = aws::s3_url(&cache::bucket(&self.config.plane_id, &machine.region), &machine.region, &cache::program_key(&machine.arch));
@@ -7186,11 +7201,23 @@ impl<'a> ControlPlane<'a> {
         // The tools on the machine with no token of GitHub's (Turbo, Nx, Bazel): what the job on it may (see
         // `machine_access`); everything else, with the job's own token.
         let access = if what.starts_with("tool-") { self.machine_access(&machine).await } else { self.cache_access(body["token"].as_str().unwrap_or_default(), plane_url, now).await };
-        let access = match access? { Ok(a) => a, Err(e) => return refuse(&e) };
-        let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return refuse("this control plane has no AWS account") };
-        let creds = self.aws_creds(plane_url, &a).await?;
+        let mut access = match access? { Ok(a) => a, Err(e) => return refuse(&e) };
+        // A job on one of your own computers keeps its entries on that computer: their own namespace (another
+        // computer's are not there), and in place of a link, the object's name, which its cache node serves.
+        let on_host = crate::hosts::is_cache_region(&machine.region);
+        let creds = if on_host {
+            if what.starts_with("artifact") { return refuse("a run on your own computer keeps no artifacts yet") }
+            access.ns = format!("{}-{}", access.ns, machine.region);
+            None
+        } else {
+            let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return refuse("this control plane has no AWS account") };
+            Some(self.aws_creds(plane_url, &a).await?)
+        };
         let (key, version) = (body["key"].as_str().unwrap_or_default(), body["version"].as_str().unwrap_or_default());
-        let link = |method: &str, region: &str, object: &str| aws::presign(method, &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), &creds, region, cache::LINK_SECONDS, now);
+        let link = |method: &str, region: &str, object: &str| match &creds {
+            Some(creds) => aws::presign(method, &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), creds, region, cache::LINK_SECONDS, now),
+            None => Ok(format!("{}{object}", crate::hosts::CACHE_OBJECT)),
+        };
         match what {
             "lookup" => {
                 let restore: Vec<String> = body["restore_keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_string)).take(10).collect();
@@ -7295,7 +7322,7 @@ impl<'a> ControlPlane<'a> {
                     _ => {
                         let Some((at, entry)) = cache::artifact(self.store, &run, name, true).await? else { return missing() };
                         self.store.delete(&at).await?;
-                        for (p, _) in &entry.pieces { let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, &entry.region), &entry.region, &format!("{}/{p}", entry.prefix(&ns))), &entry.region, &creds, vec![], &[], now).await; }
+                        if let Some(creds) = &creds { for (p, _) in &entry.pieces { let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, &entry.region), &entry.region, &format!("{}/{p}", entry.prefix(&ns))), &entry.region, creds, vec![], &[], now).await; } }
                         Ok(Response::json(&serde_json::json!({ "ok": true, "id": cache::artifact_id(&entry) })))
                     }
                 }
@@ -7385,6 +7412,8 @@ impl<'a> ControlPlane<'a> {
             self.store.delete(&k).await?;
             if let Ok(e) = serde_json::from_str::<cache::Entry>(&v) { gone.push((e.region.clone(), e.pieces.iter().map(|(p, _)| format!("{}/{p}", e.prefix(&cache::artifact_ns(&run)))).collect())) }
         }
+        // (What your own computers keep, each removes itself: see superci-host's `cache`.)
+        gone.retain(|(region, _)| !crate::hosts::is_cache_region(region));
         if gone.is_empty() { return Ok(()) }
         let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(()) };
         let creds = self.aws_creds(plane_url, &a).await?;
