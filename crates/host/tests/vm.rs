@@ -110,6 +110,10 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     let ended = line_with(&rx, "Job ", Duration::from_secs(120));
     assert!(ended == format!("Job {name} ended.") || ended == format!("Job {name} stopped."), "{ended}: {}", console());
     until(Duration::from_secs(10), "its folder is kept", || !dir.exists(), String::new);
+    // Its console kept once its VM and folder are gone: its runner started as the runner's user, the VM's name known
+    // (GitHub's runner image gives root no sudo).
+    let kept = std::fs::read_to_string(folder.join("logs").join(format!("{name}.log"))).unwrap_or_default();
+    assert!(kept.contains("] ended: ") && !kept.contains("sudoers") && !kept.contains("unable to resolve host"), "{kept}");
     let _ = service.kill();
     let _ = service.wait();
 }

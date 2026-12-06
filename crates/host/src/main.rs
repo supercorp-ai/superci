@@ -248,7 +248,7 @@ impl Vms {
         let Some(mut vm) = self.running.remove(name) else { return false };
         unsafe { libc::kill(-vm.proc.pid(), libc::SIGKILL); }
         if let Proc::Started(c) = &mut vm.proc { let _ = c.wait(); }
-        if let Some(d) = &vm.dir { let _ = std::fs::remove_dir_all(d); }
+        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), name, d); let _ = std::fs::remove_dir_all(d); }
         true
     }
 
@@ -259,6 +259,17 @@ impl Vms {
         for n in &over { self.stop(n); }
         over
     }
+}
+
+/// How many ended jobs' consoles a computer keeps (`<folder>/logs/<job>.log`), the newest.
+const LOGS_KEPT: usize = 20;
+
+/// An ended job's console, kept in `logs` (for why a job did not run, once its VM and folder are gone).
+fn keep_console(logs: &Path, name: &str, dir: &Path) {
+    if std::fs::create_dir_all(logs).is_err() || std::fs::copy(dir.join("console.log"), logs.join(format!("{name}.log"))).is_err() { return }
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(p); }
 }
 
 /// What the files under a folder take on the disk, in bytes (none: 0).

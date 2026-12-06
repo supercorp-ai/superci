@@ -1643,9 +1643,16 @@ exit 1
 /// What a job's VM on one of your own computers runs, as root in the job's image: what an AWS machine runs at start
 /// (`runner_user_data`), with Docker started by it (the VM's init is SuperCI's, no systemd).
 /// Docker is pointed at the computer's Docker Hub mirror (superci-host's `mirror`; the image's own settings kept).
+/// Its runner is started with runuser, not sudo (GitHub's runner image gives root no sudo), and the VM's name is known
+/// to itself (sudo in a job's steps asks for it).
 pub fn vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
-    Ok(runner_user_data(work, max_minutes)?.replace(START_DOCKER, VM_DOCKER))
+    Ok(runner_user_data(work, max_minutes)?.replace(START_DOCKER, VM_DOCKER).replacen(DOCKER_GROUP, &format!("{VM_NAME}\n{DOCKER_GROUP}"), 1).replace(RUN_AS_RUNNER, "runuser -u runner -- "))
 }
+
+/// How an AWS machine starts its runner as the runner's user, and how a VM does (`vm_script`).
+const RUN_AS_RUNNER: &str = "sudo -u runner -H ";
+const DOCKER_GROUP: &str = "usermod -aG docker runner";
+const VM_NAME: &str = r#"grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
 
 /// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub.
 const VM_DOCKER: &str = r#"jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
