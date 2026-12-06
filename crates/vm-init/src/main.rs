@@ -2,7 +2,7 @@
 //! network gives it (10.0.2.15/24 through 10.0.2.2, which also resolves), reads the job's config once from the
 //! metadata address, runs what it says, then powers the VM off: the VM ends when the job does.
 //!
-//! The config: `{"run": [program, args...], "env": {"NAME": "value"}}`.
+//! The config: `{"run": [program, args...], "env": {"NAME": "value"}}`; the job gets that environment alone.
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -28,6 +28,7 @@ mod linux {
         let started = Instant::now();
         let say = |what: &str| println!("superci-init [{:.3}s] {what}", started.elapsed().as_secs_f64());
         mounts();
+        console();
         let network = network();
         say(&format!("network: {network}"));
         let config = config();
@@ -36,18 +37,26 @@ mod linux {
                 let argv: Vec<String> = run.iter().map(|a| a.as_str().unwrap_or_default().to_string()).collect();
                 say(&format!("running {}", argv[0]));
                 let env = config.as_ref().and_then(|c| c["env"].as_object().cloned()).unwrap_or_default();
-                std::process::Command::new(&argv[0]).args(&argv[1..]).envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
+                std::process::Command::new(&argv[0]).args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
                     .status().map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
             }
             None => format!("no job: {}", config.map_or("no config".into(), |c| c.to_string())),
         };
         say(&status);
         say("power off");
+        // (One statement: what was written, this too, is on its disk before the VM ends.)
         // SAFETY: plain system calls; the VM ends here.
-        unsafe {
-            libc::sync();
-            libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);
-        }
+        unsafe { (libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
+    }
+
+    /// The VM's console as this program's input and output, whatever it was given: a root that is no initramfs has no
+    /// /dev/console until devtmpfs is mounted.
+    fn console() {
+        let _ = std::fs::OpenOptions::new().read(true).write(true).open("/dev/console").map(|c| {
+            use std::os::fd::AsRawFd;
+            // SAFETY: dup2 onto the standard descriptors.
+            unsafe { (libc::dup2(c.as_raw_fd(), 0), libc::dup2(c.as_raw_fd(), 1), libc::dup2(c.as_raw_fd(), 2)) }
+        });
     }
 
     fn mounts() {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/plane-cloudflare", "crates/plane-aws", "crates/plane-modal", "crates/runners-cloudflare", "crates/cli", "crates/host", "crates/net", "crates/vm-init", "crates/vm-check", "crates/image-reader", "crates/cache", "crates/testkit", "crates/layers", "crates/programs-planes", "crates/programs-cache", "crates/programs-layers"]
+members = ["crates/core", "crates/plane-cloudflare", "crates/plane-aws", "crates/plane-modal", "crates/runners-cloudflare", "crates/cli", "crates/host", "crates/net", "crates/vm-init", "crates/image-reader", "crates/cache", "crates/testkit", "crates/layers", "crates/programs-planes", "crates/programs-cache", "crates/programs-layers"]
 
 [workspace.package]
 version = "0.21.1"

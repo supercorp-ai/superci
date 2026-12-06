@@ -2135,6 +2135,7 @@ version = "0.21.1"
 dependencies = [
  "libc",
  "serde_json",
+ "superci-net",
 ]
 
 [[package]]
@@ -2266,10 +2267,6 @@ dependencies = [
  "tokio",
  "url",
 ]
-
-[[package]]
-name = "superci-vm-check"
-version = "0.21.1"
 
 [[package]]
 name = "syn"

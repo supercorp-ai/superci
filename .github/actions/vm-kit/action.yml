@@ -1,7 +1,8 @@
 name: A VM kit
 description: >
   What a job's VM needs on GitHub's x64 Ubuntu runner, for superci-net's VM test: KVM open to the runner's user, and
-  Cloud Hypervisor with its guest kernel (each pinned and checked), in the folder SUPERCI_VM_KIT names.
+  Cloud Hypervisor with its guest kernel (each pinned and checked) and Ubuntu's virtiofsd (the VM's root), in the
+  folder SUPERCI_VM_KIT names.
 
 runs:
   using: composite
@@ -30,5 +31,8 @@ runs:
         get https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static cloud-hypervisor ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59
         get https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64 vmlinux 77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4
         chmod +x "$KIT/cloud-hypervisor"
+        for i in 1 2 3; do sudo apt-get update -qq && sudo apt-get install -y -qq virtiofsd >/dev/null && break; [ $i = 3 ] && exit 1; sleep 15; done
+        ln -sf /usr/libexec/virtiofsd "$KIT/virtiofsd"
+        "$KIT/virtiofsd" --version
         "$KIT/cloud-hypervisor" --version
         echo "SUPERCI_VM_KIT=$KIT" >> "$GITHUB_ENV"

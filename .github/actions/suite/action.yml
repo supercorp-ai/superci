@@ -36,8 +36,6 @@ runs:
           crates/plane-modal/build
           target/x86_64-unknown-linux-musl/release/superci-cache
           target/x86_64-unknown-linux-musl/release/superci-layers
-          target/x86_64-unknown-linux-musl/release/superci-init
-          target/x86_64-unknown-linux-musl/release/superci-vm-check
           target/aarch64-unknown-linux-musl/release/superci-cache
           target/aarch64-unknown-linux-musl/release/superci-layers
           target/x86_64-pc-windows-gnu/release/superci-cache.exe
