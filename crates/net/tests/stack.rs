@@ -160,19 +160,23 @@ impl Raw {
         Raw { vm, stack: Stack::start(stack, settings) }
     }
 
-    /// The frames answered to these, in order: each followed by a ping of the gateway, whose reply ends its answers.
+    /// The frames answered to these, in order: each followed by a ping of the gateway (answered at once, while what
+    /// smoltcp answers goes out once the frames before it are read), then a tenth of a second more.
     fn answers(&self, frames: &[Vec<u8>]) -> Vec<Vec<Vec<u8>>> {
         frames.iter().enumerate().map(|(i, f)| {
             self.vm.send(f).unwrap();
             let mark = (i as u16).to_be_bytes();
             self.vm.send(&ping(GATEWAY, &mark, true)).unwrap();
             let mut got = vec![];
+            let mut marked = None;
             loop {
+                let wait = marked.map_or(Duration::from_secs(5), |t: Instant| Duration::from_millis(100).saturating_sub(t.elapsed()));
+                if wait.is_zero() { break got }
+                self.vm.set_read_timeout(Some(wait)).unwrap();
                 let mut b = vec![0; 2048];
-                let n = self.vm.recv(&mut b).unwrap();
+                let Ok(n) = self.vm.recv(&mut b) else { assert!(marked.is_some(), "no answer to the ping after frame {i}"); break got };
                 b.truncate(n);
-                if is_pong(&b, &mark) { break got }
-                got.push(b);
+                if is_pong(&b, &mark) { marked = Some(Instant::now()) } else { got.push(b) }
             }
         }).collect()
     }
