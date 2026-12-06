@@ -89,8 +89,11 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
     line_with(&rx, "This computer is");
     // Its room said: two jobs, each at most 1 CPU and 4 GB.
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] != 2) { assert!(std::time::Instant::now() < end, "no room said"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let room_for_two = || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] != 2) { assert!(std::time::Instant::now() < end, "no room said"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    };
+    room_for_two();
     let room = &served.store.under("host:")[0].1["room"];
     assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == 4096 && room["job_disk_gb"] == 60, "{room}");
 
@@ -111,7 +114,9 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
     assert_eq!(line_with(&rx, "stopped."), format!("Job {name} stopped."));
 
-    // Another, whose VM ends by itself.
+    // Another, whose VM ends by itself (once the computer says its room is back: a job placed before waits for the
+    // next sweep).
+    room_for_two();
     let (id, q) = served.github.queue("lint", "superci", served.now_ms());
     served.webhook(q);
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
