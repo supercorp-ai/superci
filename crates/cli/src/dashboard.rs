@@ -6868,9 +6868,15 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong> <span class="mono">{}</span></span><small>{}</small></span><form method="post" action="/hosts/approve" class="row-form"><input type="hidden" name="code" value="{2}">{pick}<button class="button primary sm">Approve</button></form></div></li>"#,
             logo("machine", 28), esc(j["name"].as_str().unwrap_or_default()), esc(j["code"].as_str().unwrap_or_default()), esc(&size(j)))
     }).collect();
+    // (On: how many jobs it runs; off: when it was last heard from.)
+    let state = |h: &serde_json::Value| match (h["on"].as_bool(), h["running"].as_array().map_or(0, Vec::len)) {
+        (Some(true), 0) => "on".to_string(),
+        (Some(true), n) => format!("{n} running"),
+        _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))),
+    };
     let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
-        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · seen {}</small></span><form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div></li>"#,
-            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), ago(h["last_ms"].as_u64().unwrap_or(0)), esc(h["id"].as_str().unwrap_or_default()))
+        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span><form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div></li>"#,
+            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), esc(&state(h)), esc(h["id"].as_str().unwrap_or_default()))
     }).collect();
     let command = format!("superci-host serve --plane={}", v.plane.url());
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };

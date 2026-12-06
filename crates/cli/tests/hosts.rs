@@ -46,7 +46,15 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     assert!(said.contains("build-box") && said.contains("Linux x64 · 16 CPU · 64 GB"), "{said}");
     let id = host["id"].as_str().unwrap().to_string();
     let (_, one) = json(&home, &["hosts", "retrieve", &id]);
-    assert_eq!(one["id"], id.as_str());
+    assert!(one["id"] == id.as_str() && one["on"] == true && one["running"] == serde_json::json!([]), "{one}");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
+    assert!(said.contains("On, with room for 2 more jobs."), "{said}");
+    // What it runs, said as it runs it (a job none of its own: told to stop, and said all the same).
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"] })).1["stop"], serde_json::json!(["stray"]));
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    assert!(said.contains("1 running"), "{said}");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
+    assert!(said.contains("On, running stray; room for 1 more."), "{said}");
     let (status, none) = json(&home, &["hosts", "retrieve", "hnothere"]);
     assert!(status == 1 && none["error"].as_str().unwrap().contains("No computer hnothere"), "{none}");
     let (status, again) = json(&home, &["hosts", "approve", &code]);
@@ -102,7 +110,11 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert_eq!(ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": first["code"], "device": first["device"] })).0, 404);
     let (_, lab) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": second["code"], "device": second["device"] }));
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
-    assert!(page.contains("build-box office · Linux") && page.contains("build-box lab"), "{page}");
+    assert!(page.contains("build-box office · Linux") && page.contains("build-box lab") && page.contains("64 GB · on"), "{page}");
+    // What one runs, on its row.
+    let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
+    ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] }));
+    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · 1 running"));
 
     // Removed on the page.
     let (status, _, _) = post(&link, "/hosts/remove", &[("id", lab["host"].as_str().unwrap())]);

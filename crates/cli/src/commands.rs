@@ -852,9 +852,17 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let hosts = got["hosts"].as_array().cloned().unwrap_or_default();
             if w(1) == "retrieve" {
                 let Some(h) = hosts.iter().find(|h| h["id"] == w(2)) else { return Err(Fail::Failed(format!("No computer {} here: `superci hosts list` lists them.", w(2)))) };
-                return Ok(Done { said: vec![format!("{} ({}) in {}: {}, SuperCI {}.", h["name"].as_str().unwrap_or_default(), w(2), h["runner"].as_str().unwrap_or_default(), size(h), h["version"].as_str().unwrap_or_default())], data: h.clone() })
+                let mut said = vec![format!("{} ({}) in {}: {}, SuperCI {}.", h["name"].as_str().unwrap_or_default(), w(2), h["runner"].as_str().unwrap_or_default(), size(h), h["version"].as_str().unwrap_or_default())];
+                let running: Vec<&str> = h["running"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                said.push(match h["on"].as_bool() {
+                    Some(true) if running.is_empty() => format!("On, with room for {} more jobs.", h["room"]["jobs"]),
+                    Some(true) => format!("On, running {}; room for {} more.", running.join(", "), h["room"]["jobs"]),
+                    _ => "Off.".to_string(),
+                });
+                return Ok(Done { said, data: h.clone() })
             }
-            let mut said: Vec<String> = hosts.iter().map(|h| format!("{:<14} {:<24} {:<16} {}", h["id"].as_str().unwrap_or_default(), h["name"].as_str().unwrap_or_default(), h["runner"].as_str().unwrap_or_default(), size(h))).collect();
+            let state = |h: &Value| match (h["on"].as_bool(), h["running"].as_array().map_or(0, Vec::len)) { (Some(true), 0) => "on".to_string(), (Some(true), n) => format!("{n} running"), _ => "off".to_string() };
+            let mut said: Vec<String> = hosts.iter().map(|h| format!("{:<14} {:<24} {:<16} {:<28} {}", h["id"].as_str().unwrap_or_default(), h["name"].as_str().unwrap_or_default(), h["runner"].as_str().unwrap_or_default(), size(h), state(h))).collect();
             if said.is_empty() { said.push(format!("No computers yet. On one: `superci-host serve --plane={}`.", plane.url())) }
             let waiting = got["waiting"].as_array().cloned().unwrap_or_default();
             said.extend(waiting.iter().map(|j| format!("Waiting: {} with the code {} (`superci hosts approve {1}`)", j["name"].as_str().unwrap_or_default(), j["code"].as_str().unwrap_or_default())));

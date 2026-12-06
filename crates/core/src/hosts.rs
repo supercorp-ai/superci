@@ -121,13 +121,15 @@ pub struct Host {
     pub joined_ms: u64,
     pub last_ms: u64,
     #[serde(default)] pub room: Room,
+    /// The jobs it said it runs, by their runners' names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub running: Vec<String>,
 }
 
 impl Host {
     /// As it is shown: never its key's hash.
     pub fn shown(&self) -> Value {
         json!({ "id": self.id, "runner": self.runner, "name": self.machine.name, "os": self.machine.os, "arch": self.machine.arch, "cpus": self.machine.cpus,
-            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room })
+            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running })
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
@@ -194,7 +196,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default() };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![] };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -225,7 +227,8 @@ pub async fn list(store: &dyn Store, now: u64) -> Result<Response> {
     hosts.sort_by(|a, b| (&a.runner, &a.machine.name, &a.id).cmp(&(&b.runner, &b.machine.name, &b.id)));
     let waiting: Vec<Value> = waiting(store, now).await?.into_iter().filter(|j| j.approved.is_none())
         .map(|j| json!({ "code": j.code, "name": j.machine.name, "os": j.machine.os, "arch": j.machine.arch, "cpus": j.machine.cpus, "memory_mb": j.machine.memory_mb, "until_ms": j.at_ms + JOIN_MS })).collect();
-    Ok(Response::json(&json!({ "hosts": hosts.iter().map(Host::shown).collect::<Vec<_>>(), "waiting": waiting, "now_ms": now })))
+    let hosts: Vec<Value> = hosts.iter().map(|h| { let mut v = h.shown(); v["on"] = h.on(now).into(); v }).collect();
+    Ok(Response::json(&json!({ "hosts": hosts, "waiting": waiting, "now_ms": now })))
 }
 
 /// A computer taken out: its key ends at once.
@@ -247,7 +250,7 @@ pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
 
 /// A computer asks: it says the room it has and the jobs it runs, and is given the jobs offered to it (each once,
 /// with its runner's config) and the ones to stop (told to, or none of its own any more). When it was last heard
-/// from is kept a minute apart at most, and at once when its room changed.
+/// from is kept half a minute apart at most, and at once when its room or what it runs changed.
 pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Result<Response> {
     let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci-host serve`")) };
     let v: Value = serde_json::from_slice(body).unwrap_or_default();
@@ -273,8 +276,10 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     }
     // What it runs that is none of its own (run again elsewhere while it was not heard from, or taken out): stopped.
     for name in running { if !mine.iter().any(|(_, _, o)| o.name == name) { stop.push(name.to_string()) } }
-    if now >= host.last_ms + 60_000 || room != host.room {
-        (host.last_ms, host.room) = (now, room);
+    let said: Vec<String> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    // (Within half of `ON_MS`: it stays on while it asks.)
+    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running {
+        (host.last_ms, host.room, host.running) = (now, room, said);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
     Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S })))
