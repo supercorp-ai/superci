@@ -1,0 +1,14 @@
+[package]
+name = "superci-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SuperCI's network for a job's VM: a user-space stack that gives it the internet and nothing else on the computer or its network."
+
+[dependencies]
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "socket-tcp"] }
+libc = "0.2"
+
+[dev-dependencies]
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }
