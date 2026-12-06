@@ -1684,7 +1684,7 @@ usermod -aG docker runner 2>/dev/null||:
 # Docker pulls sixteen of an image's layers at once (three unless told): a stack of many images (a local Supabase's
 # eight, 99 layers) is pulled sooner, its own settings kept. (Restarted for it when the image started it already;
 # nothing runs in it yet.)
-f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.["max-concurrent-downloads"]=16' $f>$f.n&&mv $f.n $f
+mkdir -p /etc/docker;f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.["max-concurrent-downloads"]=16' $f>$f.n&&mv $f.n $f
 (systemctl restart docker &>/dev/null &)
 {reach}# First reads from a new volume are slow one at a time: the runner's own files are read 64 at a time first.
 find /home/runner/bin -type f -print0 2>/dev/null|xargs -0 -r -P 64 -n 16 cat &>/dev/null

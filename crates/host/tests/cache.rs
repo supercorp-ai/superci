@@ -96,6 +96,9 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     std::fs::write(&kept, b"what the computer keeps").unwrap();
     assert_eq!(blob(&config), (200, b"what the computer keeps".to_vec()));
     assert!(!first.is_empty());
+    // Docker with containerd's image store says which registry it asks for: Docker Hub's is served, another's is not.
+    assert_eq!(agent.get(&format!("{base}/v2/library/alpine/blobs/{config}?ns=docker.io")).call().unwrap().body_mut().read_to_vec().unwrap(), b"what the computer keeps");
+    assert_eq!(agent.get(&format!("{base}/v2/library/alpine/blobs/{config}?ns=ghcr.io")).call().unwrap().status(), 404);
     // What is not a digest, or not Docker's question, is not taken.
     assert_eq!(blob("latest").0, 404);
     assert_eq!(agent.get(&format!("{base}/v2/library/../x/blobs/{config}")).call().unwrap().status(), 404);

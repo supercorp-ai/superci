@@ -54,7 +54,10 @@ fn answer(mut c: TcpStream, dir: &Path) -> std::io::Result<()> {
     let head = method == "HEAD";
     if method != "GET" && !head { return reply(&mut c, 405, "", b"") }
     if path == "/v2/" || path == "/v2" { return reply(&mut c, 200, "content-type: application/json\r\ndocker-distribution-api-version: registry/2.0\r\n", b"{}") }
-    let Some((name, what, at)) = parse(&path) else { return reply(&mut c, 404, "", b"") };
+    // Docker with containerd's image store says the registry it stands in for (?ns=docker.io): only Docker Hub's is kept.
+    let (path, query) = path.split_once('?').unwrap_or((&path, ""));
+    if query.split('&').any(|p| p.strip_prefix("ns=").is_some_and(|ns| ns != "docker.io")) { return reply(&mut c, 404, "", b"") }
+    let Some((name, what, at)) = parse(path) else { return reply(&mut c, 404, "", b"") };
     let (mut reg, _) = crate::image::Registry::of(&format!("docker.io/{name}"));
     if what == "manifests" {
         let mut got = match reg.get(&format!("manifests/{at}"), if accept.is_empty() { ACCEPT } else { &accept }) { Ok(g) => g, Err(e) => return reply(&mut c, 502, "", e.as_bytes()) };
