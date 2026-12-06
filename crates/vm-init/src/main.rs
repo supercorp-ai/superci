@@ -69,11 +69,18 @@ mod linux {
     }
 
     pub fn mounts() {
-        for (what, at, kind) in [("proc", "/proc", "proc"), ("sysfs", "/sys", "sysfs"), ("devtmpfs", "/dev", "devtmpfs"), ("tmpfs", "/run", "tmpfs"), ("tmpfs", "/tmp", "tmpfs"), ("cgroup2", "/sys/fs/cgroup", "cgroup2")] {
+        // (As a system's own start makes them: terminals, shared memory, and the links to a process's own files
+        // that shells use for `<(…)`.)
+        for (what, at, kind, data) in [("proc", "/proc", "proc", ""), ("sysfs", "/sys", "sysfs", ""), ("devtmpfs", "/dev", "devtmpfs", ""), ("devpts", "/dev/pts", "devpts", "newinstance,ptmxmode=0666,mode=0620,gid=5"),
+            ("tmpfs", "/dev/shm", "tmpfs", "mode=1777"), ("tmpfs", "/run", "tmpfs", "mode=0755"), ("tmpfs", "/tmp", "tmpfs", "mode=1777"), ("cgroup2", "/sys/fs/cgroup", "cgroup2", "")] {
             let _ = std::fs::create_dir_all(at);
             let c = |s: &str| CString::new(s).unwrap_or_default();
             // SAFETY: mount(2) with valid strings.
-            unsafe { libc::mount(c(what).as_ptr(), c(at).as_ptr(), c(kind).as_ptr(), 0, std::ptr::null()) };
+            unsafe { libc::mount(c(what).as_ptr(), c(at).as_ptr(), c(kind).as_ptr(), 0, if data.is_empty() { std::ptr::null() } else { c(data).as_ptr().cast() }) };
+        }
+        for (link, to) in [("/dev/fd", "/proc/self/fd"), ("/dev/stdin", "/proc/self/fd/0"), ("/dev/stdout", "/proc/self/fd/1"), ("/dev/stderr", "/proc/self/fd/2"), ("/dev/ptmx", "pts/ptmx")] {
+            let _ = std::fs::remove_file(link);
+            let _ = std::os::unix::fs::symlink(to, link);
         }
         let _ = std::fs::create_dir_all("/etc");
         let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {GATEWAY}\n"));
