@@ -6892,6 +6892,11 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         (Some(true), 0) => "on".to_string(),
         (Some(true), n) => format!("{n} running"),
         _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))),
+    } + &match (h["on"] == true && h["os"] == "macos", h["room"]["macos_jobs"].as_u64()) {
+        // A Mac's room for macOS jobs (none while their image is made or two run: Apple's limit).
+        (true, Some(0)) => " · no room for macOS jobs now".to_string(),
+        (true, Some(n)) => format!(" · room for {n} macOS {}", if n == 1 { "job" } else { "jobs" }),
+        _ => String::new(),
     };
     // What it keeps: its images, its jobs' caches and Docker Hub's layers.
     let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
