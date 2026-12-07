@@ -21,6 +21,7 @@ mod macos;
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
+  superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
   superci-host delete --confirm [--folder=DIR]
@@ -34,6 +35,7 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
         from Apple's (about 60 GB).
+join    Only joins, as serve does first (its app's way: then service create).
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
@@ -77,6 +79,15 @@ struct Kept { plane: String, host: String, runner: String, key: String }
 fn folder(args: &Args) -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     args.get("folder").map(PathBuf::from).or_else(|| var("SUPERCI_HOME").or_else(|| var("HOME").map(|h| h.join(".superci"))).map(|r| r.join("host")))
+}
+
+/// Where it stands, for this computer's app (`status.json` in its folder, written whole each time): joining (its
+/// code), on, paused or off (its control plane not reached), what runs, its room, its images being made.
+fn write_status(folder: &Path, mut v: Value) {
+    v["at_ms"] = now_ms().into();
+    v["version"] = env!("CARGO_PKG_VERSION").into();
+    let part = folder.join("status.json.part");
+    if std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, v.to_string())).is_ok() { let _ = std::fs::rename(&part, folder.join("status.json")); }
 }
 
 /// What was kept, if this computer joined.
@@ -148,7 +159,11 @@ impl Give {
 
 /// A job's VM running here: its process, its size, its folder (none for a stand-in's), when it ends at the latest,
 /// and whether it is macOS.
-struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool }
+struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About }
+
+/// What a job is, for this computer's app: its repository, job and when it started.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct About { #[serde(default)] repo: String, #[serde(default)] title: String, #[serde(default)] started_ms: u64 }
 
 /// macOS VMs a Mac runs at once: Apple's limit.
 const MACOS_AT_ONCE: u32 = 2;
@@ -184,10 +199,12 @@ impl Proc {
 
 /// What jobs' VMs boot from: the job image's disk, being made (`None`), made, or why there is none.
 type Disk = std::sync::Arc<std::sync::Mutex<Option<std::result::Result<PathBuf, String>>>>;
+/// What making an image last said (its step, for this computer's app).
+type Said = std::sync::Arc<std::sync::Mutex<String>>;
 
 /// The jobs' VMs running here, by their runner's name; the folder their folders are in; the disk they boot from, and
 /// the macOS jobs' image's folder.
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String, macos: Disk }
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String, macos: Disk, disk_said: Said, macos_said: Said }
 
 /// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
 /// and its work on its input.
@@ -198,12 +215,12 @@ fn stand_in() -> Option<String> { None }
 
 /// What a job's process keeps for the service that adopts it: its runner's name, process, size and end.
 #[derive(Serialize, Deserialize)]
-struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String, #[serde(default)] macos: bool }
+struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String, #[serde(default)] macos: bool, #[serde(default)] about: About }
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new(), macos: Default::default() } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new(), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default() } }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
     fn free_gb(&self) -> Option<u64> {
@@ -232,6 +249,7 @@ impl Vms {
         let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
         let minutes = job["work"]["max_minutes"].as_u64().unwrap_or(360);
         let macos = job["work"]["os"] == "macos";
+        let about = About { repo: job["work"]["repo"].as_str().unwrap_or_default().into(), title: job["work"]["title"].as_str().unwrap_or_default().into(), started_ms: now_ms() };
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
         let (child, dir) = match stand_in() {
             Some(program) => {
@@ -243,21 +261,22 @@ impl Vms {
                 let image = match &*self.macos.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its macOS image is still being made".into()) };
                 let dir = self.jobs.join(&name);
                 job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, true)?
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, true, &about)?
             }
             None => {
                 let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
                 let dir = self.jobs.join(&name);
                 job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, false)?
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, false, &about)?
             }
         };
-        self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos });
+        self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos, about });
         Ok(name)
     }
 
     /// A job's process (`job --dir`), in a process group of its own, what it is kept for its adoption.
-    fn job_process(&self, dir: &Path, name: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
+    #[allow(clippy::too_many_arguments)]
+    fn job_process(&self, dir: &Path, name: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
         use std::os::unix::process::CommandExt;
         let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -266,7 +285,7 @@ impl Vms {
         if let Some(k) = self.kit.as_ref().filter(|_| !macos) { command.arg(format!("--kit={k}")); }
         let child = command.process_group(0)
             .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log).spawn().map_err(|e| e.to_string())?;
-        let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos };
+        let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
         Ok((child, Some(dir.to_path_buf())))
     }
@@ -281,7 +300,7 @@ impl Vms {
                 Some(s) if s.pid > 0 && unsafe { libc::kill(s.pid, 0) } == 0 && !self.running.contains_key(&s.name) => {
                     let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
                     taken.push(s.name.clone());
-                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos });
+                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about });
                 }
                 _ => { let _ = std::fs::remove_dir_all(&dir); }
             }
@@ -349,7 +368,7 @@ fn old_kits(folder: &Path) {
 /// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
 /// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
 /// runner's folder from GitHub's runner image over it.
-fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32) -> (Disk, Option<String>) {
+fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk, Option<String>) {
     let disk: Disk = Default::default();
     let set = |d: &Disk, v| *d.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
     let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty());
@@ -369,15 +388,16 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32) -> (Disk, Option<Stri
     command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}"), format!("--job-disk-gb={job_disk_gb}")]);
     let made = disk.clone();
     let fetch = given.is_none().then(|| PathBuf::from(&kit));
+    let said = said.clone();
     std::thread::spawn(move || {
         let ready = match fetch {
             None => Ok(()),
-            Some(dir) => { println!("  Getting the VM's programs."); vm::Kit::make(&dir).map(|_| ()) }
+            Some(dir) => { println!("  Getting the VM's programs."); *said.lock().unwrap_or_else(|e| e.into_inner()) = "Getting the VM's programs.".into(); vm::Kit::make(&dir).map(|_| ()) }
         }.and_then(|()| if cfg!(target_os = "linux") && std::fs::metadata("/dev/kvm").is_err() { Err("this computer has no KVM (/dev/kvm)".into()) } else { Ok(()) });
         // (What it says as it goes, said here; its last line, why it failed.)
         let got = ready.and_then(|()| command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())).and_then(|mut c| {
             let mut last = String::new();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); last = line }
+            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&line); last = line }
             let mut out = String::new();
             let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
             match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
@@ -390,17 +410,18 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32) -> (Disk, Option<Stri
 
 /// The macOS jobs' image, made in the background by `superci-host macos` in a process of its own (the framework's
 /// VMs need a program's main thread), when this Mac takes macOS jobs; else none, for good.
-fn make_macos(jobs: u32, folder: &Path, size: (u32, u64)) -> Disk {
+fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
     let image: Disk = Default::default();
     if jobs == 0 { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("this computer takes no macOS jobs".into())); return image }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
     command.args(["macos".to_string(), format!("--folder={}", folder.display()), format!("--save={}x{}", size.0, size.1), format!("--places={jobs}")]);
     let made = image.clone();
+    let said = said.clone();
     std::thread::spawn(move || {
         let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
             let mut last = String::new();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); last = line }
+            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&line); last = line }
             let mut out = String::new();
             let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
             match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
@@ -512,11 +533,12 @@ fn ask(plane: &str, path: &str, key: Option<&str>, body: &Value) -> std::result:
 }
 
 /// Joins: asks for a code, says it, and waits (ten minutes at most) for a person to approve it.
-fn join(plane: &str, name: Option<&str>) -> Result<Kept> {
+fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
     let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
     if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
     let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
     println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
+    write_status(folder, json!({ "state": "joining", "plane": plane, "code": code }));
     loop {
         std::thread::sleep(every(got["poll_s"].as_u64().unwrap_or(5)));
         match ask(plane, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
@@ -525,6 +547,20 @@ fn join(plane: &str, name: Option<&str>) -> Result<Kept> {
             Ok((_, e)) => return Err(Fail::Failed(format!("{}. Run `superci-host serve` again for a new code.", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
         }
     }
+}
+
+/// `join --plane=URL [--name=NAME]`: joins (its code shown and in its status, for its app), keeps its key, and ends:
+/// `service create` then serves.
+fn join_only(args: &Args) -> Result<()> {
+    let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
+    if let Some(k) = kept(&folder) { return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))) }
+    let plane = args.get("plane").map(|p| p.trim_end_matches('/').to_string()).filter(|p| p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))
+        .ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into()))?;
+    let k = join(&plane, args.get("name"), &folder).inspect_err(|e| if let Fail::Failed(e) = e { write_status(&folder, json!({ "state": "failed", "plane": plane, "said": e })) })?;
+    keep(&folder, &k)?;
+    write_status(&folder, json!({ "state": "joined", "plane": k.plane, "host": k.host, "runner": k.runner }));
+    println!("This computer is {} in {}.", k.host, k.runner);
+    Ok(())
 }
 
 /// `serve`: joins once, then stays: says it is there, until it is removed from the CI.
@@ -538,15 +574,17 @@ fn serve(args: &Args) -> Result<()> {
         Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
         None => {
             let Some(plane) = given else { return Err(Fail::Usage("Say which control plane: `superci-host serve --plane=https://…` (the command on its dashboard page, Providers → Your own computer).".into())) };
-            let k = join(&plane, args.get("name"))?;
+            let k = join(&plane, args.get("name"), &folder)?;
             keep(&folder, &k)?;
             k
         }
     };
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
-    let (disk, kit) = make_disk(args, &folder, give.job_disk_gb);
+    let (disk_said, macos_said) = (Said::default(), Said::default());
+    let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
-    vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10));
+    vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &macos_said);
+    (vms.disk_said, vms.macos_said) = (disk_said, macos_said);
     vms.plane = k.plane.clone();
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);
@@ -562,7 +600,16 @@ fn serve(args: &Args) -> Result<()> {
         for name in &over { println!("Job {name} ended.") }
         if !over.is_empty() { old_kits(&folder) }
         let running: Vec<&String> = vms.running.keys().collect();
-        let room = give.room(&vms);
+        let mut room = give.room(&vms);
+        // (Paused from its app, a file in its folder: no further jobs; those running go on.)
+        let paused = folder.join("paused").exists();
+        if paused {
+            room["jobs"] = 0.into();
+            if room.get("macos_jobs").is_some() { room["macos_jobs"] = 0.into() }
+            let mut notes = room["notes"].as_array().cloned().unwrap_or_default();
+            notes.insert(0, "Paused on this computer: no further jobs.".into());
+            room["notes"] = notes.into();
+        }
         let short = give.short_of_disk(&room);
         if short != said_short { if let Some(s) = &short { println!("{s}") } said_short = short }
         match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": room, "running": running, "stored": stored })) {
@@ -596,12 +643,21 @@ fn serve(args: &Args) -> Result<()> {
             }
             Ok((401, _)) => {
                 let _ = std::fs::remove_file(folder.join("host.json"));
+                write_status(&folder, json!({ "state": "removed", "plane": k.plane }));
                 break Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-host serve --plane=…` joins it again.".into())
             }
             // (Said once, and asked again.)
             Ok((status, said)) => { if !down { println!("The control plane answered {status}{}; asking again.", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down = true }
             Err(e) => { if !down { println!("The control plane did not answer ({e}); asking again.") } down = true }
         }
+        let making = |d: &Disk, said: &Said| match &*d.lock().unwrap_or_else(|e| e.into_inner()) {
+            None => json!({ "state": "making", "said": *said.lock().unwrap_or_else(|e| e.into_inner()) }),
+            Some(Ok(_)) => json!({ "state": "made" }),
+            Some(Err(e)) => json!({ "state": "failed", "said": e }),
+        };
+        let jobs: Vec<Value> = vms.running.iter().map(|(name, v)| json!({ "name": name, "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.about.title, "started_ms": v.about.started_ms })).collect();
+        write_status(&folder, json!({ "state": if down { "off" } else if paused { "paused" } else { "on" }, "plane": k.plane, "host": k.host, "runner": k.runner, "room": room, "running": jobs,
+            "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
     };
     // (Its jobs' VMs end with it.)
@@ -684,6 +740,7 @@ fn run(args: &Args) -> Result<()> {
     if args.flags.contains_key("version") { println!("superci-host {}", env!("CARGO_PKG_VERSION")); return Ok(()) }
     match args.words.first().map(String::as_str) {
         Some("serve") => serve(args),
+        Some("join") => join_only(args),
         Some("job") => job(args),
         Some("disk") => disk(args),
         #[cfg(target_os = "macos")]

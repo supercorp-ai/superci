@@ -1,0 +1,17 @@
+#!/bin/sh
+# SuperCI.app: the menu bar app, with superci-host inside (signed with the virtualization entitlement it needs).
+# ./build.sh HOST_PROGRAM [IDENTITY]: IDENTITY a Developer ID ("-" or none: signed ad hoc, for this Mac only).
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+host=$1; id=${2:--}
+version=$("$host" --version | awk '{print $2}')
+swift build --package-path "$here" -c release --arch arm64
+bin=$(swift build --package-path "$here" -c release --arch arm64 --show-bin-path)
+app="$here/build/SuperCI.app"
+rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/SuperCI" "$app/Contents/MacOS/SuperCI"
+cp "$host" "$app/Contents/Resources/superci-host"
+sed "s/VERSION/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
+codesign --force --options runtime --timestamp=none -s "$id" --entitlements "$here/../../crates/host/virtualization.entitlements" "$app/Contents/Resources/superci-host"
+codesign --force --options runtime --timestamp=none -s "$id" "$app"
+echo "$app"

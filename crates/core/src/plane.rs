@@ -4981,6 +4981,9 @@ impl<'a> ControlPlane<'a> {
                         let minutes = self.machine_minutes(&place, &job.queue);
                         let mut told = work.json();
                         told["max_minutes"] = minutes.into();
+                        // (What the computer's own app shows of it: its repository and job.)
+                        told["repo"] = job.repo.clone().into();
+                        told["title"] = job.name.clone().into();
                         // (What its VM runs, as root in the job's image: an AWS machine's start-up script, Docker
                         // started by it, as a VM has no systemd.)
                         // (A macOS job: in a macOS VM, its runner the image's; GitHub's cache as GitHub keeps it.)
