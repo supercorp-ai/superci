@@ -123,13 +123,16 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "Option::is_none")] pub free_disk_gb: Option<u64>,
     /// On a Mac with its macOS jobs' image made: how many further macOS jobs it takes now (Apple's limit is two
     /// macOS VMs at once on a Mac); none said, it takes no macOS jobs.
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub macos_jobs: Option<u32> }
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub macos_jobs: Option<u32>,
+    /// Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made: too little room).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub notes: Vec<String> }
 
 impl Room {
     /// What it said, if it can be (within what a computer has).
     pub fn of(v: &Value) -> Option<Room> {
         let r: Room = serde_json::from_value(v.clone()).ok()?;
-        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE)).then_some(r)
+        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE)
+            && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))).then_some(r)
     }
     /// Whether a machine of `size` starts in it now (a macOS one: a macOS VM's room too).
     fn takes(&self, size: Size, macos: bool) -> bool { self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024 && (!macos || self.macos_jobs.unwrap_or(0) >= 1) }

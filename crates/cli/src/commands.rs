@@ -860,8 +860,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     _ => "Off.".to_string(),
                 });
                 if h["os"] == "macos" && h["on"] == true {
-                    said.push(match h["room"]["macos_jobs"].as_u64() { Some(n) => format!("Room for {n} more macOS jobs (two at once at most)."), None => "Takes no macOS jobs (`superci-host serve --macos-jobs=1`).".into() });
+                    said.push(match h["room"]["macos_jobs"].as_u64() { Some(n) => format!("Room for {n} more macOS jobs (two at once at most)."), None => "Takes no macOS jobs.".into() });
                 }
+                if h["on"] == true { said.extend(h["room"]["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string)) }
                 if let Some((free, disk)) = superci_core::hosts::short_of_disk(h).filter(|_| h["on"] == true) {
                     said.push(format!("Too little free disk for a job: {free} GB free, and a job's disk is {disk} GB with {} GB kept free (`superci-host serve --disk-gb`).", superci_core::hosts::DISK_KEPT_GB));
                 }

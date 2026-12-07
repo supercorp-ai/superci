@@ -141,6 +141,13 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let short = serde_json::json!({ "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "free_disk_gb": 20 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": short, "running": [] }));
     assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · on · too little free disk"));
+    // Why it takes no jobs, in its own words (its image could not be made), on its row.
+    let noted = serde_json::json!({ "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "notes": ["No jobs: GitHub's full image needs about 42 GB <here>."] });
+    ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": noted, "running": [] }));
+    let page = part(&link, "/?p=provider&id=machine&fragment=1").1;
+    assert!(page.contains("No jobs: GitHub&#39;s full image needs about 42 GB &lt;here&gt;."), "{page}");
+    let many = serde_json::json!({ "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "notes": ["a", "b", "c", "d", "e"] });
+    assert_eq!(ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": many, "running": [] })).0, 400);
     // What it keeps, and its caches cleared on the page: told once on its next ask.
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 2_000_000_000u64, "layers": 500_000_000u64, "other": 1 } }));
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);

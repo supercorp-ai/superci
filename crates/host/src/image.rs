@@ -60,6 +60,17 @@ impl Registry {
     }
 }
 
+/// An image's layers' size (this computer's architecture), as its registry says it: what pulling it fetches.
+pub fn size(reference: &str) -> Result<u64, String> {
+    let (mut reg, at) = Registry::of(reference);
+    let mut m = reg.manifest(&at)?;
+    if let Some(list) = m["manifests"].as_array() {
+        let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == ARCH).ok_or_else(|| format!("{reference} has no linux/{ARCH} image"))?;
+        m = reg.manifest(one["digest"].as_str().unwrap_or_default())?;
+    }
+    Ok(m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum())
+}
+
 /// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already
 /// is not fetched again). The digest of its manifest.
 pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String> {

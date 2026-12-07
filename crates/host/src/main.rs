@@ -30,8 +30,10 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
-        --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
-        --macos-jobs: on a Mac, macOS jobs at once (0; at most 2): their image is made first, from Apple's.
+        --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
+        an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
+        --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
+        from Apple's (about 60 GB).
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
@@ -99,7 +101,7 @@ fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPE
 #[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
 
 /// What this computer keeps free on its disk besides its jobs' disks.
-const DISK_KEPT_GB: u64 = 10;
+pub(crate) const DISK_KEPT_GB: u64 = 10;
 
 /// The room this computer gives jobs: how many at once, the most one job is given, and the most all are (half of
 /// its CPUs and memory).
@@ -126,6 +128,8 @@ impl Give {
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
+        let notes = vms.notes(self.macos_jobs);
+        if !notes.is_empty() { room["notes"] = notes.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
         // the jobs it takes. An image that could not be made: no macOS jobs.)
         let image = vms.macos.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.is_ok());
@@ -149,10 +153,11 @@ struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: s
 /// macOS VMs a Mac runs at once: Apple's limit.
 const MACOS_AT_ONCE: u32 = 2;
 
-/// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only. Any makes their image first.
+/// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only: one unless said (none for a
+/// stand-in's). Any makes their image first.
 fn macos_jobs(args: &Args) -> Result<u32> {
     match args.get("macos-jobs") {
-        None => Ok(0),
+        None => Ok(u32::from(OS == "macos" && stand_in().is_none())),
         Some(_) if OS != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
         Some(v) => v.parse::<u32>().ok().filter(|n| *n <= MACOS_AT_ONCE).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
     }
@@ -203,13 +208,20 @@ impl Vms {
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
     fn free_gb(&self) -> Option<u64> {
         if !matches!(*self.disk.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(_))) || stand_in().is_some() { return None }
-        let at = std::ffi::CString::new(self.jobs.parent()?.as_os_str().as_encoded_bytes()).ok()?;
-        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-        (unsafe { libc::statvfs(at.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64) >> 30)
+        free_gb(self.jobs.parent()?)
     }
 
-    /// Whether jobs can start here now (none while the image's disk is being made).
-    fn ready(&self) -> bool { stand_in().is_some() || self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
+    /// Whether jobs can start here now (none while the image's disk is being made, or when it could not be).
+    fn ready(&self) -> bool { stand_in().is_some() || matches!(*self.disk.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(_))) }
+
+    /// Why it takes no jobs, or no macOS jobs, for good (until it is started again): what its page says.
+    fn notes(&self, macos_jobs: u32) -> Vec<String> {
+        let why = |d: &Disk| match &*d.lock().unwrap_or_else(|e| e.into_inner()) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
+        let mut notes = vec![];
+        if stand_in().is_none() { if let Some(e) = why(&self.disk) { notes.push(format!("No jobs: {e}.")) } }
+        if macos_jobs > 0 { if let Some(e) = why(&self.macos) { notes.push(format!("No macOS jobs: {e}.")) } }
+        notes
+    }
 
     /// Starts a job's VM, with its work; why not, when it could not. Its process is in a process group of its own, so
     /// it outlives this service (updated, or started again), and ends with its VM.
@@ -337,7 +349,7 @@ fn old_kits(folder: &Path) {
 /// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
 /// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
 /// runner's folder from GitHub's runner image over it.
-fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
+fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32) -> (Disk, Option<String>) {
     let disk: Disk = Default::default();
     let set = |d: &Disk, v| *d.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
     let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty());
@@ -351,10 +363,10 @@ fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
         None if stand_in().is_some() => { set(&disk, Err(NO_VM.into())); return (disk, None) }
         None => vm::Kit::dir(folder).display().to_string(),
     };
-    let image = args.get("image").unwrap_or(FULL_IMAGE).to_string();
+    let image = image_of(args).to_string();
     println!("Making the job image's disk ({image}).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
-    command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}")]);
+    command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}"), format!("--job-disk-gb={job_disk_gb}")]);
     let made = disk.clone();
     let fetch = given.is_none().then(|| PathBuf::from(&kit));
     std::thread::spawn(move || {
@@ -399,9 +411,22 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64)) -> Disk {
     image
 }
 
-/// `disk --folder=DIR --image=REF`: the image's disk, made (or found made) in the folder; its path.
+/// `disk --folder=DIR --image=REF [--job-disk-gb=N]`: the image's disk, made (or found made) in the folder; its path.
+/// The first one is made only with room for it and a job's disk besides (never a smaller image in its place).
 fn disk(args: &Args) -> Result<()> {
-    let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), args.get("image").unwrap_or(FULL_IMAGE));
+    let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), image_of(args));
+    let first = !std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "ext4"));
+    if first {
+        let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let _ = std::fs::create_dir_all(&folder);
+        let need = |r: &str| image::size(r).map(|b| (b * 4 + image::size(RUNNER_IMAGE).unwrap_or(0)).div_ceil(1 << 30)).map_err(Fail::Failed);
+        let (gb, free) = (need(image)?, free_gb(&folder).unwrap_or(u64::MAX));
+        if free < gb + job + DISK_KEPT_GB {
+            let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
+            let slim = if image == SLIM_IMAGE { String::new() } else { need(SLIM_IMAGE).map(|g| format!(", or use --image=slim (fewer tools, about {g} GB)")).unwrap_or_default() };
+            return Err(Fail::Failed(format!("{name} needs about {gb} GB and a job {job} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, lower --disk-gb{slim}")))
+        }
+    }
     let kit = match args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty()) {
         Some(k) => vm::Kit::find(Some(&k)),
         None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&folder)) }
@@ -438,6 +463,20 @@ const CACHE_GB: u64 = 20;
 const NO_VM: &str = "this computer has no VM to run it in yet";
 /// GitHub's full image, as the community keeps it (Ubuntu 24.04 with the tools of GitHub's runners).
 const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-24.04";
+/// A slim one: Ubuntu 24.04 with Node, Python, git and Docker's client, not GitHub's other tools.
+const SLIM_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:act-24.04";
+
+/// The jobs' image `--image` names: full (the default), slim, or an image's own name.
+fn image_of(args: &Args) -> &str {
+    match args.get("image") { None | Some("full") => FULL_IMAGE, Some("slim") => SLIM_IMAGE, Some(r) => r }
+}
+
+/// The room free on the disk a path is on, in GB.
+pub(crate) fn free_gb(at: &Path) -> Option<u64> {
+    let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(at.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64) >> 30)
+}
 /// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
 const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";
 
@@ -505,7 +544,7 @@ fn serve(args: &Args) -> Result<()> {
         }
     };
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
-    let (disk, kit) = make_disk(args, &folder);
+    let (disk, kit) = make_disk(args, &folder, give.job_disk_gb);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
     vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10));
     vms.plane = k.plane.clone();

@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 const RUNNER: (&str, &str) = ("2.338.2", "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388");
 /// The image's disk: macOS and its tools take about 25 GB of it; the rest is the jobs' (sparse, cloned per job).
 const DISK_GB: u64 = 100;
+/// What making the image takes on the disk at most: Apple's download (deleted after) and the installed disk beside it.
+const MAKING_GB: u64 = 60;
 /// The size the image is made at (Setup Assistant's own minimum is lower).
 const SETUP_CPUS: usize = 4;
 const SETUP_MEMORY_MB: u64 = 8192;
@@ -58,6 +60,12 @@ pub fn image(folder: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(&making);
         std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
         let restore = folder.join("macos").join(format!("{build}.ipsw"));
+        // (Room for Apple's download and the disk beside it, besides what is kept free: else none is started.)
+        let free = crate::free_gb(&making).unwrap_or(u64::MAX);
+        if free < MAKING_GB + crate::DISK_KEPT_GB && !restore.exists() {
+            let _ = std::fs::remove_dir_all(&making);
+            return Err(format!("their image needs about {MAKING_GB} GB here while it is made, with {} GB kept free, and {free} GB is free. Free some room, or --macos-jobs=0", crate::DISK_KEPT_GB))
+        }
         download(&url, &restore)?;
         install(&restore, &making)?;
         std::fs::write(making.join("installed"), "").map_err(|e| e.to_string())?;

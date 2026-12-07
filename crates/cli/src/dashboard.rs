@@ -6910,11 +6910,15 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         None => String::new(),
         Some(_) => format!(r#"<p class="note">Images {} · caches {}{}</p>"#, gb(h["stored"]["images"].as_u64().unwrap_or(0)), gb(kept(h)), if h["clearing"] == true { " · clearing" } else { "" }),
     };
+    // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made).
+    let said = |h: &serde_json::Value| if h["on"] != true { String::new() } else {
+        h["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(|n| format!(r#"<p class="note">{}</p>"#, esc(n))).collect()
+    };
     let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
         format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span>{}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div>{}</li>"#,
             logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), esc(&state(h)),
             if kept(h) == 0 || h["clearing"] == true { String::new() } else { format!(r#"<form method="post" action="/hosts/clear"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Clear caches</button></form>"#, esc(h["id"].as_str().unwrap_or_default())) },
-            esc(h["id"].as_str().unwrap_or_default()), stores(h))
+            esc(h["id"].as_str().unwrap_or_default()), said(h) + &stores(h))
     }).collect();
     let command = format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", v.plane.url());
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };
