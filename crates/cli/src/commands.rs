@@ -68,8 +68,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "GitHub's cache for jobs on AWS, kept in a bucket of your control plane's in your account, in each region its machines\nrun in. Workflows do not change: actions/cache, the setup actions' caches and Docker's type=gha reach it as they reach\nGitHub's. A job reads and writes what GitHub would let it (a pull request writes only its own branch's).\n\nretrieve  Whether it is on, what it keeps, and each repository with what it keeps now.\nlist      Each repository with its entries and size; --repo: that repository's entries (key, branch, size, last use).\nupdate    --enabled=false: jobs use GitHub's own cache. --size-gb: what one repository keeps at most (25 unless set;\n          the least recently used go first). --days: how long an entry may go unused (7 unless set). An entry saved 30\n          days ago is saved anew whatever its use. --images=false: Docker pulls every image as it always has (they are\n          kept for each job's next run on Ubuntu 26.04 machines unless turned off).\ndelete    Takes a repository's entries out, all of them or KEY's (--scope: on that branch only, as refs/heads/main)."),
     ("secrets", "  superci secrets list\n  superci secrets create NAME [--repo=OWNER/NAME] [--branch=PATTERN] [--workflow=PATTERN] [--environment=NAME]\n  superci secrets update NAME [the same]\n  superci secrets delete NAME [the same] --confirm",
         "Secrets kept for runs from a computer (`superci runs create`), as a repository's secrets are kept for its runs on\nGitHub. A run gets the ones its workflows name (${{ secrets.NAME }}) and nothing else; one it names that is not kept is\nempty, as on GitHub, and said before its jobs start. Jobs GitHub sends keep getting GitHub's own secrets.\n\nThey are written with this computer's sign-in into your control plane's own cloud (SSM on AWS, the Worker's secrets\non Cloudflare, a Dict on Modal) and are never read back out: `list` says names, where each may be used, when it was\nset and last given to a run, and who started that run. A run key (`superci keys create NAME --runs`) starts runs\nthat get them; nothing but a computer signed in changes them.\n\ncreate    Keeps NAME (letters, digits and _; not GITHUB_…), its value typed hidden when asked in a terminal, else read from\n          stdin or the variable --value-env names, never from the command (`printf %s \"$NPM_TOKEN\" | superci secrets create NPM_TOKEN`).\n          4 KB at most. --repo, --branch, --workflow (a file's name or path) and --environment (a job's\n          environment:) narrow where it may be used; patterns are GitHub's (release/*). The same name may be kept\n          for several scopes: a job gets the narrowest (an environment's, then a repository's, a workflow's, a\n          branch's). A value given with the run (--secret=NAME=VALUE) wins over all of them.\nupdate    A new value for NAME as kept for that scope.\ndelete    Takes it out."),
-    ("hosts", "  superci hosts approve CODE [--runner=WORD]\n  superci hosts list\n  superci hosts retrieve ID\n  superci hosts update ID --clear-caches\n  superci hosts delete ID --confirm",
-        "Your own computers as runners: each job in a fresh VM of its own. On the computer, `superci-host serve\n--plane=URL` (a small program of its own) shows a code; approve it here.\n\napprove   Lets a computer showing CODE join --runner (the CI's only runner of computers unless several; made, as\n          `computers`, when there is none).\nlist      The computers joined, and those waiting with a code.\nupdate    --clear-caches: empties its jobs' caches and Docker Hub's layers kept on it.\ndelete    Takes one out: its key ends at once."),
+    ("computers", "  superci computers approve CODE [--runner=WORD]\n  superci computers list\n  superci computers retrieve ID\n  superci computers update ID --clear-caches\n  superci computers delete ID --confirm",
+        "Your own computers as runners: each job in a fresh VM of its own. On the computer, `superci-computer serve\n--plane=URL` (a small program of its own) shows a code; approve it here.\n\napprove   Lets a computer showing CODE join --runner (the CI's only runner of computers unless several; made, as\n          `computers`, when there is none).\nlist      The computers joined, and those waiting with a code.\nupdate    --clear-caches: empties its jobs' caches and Docker Hub's layers kept on it.\ndelete    Takes one out: its key ends at once."),
     ("keys", "  superci keys list\n  superci keys create NAME [--days=30] [--runs]\n  superci keys delete NAME",
         "Read keys and run keys, for a coding agent or a script. (Each device that looks after the CI has a key of its own,\nits device key, listed here too.)\n\ncreate    Makes a read key and shows it once. With it and the control plane's address, anything that looks works with no\n          sign-in on that machine, and nothing can be changed:\n            SUPERCI_PLANE=https://… SUPERCI_KEY=superci_read_… superci jobs list\n          Only the key's SHA-256 is kept, in your control plane. It ends by itself (30 days unless --days says\n          otherwise, 366 at most).\n          With --runs, a run key: it also starts runs from a computer (`superci runs create`), and nothing else. Its jobs keep\n          to this control plane's limits, as every job does (`superci limits`). For a coding agent that should run the\n          tests without pushing and without your sign-in.\ndelete    Ends one at once: a read or run key by its name, a computer key by its DEVICE_KEY_… name."),
     ("images", "  superci images list [--account=ID]\n  superci images create REGION [--kind=KIND] [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--kind=KIND] [--account=ID]\n  superci images delete REGION [--kind=KIND] --confirm [--account=ID]",
@@ -130,7 +130,7 @@ Workspaces:
 {FLAGS}
 SuperCI keeps its own sign-ins in ~/.superci (SUPERCI_HOME to put it elsewhere), by workspace, and reads no other
 tool's. On a machine with no browser, a sign-in can be given by name: SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_MODAL_TOKEN_ID and
-SUPERCI_MODAL_TOKEN_SECRET.", group(&["dashboard", "login", "logout", "status"]), group(&["jobs", "runs", "secrets", "artifacts", "usage"]), group(&["planes"]), group(&["runners", "queues", "accounts", "hosts", "images", "runner_images", "labels", "name", "machine", "limits", "caches"]),
+SUPERCI_MODAL_TOKEN_SECRET.", group(&["dashboard", "login", "logout", "status"]), group(&["jobs", "runs", "secrets", "artifacts", "usage"]), group(&["planes"]), group(&["runners", "queues", "accounts", "computers", "images", "runner_images", "labels", "name", "machine", "limits", "caches"]),
                 group(&["connections", "deliveries", "projects", "public_repos", "workflows", "repositories"]), group(&["keys"]), group(&["workspaces"]), group(&["leave"]))
         }
     }
@@ -835,8 +835,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             d.keep_secret(&name, &scope, &value, op == "create")?;
             Ok(Done { said: vec![format!("{name} is kept for {}: a run from a computer that names it (${{{{ secrets.{name} }}}}) gets it. It is in your control plane's cloud only, and is never shown again.", scope.said())], data: json!({ "ok": true, "name": name, "scope": scope }) })
         }
-        ("hosts", "approve") => {
-            let Some(code) = superci_core::hosts::code_of(w(2)) else { return usage("Give the code the computer shows: `superci hosts approve BCDF-GHJK`.") };
+        ("computers", "approve") => {
+            let Some(code) = superci_core::hosts::code_of(w(2)) else { return usage("Give the code the computer shows: `superci computers approve BCDF-GHJK`.") };
             let mut d = ready_to_set()?;
             in_use(&d)?;
             let runner = args.get("runner").unwrap_or_default().to_string();
@@ -844,14 +844,14 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let said = apply!(d, args, format!("let the computer showing {code} run jobs{into}"), "/hosts/approve", &[field("code", code.clone()), field("runner", runner)]);
             Ok(Done { said: vec![said], data: json!({ "ok": true, "code": code }) })
         }
-        ("hosts", "list") | ("hosts", "retrieve") => {
+        ("computers", "list") | ("computers", "retrieve") => {
             let d = signed_in();
             let plane = in_use(&d)?;
             let got = crate::cloudflare::plane_get(plane.url(), &d.status_key_value(), "/hosts")?;
             let size = |h: &Value| format!("{} {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
             let hosts = got["hosts"].as_array().cloned().unwrap_or_default();
             if w(1) == "retrieve" {
-                let Some(h) = hosts.iter().find(|h| h["id"] == w(2)) else { return Err(Fail::Failed(format!("No computer {} here: `superci hosts list` lists them.", w(2)))) };
+                let Some(h) = hosts.iter().find(|h| h["id"] == w(2)) else { return Err(Fail::Failed(format!("No computer {} here: `superci computers list` lists them.", w(2)))) };
                 let mut said = vec![format!("{} ({}) in {}: {}, SuperCI {}.", h["name"].as_str().unwrap_or_default(), w(2), h["runner"].as_str().unwrap_or_default(), size(h), h["version"].as_str().unwrap_or_default())];
                 let running: Vec<&str> = h["running"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 said.push(match h["on"].as_bool() {
@@ -860,7 +860,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     _ => "Off.".to_string(),
                 });
                 if let Some((free, disk)) = superci_core::hosts::short_of_disk(h).filter(|_| h["on"] == true) {
-                    said.push(format!("Too little free disk for a job: {free} GB free, and a job's disk is {disk} GB with {} GB kept free (`superci-host serve --disk-gb`).", superci_core::hosts::DISK_KEPT_GB));
+                    said.push(format!("Too little free disk for a job: {free} GB free, and a job's disk is {disk} GB with {} GB kept free (`superci-computer serve --disk-gb`).", superci_core::hosts::DISK_KEPT_GB));
                 }
                 if let Some(s) = h["stored"].as_object().filter(|o| !o.is_empty()) {
                     let gb = |k: &str| format!("{:.1} GB", s.get(k).and_then(Value::as_u64).unwrap_or(0) as f64 / 1e9);
@@ -870,20 +870,20 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
             let state = |h: &Value| match (h["on"].as_bool(), h["running"].as_array().map_or(0, Vec::len)) { (Some(true), 0) => "on".to_string(), (Some(true), n) => format!("{n} running"), _ => "off".to_string() };
             let mut said: Vec<String> = hosts.iter().map(|h| format!("{:<14} {:<24} {:<16} {:<28} {}", h["id"].as_str().unwrap_or_default(), h["name"].as_str().unwrap_or_default(), h["runner"].as_str().unwrap_or_default(), size(h), state(h))).collect();
-            if said.is_empty() { said.push(format!("No computers yet. On one: `curl -fsSL https://superci.dev/install-host.sh | sh`, then `superci-host serve --plane={}`.", plane.url())) }
+            if said.is_empty() { said.push(format!("No computers yet. On one: `curl -fsSL https://superci.dev/install-computer.sh | sh`, then `superci-computer serve --plane={}`.", plane.url())) }
             let waiting = got["waiting"].as_array().cloned().unwrap_or_default();
-            said.extend(waiting.iter().map(|j| format!("Waiting: {} with the code {} (`superci hosts approve {1}`)", j["name"].as_str().unwrap_or_default(), j["code"].as_str().unwrap_or_default())));
-            Ok(Done { said, data: json!({ "hosts": hosts, "waiting": waiting }) })
+            said.extend(waiting.iter().map(|j| format!("Waiting: {} with the code {} (`superci computers approve {1}`)", j["name"].as_str().unwrap_or_default(), j["code"].as_str().unwrap_or_default())));
+            Ok(Done { said, data: json!({ "computers": hosts, "waiting": waiting }) })
         }
-        ("hosts", "update") => {
-            if w(2).is_empty() || !args.has("clear-caches") { return usage("Say which and what: `superci hosts update ID --clear-caches` (ids are in `superci hosts list`).") }
+        ("computers", "update") => {
+            if w(2).is_empty() || !args.has("clear-caches") { return usage("Say which and what: `superci computers update ID --clear-caches` (ids are in `superci computers list`).") }
             let mut d = ready_to_set()?;
             in_use(&d)?;
             apply!(d, args, format!("clear the caches of the computer {}", w(2)), "/hosts/clear", &[field("id", w(2).to_string())]);
             Ok(Done { said: vec![format!("{}'s caches are cleared when it next asks (within seconds when it is on).", w(2))], data: json!({ "ok": true, "host": w(2) }) })
         }
-        ("hosts", "delete") => {
-            if w(2).is_empty() { return usage("Say which: `superci hosts delete ID --confirm` (ids are in `superci hosts list`).") }
+        ("computers", "delete") => {
+            if w(2).is_empty() { return usage("Say which: `superci computers delete ID --confirm` (ids are in `superci computers list`).") }
             confirmed(args, &format!("take the computer {} out of the CI", w(2)))?;
             let mut d = ready_to_set()?;
             in_use(&d)?;

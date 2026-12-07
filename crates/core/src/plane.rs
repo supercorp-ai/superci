@@ -7433,7 +7433,7 @@ impl<'a> ControlPlane<'a> {
             self.store.delete(&k).await?;
             if let Ok(e) = serde_json::from_str::<cache::Entry>(&v) { gone.push((e.region.clone(), e.pieces.iter().map(|(p, _)| format!("{}/{p}", e.prefix(&cache::artifact_ns(&run)))).collect())) }
         }
-        // (What your own computers keep, each removes itself: see superci-host's `cache`.)
+        // (What your own computers keep, each removes itself: see superci-computer's `cache`.)
         gone.retain(|(region, _)| !crate::hosts::is_cache_region(region));
         if gone.is_empty() { return Ok(()) }
         let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(()) };

@@ -1,7 +1,7 @@
 //! A Linux VM on this computer: SuperCI's init booted from an initramfs, its disks given, its network SuperCI's own
 //! (superci-net: the internet and nothing else), its console kept in a file. On Linux with KVM, Cloud Hypervisor runs
 //! it (its network device over vhost-user); on a Mac, Apple's Virtualization framework, in this process (its network
-//! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_HOST_KIT`): the kernel
+//! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_COMPUTER_KIT`): the kernel
 //! `vmlinux` (on a Mac, SuperCI's own arm64 `Image`, from scripts/kernel), `superci-init` and `mke2fs` (static Linux programs), and on Linux
 //! `cloud-hypervisor`.
 use std::io::Write;
@@ -56,8 +56,8 @@ impl Kit {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let executable = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string());
         for &(name, bytes) in CARRIED {
-            if bytes.is_empty() && name == "vmlinux" { return Err("this build of superci-host carries no kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)".into()) }
-            if bytes.is_empty() { return Err("this build of superci-host carries no VM programs (./build.sh makes them)".into()) }
+            if bytes.is_empty() && name == "vmlinux" { return Err("this build of superci-computer carries no kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)".into()) }
+            if bytes.is_empty() { return Err("this build of superci-computer carries no VM programs (./build.sh makes them)".into()) }
             let at = dir.join(name);
             if std::fs::read(&at).ok().as_deref() != Some(bytes) { std::fs::write(&at, bytes).map_err(|e| e.to_string())?; executable(&at)?; }
         }
@@ -77,9 +77,9 @@ impl Kit {
         Kit::find(Some(&dir.to_string_lossy()))
     }
 
-    /// The kit at `given`, else `SUPERCI_HOST_KIT`; why not, when it is not whole.
+    /// The kit at `given`, else `SUPERCI_COMPUTER_KIT`; why not, when it is not whole.
     pub fn find(given: Option<&str>) -> Result<Kit, String> {
-        let dir = given.map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|d| !d.is_empty()).ok_or("no VM kit: set --kit or SUPERCI_HOST_KIT")?;
+        let dir = given.map(str::to_string).or_else(|| std::env::var("SUPERCI_COMPUTER_KIT").ok()).filter(|d| !d.is_empty()).ok_or("no VM kit: set --kit or SUPERCI_COMPUTER_KIT")?;
         let dir = PathBuf::from(dir);
         match FILES.iter().find(|f| !dir.join(f).is_file()) {
             Some(missing) => Err(format!("the VM kit at {} has no {missing}", dir.display())),

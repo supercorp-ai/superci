@@ -2195,6 +2195,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-computer"
+version = "0.21.1"
+dependencies = [
+ "block2",
+ "libc",
+ "objc2",
+ "objc2-foundation",
+ "objc2-virtualization",
+ "serde",
+ "serde_json",
+ "sha2",
+ "superci-core",
+ "superci-net",
+ "superci-testkit",
+ "ureq",
+]
+
+[[package]]
 name = "superci-core"
 version = "0.21.1"
 dependencies = [
@@ -2210,24 +2228,6 @@ dependencies = [
  "sha2",
  "url",
  "yaml-rust2",
-]
-
-[[package]]
-name = "superci-host"
-version = "0.21.1"
-dependencies = [
- "block2",
- "libc",
- "objc2",
- "objc2-foundation",
- "objc2-virtualization",
- "serde",
- "serde_json",
- "sha2",
- "superci-core",
- "superci-net",
- "superci-testkit",
- "ureq",
 ]
 
 [[package]]

@@ -9,15 +9,15 @@ use std::time::Duration;
 /// Where the releases' files are (a debug build may be pointed elsewhere, for its tests).
 fn releases() -> String {
     #[cfg(debug_assertions)]
-    if let Some(r) = std::env::var("SUPERCI_HOST_RELEASES").ok().filter(|r| !r.is_empty()) { return r }
+    if let Some(r) = std::env::var("SUPERCI_COMPUTER_RELEASES").ok().filter(|r| !r.is_empty()) { return r }
     "https://github.com/supercorp-ai/superci/releases/download".into()
 }
 
-/// The release file's name for this computer: `superci-host-<system>-<cpu>`, as npm's packages name them.
+/// The release file's name for this computer: `superci-computer-<system>-<cpu>`, as npm's packages name them.
 pub fn file() -> String {
     let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
     let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
-    format!("superci-host-{os}-{cpu}")
+    format!("superci-computer-{os}-{cpu}")
 }
 
 /// Puts `version`'s program in `exe`'s place; why not, when it was not.

@@ -1,4 +1,4 @@
-//! A job in a VM of its own on "this computer" (Linux with KVM): `superci-host serve` makes the disk of an image
+//! A job in a VM of its own on "this computer" (Linux with KVM): `superci-computer serve` makes the disk of an image
 //! (GitHub's runner image, smaller than the full one it runs by default), runs a job's script as root in it, keeps the
 //! job running while the service is ended and started again (taken on, not started anew), and ends its VM when told.
 //!
@@ -26,19 +26,19 @@ fn kit() -> Option<PathBuf> {
 }
 
 fn temp(what: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("superci-host-vm-{what}-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    let dir = std::env::temp_dir().join(format!("superci-computer-vm-{what}-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-/// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
+/// `superci-computer serve` on "this computer", asking every 50 ms, its lines read as they come.
 fn serving(plane: &str, folder: &Path, kit: Option<&Path>) -> (Child, Receiver<String>) { serving_disks(plane, folder, kit, 4) }
 
 /// The same, each job's disk `disk_gb`.
 fn serving_disks(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32) -> (Child, Receiver<String>) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_superci-computer"));
     c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), "--image=ghcr.io/actions/actions-runner:latest"])
-        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_COMPUTER_EVERY_MS", "50").env_remove("SUPERCI_COMPUTER_VM").env_remove("SUPERCI_COMPUTER_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -156,7 +156,7 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let Some(kit) = kit() else { return };
     let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("computer.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_computer_x" }).to_string()).unwrap();
     let (mut service, rx) = serving(&plane, &folder, Some(&kit));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
     assert_eq!(line_with(&rx, "Job a", Duration::from_secs(30)), "Job a started.");
@@ -189,7 +189,7 @@ fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
     let Some(kit) = kit() else { return };
     let (plane, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("deleted");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("computer.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_computer_x" }).to_string()).unwrap();
     let (mut service, rx) = serving(&plane, &folder, Some(&kit));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
     assert_eq!(line_with(&rx, "Job b", Duration::from_secs(30)), "Job b started.");
@@ -201,12 +201,12 @@ fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
     let _ = service.kill();
     let _ = service.wait();
     let home = temp("home");
-    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-computer")).args(["delete", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
     assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("Add --confirm."), "{o:?}");
     assert!(folder.exists() && alive(pid));
-    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-computer")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
     let said = String::from_utf8_lossy(&o.stdout).to_string();
-    assert!(o.status.success() && said.contains("Job b ended.") && said.contains(&format!("This computer is out of the CI at {plane}.")) && said.contains("Nothing of superci-host is left here but the program"), "{o:?}");
+    assert!(o.status.success() && said.contains("Job b ended.") && said.contains(&format!("This computer is out of the CI at {plane}.")) && said.contains("Nothing of superci-computer is left here but the program"), "{o:?}");
     // As before: no folder, no job's process (nor its VM's).
     until(Duration::from_secs(10), "its job's process runs on", || !alive(pid), String::new);
     assert!(!folder.exists());

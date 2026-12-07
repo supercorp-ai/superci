@@ -1,7 +1,7 @@
 //! Jobs on your own computers, as the control plane places them: a job goes to a computer of a runner in its queue
 //! that is on and has room for it, as an offer that computer takes once, on its next ask, with its runner's
 //! single-use config; one not taken in time goes to the next runner; a computer that stops answering is lost, as a
-//! spot machine taken back, and told to stop the job when it comes back. (The computer's own side, `superci-host`,
+//! spot machine taken back, and told to stop the job when it comes back. (The computer's own side, `superci-computer`,
 //! is tested in its crate; here it is played by its requests.)
 use serde_json::{json, Value};
 use superci_testkit::{serve, Served};

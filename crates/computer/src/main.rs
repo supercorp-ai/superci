@@ -1,7 +1,7 @@
-//! `superci-host`: this computer as a runner of a SuperCI CI. Small and on its own (no dashboard, no control planes
+//! `superci-computer`: this computer as a runner of a SuperCI CI. Small and on its own (no dashboard, no control planes
 //! inside), so it fits small machines. It joins by a code a signed-in person approves, keeps the host key it is given
 //! (and nothing else: no cloud or GitHub sign-in), and from then on only asks the control plane, over outgoing
-//! connections. Computers are managed from `superci hosts …`.
+//! connections. Computers are managed from `superci computers …`.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -16,22 +16,22 @@ mod update;
 mod service;
 mod vm;
 
-const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
+const HELP: &str = "superci-computer — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
-  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR]
-  superci-host service create [serve's flags]
-  superci-host service delete [--folder=DIR]
-  superci-host delete --confirm [--folder=DIR]
+  superci-computer serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR]
+  superci-computer service create [serve's flags]
+  superci-computer service delete [--folder=DIR]
+  superci-computer delete --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
-        `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
-        own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
+        `superci computers approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
+        own key, in --folder (else ~/.superci/computer): no cloud or GitHub sign-in.
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
-        --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
+        --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_COMPUTER_KIT; else fetched).
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
-delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
+delete  Takes this computer out of its CI and leaves nothing of superci-computer but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed.
 
   --version  This program's version.
@@ -64,18 +64,18 @@ impl Args {
 /// How often a joined computer asks the control plane, in seconds (as the control plane's `hosts::ASK_S`).
 const ASK_S: u64 = 3;
 
-/// What this computer keeps once joined, in `host.json` in its folder (only its owner may read it).
+/// What this computer keeps once joined, in `computer.json` in its folder (only its owner may read it).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Kept { plane: String, host: String, runner: String, key: String }
 
 /// The folder this computer's runner keeps its things in: `--folder`, else `host` in SuperCI's folder.
 fn folder(args: &Args) -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
-    args.get("folder").map(PathBuf::from).or_else(|| var("SUPERCI_HOME").or_else(|| var("HOME").map(|h| h.join(".superci"))).map(|r| r.join("host")))
+    args.get("folder").map(PathBuf::from).or_else(|| var("SUPERCI_HOME").or_else(|| var("HOME").map(|h| h.join(".superci"))).map(|r| r.join("computer")))
 }
 
 /// What was kept, if this computer joined.
-fn kept(folder: &Path) -> Option<Kept> { std::fs::read_to_string(folder.join("host.json")).ok().and_then(|t| serde_json::from_str(&t).ok()) }
+fn kept(folder: &Path) -> Option<Kept> { std::fs::read_to_string(folder.join("computer.json")).ok().and_then(|t| serde_json::from_str(&t).ok()) }
 
 fn keep(folder: &Path, k: &Kept) -> Result<()> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
@@ -83,11 +83,11 @@ fn keep(folder: &Path, k: &Kept) -> Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(&mut o.open(folder.join("host.json")).map_err(failed)?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
+    std::io::Write::write_all(&mut o.open(folder.join("computer.json")).map_err(failed)?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
 }
 
-/// How long to wait between two asks (`SUPERCI_HOST_EVERY_MS` in tests), else `default_s`.
-fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPERCI_HOST_EVERY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(default_s * 1000)) }
+/// How long to wait between two asks (`SUPERCI_COMPUTER_EVERY_MS` in tests), else `default_s`.
+fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPERCI_COMPUTER_EVERY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(default_s * 1000)) }
 
 /// This computer's system and architecture, as the control plane says them.
 #[cfg(target_os = "macos")] const OS: &str = "macos";
@@ -160,10 +160,10 @@ type Disk = std::sync::Arc<std::sync::Mutex<Option<std::result::Result<PathBuf, 
 /// The jobs' VMs running here, by their runner's name; the folder their folders are in; and the disk they boot from.
 struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String }
 
-/// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
+/// What starts a job's VM in a debug build, in place of one: `SUPERCI_COMPUTER_VM`, a program given the runner's name
 /// and its work on its input.
 #[cfg(debug_assertions)]
-fn stand_in() -> Option<String> { std::env::var("SUPERCI_HOST_VM").ok().filter(|v| !v.is_empty()) }
+fn stand_in() -> Option<String> { std::env::var("SUPERCI_COMPUTER_VM").ok().filter(|v| !v.is_empty()) }
 #[cfg(not(debug_assertions))]
 fn stand_in() -> Option<String> { None }
 
@@ -295,13 +295,13 @@ fn old_kits(folder: &Path) {
     }
 }
 
-/// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
+/// The job image's disk, made in the background (with a VM kit), by `superci-computer disk` in a process of its own (on a
 /// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
 /// runner's folder from GitHub's runner image over it.
 fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
     let disk: Disk = Default::default();
     let set = |d: &Disk, v| *d.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
-    let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty());
+    let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_COMPUTER_KIT").ok()).filter(|k| !k.is_empty());
     // (A kit given is used as it is; else this version's own is made in the folder, as the disk's first step.)
     let kit = match &given {
         Some(k) => match vm::Kit::find(Some(k)) {
@@ -314,7 +314,7 @@ fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
     };
     let image = args.get("image").unwrap_or(FULL_IMAGE).to_string();
     println!("Making the job image's disk ({image}).");
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-computer".into()));
     command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}")]);
     let made = disk.clone();
     let fetch = given.is_none().then(|| PathBuf::from(&kit));
@@ -340,7 +340,7 @@ fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
 /// `disk --folder=DIR --image=REF`: the image's disk, made (or found made) in the folder; its path.
 fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), args.get("image").unwrap_or(FULL_IMAGE));
-    let kit = match args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty()) {
+    let kit = match args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_COMPUTER_KIT").ok()).filter(|k| !k.is_empty()) {
         Some(k) => vm::Kit::find(Some(&k)),
         None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&folder)) }
     }.map_err(Fail::Failed)?;
@@ -399,13 +399,13 @@ fn join(plane: &str, name: Option<&str>) -> Result<Kept> {
     let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
     if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
     let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
-    println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
+    println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci computers approve {code}`.");
     loop {
         std::thread::sleep(every(got["poll_s"].as_u64().unwrap_or(5)));
         match ask(plane, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
             Ok((200, k)) => return Ok(Kept { plane: plane.to_string(), host: k["host"].as_str().unwrap_or_default().into(), runner: k["runner"].as_str().unwrap_or_default().into(), key: k["key"].as_str().unwrap_or_default().into() }),
             Ok((202, _)) | Err(_) => {}
-            Ok((_, e)) => return Err(Fail::Failed(format!("{}. Run `superci-host serve` again for a new code.", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
+            Ok((_, e)) => return Err(Fail::Failed(format!("{}. Run `superci-computer serve` again for a new code.", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
         }
     }
 }
@@ -418,9 +418,9 @@ fn serve(args: &Args) -> Result<()> {
     let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb())?;
     let k = match kept(&folder) {
         Some(k) if given.as_ref().is_none_or(|g| *g == k.plane) => k,
-        Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
+        Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci computers delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
         None => {
-            let Some(plane) = given else { return Err(Fail::Usage("Say which control plane: `superci-host serve --plane=https://…` (the command on its dashboard page, Providers → Your own computer).".into())) };
+            let Some(plane) = given else { return Err(Fail::Usage("Say which control plane: `superci-computer serve --plane=https://…` (the command on its dashboard page, Providers → Your own computer).".into())) };
             let k = join(&plane, args.get("name"))?;
             keep(&folder, &k)?;
             k
@@ -477,8 +477,8 @@ fn serve(args: &Args) -> Result<()> {
                 }
             }
             Ok((401, _)) => {
-                let _ = std::fs::remove_file(folder.join("host.json"));
-                break Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-host serve --plane=…` joins it again.".into())
+                let _ = std::fs::remove_file(folder.join("computer.json"));
+                break Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-computer serve --plane=…` joins it again.".into())
             }
             // (Said once, and asked again.)
             Ok((status, said)) => { if !down { println!("The control plane answered {status}{}; asking again.", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down = true }
@@ -498,7 +498,7 @@ fn service(args: &Args) -> Result<()> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into()))?;
     match args.words.get(1).map(String::as_str) {
         Some("create") => {
-            if kept(&folder).is_none() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
+            if kept(&folder).is_none() { return Err(Fail::Usage("Join this computer first: `superci-computer serve --plane=…`.".into())) }
             let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
@@ -513,7 +513,7 @@ fn service(args: &Args) -> Result<()> {
             println!("{}", if had { "Stopped: no longer started with this computer. Jobs running go on to their end." } else { "No service here." });
             Ok(())
         }
-        _ => Err(Fail::Usage(format!("superci-host service create|delete.\n\n{HELP}"))),
+        _ => Err(Fail::Usage(format!("superci-computer service create|delete.\n\n{HELP}"))),
     }
 }
 
@@ -534,8 +534,8 @@ fn delete(args: &Args) -> Result<()> {
     if let Some(k) = kept(&folder) {
         match ask(&k.plane, "/hosts/leave", Some(&k.key), &json!({})) {
             Ok((200 | 401, _)) => println!("This computer is out of the CI at {}.", k.plane),
-            Ok((status, said)) => println!("The control plane answered {status}{}: take it out there too (`superci hosts delete {} --confirm`).", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default(), k.host),
-            Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
+            Ok((status, said)) => println!("The control plane answered {status}{}: take it out there too (`superci computers delete {} --confirm`).", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default(), k.host),
+            Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci computers delete {} --confirm`).", k.host),
         }
     }
     // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
@@ -549,8 +549,8 @@ fn delete(args: &Args) -> Result<()> {
             println!("Its folder {} is empty (the folder it is in is not this user's to change).", folder.display());
         }
     }
-    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_else(|_| "superci-host".into());
-    println!("Nothing of superci-host is left here but the program ({exe}).");
+    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_else(|_| "superci-computer".into());
+    println!("Nothing of superci-computer is left here but the program ({exe}).");
     Ok(())
 }
 
@@ -564,7 +564,7 @@ fn job(args: &Args) -> Result<()> {
 }
 
 fn run(args: &Args) -> Result<()> {
-    if args.flags.contains_key("version") { println!("superci-host {}", env!("CARGO_PKG_VERSION")); return Ok(()) }
+    if args.flags.contains_key("version") { println!("superci-computer {}", env!("CARGO_PKG_VERSION")); return Ok(()) }
     match args.words.first().map(String::as_str) {
         Some("serve") => serve(args),
         Some("job") => job(args),

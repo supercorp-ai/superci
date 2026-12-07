@@ -3,7 +3,7 @@
 //!
 //! The join is a device-code flow (RFC 8628): the computer asks for a code (`POST /hosts/join`), shows it, and asks
 //! every few seconds whether it was approved (`POST /hosts/join/poll`); a person approves it on a computer that looks
-//! after the CI (`POST /hosts/approve`, the dashboard's or `superci hosts approve CODE`). The first ask after that
+//! after the CI (`POST /hosts/approve`, the dashboard's or `superci computers approve CODE`). The first ask after that
 //! gets the key, once.
 //!
 //! Work: a joined computer asks every few seconds (`POST /hosts/hello`), saying the room it has and the jobs it runs.
@@ -28,7 +28,7 @@ pub const POLL_S: u64 = 5;
 /// The most joins that may wait at once (anyone may ask for a code; nothing is given before a person approves).
 pub const MAX_WAITING: usize = 20;
 /// What a host key begins with.
-pub const KEY_PREFIX: &str = "superci_host_";
+pub const KEY_PREFIX: &str = "superci_computer_";
 /// The letters a code is made of: no vowels (no words), none that look alike.
 const CODE_LETTERS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 /// The provider of runners made of people's own computers.
@@ -40,7 +40,7 @@ pub const OFFER_MS: u64 = 15_000;
 /// A computer heard from this recently is on: jobs are offered to it.
 pub const ON_MS: u64 = 60_000;
 
-/// Where a job's VM reaches its computer's cache node (the stack's metadata address; see superci-host's `cache`): it
+/// Where a job's VM reaches its computer's cache node (the stack's metadata address; see superci-computer's `cache`): it
 /// keeps the job's cache entries on the computer and asks the control plane, with the job's own token, what the job
 /// may read and write, as every machine's `superci-cache` asks.
 /// What a computer keeps free on its disk besides its jobs' disks.
@@ -54,7 +54,7 @@ pub fn short_of_disk(h: &Value) -> Option<(u64, u64)> {
 
 pub const CACHE_NODE: &str = "http://169.254.169.254:82";
 /// What the control plane gives a computer's job in place of a link to a cache object: this, then the object's name.
-pub const CACHE_OBJECT: &str = "superci-host:";
+pub const CACHE_OBJECT: &str = "superci-computer:";
 /// The cache "region" of a computer's jobs: its own.
 pub fn cache_region(host: &str) -> String { format!("host-{host}") }
 pub fn is_cache_region(region: &str) -> bool { region.starts_with("host-") }
@@ -275,7 +275,7 @@ pub async fn clear(store: &dyn Store, now: u64, id: &str, by: &str) -> Result<Re
     Ok(Response::json(&json!({ "ok": true, "host": id })))
 }
 
-/// A computer takes itself out (`superci-host delete`), by its own key: as `delete`, in the record by its name.
+/// A computer takes itself out (`superci-computer delete`), by its own key: as `delete`, in the record by its name.
 pub async fn leave(store: &dyn Store, now: u64, key: &str) -> Result<Response> {
     let Some(host) = of_key(store, key).await? else { return Ok(error(401, "This key is not one of this CI's computers")) };
     delete(store, now, &host.id, &format!("the computer {}", host.machine.name)).await
@@ -293,7 +293,7 @@ pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
 /// with its runner's config) and the ones to stop (told to, or none of its own any more). When it was last heard
 /// from is kept half a minute apart at most, and at once when its room or what it runs changed.
 pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Result<Response> {
-    let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci-host serve`")) };
+    let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci-computer serve`")) };
     let v: Value = serde_json::from_slice(body).unwrap_or_default();
     let Some(mut room) = Room::of(&v["room"]) else { return Ok(error(400, "Say the computer's room (jobs, cpus, memory_mb, job_cpus, job_memory_mb, job_disk_gb) and the jobs it runs")) };
     let running: Vec<&str> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();

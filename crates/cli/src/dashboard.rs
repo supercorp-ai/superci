@@ -6906,7 +6906,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
             if kept(h) == 0 || h["clearing"] == true { String::new() } else { format!(r#"<form method="post" action="/hosts/clear"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Clear caches</button></form>"#, esc(h["id"].as_str().unwrap_or_default())) },
             esc(h["id"].as_str().unwrap_or_default()), stores(h))
     }).collect();
-    let command = format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", v.plane.url());
+    let command = format!("curl -fsSL https://superci.dev/install-computer.sh | sh\nsuperci-computer serve --plane={}", v.plane.url());
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };
     let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="steps">{joined}</ul>"#) };
     format!(r#"<div class="bar"><h1 class="page-title">Your own computer</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#, esc(&command))
