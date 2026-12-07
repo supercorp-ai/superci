@@ -41,16 +41,27 @@ pub fn image(folder: &Path) -> Result<PathBuf, String> {
     let (url, build) = latest()?;
     let at = dir(folder, &build);
     if at.join("ready").is_file() { return Ok(at) }
-    // (A half-made image is made again from its start; the restore image is kept until the install is done.)
+    // (A half-made image is made again from its start, or from its setup once installed; the restore image is kept
+    // until the install is done.)
     let making = folder.join("macos").join(format!("{build}.making"));
-    let _ = std::fs::remove_dir_all(&making);
-    std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
-    let restore = folder.join("macos").join(format!("{build}.ipsw"));
-    download(&url, &restore)?;
-    install(&restore, &making)?;
-    let _ = std::fs::remove_file(&restore);
+    if !making.join("installed").is_file() {
+        let _ = std::fs::remove_dir_all(&making);
+        std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
+        let restore = folder.join("macos").join(format!("{build}.ipsw"));
+        download(&url, &restore)?;
+        install(&restore, &making)?;
+        std::fs::write(making.join("installed"), "").map_err(|e| e.to_string())?;
+        // (Its disk as installed, for a setup tried again: an APFS clone, no room taken until they differ.)
+        clone(&making.join("disk.img"), &making.join("installed.img"))?;
+        clone(&making.join("aux.img"), &making.join("installed-aux.img"))?;
+        let _ = std::fs::remove_file(&restore);
+    } else {
+        clone(&making.join("installed.img"), &making.join("disk.img"))?;
+        clone(&making.join("installed-aux.img"), &making.join("aux.img"))?;
+    }
     eprintln!("Setting macOS up (Setup Assistant, then the runner).");
     setup(mtm, &making)?;
+    for f in ["installed", "installed.img", "installed-aux.img"] { let _ = std::fs::remove_file(making.join(f)); }
     std::fs::write(making.join("ready"), "").map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&at);
     std::fs::rename(&making, &at).map_err(|e| e.to_string())?;
@@ -99,7 +110,7 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
         let r = agent.get(url).header("range", &format!("bytes={from}-")).call().map_err(|e| e.to_string());
         let mut r = match r { Ok(r) if r.status() == 206 => r, Ok(r) => return Err(format!("{url}: {}", r.status())), Err(e) if tries < 5 => { tries += 1; eprintln!("  {e}; going on."); std::thread::sleep(Duration::from_secs(5)); continue } Err(e) => return Err(format!("{url}: {e}")) };
         let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|e| e.to_string())?;
-        let mut body = r.body_mut().with_config().limit(whole).reader();
+        let mut body = r.body_mut().with_config().limit(whole - from + 1).reader();
         let (mut buf, mut said) = (vec![0u8; 1 << 20], from * 10 / whole);
         loop {
             match body.read(&mut buf) {
@@ -120,7 +131,7 @@ struct Machine { hardware: Retained<VZMacHardwareModel>, aux: PathBuf, disk: Pat
 impl Machine {
     /// A VM configuration of it: its size, a new machine identifier (each boot is a machine of its own), a screen,
     /// keyboard and mouse, and its network the socket `link`.
-    fn config(&self, cpus: usize, memory_mb: u64, link: &std::os::unix::net::UnixDatagram) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
+    fn config(&self, cpus: usize, memory_mb: u64, link: Option<&std::os::unix::net::UnixDatagram>) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
         use std::os::fd::AsRawFd;
         let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
         unsafe {
@@ -141,11 +152,13 @@ impl Machine {
             config.setPointingDevices(&NSArray::from_slice(&[&**VZUSBScreenCoordinatePointingDeviceConfiguration::new()]));
             let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(&self.disk), false).map_err(|e| format!("{}: {}", self.disk.display(), e.localizedDescription()))?;
             config.setStorageDevices(&NSArray::from_slice(&[&**VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &disk)]));
-            let nic = VZVirtioNetworkDeviceConfiguration::new();
-            let handle = objc2_foundation::NSFileHandle::initWithFileDescriptor_closeOnDealloc(objc2_foundation::NSFileHandle::alloc(), link.as_raw_fd(), false);
-            nic.setAttachment(Some(&VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &handle)));
-            nic.setMACAddress(&VZMACAddress::randomLocallyAdministeredAddress());
-            config.setNetworkDevices(&NSArray::from_slice(&[&**nic]));
+            if let Some(link) = link {
+                let nic = VZVirtioNetworkDeviceConfiguration::new();
+                let handle = objc2_foundation::NSFileHandle::initWithFileDescriptor_closeOnDealloc(objc2_foundation::NSFileHandle::alloc(), link.as_raw_fd(), false);
+                nic.setAttachment(Some(&VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &handle)));
+                nic.setMACAddress(&VZMACAddress::randomLocallyAdministeredAddress());
+                config.setNetworkDevices(&NSArray::from_slice(&[&**nic]));
+            }
             config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
             config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription()))?;
             Ok(config)
@@ -182,8 +195,9 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
     let machine = Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img") };
     let cpus = SETUP_CPUS.max(unsafe { needs.minimumSupportedCPUCount() });
     let memory = SETUP_MEMORY_MB.max(unsafe { needs.minimumSupportedMemorySize() } >> 20);
-    let (link, _other) = superci_net::pair().map_err(|e| e.to_string())?;
-    let config = machine.config(cpus, memory, &link)?;
+    // (No network: Apple's installer reaches Apple through its own way; a network card here takes the guest's
+    // requests and the install fails at its security update, "failed to install splat".)
+    let config = machine.config(cpus, memory, None)?;
     eprintln!("Installing macOS.");
     let done: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
     let to = done.clone();
@@ -300,6 +314,9 @@ impl Screen {
         }).collect()
     }
 
+    /// A point on the screen, by its share of the width and of the height from the bottom.
+    fn at(&self, x: f64, y: f64) -> NSPoint { let b = self.view.bounds(); NSPoint::new(x * b.size.width, y * b.size.height) }
+
     /// The screen's pixels as a PNG (what it showed when it stopped).
     fn png(&self) -> Vec<u8> {
         let bounds = self.view.bounds();
@@ -373,7 +390,7 @@ fn key_of(c: char) -> Option<(u16, bool)> {
 }
 
 /// The buttons Setup Assistant's screens are answered with, first found first: what shares nothing, skips, or goes on.
-const BUTTONS: &[&str] = &["Not Now", "Set Up Later", "Skip", "Don't Use", "Only Download Automatically", "Agree", "Continue", "Get Started"];
+const BUTTONS: &[&str] = &["Not Now", "Set Up Later", "Sign in Later in Settings", "Skip", "Don't Use", "Only Download Automatically", "Agree", "Continue", "Get Started", "Adult"];
 /// Choices left off (each is a checkbox's words): what would share with Apple or turn on what jobs do not need.
 const UNCHECKED: &[&str] = &["Share Mac Analytics with Apple", "Enable Location Services", "Enable Ask Siri", "Share crash and usage data with app developers", "Improve Siri & Dictation"];
 
@@ -384,7 +401,7 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
     let machine = Machine::kept(dir)?;
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     let stack = Stack::start(stack_end, Settings::new(setup_script().into_bytes()));
-    let config = machine.config(SETUP_CPUS, SETUP_MEMORY_MB, &vm_end)?;
+    let config = machine.config(SETUP_CPUS, SETUP_MEMORY_MB, Some(&vm_end))?;
     let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
     let started: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
     let to = started.clone();
@@ -412,20 +429,45 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
 /// Setup Assistant, screen by screen, until the desktop (its menu bar's Finder) shows.
 fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
     let (until, mut last, mut since, mut account) = (Instant::now() + SETUP_MOST, String::new(), Instant::now(), false);
+    let (mut last_enter, mut country, mut started) = (Instant::now(), false, false);
     loop {
         if Instant::now() > until { return Err("Setup Assistant took more than 20 minutes".into()) }
         if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped during Setup Assistant".into()) }
         pump(Duration::from_secs(2));
         let texts = screen.read();
-        let seen: String = texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ");
-        if seen != last { eprintln!("  screen: {}", seen.chars().take(160).collect::<String>()); last = seen.clone(); since = Instant::now() }
+        // (The menu bar's clock left out: a screen that stays is the same screen.)
+        let seen: String = texts.iter().map(|t| t.text.as_str()).filter(|t| !t.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b':' && w[2].is_ascii_digit())).collect::<Vec<_>>().join(" | ");
+        if seen != last { eprintln!("  screen: {}", seen); last = seen.clone(); since = Instant::now() }
         if since.elapsed() > STUCK { return Err(format!("Setup Assistant stayed on one screen ({})", last.chars().take(120).collect::<String>())) }
         let has = |s: &str| texts.iter().any(|t| t.text.contains(s));
         let exactly = |s: &str| texts.iter().find(|t| t.text.trim() == s).cloned();
         // The desktop: Finder's menu bar, and no assistant window.
         if exactly("Finder").is_some() && !has("Continue") && texts.iter().any(|t| t.text.trim() == "Go") { return Ok(()) }
-        // The first screen: the language list, English first and chosen.
-        if has("English") && has("Español") && !has("Continue") { screen.enter(); continue }
+        // Or the welcome's Get Started answered, its screen gone (the menu bar comes later at times).
+        if started && exactly("Get Started").is_none() { pump(Duration::from_secs(5)); return Ok(()) }
+        // The language list (chosen by the greeting it was left on): English, then on.
+        if has("English (UK)") && has("Deutsch") {
+            // English chosen once the list's own title says so; then its arrow, at the window's bottom right
+            // (Return would take the greeting's language).
+            if exactly("Language").is_some() { screen.click(screen.at(0.754, 0.20)); pump(Duration::from_secs(5)) }
+            else if let Some(e) = exactly("English") { screen.click(e.at) }
+            continue
+        }
+        // A screen in another language (the language went by too soon): back to the list.
+        let words: Vec<&str> = texts.iter().map(|t| t.text.as_str()).filter(|t| t.chars().filter(|c| c.is_alphabetic()).count() > 3).collect();
+        if words.len() >= 5 && words.iter().filter(|t| t.chars().any(|c| c.is_alphabetic() && !c.is_ascii())).count() * 2 > words.len() {
+            screen.click(screen.at(0.248, 0.792));
+            continue
+        }
+        // The country: the United States (its keyboard is the one typed with here).
+        if has("Select Your Country or Region") && !country {
+            let Some(first) = texts.iter().find(|t| t.text.contains("Select Your Country")).cloned() else { continue };
+            screen.click(NSPoint::new(first.at.x, first.at.y - 60.0));
+            screen.typed("United States");
+            pump(Duration::from_secs(1));
+            country = true;
+            continue
+        }
         if (has("Create a Mac Account") || has("Full Name")) && !account {
             let Some(name) = texts.iter().find(|t| t.text.contains("Full Name")).cloned() else { continue };
             screen.click(name.at);
@@ -441,35 +483,65 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
             if let Some(b) = exactly("Continue") { screen.click(b.at) }
             continue
         }
-        if let Some(t) = UNCHECKED.iter().find_map(|c| exactly(c)) {
+        if let Some(t) = UNCHECKED.iter().find_map(|c| texts.iter().find(|t| t.text.ends_with(c)).cloned()) {
             // (Each once: a second click would turn it on again; the screen changes after Continue.)
             if !last.contains("[unchecked]") { screen.click(NSPoint::new(t.at.x - (t.text.len() as f64 * 3.5) - 14.0, t.at.y)); last.push_str(" [unchecked]"); }
         }
-        if let Some(b) = BUTTONS.iter().find_map(|b| exactly(b)) { screen.click(b.at) }
+        // The Apple Account: its other options' menu (read with its chevron), then signing in later.
+        if has("Sign In to Your Apple Account") && exactly("Sign in Later in Settings").is_none() && exactly("Skip").is_none() {
+            if let Some(o) = texts.iter().find(|t| t.text.starts_with("Other Sign-In Options")) { screen.click(o.at); pump(Duration::from_secs(1)) }
+            continue
+        }
+        // A confirmation over the screen: its own answer (the screen's buttons still show behind it).
+        if has("Are you sure") {
+            if let Some(b) = ["Skip", "Don't Use", "Continue"].iter().find_map(|b| exactly(b)) { screen.click(b.at); continue }
+        }
+        if let Some(b) = BUTTONS.iter().find_map(|b| exactly(b)) { started |= b.text.trim() == "Get Started"; screen.click(b.at); continue }
+        // The first screen, its greeting in one language after another: Return goes on in any (the language is
+        // chosen on the next). (Any other screen with nothing to answer: Return, at most every 10 s.)
+        if texts.len() <= 3 && last_enter.elapsed() > Duration::from_secs(10) { screen.enter(); last_enter = Instant::now() }
     }
 }
 
 /// In the VM's Terminal, the setup script from the metadata address run with sudo; done when the VM powers off.
 fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
-    // Spotlight, then Terminal.
-    screen.key(49, " ", false, true);
-    pump(Duration::from_secs(2));
-    screen.typed("Terminal");
-    pump(Duration::from_secs(1));
-    screen.enter();
-    let until = Instant::now() + Duration::from_secs(60);
-    while !screen.read().iter().any(|t| t.text.contains("runner@") || t.text.contains("% ")) {
-        if Instant::now() > until { return Err("its Terminal did not open".into()) }
+    // Finder's Utilities folder, Terminal in it (Spotlight finds nothing yet on a first start: still indexing).
+    // Again every 30 s while no prompt shows (Finder can be slow to answer at first).
+    let until = Instant::now() + Duration::from_secs(120);
+    'open: loop {
+        screen.click(screen.at(0.5, 0.45));
         pump(Duration::from_secs(1));
+        screen.key(32, "U", true, true);
+        pump(Duration::from_secs(3));
+        screen.typed("Terminal");
+        pump(Duration::from_secs(1));
+        screen.key(31, "o", false, true);
+        let again = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < again {
+            pump(Duration::from_secs(1));
+            if screen.read().iter().any(|t| t.text.contains("runner@") || t.text.ends_with(" %")) { break 'open }
+        }
+        if Instant::now() > until { return Err("its Terminal did not open".into()) }
     }
     screen.typed("curl -sf http://169.254.169.254/superci/config -o /tmp/setup.sh && sudo bash /tmp/setup.sh");
     screen.enter();
-    pump(Duration::from_secs(3));
+    // sudo's password, once it asks.
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        pump(Duration::from_secs(1));
+        let texts = screen.read();
+        if texts.iter().any(|t| t.text.contains("Password")) { break }
+        if Instant::now() > until {
+            return Err(format!("its setup script did not ask for the password ({})", texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ")))
+        }
+    }
     screen.typed(secret);
     screen.enter();
     let until = Instant::now() + Duration::from_secs(20 * 60);
     while unsafe { vm.state() } != VZVirtualMachineState::Stopped {
-        if Instant::now() > until { return Err("its setup script took more than 20 minutes".into()) }
+        if Instant::now() > until {
+            return Err(format!("its setup script took more than 20 minutes ({})", screen.read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ")))
+        }
         pump(Duration::from_secs(1));
     }
     Ok(())
@@ -492,7 +564,7 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.script.clone()) });
     let ended = (|| {
-        let config = machine.config(boot.cpus as usize, boot.memory_mb, &vm_end)?;
+        let config = machine.config(boot.cpus as usize, boot.memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
         let failed: Rc<RefCell<Option<Option<String>>>> = Default::default();
         let to = failed.clone();

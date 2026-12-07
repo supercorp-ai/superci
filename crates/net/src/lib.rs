@@ -379,12 +379,14 @@ impl Net {
         }
     }
 
-    /// Only the gateway's address is answered for: everything else is reached through it.
+    /// Only the gateway's address and the metadata address are answered for (macOS asks for the metadata
+    /// address itself: 169.254.0.0/16 is on its link there); everything else is reached through the gateway.
     fn arp(&self, bytes: &[u8]) {
-        let Ok(ArpRepr::EthernetIpv4 { operation: ArpOperation::Request, source_hardware_addr, source_protocol_addr, target_protocol_addr: GATEWAY, .. }) =
+        let Ok(ArpRepr::EthernetIpv4 { operation: ArpOperation::Request, source_hardware_addr, source_protocol_addr, target_protocol_addr, .. }) =
             ArpPacket::new_checked(bytes).and_then(|p| ArpRepr::parse(&p))
         else { return };
-        let reply = ArpRepr::EthernetIpv4 { operation: ArpOperation::Reply, source_hardware_addr: GATEWAY_MAC, source_protocol_addr: GATEWAY, target_hardware_addr: source_hardware_addr, target_protocol_addr: source_protocol_addr };
+        if target_protocol_addr != GATEWAY && target_protocol_addr != *METADATA.ip() { return }
+        let reply = ArpRepr::EthernetIpv4 { operation: ArpOperation::Reply, source_hardware_addr: GATEWAY_MAC, source_protocol_addr: target_protocol_addr, target_hardware_addr: source_hardware_addr, target_protocol_addr: source_protocol_addr };
         send(&self.link, source_hardware_addr, EthernetProtocol::Arp, reply.buffer_len(), |b| reply.emit(&mut ArpPacket::new_unchecked(b)));
     }
 
