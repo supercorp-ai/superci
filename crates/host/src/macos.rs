@@ -37,8 +37,12 @@ const SAVED_MAC: &str = "02:5c:00:00:00:10";
 /// How long a VM saved for jobs runs first: booted, its LaunchDaemon asking for a job's script.
 const SAVED_AFTER: Duration = Duration::from_secs(30);
 
-/// The image's folder in a computer's folder: `macos/<build>` with `disk.img`, `aux.img`, `hardware` and `ready`.
-pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(build) }
+/// What the setup puts in an image: a newer one makes images again (those made before it go once it is made).
+const SETUP: u32 = 2;
+
+/// The image's folder in a computer's folder: `macos/<build>-<setup>` with `disk.img`, `aux.img`, `hardware` and
+/// `ready`.
+pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(format!("{build}-{SETUP}")) }
 
 /// The image the newest supported macOS makes, made in the folder where it is not yet (or found made); its folder.
 /// What it does is said on stderr, line by line (as `disk` does).
@@ -49,7 +53,7 @@ pub fn image(folder: &Path) -> Result<PathBuf, String> {
     if at.join("ready").is_file() { return Ok(at) }
     // (A half-made image is made again from its start, or from its setup once installed; the restore image is kept
     // until the install is done.)
-    let making = folder.join("macos").join(format!("{build}.making"));
+    let making = folder.join("macos").join(format!("{build}-{SETUP}.making"));
     if !making.join("installed").is_file() {
         let _ = std::fs::remove_dir_all(&making);
         std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
@@ -237,8 +241,9 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// The setup script the image's VM is handed at the metadata address, run with its own sudo: the runner's sudo
-/// without a password, no sleep, no indexing, no updates installed by themselves, GitHub's runner (checked by its
-/// SHA-256), and the LaunchDaemon that runs each job's script; then the VM powers off.
+/// without a password, no sleep, no indexing, no updates installed by themselves, Xcode's Command Line Tools (git,
+/// clang, make: as GitHub's Macs have), GitHub's runner (checked by its SHA-256), and the LaunchDaemon that runs each
+/// job's script; then the VM powers off.
 fn setup_script() -> String {
     let (version, sha) = RUNNER;
     format!(r#"#!/bin/bash
@@ -251,6 +256,13 @@ softwareupdate --schedule off >/dev/null 2>&1 || true
 defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false
 defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
 defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
+# Xcode's Command Line Tools, the newest Apple's software update offers (it lists them while this file is there).
+touch /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+tools=$(softwareupdate -l 2>/dev/null | sed -n 's/^\* Label: \(Command Line Tools.*\)$/\1/p' | sort -V | tail -1)
+[ -n "$tools" ] || {{ echo "Apple's software update offers no Command Line Tools" >&2; exit 1; }}
+softwareupdate -i "$tools"
+rm -f /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+xcode-select -p && git --version && clang --version | head -1
 curl -fsSL --retry 5 -o /tmp/runner.tgz https://github.com/actions/runner/releases/download/v{version}/actions-runner-osx-arm64-{version}.tar.gz
 echo "{sha}  /tmp/runner.tgz" | shasum -a 256 -c -
 mkdir -p /Users/runner/actions-runner && tar -xzf /tmp/runner.tgz -C /Users/runner/actions-runner && rm /tmp/runner.tgz
