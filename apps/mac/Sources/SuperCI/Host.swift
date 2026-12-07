@@ -7,11 +7,36 @@ let hostFolder: URL = {
     return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".superci/host")
 }()
 
-/// The program: the one inside the app, else SUPERCI_HOST_PROGRAM (a build of it, for a preview).
+/// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app beside its
+/// folder (it updates itself to its control plane's version, which it could not inside the signed app), copied again
+/// when the app's is newer.
 let hostProgram: URL? = {
     if let p = ProcessInfo.processInfo.environment["SUPERCI_HOST_PROGRAM"], !p.isEmpty { return URL(fileURLWithPath: p) }
-    return Bundle.main.url(forResource: "superci-host", withExtension: nil)
+    guard let inside = Bundle.main.url(forResource: "superci-host", withExtension: nil) else { return nil }
+    let copy = hostFolder.deletingLastPathComponent().appendingPathComponent("bin/superci-host")
+    if version(of: copy).lexicographicallyPrecedes(version(of: inside)) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let part = copy.appendingPathExtension("part")
+        try? fm.removeItem(at: part)
+        guard (try? fm.copyItem(at: inside, to: part)) != nil, rename(part.path, copy.path) == 0 else { return inside }
+    }
+    return copy
 }()
+
+/// A program's version (`--version`) as numbers, none when it does not run.
+func version(of program: URL) -> [Int] {
+    let p = Process()
+    p.executableURL = program
+    p.arguments = ["--version"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    return (said.split(separator: " ").last ?? "").split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+}
 
 /// A job running here, as its status says it.
 struct Job: Decodable {

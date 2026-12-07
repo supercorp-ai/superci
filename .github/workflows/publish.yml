@@ -211,8 +211,9 @@ jobs:
 
   host:
     # `superci-host`, the program for your own computer, each system's on its own: Linux static (it carries the job
-    # VM's first programs from target/vm), and on a Mac signed with the virtualization entitlement (ad hoc until the
-    # Developer ID is set up). Put on the release beside each one's SHA-256, where computers update themselves from.
+    # VM's first programs from target/vm), and on a Mac signed with the virtualization entitlement (ad hoc), with
+    # SuperCI for Mac (SuperCI-mac.zip) beside it. Put on the release beside each one's SHA-256, where computers update
+    # themselves from.
     needs: [programs, kernel]
     strategy:
       fail-fast: true
@@ -264,6 +265,36 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: '[ "$(host/${{ matrix.file }} --version)" = "superci-host $RELEASE_VERSION" ]'
+      - name: SuperCI for Mac (the menu bar app, superci-host inside), signed with the Developer ID and notarized when they are set up
+        if: ${{ !matrix.zig }}
+        env:
+          MAC_CERTIFICATE: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MAC_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}
+        run: |
+          id=-
+          if [ -n "$MAC_CERTIFICATE" ]; then
+            kc=$RUNNER_TEMP/sign.keychain-db; pw=$(openssl rand -hex 16)
+            security create-keychain -p "$pw" "$kc"; security set-keychain-settings -lut 3600 "$kc"; security unlock-keychain -p "$pw" "$kc"
+            printf '%s' "$MAC_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/id.p12"
+            security import "$RUNNER_TEMP/id.p12" -k "$kc" -P "$MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            rm "$RUNNER_TEMP/id.p12"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" > /dev/null
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            id="Developer ID Application"
+          fi
+          app=$(apps/mac/build.sh host/${{ matrix.file }} "$id" | tail -1)
+          ditto -c -k --keepParent "$app" host/SuperCI-mac.zip
+          if [ -n "$NOTARY_KEY" ]; then
+            printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+            xcrun notarytool submit host/SuperCI-mac.zip --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 20m
+            xcrun stapler staple "$app"
+            rm host/SuperCI-mac.zip "$RUNNER_TEMP/notary.p8"
+            ditto -c -k --keepParent "$app" host/SuperCI-mac.zip
+          fi
+          (cd host && shasum -a 256 SuperCI-mac.zip > SuperCI-mac.zip.sha256 && cat SuperCI-mac.zip.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: host-${{ matrix.target }}

@@ -109,7 +109,14 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
         assert!(std::time::Instant::now() < end, "no work written");
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    assert!(work["jit"].is_string() && work["max_minutes"] == 360, "{work}");
+    assert!(work["jit"].is_string() && work["max_minutes"] == 360 && work["title"] == "build" && work["repo"].as_str().is_some_and(|r| !r.is_empty()), "{work}");
+    // Its status, for this computer's app: on, the job running with its repository and job.
+    let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
+    let until = |what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ok(&status()) { assert!(std::time::Instant::now() < end, "its status not {what}: {}", status()); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    };
+    until("running it", &|s| s["state"] == "on" && s["runner"] == "computers" && s["running"][0]["name"] == name.as_str() && s["running"][0]["title"] == "build" && s["running"][0]["os"] == "linux");
     served.webhook(served.github.start(id));
     served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
     assert_eq!(line_with(&rx, "stopped."), format!("Job {name} stopped."));
@@ -123,6 +130,14 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     std::fs::write(format!("{program}.{name}.done"), "").unwrap();
     assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));
     let _ = id;
+    // Paused from its app (a file in its folder): no room said, with why, until it is gone.
+    std::fs::write(folder.join("paused"), "").unwrap();
+    until("paused", &|s| s["state"] == "paused" && s["room"]["jobs"] == 0);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] != 0 || !h["room"]["notes"][0].as_str().is_some_and(|n| n.starts_with("Paused"))) { assert!(std::time::Instant::now() < end, "not paused"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    std::fs::remove_file(folder.join("paused")).unwrap();
+    until("on again", &|s| s["state"] == "on");
+    room_for_two();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -285,6 +300,38 @@ fn a_join_waits_through_a_control_plane_that_drops_a_question_and_ends_when_its_
     assert!(asked[0].starts_with("POST /hosts/join ") && asked[0].contains(&format!(r#""name":"{}""#, hostname.chars().take(64).collect::<String>())) && asked[0].contains(r#""os":"linux""#) || cfg!(target_os = "macos"), "{}", asked[0]);
     assert!(asked[1..].iter().all(|a| a.starts_with("POST /hosts/join/poll ") && a.contains(r#""device":"d1""#)));
     assert!(!folder.join("host.json").exists());
+}
+
+#[test]
+fn join_alone_shows_its_code_in_its_status_keeps_its_key_and_ends() {
+    let served = with_computers();
+    let folder = temp("join");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
+    c.args(["join", &format!("--plane={}", served.url), "--name=office-mini", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "50").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    // (Its code, as its app reads it.)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let code = loop {
+        let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
+        if s["state"] == "joining" { assert_eq!(s["plane"], served.url.as_str()); break s["code"].as_str().unwrap().to_string() }
+        assert!(std::time::Instant::now() < end, "no code in its status");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    approve(&served, &code);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("in computers."), "{out:?}");
+    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap()).unwrap();
+    assert!(s["state"] == "joined" && s["runner"] == "computers" && folder.join("host.json").is_file(), "{s}");
+    // Joined: again is refused, and an address that is none.
+    let again = host(&["join", &format!("--plane={}", served.url), &format!("--folder={}", folder.display())]);
+    assert!(again.status.code() == Some(1) && String::from_utf8_lossy(&again.stderr).contains("runs jobs for"), "{again:?}");
+    let none = host(&["join", "--plane=ftp://x", &format!("--folder={}", temp("join-none").display())]);
+    assert!(none.status.code() == Some(2) && String::from_utf8_lossy(&none.stderr).contains("--plane is"), "{none:?}");
+    // A join refused: why, in its status.
+    let gone = temp("join-gone");
+    let refused = host(&["join", "--plane=http://127.0.0.1:9", &format!("--folder={}", gone.display())]);
+    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(gone.join("status.json")).unwrap()).unwrap();
+    assert!(refused.status.code() == Some(1) && s["state"] == "failed" && s["said"].as_str().is_some_and(|e| e.contains("did not answer")), "{refused:?} {s}");
 }
 
 #[test]
