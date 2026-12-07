@@ -7,7 +7,10 @@
 #
 # SUPERCI_VERSION       the version to install (the latest unless set)
 # SUPERCI_INSTALL_DIR   where the program goes (~/.local/bin unless set)
+# SUPERCI_APP_DIR       on a Mac, where SuperCI.app goes (/Applications, else ~/Applications)
 #
+# On a Mac it also installs SuperCI for Mac, the menu bar app that joins this Mac to a CI and runs superci-host, and
+# opens it.
 # Linux (x64 and arm64, with KVM) and Macs with Apple silicon.
 set -eu
 
@@ -44,9 +47,12 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 save "$at" "$tmp/superci-host" || fail "SuperCI $version has no $file"
 want=$(get "$at.sha256" | cut -d' ' -f1) || fail "SuperCI $version gave no checksum for $file"
-if have sha256sum; then got=$(sha256sum "$tmp/superci-host" | cut -d' ' -f1)
-elif have shasum; then got=$(shasum -a 256 "$tmp/superci-host" | cut -d' ' -f1)
-else fail "sha256sum (or shasum) is needed to check the download"; fi
+sum() {
+  if have sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  elif have shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  else fail "sha256sum (or shasum) is needed to check the download"; fi
+}
+got=$(sum "$tmp/superci-host")
 [ -n "$want" ] && [ "$got" = "$want" ] || fail "the download does not match its checksum; nothing was installed"
 
 dir="${SUPERCI_INSTALL_DIR:-$HOME/.local/bin}"
@@ -58,4 +64,21 @@ mv -f "$dir/.superci-host.$$" "$dir/superci-host"
 
 say "superci-host $version is installed: $dir/superci-host"
 case ":$PATH:" in *":$dir:"*) ;; *) say "$dir is not on your PATH: add it (export PATH=\"$dir:\$PATH\")." ;; esac
-say "Join your CI with the command its dashboard gives (Providers, Your own computer): superci-host serve --plane=…"
+
+if [ "$file" = superci-host-darwin-arm64 ]; then
+  zip="https://github.com/supercorp-ai/superci/releases/download/v$version/SuperCI-mac.zip"
+  save "$zip" "$tmp/SuperCI-mac.zip" || fail "SuperCI $version has no SuperCI for Mac"
+  want=$(get "$zip.sha256" | cut -d' ' -f1) || fail "SuperCI $version gave no checksum for SuperCI for Mac"
+  [ -n "$want" ] && [ "$(sum "$tmp/SuperCI-mac.zip")" = "$want" ] || fail "SuperCI for Mac does not match its checksum; it was not installed"
+  ditto -x -k "$tmp/SuperCI-mac.zip" "$tmp/app"
+  apps="${SUPERCI_APP_DIR:-}"
+  if [ -z "$apps" ]; then if [ -w /Applications ]; then apps=/Applications; else apps="$HOME/Applications"; fi; fi
+  mkdir -p "$apps"
+  pkill -x SuperCI 2> /dev/null || true
+  rm -rf "$apps/SuperCI.app"
+  mv "$tmp/app/SuperCI.app" "$apps/SuperCI.app"
+  say "SuperCI for Mac $version is installed: $apps/SuperCI.app (in the menu bar; its menu adds this Mac to your CI)."
+  [ -n "${SUPERCI_APP_DIR:-}" ] || open "$apps/SuperCI.app"
+else
+  say "Join your CI with the command its dashboard gives (Providers, Your own computer): superci-host serve --plane=…"
+fi
