@@ -411,7 +411,12 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
         std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
         let exe = folder.join("superci-host");
         std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
-        let o = Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).output().unwrap();
+        // (Started again while Linux says the copy is busy: another test's process, forked meanwhile, held it open for
+        // writing till its own exec.)
+        let o = (0..100).find_map(|_| match Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => { std::thread::sleep(std::time::Duration::from_millis(20)); None }
+            o => Some(o.unwrap()),
+        }).expect("the copy stayed busy");
         (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr), std::fs::read(&exe).unwrap())
     };
     let hello = r#"{"work":[],"stop":[],"version":"9.9.9"}"#;
