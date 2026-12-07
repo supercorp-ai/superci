@@ -4659,7 +4659,7 @@ impl<'a> ControlPlane<'a> {
                 let owner = Self::owner_of(app);
                 let token = self.installation_token(app, job.installation_id).await?;
                 // Where GitHub's own runners check out code (Windows: the runner's own folder).
-                let folder = if spec.os() == "windows" { "_work" } else { "/home/runner/work" };
+                let folder = match spec.os() { "windows" => "_work", "macos" => "/Users/runner/work", _ => "/home/runner/work" };
                 // Registered at GitHub on an earlier try that started no machine (it waited for spot): taken out
                 // first, as GitHub takes a runner's name once ("already exists").
                 if job.machine_id.is_none() && job.runner.as_deref() == Some(name.as_str()) {

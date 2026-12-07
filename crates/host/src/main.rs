@@ -303,7 +303,9 @@ const LOGS_KEPT: usize = 20;
 
 /// An ended job's console, kept in `logs` (for why a job did not run, once its VM and folder are gone).
 fn keep_console(logs: &Path, name: &str, dir: &Path) {
-    if std::fs::create_dir_all(logs).is_err() || std::fs::copy(dir.join("console.log"), logs.join(format!("{name}.log"))).is_err() { return }
+    // The VM's console (a Linux job's), then what its process said (a macOS job's has no other).
+    let said: Vec<u8> = ["console.log", "job.log"].iter().filter_map(|f| std::fs::read(dir.join(f)).ok()).collect::<Vec<_>>().concat();
+    if said.is_empty() || std::fs::create_dir_all(logs).is_err() || std::fs::write(logs.join(format!("{name}.log")), said).is_err() { return }
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
     kept.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(p); }

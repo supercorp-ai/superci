@@ -287,6 +287,11 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let work = &said["work"][0]["work"];
     let script = work["script"].as_str().unwrap();
     assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H ./run.sh --jitconfig ") && script.contains("shutdown -h now") && !script.contains("/cache/"), "{said}");
+    // Its runner works where GitHub's Macs do (a Linux path is no folder the runner can make there).
+    let jit = script.split("--jitconfig ").nth(1).unwrap().split_whitespace().next().unwrap();
+    let files: serde_json::Value = serde_json::from_slice(&base64::Engine::decode(&base64::engine::general_purpose::STANDARD, jit).unwrap()).unwrap();
+    let runner: serde_json::Value = serde_json::from_slice(&base64::Engine::decode(&base64::engine::general_purpose::STANDARD, files[".runner"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(runner["workFolder"], "/Users/runner/work");
     // Apple's two at once: a third waits while two run, though the Mac has room for more jobs.
     let (a, b) = (queued(&served, "superci/os=macos"), queued(&served, "superci/os=macos"));
     assert_eq!(hello(&served, &mac, mac_room(3, 1), &[said["work"][0]["name"].as_str().unwrap()])["work"].as_array().unwrap().len(), 1);
