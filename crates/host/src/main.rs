@@ -146,12 +146,15 @@ impl Give {
 /// and whether it is macOS.
 struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool }
 
+/// macOS VMs a Mac runs at once: Apple's limit.
+const MACOS_AT_ONCE: u32 = 2;
+
 /// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only. Any makes their image first.
 fn macos_jobs(args: &Args) -> Result<u32> {
     match args.get("macos-jobs") {
         None => Ok(0),
         Some(_) if OS != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
-        Some(v) => v.parse::<u32>().ok().filter(|n| *n <= 2).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
+        Some(v) => v.parse::<u32>().ok().filter(|n| *n <= MACOS_AT_ONCE).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
     }
 }
 
@@ -373,12 +376,12 @@ fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
 
 /// The macOS jobs' image, made in the background by `superci-host macos` in a process of its own (the framework's
 /// VMs need a program's main thread), when this Mac takes macOS jobs; else none, for good.
-fn make_macos(jobs: u32, folder: &Path) -> Disk {
+fn make_macos(jobs: u32, folder: &Path, size: (u32, u64)) -> Disk {
     let image: Disk = Default::default();
     if jobs == 0 { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("this computer takes no macOS jobs".into())); return image }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
-    command.args(["macos".to_string(), format!("--folder={}", folder.display())]);
+    command.args(["macos".to_string(), format!("--folder={}", folder.display()), format!("--save={}x{}", size.0, size.1), format!("--places={jobs}")]);
     let made = image.clone();
     std::thread::spawn(move || {
         let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
@@ -412,11 +415,19 @@ fn disk(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// `macos --folder=DIR`: the macOS jobs' image, made (or found made) in the folder; its folder.
+/// `macos --folder=DIR [--save=CPUSxMB --places=N]`: the macOS jobs' image, made (or found made) in the folder, and
+/// saved states for jobs of that size, one for each of N jobs at once; its folder.
 #[cfg(target_os = "macos")]
 fn macos_image(args: &Args) -> Result<()> {
     let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?);
-    println!("{}", macos::image(&folder).map_err(Fail::Failed)?.display());
+    let image = macos::image(&folder).map_err(Fail::Failed)?;
+    // A saved state for jobs of the standard size (`--save=CPUSxMB`), so they resume rather than boot.
+    if let Some((cpus, memory_mb)) = args.get("save").and_then(|s| s.split_once('x')).and_then(|(c, m)| Some((c.parse().ok()?, m.parse().ok()?))) {
+        eprintln!("Saving a booted macOS for jobs of {cpus} CPUs and {} GB.", memory_mb >> 10);
+        let places = args.get("places").and_then(|p| p.parse().ok()).unwrap_or(1);
+        if let Err(e) = macos::save(&image, cpus, memory_mb, places) { eprintln!("It was not saved ({e}): such jobs boot."); }
+    }
+    println!("{}", image.display());
     Ok(())
 }
 
@@ -494,7 +505,7 @@ fn serve(args: &Args) -> Result<()> {
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
     let (disk, kit) = make_disk(args, &folder);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
-    vms.macos = make_macos(give.macos_jobs, &folder);
+    vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10));
     vms.plane = k.plane.clone();
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);

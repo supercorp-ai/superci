@@ -165,7 +165,7 @@ impl Host {
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
     /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
-    /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less. (macOS VMs: a later step.)
+    /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less; macOS VMs too where it takes them.
     pub fn capacity(&self) -> Capacity {
         let ram = (self.room.job_memory_mb / 1024) as u32;
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch: vec![self.machine.arch.clone()], os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,

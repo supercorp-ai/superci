@@ -63,7 +63,7 @@ const REFUSED: [(Ipv4Addr, u32); 11] = [
 /// What a job's network is given.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
-    /// What the VM reads from the metadata address, once.
+    /// What the VM reads from the metadata address, once (none: never, its asks answered as already taken).
     pub config: Vec<u8>,
     /// Where the VM's DNS questions go: the computer's own resolvers (the first).
     pub resolvers: Vec<SocketAddr>,
@@ -276,7 +276,7 @@ impl Net {
         iface.update_ip_addrs(|a| { let _ = a.push(IpCidr::new(IpAddress::Ipv4(GATEWAY), 24)); });
         iface.set_any_ip(true);
         Net {
-            link, events, config: Some(settings.config.clone()), settings, iface, sockets: SocketSet::new(vec![]), packets,
+            link, events, config: (!settings.config.is_empty()).then(|| settings.config.clone()), settings, iface, sockets: SocketSet::new(vec![]), packets,
             guest: EthernetAddress::BROADCAST, connecting: HashMap::new(), flows: HashMap::new(), asked: HashMap::new(), udp: HashMap::new(),
         }
     }

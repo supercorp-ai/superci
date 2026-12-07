@@ -6,8 +6,10 @@
 //! and mouse: English, no Apple Account, a `runner` account with a password made here and kept in the image's folder,
 //! nothing shared with Apple. Then, in its Terminal, the setup script this program hands it at the metadata address:
 //! the runner's sudo without a password, GitHub's runner, a LaunchDaemon that runs each job's script, no sleep. Each
-//! job boots APFS clones of that image's disk and auxiliary storage, with a machine identifier of its own, on
-//! SuperCI's network (the internet and nothing else), and reads its script at the metadata address.
+//! job runs on APFS clones of that image's disk and auxiliary storage, on SuperCI's network (the internet and nothing
+//! else), and reads its script at the metadata address: resumed from a saved state of its size (booted once, saved
+//! while it asks for a script; one per job at once) in about 4 s, else booted, with a machine identifier of its own,
+//! in about 10.
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSWindow, NSWindowStyleMask};
@@ -30,6 +32,10 @@ const SCREEN: (f64, f64) = (1440.0, 900.0);
 /// The most Setup Assistant may take, and one screen with nothing to do.
 const SETUP_MOST: Duration = Duration::from_secs(20 * 60);
 const STUCK: Duration = Duration::from_secs(120);
+/// A saved state's network address (each job resumed from it has it: each on a network of its own).
+const SAVED_MAC: &str = "02:5c:00:00:00:10";
+/// How long a VM saved for jobs runs first: booted, its LaunchDaemon asking for a job's script.
+const SAVED_AFTER: Duration = Duration::from_secs(30);
 
 /// The image's folder in a computer's folder: `macos/<build>` with `disk.img`, `aux.img`, `hardware` and `ready`.
 pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(build) }
@@ -94,6 +100,14 @@ fn wait_for<T>(slot: &Rc<RefCell<Option<T>>>, most: Duration) -> Option<T> {
     slot.borrow_mut().take()
 }
 
+/// A framework call's completion: done, or its error (none in `most`: an error too).
+fn finished(most: Duration, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+    let got: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
+    let to = got.clone();
+    call(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(unsafe { e.as_ref() }.map_or(Ok(()), |e| Err(e.localizedDescription().to_string()))) }));
+    wait_for(&got, most).unwrap_or_else(|| Err("no answer".into()))
+}
+
 /// Apple's restore image, downloaded to `to` (where a download stopped, it goes on).
 fn download(url: &str, to: &Path) -> Result<(), String> {
     use std::io::{Read, Write};
@@ -126,18 +140,25 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
 }
 
 /// What a macOS VM is made of, kept in its image's folder: its hardware model and auxiliary storage, its disk.
-struct Machine { hardware: Retained<VZMacHardwareModel>, aux: PathBuf, disk: PathBuf }
+/// A machine: its hardware model, auxiliary storage and disk; a saved state's own machine identifier (else each boot
+/// is a machine of its own).
+struct Machine { hardware: Retained<VZMacHardwareModel>, aux: PathBuf, disk: PathBuf, identity: Option<Vec<u8>> }
 
 impl Machine {
-    /// A VM configuration of it: its size, a new machine identifier (each boot is a machine of its own), a screen,
-    /// keyboard and mouse, and its network the socket `link`.
+    /// A VM configuration of it: its size, its machine identifier (a new one where it has none), a screen, keyboard
+    /// and mouse, and its network the socket `link` (with a fixed address where it has an identifier: a saved state
+    /// resumes only on the machine it was saved on).
     fn config(&self, cpus: usize, memory_mb: u64, link: Option<&std::os::unix::net::UnixDatagram>) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
         use std::os::fd::AsRawFd;
         let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
         unsafe {
             let platform = VZMacPlatformConfiguration::new();
             platform.setHardwareModel(&self.hardware);
-            platform.setMachineIdentifier(&VZMacMachineIdentifier::new());
+            let identifier = match &self.identity {
+                Some(bytes) => VZMacMachineIdentifier::initWithDataRepresentation(VZMacMachineIdentifier::alloc(), &NSData::with_bytes(bytes)).ok_or("its machine identifier is not one this Mac reads")?,
+                None => VZMacMachineIdentifier::new(),
+            };
+            platform.setMachineIdentifier(&identifier);
             platform.setAuxiliaryStorage(Some(&VZMacAuxiliaryStorage::initWithURL(VZMacAuxiliaryStorage::alloc(), &url(&self.aux))));
             let config = VZVirtualMachineConfiguration::new();
             config.setPlatform(&platform);
@@ -156,7 +177,8 @@ impl Machine {
                 let nic = VZVirtioNetworkDeviceConfiguration::new();
                 let handle = objc2_foundation::NSFileHandle::initWithFileDescriptor_closeOnDealloc(objc2_foundation::NSFileHandle::alloc(), link.as_raw_fd(), false);
                 nic.setAttachment(Some(&VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &handle)));
-                nic.setMACAddress(&VZMACAddress::randomLocallyAdministeredAddress());
+                let mac = match self.identity { Some(_) => VZMACAddress::initWithString(VZMACAddress::alloc(), &NSString::from_str(SAVED_MAC)), None => None };
+                nic.setMACAddress(&mac.unwrap_or_else(|| VZMACAddress::randomLocallyAdministeredAddress()));
                 config.setNetworkDevices(&NSArray::from_slice(&[&**nic]));
             }
             config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
@@ -170,7 +192,7 @@ impl Machine {
         let bytes = std::fs::read(dir.join("hardware")).map_err(|e| format!("{}: {e}", dir.join("hardware").display()))?;
         let hardware = unsafe { VZMacHardwareModel::initWithDataRepresentation(VZMacHardwareModel::alloc(), &NSData::with_bytes(&bytes)) }.ok_or("its hardware model is not one this Mac reads")?;
         if !unsafe { hardware.isSupported() } { return Err("this Mac does not run its macOS".into()) }
-        Ok(Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img") })
+        Ok(Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img"), identity: std::fs::read(dir.join("identifier")).ok() })
     }
 }
 
@@ -192,7 +214,7 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
     std::fs::write(dir.join("hardware"), data.to_vec()).map_err(|e| e.to_string())?;
     unsafe { VZMacAuxiliaryStorage::initCreatingStorageAtURL_hardwareModel_options_error(VZMacAuxiliaryStorage::alloc(), &url(&dir.join("aux.img")), &hardware, VZMacAuxiliaryStorageInitializationOptions::empty()) }.map_err(|e| format!("its auxiliary storage: {}", e.localizedDescription()))?;
     std::fs::File::create(dir.join("disk.img")).and_then(|f| f.set_len(DISK_GB << 30)).map_err(|e| format!("its disk: {e}"))?;
-    let machine = Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img") };
+    let machine = Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img"), identity: None };
     let cpus = SETUP_CPUS.max(unsafe { needs.minimumSupportedCPUCount() });
     let memory = SETUP_MEMORY_MB.max(unsafe { needs.minimumSupportedMemorySize() } >> 20);
     // (No network: Apple's installer reaches Apple through its own way; a network card here takes the guest's
@@ -236,10 +258,11 @@ chown -R runner:staff /Users/runner/actions-runner
 mkdir -p /usr/local/bin
 cat > /usr/local/bin/superci-job <<'EOF'
 #!/bin/bash
-# A job's script, read once from SuperCI's metadata address, run as root; no script in 2 minutes: power off.
-for i in $(seq 120); do
-  if curl -sf --max-time 2 -o /var/root/superci-job.sh http://169.254.169.254/superci/config; then exec /bin/bash /var/root/superci-job.sh; fi
-  sleep 1
+# A job's script, read once from SuperCI's metadata address, run as root; none in 2 minutes or more: power off.
+# (Asked briefly and often: a VM resumed from a saved state, its ask then cut off, has its script in a moment.)
+for i in $(seq 600); do
+  if curl -sf --max-time 1 -o /var/root/superci-job.sh http://169.254.169.254/superci/config; then exec /bin/bash /var/root/superci-job.sh; fi
+  sleep 0.2
 done
 shutdown -h now
 EOF
@@ -551,31 +574,112 @@ fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), 
 /// computer, and how long it may run.
 pub struct Boot { pub image: PathBuf, pub dir: PathBuf, pub cpus: u32, pub memory_mb: u64, pub script: Vec<u8>, pub forward: Vec<(u16, std::net::SocketAddr)>, pub most: Duration }
 
-/// Runs a macOS job's VM to its end, from clones of the image's disk and auxiliary storage (removed after). Its
-/// console: the script's own log is in the VM; here, what the VM did.
+/// Where saved states for jobs of a size are kept in an image's folder: `saved/<cpus>x<memory_mb>/<place>`, one per
+/// macOS job this Mac runs at once (each a machine of its own: two VMs of one machine identifier do not run at once).
+fn saved_dir(image: &Path, cpus: u32, memory_mb: u64) -> PathBuf { image.join("saved").join(format!("{cpus}x{memory_mb}")) }
+
+/// Saved states for jobs of a size, one per place, made (or found made) in the image's folder.
+pub fn save(image: &Path, cpus: u32, memory_mb: u64, places: u32) -> Result<(), String> {
+    (0..places.min(crate::MACOS_AT_ONCE)).try_for_each(|place| save_one(image, cpus, memory_mb, place).map(|_| ()))
+}
+
+
+/// A saved state for jobs of a size: the image booted once at that size on a machine of its own, until its
+/// LaunchDaemon asks for a job's script (none given), then paused and saved with clones of its disk and auxiliary
+/// storage as they were. A job of that size resumes from it in about 4 s, where a boot takes about 10; its folder.
+fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32) -> Result<PathBuf, String> {
+    use superci_net::{pair, Settings, Stack};
+    let at = saved_dir(image, cpus, memory_mb).join(place.to_string());
+    if at.join("ready").is_file() { return Ok(at) }
+    let making = at.with_extension("making");
+    let _ = std::fs::remove_dir_all(&making);
+    std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
+    let made = Machine::kept(image)?;
+    clone(&made.disk, &making.join("disk.img"))?;
+    clone(&made.aux, &making.join("aux.img"))?;
+    std::fs::copy(image.join("hardware"), making.join("hardware")).map_err(|e| e.to_string())?;
+    let identity = unsafe { VZMacMachineIdentifier::new().dataRepresentation() }.to_vec();
+    std::fs::write(making.join("identifier"), &identity).map_err(|e| e.to_string())?;
+    let machine = Machine::kept(&making)?;
+    let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
+    // (No script at the metadata address: its LaunchDaemon goes on asking, and asks again once resumed.)
+    let stack = Stack::start(stack_end, Settings::new(vec![]));
+    let went = (|| {
+        let config = machine.config(cpus as usize, memory_mb, Some(&vm_end))?;
+        let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+        finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }).map_err(|e| format!("its VM did not start: {e}"))?;
+        pump(SAVED_AFTER);
+        if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped before it was saved".to_string()) }
+        finished(Duration::from_secs(30), |b| unsafe { vm.pauseWithCompletionHandler(b) }).map_err(|e| format!("its VM was not paused: {e}"))?;
+        let state = NSURL::fileURLWithPath(&NSString::from_str(&making.join("state.vzvmsave").to_string_lossy()));
+        finished(Duration::from_secs(120), |b| unsafe { vm.saveMachineStateToURL_completionHandler(&state, b) }).map_err(|e| format!("its state was not saved: {e}"))?;
+        let _ = finished(Duration::from_secs(30), |b| unsafe { vm.stopWithCompletionHandler(b) });
+        Ok(())
+    })();
+    stack.stop();
+    drop(vm_end);
+    went?;
+    std::fs::write(making.join("ready"), "").map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::rename(&making, &at).map_err(|e| e.to_string())?;
+    Ok(at)
+}
+
+/// A job's script set to start with the computer's time (a VM resumed from a saved state wakes at the time it was
+/// saved: TLS and the runner need the time now).
+fn with_time(script: &[u8]) -> Vec<u8> {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::gmtime_r(&now, &mut t) };
+    let line = format!("date -u {:02}{:02}{:02}{:02}{}.{:02} >/dev/null\n", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_year + 1900, t.tm_sec);
+    match script.iter().position(|b| *b == b'\n').filter(|_| script.starts_with(b"#!")) {
+        Some(i) => [&script[..=i], line.as_bytes(), &script[i + 1..]].concat(),
+        None => [line.as_bytes(), script].concat(),
+    }
+}
+
+/// Runs a macOS job's VM to its end, from clones of the image's disk and auxiliary storage (removed after): resumed
+/// from its size's saved state where there is one, else booted. Its console: the script's own log is in the VM;
+/// here, what the VM did.
 pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
     use superci_net::{pair, Settings, Stack};
-    let image = Machine::kept(&boot.image)?;
+    // A saved state of its size no other job is resumed from now (held while it runs), else a boot.
+    let held = (0..crate::MACOS_AT_ONCE).map(|p| saved_dir(&boot.image, boot.cpus, boot.memory_mb).join(p.to_string())).filter(|d| d.join("ready").is_file()).find_map(|d| {
+        let lock = std::fs::File::open(d.join("ready")).ok()?;
+        // SAFETY: an open file's descriptor.
+        (unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some((d, lock))
+    });
+    let resume = held.is_some();
+    let saved = held.as_ref().map_or_else(PathBuf::new, |(d, _)| d.clone());
+    let from = Machine::kept(if resume { &saved } else { &boot.image })?;
     std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
-    let (disk, aux) = (boot.dir.join("disk.img"), boot.dir.join("aux.img"));
-    clone(&image.disk, &disk)?;
-    clone(&image.aux, &aux)?;
-    let machine = Machine { hardware: image.hardware, aux: aux.clone(), disk: disk.clone() };
+    let (disk, aux, state) = (boot.dir.join("disk.img"), boot.dir.join("aux.img"), boot.dir.join("state.vzvmsave"));
+    clone(&from.disk, &disk)?;
+    clone(&from.aux, &aux)?;
+    if resume { clone(&saved.join("state.vzvmsave"), &state)? }
+    let machine = Machine { hardware: from.hardware, aux: aux.clone(), disk: disk.clone(), identity: from.identity };
+    let script = if resume { with_time(&boot.script) } else { boot.script.clone() };
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
-    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.script.clone()) });
+    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(script) });
     let ended = (|| {
         let config = machine.config(boot.cpus as usize, boot.memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
-        let failed: Rc<RefCell<Option<Option<String>>>> = Default::default();
-        let to = failed.clone();
-        unsafe { vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map(|e| e.localizedDescription().to_string())) })) };
+        let went = match resume {
+            true => {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&state.to_string_lossy()));
+                finished(Duration::from_secs(120), |b| unsafe { vm.restoreMachineStateFromURL_completionHandler(&url, b) })
+                    .and_then(|()| finished(Duration::from_secs(30), |b| unsafe { vm.resumeWithCompletionHandler(b) }))
+            }
+            false => finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
+        };
+        let _ = std::fs::remove_file(&state);
+        if let Err(e) = went { return Ok(crate::vm::Ended { status: format!("did not start ({e})"), over: false, console: String::new() }) }
         let started = Instant::now();
         let mut over = false;
         let status = loop {
             pump(Duration::from_millis(200));
-            if let Some(Some(e)) = failed.borrow().clone() { break format!("did not start ({e})") }
             let state = unsafe { vm.state() };
-            if failed.borrow().is_some() && state == VZVirtualMachineState::Stopped { break "ended".into() }
+            if state == VZVirtualMachineState::Stopped { break "ended".into() }
             if state == VZVirtualMachineState::Error { break "failed".into() }
             if !over && started.elapsed() >= boot.most {
                 over = true;
@@ -586,8 +690,7 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
     })();
     stack.stop();
     drop(vm_end);
-    let _ = std::fs::remove_file(&disk);
-    let _ = std::fs::remove_file(&aux);
+    for f in [&disk, &aux, &state] { let _ = std::fs::remove_file(f); }
     ended
 }
 
@@ -612,5 +715,15 @@ mod tests {
         assert_eq!((key_of('/'), key_of('&'), key_of('.'), key_of(':'), key_of('-')), (Some((44, false)), Some((26, true)), Some((47, false)), Some((41, true)), Some((27, false))));
         assert!("curl -sf http://169.254.169.254/superci/config -o /tmp/setup.sh && sudo bash /tmp/setup.sh".chars().all(|c| key_of(c).is_some()));
         assert!(password().chars().all(|c| key_of(c).is_some()) && password().len() == 20 && password() != password());
+    }
+
+    #[test]
+    fn a_resumed_job_sets_the_time_first() {
+        let set = String::from_utf8(with_time(b"#!/bin/bash\necho hi\n")).unwrap();
+        let (first, rest) = set.split_once('\n').unwrap();
+        let (line, rest) = rest.split_once('\n').unwrap();
+        assert_eq!((first, rest), ("#!/bin/bash", "echo hi\n"));
+        assert!(line.starts_with("date -u ") && line.ends_with(" >/dev/null") && line[8..23].chars().filter(|c| c.is_ascii_digit()).count() == 14, "{line}");
+        assert!(String::from_utf8(with_time(b"echo hi\n")).unwrap().starts_with("date -u "));
     }
 }
