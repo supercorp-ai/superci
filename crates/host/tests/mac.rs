@@ -1,8 +1,8 @@
 //! A job in a VM of its own on "this computer" when it is a Mac: Apple's Virtualization framework boots the kernel
-//! superci-computer carries, the image's disk is made in a builder VM, and a job's script runs as root on it with the
+//! superci-host carries, the image's disk is made in a builder VM, and a job's script runs as root on it with the
 //! internet and nothing else.
 //!
-//! Needs what superci-computer carries for its VMs (`target/vm/aarch64`: `superci-init`, `mke2fs`, and the kernel from
+//! Needs what superci-host carries for its VMs (`target/vm/aarch64`: `superci-init`, `mke2fs`, and the kernel from
 //! `scripts/kernel/build.sh target/vm/aarch64`), and a Mac with Apple silicon: CI's own Mac, the Mac workflow.
 #![cfg(target_os = "macos")]
 use std::io::{BufRead, BufReader};
@@ -12,7 +12,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use superci_testkit::serve;
 
-/// Whether superci-computer was built with its VMs' programs here; when not, a run that skips nothing fails.
+/// Whether superci-host was built with its VMs' programs here; when not, a run that skips nothing fails.
 fn carried() -> bool {
     let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vm/aarch64");
     let all = ["superci-init", "mke2fs", "vmlinux"].iter().all(|f| made.join(f).exists());
@@ -21,26 +21,26 @@ fn carried() -> bool {
 }
 
 fn temp(what: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("superci-computer-mac-{what}-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    let dir = std::env::temp_dir().join(format!("superci-host-mac-{what}-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-/// superci-computer signed as a release signs it (the framework starts no VM for a program without the entitlement).
+/// superci-host signed as a release signs it (the framework starts no VM for a program without the entitlement).
 fn signed() -> PathBuf {
-    let at = temp("program").join("superci-computer");
-    std::fs::copy(env!("CARGO_BIN_EXE_superci-computer"), &at).unwrap();
+    let at = temp("program").join("superci-host");
+    std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &at).unwrap();
     let entitlements = Path::new(env!("CARGO_MANIFEST_DIR")).join("virtualization.entitlements");
     let done = Command::new("codesign").args(["--force", "-s", "-", "--entitlements"]).arg(&entitlements).arg(&at).output().unwrap();
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     at
 }
 
-/// `superci-computer serve` on "this computer", asking every 50 ms, its lines read as they come.
+/// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
 fn serving(program: &Path, plane: &str, folder: &Path) -> (Child, Receiver<String>) {
     let mut c = Command::new(program);
     c.args(["serve", &format!("--plane={plane}"), "--name=office-mac", &format!("--folder={}", folder.display())]).args(["--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
-        .env("SUPERCI_COMPUTER_EVERY_MS", "50").env_remove("SUPERCI_COMPUTER_VM").env_remove("SUPERCI_COMPUTER_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {

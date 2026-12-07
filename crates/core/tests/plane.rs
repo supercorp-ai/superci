@@ -1977,7 +1977,7 @@ fn jobs_nothing_here_can_run_fail_at_once() {
     let f = fails();
     assert!(f.len() == 1 && f[0].starts_with(&format!("start superci-{PLANE_ID}-1-x fail JITCONFIG+/= ")) && f[0].ends_with(" 1cpu 4gb 8disk"), "{f:?}");
     let line = String::from_utf8(STANDARD.decode(f[0].split(' ').nth(4).unwrap()).unwrap()).unwrap();
-    assert_eq!(line, "::error title=SuperCI could not run this job::SuperCI has no Mac taking macOS jobs: `superci-computer serve --macos-jobs=1` on a Mac, or runs-on: macos-latest for GitHub's own.");
+    assert_eq!(line, "::error title=SuperCI could not run this job::SuperCI has no Mac taking macOS jobs: `superci-host serve --macos-jobs=1` on a Mac, or runs-on: macos-latest for GitHub's own.");
     // Refused for its repository (a public one): no failing runner (it could take another repository's job).
     run(labelled("queued", 2, "acme/site-public", None, "superci/os=macos"));
     assert_eq!((job(&store, 2)["state"].as_str(), fails().len()), (Some("failed"), 1));
@@ -3806,7 +3806,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!((ids(&all), all["has_more"].as_bool(), all["next"].is_null()), (vec![1977, 2, 1], Some(false), true), "{all}");
     assert_eq!(ids(&list("/jobs?filter=status:failed")), [1]);
     assert_eq!(ids(&list("/jobs?filter=repo:acme/web")), [1977]);
-    assert_eq!(ids(&list("/jobs?filter=-host:gitlab%20created:2026-09-21")), [2, 1]);
+    assert_eq!(ids(&list("/jobs?filter=-code_host:gitlab%20created:2026-09-21")), [2, 1]);
     assert!(ids(&list("/jobs?filter=created:2026-09-20")).is_empty());
     // By queue: the jobs that went to standard (each job placed keeps its queue), none of a queue there is none of.
     let in_standard: Vec<u64> = list("/jobs")["jobs"].as_array().unwrap().iter().filter(|j| j["queue"] == "standard").map(|j| j["job_id"].as_u64().unwrap()).collect();

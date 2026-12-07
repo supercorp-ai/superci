@@ -2,7 +2,7 @@
 //! reaches it at the metadata address (`superci_core::hosts::CACHE_NODE`), as an AWS machine's reaches its control
 //! plane: its questions (lookup, save, the tools') go on to the control plane as they are, with the job's own token,
 //! which decides what the job may read and write, scoped as on every machine. The control plane answers with objects'
-//! names (`superci-computer:<name>`) in place of links to a bucket: those, and only those, this node then serves to the
+//! names (`superci-host:<name>`) in place of links to a bucket: those, and only those, this node then serves to the
 //! job and takes from it, kept in the computer's folder (`cache/`). Old objects go by age and by the folder's size.
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 /// The metadata address's port it is reached at.
 pub const PORT: u16 = 82;
 /// What the control plane names an object by, and where the job finds it here.
-const OBJECT: &str = "superci-computer:";
+const OBJECT: &str = "superci-host:";
 const HERE: &str = "http://169.254.169.254:82/o/";
 /// Objects unused this long go (as a bucket's own rule removes them: `superci_core::cache::BUCKET_DAYS`).
 const MAX_AGE: Duration = Duration::from_secs(9 * 86_400);
@@ -144,7 +144,7 @@ impl Node {
     }
 }
 
-/// Each `superci-computer:` string in an answer made a link here, its name noted.
+/// Each `superci-host:` string in an answer made a link here, its name noted.
 fn rewrite(v: &mut serde_json::Value, named: &mut Vec<String>) {
     match v {
         serde_json::Value::String(s) => if let Some(n) = s.strip_prefix(OBJECT) { named.push(n.to_string()); *s = format!("{HERE}{n}") },

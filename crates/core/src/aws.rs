@@ -1642,7 +1642,7 @@ exit 1
 
 /// What a job's VM on one of your own computers runs, as root in the job's image: what an AWS machine runs at start
 /// (`runner_user_data`), with Docker started by it (the VM's init is SuperCI's, no systemd).
-/// Docker is pointed at the computer's Docker Hub mirror (superci-computer's `mirror`; the image's own settings kept).
+/// Docker is pointed at the computer's Docker Hub mirror (superci-host's `mirror`; the image's own settings kept).
 /// Its runner is started with runuser, not sudo (GitHub's runner image gives root no sudo), and the VM's name is known
 /// to itself (sudo in a job's steps asks for it).
 pub fn vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {

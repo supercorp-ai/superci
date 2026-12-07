@@ -1,6 +1,6 @@
 //! Your own computers: one joins by a code a signed-in person approves (from the CLI or the dashboard), keeps only its
 //! host key (the control plane only its hash), says it is there, and is taken out. (The computer's own side,
-//! `superci-computer`, is tested in its crate.)
+//! `superci-host`, is tested in its crate.)
 mod common;
 use common::{json, part, post, words};
 use superci_testkit::{serve, Served};
@@ -22,13 +22,13 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let (_, j) = ask(&served, "/hosts/join", None, machine());
     let code = j["code"].as_str().unwrap().to_string();
     // Listed as waiting, with the command that approves it.
-    let (_, list) = json(&home, &["computers", "list"]);
-    assert!(list["waiting"][0]["code"] == code.as_str() && list["computers"] == serde_json::json!([]), "{list}");
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "list"]).stdout).to_string();
-    assert!(said.contains("No computers yet. On one: `curl -fsSL https://superci.dev/install-computer.sh | sh`, then `superci-computer serve --plane=") && said.contains(&format!("superci computers approve {code}")), "{said}");
+    let (_, list) = json(&home, &["hosts", "list"]);
+    assert!(list["waiting"][0]["code"] == code.as_str() && list["hosts"] == serde_json::json!([]), "{list}");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    assert!(said.contains("No computers yet. On one: `curl -fsSL https://superci.dev/install-host.sh | sh`, then `superci-host serve --plane=") && said.contains(&format!("superci hosts approve {code}")), "{said}");
     // A code as typed by a person: any case, spaces for its dash. The CI had no runner of computers: `computers` is made.
-    assert_eq!(json(&home, &["computers", "approve", "nope"]).0, 2);
-    let (status, done) = json(&home, &["computers", "approve", &code.to_lowercase().replace('-', " ")]);
+    assert_eq!(json(&home, &["hosts", "approve", "nope"]).0, 2);
+    let (status, done) = json(&home, &["hosts", "approve", &code.to_lowercase().replace('-', " ")]);
     assert_eq!(status, 0, "{done}");
     let (status, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": code, "device": j["device"] }));
     assert!(status == 200 && got["runner"] == "computers", "{got}");
@@ -39,52 +39,52 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": [] })).0, 200);
 
     // Listed, and retrieved by its id; a code once used is gone.
-    let (_, list) = json(&home, &["computers", "list"]);
-    let host = list["computers"][0].clone();
+    let (_, list) = json(&home, &["hosts", "list"]);
+    let host = list["hosts"][0].clone();
     assert!(host["name"] == "build-box" && host["runner"] == "computers" && host.get("key_hash").is_none() && list["waiting"] == serde_json::json!([]), "{list}");
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "list"]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
     assert!(said.contains("build-box") && said.contains("Linux x64 · 16 CPU · 64 GB"), "{said}");
     let id = host["id"].as_str().unwrap().to_string();
-    let (_, one) = json(&home, &["computers", "retrieve", &id]);
+    let (_, one) = json(&home, &["hosts", "retrieve", &id]);
     assert!(one["id"] == id.as_str() && one["on"] == true && one["running"] == serde_json::json!([]), "{one}");
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "retrieve", &id]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("On, with room for 2 more jobs."), "{said}");
     // What it runs, said as it runs it (a job none of its own: told to stop, and said all the same).
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"] })).1["stop"], serde_json::json!(["stray"]));
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "list"]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
     assert!(said.contains("1 running"), "{said}");
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "retrieve", &id]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("On, running stray; room for 1 more."), "{said}");
     // What it keeps, said; its caches cleared from the CLI.
     ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 1_300_000_000u64, "layers": 0 } }));
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "retrieve", &id]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers 0.0 GB."), "{said}");
-    assert_eq!(json(&home, &["computers", "update", &id]).0, 2);
-    let (status, cleared) = json(&home, &["computers", "update", &id, "--clear-caches"]);
+    assert_eq!(json(&home, &["hosts", "update", &id]).0, 2);
+    let (status, cleared) = json(&home, &["hosts", "update", &id, "--clear-caches"]);
     assert_eq!(status, 0, "{cleared}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"] })).1["clear"], true);
     // Too little free disk for a job's disk (and the 10 GB it keeps free): said, as why it has no room.
     ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 30, "free_disk_gb": 13 }, "running": [] }));
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "retrieve", &id]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("Too little free disk for a job: 13 GB free, and a job's disk is 30 GB with 10 GB kept free"), "{said}");
     // (Room enough on its disk, none for a further job all the same: nothing said of its disk.)
     ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 30, "free_disk_gb": 40 }, "running": [] }));
-    assert!(!String::from_utf8_lossy(&common::superci(&home, &["computers", "retrieve", &id]).stdout).contains("Too little free disk"));
-    let (status, none) = json(&home, &["computers", "retrieve", "hnothere"]);
+    assert!(!String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).contains("Too little free disk"));
+    let (status, none) = json(&home, &["hosts", "retrieve", "hnothere"]);
     assert!(status == 1 && none["error"].as_str().unwrap().contains("No computer hnothere"), "{none}");
-    let (status, again) = json(&home, &["computers", "approve", &code]);
+    let (status, again) = json(&home, &["hosts", "approve", &code]);
     assert!(status != 0 && again["error"].as_str().unwrap().contains("No computer is waiting with this code"), "{again}");
 
     // Taken out: its key ends at once.
-    let (status, unconfirmed) = json(&home, &["computers", "delete", &id]);
+    let (status, unconfirmed) = json(&home, &["hosts", "delete", &id]);
     assert!(status != 0 && unconfirmed["error"].as_str().unwrap().contains("--confirm"), "{unconfirmed}");
-    assert_eq!(json(&home, &["computers", "delete"]).0, 2);
-    let (status, gone) = json(&home, &["computers", "delete", &id, "--confirm"]);
+    assert_eq!(json(&home, &["hosts", "delete"]).0, 2);
+    let (status, gone) = json(&home, &["hosts", "delete", &id, "--confirm"]);
     assert_eq!(status, 0, "{gone}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({})).0, 401);
-    let (_, list) = json(&home, &["computers", "list"]);
-    assert_eq!(list["computers"], serde_json::json!([]));
-    let (status, missing) = json(&home, &["computers", "delete", &id, "--confirm"]);
+    let (_, list) = json(&home, &["hosts", "list"]);
+    assert_eq!(list["hosts"], serde_json::json!([]));
+    let (status, missing) = json(&home, &["hosts", "delete", &id, "--confirm"]);
     assert!(status != 0 && missing["error"].as_str().unwrap().contains("No such computer"), "{missing}");
 }
 
@@ -107,7 +107,7 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
 
     // The page: the command, the code waiting with a choice of runner, the computers joined.
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) }).find(|p| p.contains("Waiting")).unwrap_or_default();
-    assert!(page.contains("curl -fsSL https://superci.dev/install-computer.sh | sh") && page.contains(&format!("superci-computer serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
+    assert!(page.contains("curl -fsSL https://superci.dev/install-host.sh | sh") && page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".
@@ -188,7 +188,7 @@ fn joins_are_refused_what_they_cannot_be() {
     let (status, no) = ask(&served, "/hosts/approve", Some(&served.key), serde_json::json!({ "code": j["code"], "runner": "computers" }));
     assert!(status == 400 && no["error"].as_str().unwrap().contains("no runner of your own computers"), "{no}");
     // A key that is no host's.
-    assert_eq!(ask(&served, "/hosts/hello", Some("superci_computer_00"), serde_json::json!({})).0, 401);
+    assert_eq!(ask(&served, "/hosts/hello", Some("superci_host_00"), serde_json::json!({})).0, 401);
     assert_eq!(ask(&served, "/hosts/hello", Some(&served.key), serde_json::json!({})).0, 401);
 }
 
@@ -233,11 +233,11 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
         assert!(status >= 400 && words(&said).contains(why), "{word}: {status} {}", words(&said));
     }
     // From the CLI, into the runner named; listed as macOS.
-    let (status, done) = json(&home, &["computers", "approve", &code, "--runner=office"]);
+    let (status, done) = json(&home, &["hosts", "approve", &code, "--runner=office"]);
     assert_eq!(status, 0, "{done}");
     let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": code, "device": j["device"] }));
     assert_eq!(got["runner"], "office");
-    let said = String::from_utf8_lossy(&common::superci(&home, &["computers", "list"]).stdout).to_string();
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
     assert!(said.contains("studio") && said.contains("macOS arm64 · 12 CPU · 32 GB"), "{said}");
     // Nothing waiting: the page says only its computers.
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
@@ -302,7 +302,7 @@ fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_a
     // No control plane yet.
     let account = superci_testkit::Aws::serve();
     let alone = common::aws_only(&account);
-    for args in [&["computers", "approve", "BCDF-GHJK"][..], &["computers", "list"], &["computers", "delete", "habc", "--confirm"]] {
+    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "list"], &["hosts", "delete", "habc", "--confirm"]] {
         let (status, v) = json(&alone, args);
         assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
     }
@@ -311,13 +311,13 @@ fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_a
     let _ = child.kill();
     // Its key alone, no sign-in to its cloud: nothing changed.
     let keyed = common::home(&served);
-    for args in [&["computers", "approve", "BCDF-GHJK"][..], &["computers", "delete", "habc", "--confirm"]] {
+    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "delete", "habc", "--confirm"]] {
         let (status, v) = json(&keyed, args);
         assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
     }
     // A control plane that does not answer.
     let away = home_of_a_plane_not_answering(&served);
-    let (status, v) = json(&away, &["computers", "list"]);
+    let (status, v) = json(&away, &["hosts", "list"]);
     assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{v}");
     let (mut child, link) = common::dashboard(&away);
     let (status, _, said) = post(&link, "/hosts/approve", &[("code", "BCDF-GHJK")]);
@@ -332,7 +332,7 @@ fn the_runner_of_computers_removed_takes_its_computers_out_with_no_sign_in_asked
     let served = serve(|_| {});
     let home = common::signed_in(&served);
     let (_, j) = ask(&served, "/hosts/join", None, machine());
-    assert_eq!(json(&home, &["computers", "approve", j["code"].as_str().unwrap()]).0, 0);
+    assert_eq!(json(&home, &["hosts", "approve", j["code"].as_str().unwrap()]).0, 0);
     let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
     let key = got["key"].as_str().unwrap().to_string();
     let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
@@ -343,7 +343,7 @@ fn the_runner_of_computers_removed_takes_its_computers_out_with_no_sign_in_asked
     let said = String::from_utf8_lossy(&common::superci(&home, &["runners", "list"]).stdout).to_string();
     assert!(!said.contains("computers"), "{said}");
     // Its computer out of the CI, its key ended.
-    let (_, list) = json(&home, &["computers", "list"]);
-    assert_eq!(list["computers"], serde_json::json!([]), "{list}");
+    let (_, list) = json(&home, &["hosts", "list"]);
+    assert_eq!(list["hosts"], serde_json::json!([]), "{list}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 401);
 }

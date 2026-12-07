@@ -5,7 +5,7 @@ name: Test
 # merge queue, which measures every test and sweep on what main becomes: run again on every push to main, they were
 # run twice. On a pull request: what Coverage does not do. By hand (Actions → Test), `only` runs just the tests a
 # nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run; `mac` runs
-# only superci-computer's Mac tests, on a Mac (see the mac job).
+# only superci-host's Mac tests, on a Mac (see the mac job).
 on:
   schedule:
     - cron: "41 5 * * 1"
@@ -17,7 +17,7 @@ on:
         type: string
         default: ""
       mac:
-        description: Only superci-computer's Mac tests, on the Mac runner (with `only`, those it names)
+        description: Only superci-host's Mac tests, on the Mac runner (with `only`, those it names)
         type: boolean
         default: false
 
@@ -331,7 +331,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
-      # What superci-computer carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs, and the kernel
+      # What superci-host carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs, and the kernel
       # (built in Docker once per version and config, kept on that Mac).
       - name: The VM's programs
         run: |
@@ -345,4 +345,4 @@ jobs:
         env:
           SUPERCI_NO_SKIPS: "1"
           ONLY: ${{ inputs.only }}
-        run: cargo nextest run -p superci-computer -E "${ONLY:-binary(mac)}" --no-fail-fast
+        run: cargo nextest run -p superci-host -E "${ONLY:-binary(mac)}" --no-fail-fast

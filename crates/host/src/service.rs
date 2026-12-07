@@ -1,11 +1,11 @@
-//! `superci-computer service create|delete`: `serve` started with this computer and kept running (a systemd user unit on
+//! `superci-host service create|delete`: `serve` started with this computer and kept running (a systemd user unit on
 //! Linux, a LaunchAgent on a Mac), or no longer. Either leaves the jobs' VMs running when it stops or starts `serve`
 //! again (their processes are their own: see `job`), so an update or a restart disrupts no job.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const UNIT: &str = "superci-computer.service";
-const AGENT: &str = "dev.superci.computer";
+const UNIT: &str = "superci-host.service";
+const AGENT: &str = "dev.superci.host";
 
 /// Where its file goes: the user's systemd units, or LaunchAgents.
 fn file(home: &Path) -> PathBuf {

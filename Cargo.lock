@@ -2398,7 +2398,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "superci-computer"
+name = "superci-core"
+version = "0.21.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac",
+ "p256",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "superci-host"
 version = "0.21.1"
 dependencies = [
  "block2",
@@ -2416,24 +2434,6 @@ dependencies = [
  "superci-net",
  "superci-testkit",
  "ureq",
-]
-
-[[package]]
-name = "superci-core"
-version = "0.21.1"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "getrandom 0.2.17",
- "hmac",
- "p256",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "url",
- "yaml-rust2",
 ]
 
 [[package]]

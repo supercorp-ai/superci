@@ -5216,7 +5216,7 @@ impl<'a> ControlPlane<'a> {
         // macOS (only a Mac of one's own runs it): what to do, in so many words.
         let mac = self.config.parse(&label).and_then(|s| s.ok()).is_some_and(|s| s.os() == "macos") && why.starts_with("nowhere to run");
         let called = self.config.name();
-        let line = if mac { format!("::error title={called} could not run this job::{called} has no Mac taking macOS jobs: `superci-computer serve --macos-jobs=1` on a Mac, or runs-on: macos-latest for GitHub's own.") }
+        let line = if mac { format!("::error title={called} could not run this job::{called} has no Mac taking macOS jobs: `superci-host serve --macos-jobs=1` on a Mac, or runs-on: macos-latest for GitHub's own.") }
             // A limit for the month: what to do is raising it or waiting (the whole CI's says so itself).
             else if why.contains(" reached its ") { format!("::error title={called} could not run this job::{}.{}", why.replace(['\r', '\n'], " ").trim_end_matches('.'), if why.contains("until the limit is raised") || why.contains(BUDGET_STOPPED) { String::new() } else { format!(" Raise that limit on Runners in the {called} dashboard, or wait for {}.", if why.contains(" a day") { "tomorrow" } else { "next month" }) }) }
             // A label that is not understood says itself what to write: nothing to add in the dashboard.
@@ -7435,7 +7435,7 @@ impl<'a> ControlPlane<'a> {
             self.store.delete(&k).await?;
             if let Ok(e) = serde_json::from_str::<cache::Entry>(&v) { gone.push((e.region.clone(), e.pieces.iter().map(|(p, _)| format!("{}/{p}", e.prefix(&cache::artifact_ns(&run)))).collect())) }
         }
-        // (What your own computers keep, each removes itself: see superci-computer's `cache`.)
+        // (What your own computers keep, each removes itself: see superci-host's `cache`.)
         gone.retain(|(region, _)| !crate::hosts::is_cache_region(region));
         if gone.is_empty() { return Ok(()) }
         let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(()) };

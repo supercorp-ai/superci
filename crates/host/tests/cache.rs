@@ -1,4 +1,4 @@
-//! A job's cache node on "this computer" (`superci-computer cache-node`, what each job's process serves at the metadata
+//! A job's cache node on "this computer" (`superci-host cache-node`, what each job's process serves at the metadata
 //! address): the job's questions go on to the real control plane (the test kit's), which scopes them with GitHub's
 //! token as for every machine and names objects in place of a bucket's links; the node keeps those on the computer.
 use std::io::{BufRead, BufReader};
@@ -12,8 +12,8 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
     // A computer's job's link to the cache (as `start` makes it): no AWS account needed.
     let link = "host-cache-link-000000000001";
     served.store.0.lock().unwrap().insert(format!("cachem:{link}"), serde_json::json!({ "region": "host-habc", "arch": "x86_64", "until": u64::MAX / 4, "runner": "a-runner" }).to_string());
-    let dir = std::env::temp_dir().join(format!("superci-computer-cache-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
-    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-computer")).args(["cache-node", &format!("--plane={}", served.url), &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).spawn().unwrap();
+    let dir = std::env::temp_dir().join(format!("superci-host-cache-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={}", served.url), &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).spawn().unwrap();
     let mut at = String::new();
     BufReader::new(node.stdout.take().unwrap()).read_line(&mut at).unwrap();
     let base = format!("http://{}", at.trim());
@@ -70,8 +70,8 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
 
 #[test]
 fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_always_asked_of_docker_hub() {
-    let dir = std::env::temp_dir().join(format!("superci-computer-registry-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
-    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-computer")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())]).stdout(Stdio::piped()).spawn().unwrap();
+    let dir = std::env::temp_dir().join(format!("superci-host-registry-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())]).stdout(Stdio::piped()).spawn().unwrap();
     let mut out = BufReader::new(node.stdout.take().unwrap());
     let (mut cache, mut at) = (String::new(), String::new());
     out.read_line(&mut cache).unwrap();

@@ -1,5 +1,5 @@
 [package]
-name = "superci-computer"
+name = "superci-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ repository.workspace = true
 description = "SuperCI's runner for your own computers: joins a CI by a code a person approves, then runs each job in a throwaway VM of its own."
 
 [[bin]]
-name = "superci-computer"
+name = "superci-host"
 path = "src/main.rs"
 
 [dependencies]

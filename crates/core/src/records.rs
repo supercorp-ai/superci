@@ -12,7 +12,7 @@ pub const JOB_STATUS: &[&str] = &["passed", "failed", "cancelled", "skipped", "d
 pub const RUN_STATUS: &[&str] = &["passed", "failed", "cancelled", "done", "running"];
 
 /// Where a job came from.
-pub const HOSTS: &[&str] = &["github", "gitlab", "local"];
+pub const CODE_HOSTS: &[&str] = &["github", "gitlab", "local"];
 
 /// A job record's fields that a filter takes (its others are words for people: why, where to read more).
 pub const JOB_FIELDS: &[Field] = &[
@@ -23,7 +23,7 @@ pub const JOB_FIELDS: &[Field] = &[
     Field { json: "workflow", kind: Kind::Text, about: "its workflow's name" },
     Field { json: "job", kind: Kind::Text, about: "its name in the workflow" },
     Field { json: "branch", kind: Kind::Text, about: "the branch it ran for" },
-    Field { json: "host", kind: Kind::Word(HOSTS), about: "where it came from; local: a run from a computer" },
+    Field { json: "code_host", kind: Kind::Word(CODE_HOSTS), about: "where it came from; local: a run from a computer" },
     Field { json: "status", kind: Kind::Word(JOB_STATUS), about: "how it stands" },
     Field { json: "queue", kind: Kind::Text, about: "the queue it went to: standard, release…" },
     Field { json: "runner", kind: Kind::Text, about: "the runner it went to: aws, aws-acme, modal…" },
@@ -43,7 +43,7 @@ pub const RUN_FIELDS: &[Field] = &[
     Field { json: "repo", kind: Kind::Text, about: "its repository, as owner/name" },
     Field { json: "workflow", kind: Kind::Text, about: "its workflow's name" },
     Field { json: "branch", kind: Kind::Text, about: "the branch it ran for" },
-    Field { json: "host", kind: Kind::Word(HOSTS), about: "where it came from; local: a run from a computer" },
+    Field { json: "code_host", kind: Kind::Word(CODE_HOSTS), about: "where it came from; local: a run from a computer" },
     Field { json: "status", kind: Kind::Word(RUN_STATUS), about: "how it stands" },
     Field { json: "jobs", kind: Kind::Number, about: "how many of its jobs SuperCI ran" },
     Field { json: "created_at", kind: Kind::Time, about: "when its first job was queued" },
@@ -96,7 +96,7 @@ pub fn job(j: &Value, now_ms: u64) -> Value {
     // (Spot or not is said of AWS's machines: theirs are the instances.)
     let spot = s("machine_id").filter(|m| m.starts_with("i-")).map(|_| j["on_demand"] != true);
     json!({ "id": j["job_id"], "run": n("run_id").filter(|r| *r > 0), "attempt": n("attempt").filter(|a| *a > 0), "repo": s("repo"), "workflow": s("workflow"), "job": s("name"),
-        "branch": s("branch"), "host": s("provider").unwrap_or("github"), "status": job_status(j), "queue": s("queue"), "runner": s("cloud"), "machine": s("machine_type"), "cpu": n("cpu"), "region": s("region"), "spot": spot,
+        "branch": s("branch"), "code_host": s("provider").unwrap_or("github"), "status": job_status(j), "queue": s("queue"), "runner": s("cloud"), "machine": s("machine_type"), "cpu": n("cpu"), "region": s("region"), "spot": spot,
         "created_at": at(n("at_ms")), "duration_ms": duration, "cost_usd": job_cost(j, now_ms).filter(|c| *c > 0.0) })
 }
 
@@ -140,7 +140,7 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
             else { format!("{}/{}/actions/runs/{}{}", first["github_web"].as_str().unwrap_or("https://github.com"), k.0, k.1, if k.2 > 1 { format!("/attempts/{}", k.2) } else { String::new() }) };
         json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"].as_str().filter(|w| !w.is_empty()), "branch": first["branch"].as_str().filter(|b| !b.is_empty()),
-            "host": first["provider"].as_str().filter(|p| !p.is_empty()).unwrap_or("github"), "status": status, "jobs": ids.len(), "job_ids": ids, "created_at": at(Some(first_at)),
+            "code_host": first["provider"].as_str().filter(|p| !p.is_empty()).unwrap_or("github"), "status": status, "jobs": ids.len(), "job_ids": ids, "created_at": at(Some(first_at)),
             "duration_ms": took, "cost_usd": Some(usd).filter(|c| *c > 0.0), "last": last, "link": link })
     }).collect();
     runs.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
@@ -191,7 +191,7 @@ mod tests {
         j["ended_ms"] = (T + 61_000).into();
         j["usd_per_hour"] = 0.36.into();
         let r = super::job(&j, T + 100_000);
-        assert_eq!((r["id"].as_u64(), r["run"].as_u64(), r["host"].as_str(), r["status"].as_str(), r["spot"].as_bool(), r["duration_ms"].as_u64(), r["created_at"].as_str()),
+        assert_eq!((r["id"].as_u64(), r["run"].as_u64(), r["code_host"].as_str(), r["status"].as_str(), r["spot"].as_bool(), r["duration_ms"].as_u64(), r["created_at"].as_str()),
             (Some(7), Some(70), Some("github"), Some("passed"), Some(true), Some(60_000), Some("2026-09-21T14:13:20Z")), "{r}");
         assert!(r["cost_usd"].as_f64().is_some_and(|c| (c - 0.006).abs() < 1e-9), "{r}");
         j["on_demand"] = true.into();
@@ -199,7 +199,7 @@ mod tests {
         // Not AWS's machine, no run, no attempt, nothing ended: none said.
         let bare = super::job(&json!({ "job_id": 8, "run_id": 0, "attempt": 0, "state": "waiting", "provider": "gitlab", "machine_id": "sandbox-1", "repo": "", "installation_id": 0, "cloud": "", "seen_in_progress": false }), T);
         for k in ["run", "attempt", "repo", "spot", "duration_ms", "cost_usd", "runner", "created_at"] { assert!(bare[k].is_null(), "{k}: {bare}") }
-        assert_eq!((bare["host"].as_str(), bare["status"].as_str()), (Some("gitlab"), Some("waiting")));
+        assert_eq!((bare["code_host"].as_str(), bare["status"].as_str()), (Some("gitlab"), Some("waiting")));
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
         let ten = of(10, None);
         assert_eq!((ten["jobs"].as_u64(), ten["job_ids"].clone(), ten["duration_ms"].as_u64(), ten["last"]["id"].as_u64()), (Some(2), json!([1, 2]), Some(61_000 - 1), Some(2)), "{ten}");
         assert_eq!(of(20, None)["duration_ms"].as_u64(), Some(120_000 - 3));
-        assert!(of(10, None)["cost_usd"].is_null() && of(10, None)["host"] == "github" && of(60, None)["host"] == "gitlab");
+        assert!(of(10, None)["cost_usd"].is_null() && of(10, None)["code_host"] == "github" && of(60, None)["code_host"] == "gitlab");
         // The newest first.
         assert!(runs.windows(2).all(|w| w[0]["created_at"].as_str() >= w[1]["created_at"].as_str()));
         // A run whose jobs never got a machine: over with no end of its own.
