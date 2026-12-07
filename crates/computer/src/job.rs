@@ -13,10 +13,20 @@ pub fn write(dir: &Path, job: &Value) -> std::io::Result<()> {
 
 /// Runs the job in `dir` to its end: the image's disk read-only under a disk of its own (sparse, its size), its
 /// script run as root in that root, ended at its longest time.
-pub fn run(dir: &Path, kit: &crate::vm::Kit) -> Result<String, String> {
+pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     use serde_json::json;
     use std::time::Duration;
     let job: Value = std::fs::read_to_string(dir.join("job.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("no job.json")?;
+    // A macOS job: in a macOS VM from its image, its script read at the metadata address.
+    #[cfg(target_os = "macos")]
+    if job["os"] == "macos" {
+        let ended = crate::macos::run(crate::macos::Boot {
+            image: job["image"].as_str().unwrap_or_default().into(), dir: dir.to_path_buf(), cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
+            script: job["script"].as_str().unwrap_or_default().as_bytes().to_vec(), forward: vec![], most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
+        })?;
+        return Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
+    }
+    let kit = &crate::vm::Kit::find(kit)?;
     let own = dir.join("own.raw");
     std::fs::File::create(&own).and_then(|f| f.set_len(job["disk_gb"].as_u64().unwrap_or(60) << 30)).map_err(|e| format!("its disk: {e}"))?;
     let config = json!({

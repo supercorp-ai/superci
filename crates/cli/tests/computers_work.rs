@@ -28,8 +28,10 @@ fn with_order(order: &[&str]) -> Served {
 }
 
 /// A computer of `arch` joined to `computers`: its key and id.
-fn joined(served: &Served, arch: &str) -> (String, String) {
-    let (_, j) = ask(served, "/hosts/join", None, json!({ "name": "build-box", "os": "linux", "arch": arch, "cpus": 16, "memory_mb": 65536, "version": "0.23.0" }));
+fn joined(served: &Served, arch: &str) -> (String, String) { joined_as(served, "linux", arch) }
+
+fn joined_as(served: &Served, os: &str, arch: &str) -> (String, String) {
+    let (_, j) = ask(served, "/hosts/join", None, json!({ "name": "build-box", "os": os, "arch": arch, "cpus": 16, "memory_mb": 65536, "version": "0.23.0" }));
     assert_eq!(ask(served, "/hosts/approve", Some(&served.key), json!({ "code": j["code"], "runner": "computers" })).0, 200);
     let (_, k) = ask(served, "/hosts/join/poll", None, json!({ "code": j["code"], "device": j["device"] }));
     (k["key"].as_str().unwrap().to_string(), k["host"].as_str().unwrap().to_string())
@@ -259,4 +261,41 @@ fn a_computer_says_its_room_or_is_refused() {
     served.later(20_000);
     hello(&served, &key, room(2), &[]);
     assert_eq!(served.store.under("host:"), before);
+}
+
+#[test]
+fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
+    let served = with_order(&["computers"]);
+    // A Linux computer, and a Mac that takes no macOS jobs: a macOS job is not theirs.
+    let (linux, _) = joined(&served, "arm64");
+    hello(&served, &linux, room(2), &[]);
+    let (mac, _) = joined_as(&served, "macos", "arm64");
+    hello(&served, &mac, room(2), &[]);
+    let id = queued(&served, "superci/os=macos");
+    let j = job(&served, id);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("Linux only"), "{j}");
+    // A Mac making its macOS image: the job waits for it.
+    let mac_room = |jobs: u32, macos: u32| { let mut r = room(jobs); r["macos_jobs"] = macos.into(); r };
+    hello(&served, &mac, mac_room(2, 0), &[]);
+    let id = queued(&served, "superci/os=macos");
+    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+    // Made: the job goes to the Mac, with the script its macOS VM runs (the runner its image carries), not to Linux.
+    hello(&served, &mac, mac_room(2, 2), &[]);
+    served.upkeep();
+    assert_eq!(hello(&served, &linux, room(2), &[])["work"], json!([]));
+    let said = hello(&served, &mac, mac_room(2, 2), &[]);
+    let work = &said["work"][0]["work"];
+    let script = work["script"].as_str().unwrap();
+    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H ./run.sh --jitconfig ") && script.contains("shutdown -h now") && !script.contains("/cache/"), "{said}");
+    // Apple's two at once: a third waits while two run, though the Mac has room for more jobs.
+    let (a, b) = (queued(&served, "superci/os=macos"), queued(&served, "superci/os=macos"));
+    assert_eq!(hello(&served, &mac, mac_room(3, 1), &[said["work"][0]["name"].as_str().unwrap()])["work"].as_array().unwrap().len(), 1);
+    let waiting = [a, b].into_iter().filter(|i| job(&served, *i)["error"] == "waiting: computers has no computer with room for it now").count();
+    assert_eq!(waiting, 1);
+    // A Linux job beside them goes to Linux or the Mac as ever (the Mac's macOS room is not its room).
+    let linux_job = queued(&served, "superci/arch=arm64");
+    assert_eq!(job(&served, linux_job)["cloud"], "computers");
+    // A computer that says more than two macOS jobs at once is refused.
+    let (status, said) = ask(&served, "/hosts/hello", Some(&mac), json!({ "room": mac_room(4, 3), "running": [] }));
+    assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
 }

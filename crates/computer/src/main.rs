@@ -15,10 +15,12 @@ mod mirror;
 mod update;
 mod service;
 mod vm;
+#[cfg(target_os = "macos")]
+mod macos;
 
 const HELP: &str = "superci-computer — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
-  superci-computer serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR]
+  superci-computer serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
   superci-computer service create [serve's flags]
   superci-computer service delete [--folder=DIR]
   superci-computer delete --confirm [--folder=DIR]
@@ -29,6 +31,7 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
         --image: the jobs' image (GitHub's full image); --kit: the VM's programs (SUPERCI_COMPUTER_KIT; else fetched).
+        --macos-jobs: on a Mac, macOS jobs at once (0; at most 2): their image is made first, from Apple's.
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
 delete  Takes this computer out of its CI and leaves nothing of superci-computer but this program: the
@@ -101,7 +104,7 @@ const DISK_KEPT_GB: u64 = 10;
 /// The room this computer gives jobs: how many at once, the most one job is given, and the most all are (half of
 /// its CPUs and memory).
 #[derive(Clone, Debug, PartialEq)]
-struct Give { jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, cpus: u32, memory_mb: u64 }
+struct Give { jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, cpus: u32, memory_mb: u64, macos_jobs: u32 }
 
 impl Give {
     fn of(args: &Args, cpus: u32, memory_mb: u64) -> Result<Give> {
@@ -111,7 +114,7 @@ impl Give {
         };
         let (cpus, memory_mb) = ((cpus / 2).max(1), memory_mb / 2);
         Ok(Give { jobs: number("jobs", 2, 64)? as u32, job_cpus: number("cpus", 4, 1024)?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384)?.saturating_mul(1024).min(memory_mb),
-            job_disk_gb: number("disk-gb", 60, 16_000)? as u32, cpus, memory_mb })
+            job_disk_gb: number("disk-gb", 60, 16_000)? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args)? })
     }
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
@@ -123,6 +126,13 @@ impl Give {
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
+        // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
+        // the jobs it takes. An image that could not be made: no macOS jobs.)
+        let image = vms.macos.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.is_ok());
+        if self.macos_jobs > 0 && image != Some(false) {
+            let running = vms.running.values().filter(|v| v.macos).count() as u32;
+            room["macos_jobs"] = if image == Some(true) { self.macos_jobs.saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32) } else { 0 }.into();
+        }
         room
     }
     /// Why it has no room for a further job when that is its disk: what it says once, when that starts.
@@ -132,8 +142,18 @@ impl Give {
     }
 }
 
-/// A job's VM running here: its process, its size, its folder (none for a stand-in's), and when it ends at the latest.
-struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant }
+/// A job's VM running here: its process, its size, its folder (none for a stand-in's), when it ends at the latest,
+/// and whether it is macOS.
+struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool }
+
+/// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only. Any makes their image first.
+fn macos_jobs(args: &Args) -> Result<u32> {
+    match args.get("macos-jobs") {
+        None => Ok(0),
+        Some(_) if OS != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
+        Some(v) => v.parse::<u32>().ok().filter(|n| *n <= 2).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
+    }
+}
 
 /// A job's process: started by this service, or by one before it (adopted: see `Vms::adopt`).
 enum Proc { Started(std::process::Child), Adopted(i32) }
@@ -157,8 +177,9 @@ impl Proc {
 /// What jobs' VMs boot from: the job image's disk, being made (`None`), made, or why there is none.
 type Disk = std::sync::Arc<std::sync::Mutex<Option<std::result::Result<PathBuf, String>>>>;
 
-/// The jobs' VMs running here, by their runner's name; the folder their folders are in; and the disk they boot from.
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String }
+/// The jobs' VMs running here, by their runner's name; the folder their folders are in; the disk they boot from, and
+/// the macOS jobs' image's folder.
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String, macos: Disk }
 
 /// What starts a job's VM in a debug build, in place of one: `SUPERCI_COMPUTER_VM`, a program given the runner's name
 /// and its work on its input.
@@ -169,12 +190,12 @@ fn stand_in() -> Option<String> { None }
 
 /// What a job's process keeps for the service that adopts it: its runner's name, process, size and end.
 #[derive(Serialize, Deserialize)]
-struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String }
+struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String, #[serde(default)] macos: bool }
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new() } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new(), macos: Default::default() } }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
     fn free_gb(&self) -> Option<u64> {
@@ -195,6 +216,7 @@ impl Vms {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
         let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
         let minutes = job["work"]["max_minutes"].as_u64().unwrap_or(360);
+        let macos = job["work"]["os"] == "macos";
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
         let (child, dir) = match stand_in() {
             Some(program) => {
@@ -202,24 +224,36 @@ impl Vms {
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
                 (child, None)
             }
+            None if macos => {
+                let image = match &*self.macos.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its macOS image is still being made".into()) };
+                let dir = self.jobs.join(&name);
+                job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).map_err(|e| e.to_string())?;
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, true)?
+            }
             None => {
                 let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
                 let dir = self.jobs.join(&name);
                 job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).map_err(|e| e.to_string())?;
-                let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
-                let me = std::env::current_exe().map_err(|e| e.to_string())?;
-                let mut command = std::process::Command::new(me);
-                command.arg("job").arg(format!("--dir={}", dir.display()));
-                if let Some(k) = &self.kit { command.arg(format!("--kit={k}")); }
-                let child = command.process_group(0)
-                    .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log).spawn().map_err(|e| e.to_string())?;
-                let state = State { name: name.clone(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into() };
-                let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
-                (child, Some(dir))
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, false)?
             }
         };
-        self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until });
+        self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos });
         Ok(name)
+    }
+
+    /// A job's process (`job --dir`), in a process group of its own, what it is kept for its adoption.
+    fn job_process(&self, dir: &Path, name: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
+        use std::os::unix::process::CommandExt;
+        let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut command = std::process::Command::new(me);
+        command.arg("job").arg(format!("--dir={}", dir.display()));
+        if let Some(k) = self.kit.as_ref().filter(|_| !macos) { command.arg(format!("--kit={k}")); }
+        let child = command.process_group(0)
+            .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log).spawn().map_err(|e| e.to_string())?;
+        let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos };
+        let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
+        Ok((child, Some(dir.to_path_buf())))
     }
 
     /// The jobs a service before this one started that still run (by their folders): taken on, the others' folders
@@ -232,7 +266,7 @@ impl Vms {
                 Some(s) if s.pid > 0 && unsafe { libc::kill(s.pid, 0) } == 0 && !self.running.contains_key(&s.name) => {
                     let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
                     taken.push(s.name.clone());
-                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until });
+                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos });
                 }
                 _ => { let _ = std::fs::remove_dir_all(&dir); }
             }
@@ -241,7 +275,7 @@ impl Vms {
     }
 
     /// Whether nothing is under way that a restart would cut: the job image's disk is made (or will not be).
-    fn quiet(&self) -> bool { self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
+    fn quiet(&self) -> bool { self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() && self.macos.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
 
     /// Ends a job's VM (its whole process group) and forgets it.
     fn stop(&mut self, name: &str) -> bool {
@@ -337,6 +371,29 @@ fn make_disk(args: &Args, folder: &Path) -> (Disk, Option<String>) {
     (disk, Some(kit))
 }
 
+/// The macOS jobs' image, made in the background by `superci-computer macos` in a process of its own (the framework's
+/// VMs need a program's main thread), when this Mac takes macOS jobs; else none, for good.
+fn make_macos(jobs: u32, folder: &Path) -> Disk {
+    let image: Disk = Default::default();
+    if jobs == 0 { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("this computer takes no macOS jobs".into())); return image }
+    println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-computer".into()));
+    command.args(["macos".to_string(), format!("--folder={}", folder.display())]);
+    let made = image.clone();
+    std::thread::spawn(move || {
+        let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
+            let mut last = String::new();
+            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); last = line }
+            let mut out = String::new();
+            let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
+            match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
+        });
+        match &got { Ok(_) => println!("The macOS jobs' image is made."), Err(e) => println!("The macOS jobs' image was not made: {}.", e.trim_end_matches('.')) }
+        *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+    });
+    image
+}
+
 /// `disk --folder=DIR --image=REF`: the image's disk, made (or found made) in the folder; its path.
 fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), args.get("image").unwrap_or(FULL_IMAGE));
@@ -352,6 +409,14 @@ fn disk(args: &Args) -> Result<()> {
     let made = image::disk(&kit, &images, &blobs, &folder.join("disks")).map_err(Fail::Failed)?;
     image::tidy(&made, &images, &blobs, &folder.join("jobs"));
     println!("{}", made.display());
+    Ok(())
+}
+
+/// `macos --folder=DIR`: the macOS jobs' image, made (or found made) in the folder; its folder.
+#[cfg(target_os = "macos")]
+fn macos_image(args: &Args) -> Result<()> {
+    let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?);
+    println!("{}", macos::image(&folder).map_err(Fail::Failed)?.display());
     Ok(())
 }
 
@@ -429,6 +494,7 @@ fn serve(args: &Args) -> Result<()> {
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
     let (disk, kit) = make_disk(args, &folder);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
+    vms.macos = make_macos(give.macos_jobs, &folder);
     vms.plane = k.plane.clone();
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);
@@ -557,8 +623,7 @@ fn delete(args: &Args) -> Result<()> {
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
     let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into()))?);
-    let kit = vm::Kit::find(args.get("kit")).map_err(Fail::Failed)?;
-    let ended = job::run(&dir, &kit).map_err(Fail::Failed)?;
+    let ended = job::run(&dir, args.get("kit")).map_err(Fail::Failed)?;
     println!("The job's VM {ended}.");
     Ok(())
 }
@@ -569,6 +634,8 @@ fn run(args: &Args) -> Result<()> {
         Some("serve") => serve(args),
         Some("job") => job(args),
         Some("disk") => disk(args),
+        #[cfg(target_os = "macos")]
+        Some("macos") => macos_image(args),
         Some("service") => service(args),
         Some("delete") => delete(args),
         // (A job's cache node alone, for its tests: its address, then serving till ended.)

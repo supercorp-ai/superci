@@ -1,0 +1,544 @@
+//! macOS jobs on a Mac, each in a macOS VM of its own (two at most: Apple's limit for a Mac).
+//!
+//! Their image is made on the Mac from Apple's own restore image (nothing of Apple's is published by SuperCI): the
+//! newest the Mac supports, downloaded (about 25 GB, deleted after), installed into a disk of its own; then Setup
+//! Assistant is gone through as a person would, read from the VM's screen (Vision) and answered with its keyboard
+//! and mouse: English, no Apple Account, a `runner` account with a password made here and kept in the image's folder,
+//! nothing shared with Apple. Then, in its Terminal, the setup script this program hands it at the metadata address:
+//! the runner's sudo without a password, GitHub's runner, a LaunchDaemon that runs each job's script, no sleep. Each
+//! job boots APFS clones of that image's disk and auxiliary storage, with a machine identifier of its own, on
+//! SuperCI's network (the internet and nothing else), and reads its script at the metadata address.
+use objc2::rc::Retained;
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSWindow, NSWindowStyleMask};
+use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSError, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL};
+use objc2_virtualization::*;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// GitHub's runner the image carries (it updates itself when GitHub asks for a newer one), and its SHA-256.
+const RUNNER: (&str, &str) = ("2.338.2", "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388");
+/// The image's disk: macOS and its tools take about 25 GB of it; the rest is the jobs' (sparse, cloned per job).
+const DISK_GB: u64 = 100;
+/// The size the image is made at (Setup Assistant's own minimum is lower).
+const SETUP_CPUS: usize = 4;
+const SETUP_MEMORY_MB: u64 = 8192;
+/// The VM's screen, in pixels (what Vision reads; the window shows it at this size).
+const SCREEN: (f64, f64) = (1440.0, 900.0);
+/// The most Setup Assistant may take, and one screen with nothing to do.
+const SETUP_MOST: Duration = Duration::from_secs(20 * 60);
+const STUCK: Duration = Duration::from_secs(120);
+
+/// The image's folder in a computer's folder: `macos/<build>` with `disk.img`, `aux.img`, `hardware` and `ready`.
+pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(build) }
+
+/// The image the newest supported macOS makes, made in the folder where it is not yet (or found made); its folder.
+/// What it does is said on stderr, line by line (as `disk` does).
+pub fn image(folder: &Path) -> Result<PathBuf, String> {
+    let mtm = MainThreadMarker::new().ok_or("not on the program's first thread")?;
+    let (url, build) = latest()?;
+    let at = dir(folder, &build);
+    if at.join("ready").is_file() { return Ok(at) }
+    // (A half-made image is made again from its start; the restore image is kept until the install is done.)
+    let making = folder.join("macos").join(format!("{build}.making"));
+    let _ = std::fs::remove_dir_all(&making);
+    std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
+    let restore = folder.join("macos").join(format!("{build}.ipsw"));
+    download(&url, &restore)?;
+    install(&restore, &making)?;
+    let _ = std::fs::remove_file(&restore);
+    eprintln!("Setting macOS up (Setup Assistant, then the runner).");
+    setup(mtm, &making)?;
+    std::fs::write(making.join("ready"), "").map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::rename(&making, &at).map_err(|e| e.to_string())?;
+    // (Images of older builds go once no job uses them: a job's clones are its own.)
+    for e in std::fs::read_dir(folder.join("macos")).into_iter().flatten().flatten() {
+        if e.path() != at { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
+    }
+    Ok(at)
+}
+
+/// The newest restore image Apple's framework supports on this Mac: its address and build.
+fn latest() -> Result<(String, String), String> {
+    let got: Rc<RefCell<Option<Result<(String, String), String>>>> = Default::default();
+    let to = got.clone();
+    unsafe {
+        VZMacOSRestoreImage::fetchLatestSupportedWithCompletionHandler(&block2::RcBlock::new(move |image: *mut VZMacOSRestoreImage, e: *mut NSError| {
+            *to.borrow_mut() = Some(match (image.as_ref(), e.as_ref()) {
+                (Some(i), _) => Ok((i.URL().absoluteString().map(|s| s.to_string()).unwrap_or_default(), i.buildVersion().to_string())),
+                (None, e) => Err(format!("Apple's list of macOS restore images: {}", e.map_or("no answer".into(), |e| e.localizedDescription().to_string()))),
+            });
+        }));
+    }
+    wait_for(&got, Duration::from_secs(60)).ok_or("Apple's list of macOS restore images did not answer")?
+}
+
+/// Runs the main run loop until `slot` is filled (or `most` passes).
+fn wait_for<T>(slot: &Rc<RefCell<Option<T>>>, most: Duration) -> Option<T> {
+    let until = Instant::now() + most;
+    while slot.borrow().is_none() && Instant::now() < until { NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.1)); }
+    slot.borrow_mut().take()
+}
+
+/// Apple's restore image, downloaded to `to` (where a download stopped, it goes on).
+fn download(url: &str, to: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    if !url.starts_with("https://") { return Err(format!("{url} is not an https address")) }
+    let part = to.with_extension("ipsw.part");
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(None).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let whole = agent.head(url).call().map_err(|e| format!("{url}: {e}"))?.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or_else(|| format!("{url}: no size"))?;
+    if size(to) == whole { return Ok(()) }
+    eprintln!("Downloading macOS from Apple ({} GB).", whole.div_ceil(1 << 30));
+    let mut tries = 0;
+    while size(&part) < whole {
+        let from = size(&part);
+        let r = agent.get(url).header("range", &format!("bytes={from}-")).call().map_err(|e| e.to_string());
+        let mut r = match r { Ok(r) if r.status() == 206 => r, Ok(r) => return Err(format!("{url}: {}", r.status())), Err(e) if tries < 5 => { tries += 1; eprintln!("  {e}; going on."); std::thread::sleep(Duration::from_secs(5)); continue } Err(e) => return Err(format!("{url}: {e}")) };
+        let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|e| e.to_string())?;
+        let mut body = r.body_mut().with_config().limit(whole).reader();
+        let (mut buf, mut said) = (vec![0u8; 1 << 20], from * 10 / whole);
+        loop {
+            match body.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => { out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?; }
+                Err(e) => { if tries >= 5 { return Err(format!("{url}: {e}")) } tries += 1; eprintln!("  {e}; going on."); break }
+            }
+            let done = size(&part) * 10 / whole;
+            if done > said { said = done; eprintln!("  {}%", done * 10); }
+        }
+    }
+    std::fs::rename(&part, to).map_err(|e| e.to_string())
+}
+
+/// What a macOS VM is made of, kept in its image's folder: its hardware model and auxiliary storage, its disk.
+struct Machine { hardware: Retained<VZMacHardwareModel>, aux: PathBuf, disk: PathBuf }
+
+impl Machine {
+    /// A VM configuration of it: its size, a new machine identifier (each boot is a machine of its own), a screen,
+    /// keyboard and mouse, and its network the socket `link`.
+    fn config(&self, cpus: usize, memory_mb: u64, link: &std::os::unix::net::UnixDatagram) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
+        use std::os::fd::AsRawFd;
+        let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+        unsafe {
+            let platform = VZMacPlatformConfiguration::new();
+            platform.setHardwareModel(&self.hardware);
+            platform.setMachineIdentifier(&VZMacMachineIdentifier::new());
+            platform.setAuxiliaryStorage(Some(&VZMacAuxiliaryStorage::initWithURL(VZMacAuxiliaryStorage::alloc(), &url(&self.aux))));
+            let config = VZVirtualMachineConfiguration::new();
+            config.setPlatform(&platform);
+            config.setBootLoader(Some(&VZMacOSBootLoader::new()));
+            config.setCPUCount(cpus);
+            config.setMemorySize(memory_mb << 20);
+            let display = VZMacGraphicsDisplayConfiguration::initWithWidthInPixels_heightInPixels_pixelsPerInch(VZMacGraphicsDisplayConfiguration::alloc(), SCREEN.0 as isize, SCREEN.1 as isize, 80);
+            let graphics = VZMacGraphicsDeviceConfiguration::new();
+            graphics.setDisplays(&NSArray::from_slice(&[&*display]));
+            config.setGraphicsDevices(&NSArray::from_slice(&[&**graphics]));
+            config.setKeyboards(&NSArray::from_slice(&[&**VZUSBKeyboardConfiguration::new()]));
+            config.setPointingDevices(&NSArray::from_slice(&[&**VZUSBScreenCoordinatePointingDeviceConfiguration::new()]));
+            let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(&self.disk), false).map_err(|e| format!("{}: {}", self.disk.display(), e.localizedDescription()))?;
+            config.setStorageDevices(&NSArray::from_slice(&[&**VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &disk)]));
+            let nic = VZVirtioNetworkDeviceConfiguration::new();
+            let handle = objc2_foundation::NSFileHandle::initWithFileDescriptor_closeOnDealloc(objc2_foundation::NSFileHandle::alloc(), link.as_raw_fd(), false);
+            nic.setAttachment(Some(&VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &handle)));
+            nic.setMACAddress(&VZMACAddress::randomLocallyAdministeredAddress());
+            config.setNetworkDevices(&NSArray::from_slice(&[&**nic]));
+            config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
+            config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription()))?;
+            Ok(config)
+        }
+    }
+
+    /// The machine kept in an image's folder.
+    fn kept(dir: &Path) -> Result<Machine, String> {
+        let bytes = std::fs::read(dir.join("hardware")).map_err(|e| format!("{}: {e}", dir.join("hardware").display()))?;
+        let hardware = unsafe { VZMacHardwareModel::initWithDataRepresentation(VZMacHardwareModel::alloc(), &NSData::with_bytes(&bytes)) }.ok_or("its hardware model is not one this Mac reads")?;
+        if !unsafe { hardware.isSupported() } { return Err("this Mac does not run its macOS".into()) }
+        Ok(Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img") })
+    }
+}
+
+/// macOS installed from the restore image into a new machine in `dir`.
+fn install(restore: &Path, dir: &Path) -> Result<(), String> {
+    let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+    let loaded: Rc<RefCell<Option<Result<Retained<VZMacOSRestoreImage>, String>>>> = Default::default();
+    let to = loaded.clone();
+    unsafe {
+        VZMacOSRestoreImage::loadFileURL_completionHandler(&url(restore), &block2::RcBlock::new(move |i: *mut VZMacOSRestoreImage, e: *mut NSError| {
+            *to.borrow_mut() = Some(match Retained::retain(i) { Some(i) => Ok(i), None => Err(e.as_ref().map_or("not read".into(), |e| e.localizedDescription().to_string())) });
+        }));
+    }
+    let image = wait_for(&loaded, Duration::from_secs(120)).ok_or("the restore image was not read")?.map_err(|e| format!("the restore image: {e}"))?;
+    let needs = unsafe { image.mostFeaturefulSupportedConfiguration() }.ok_or("this Mac runs none of the restore image's configurations")?;
+    let hardware = unsafe { needs.hardwareModel() };
+    if !unsafe { hardware.isSupported() } { return Err("this Mac does not run the restore image's macOS".into()) }
+    let data = unsafe { hardware.dataRepresentation() };
+    std::fs::write(dir.join("hardware"), data.to_vec()).map_err(|e| e.to_string())?;
+    unsafe { VZMacAuxiliaryStorage::initCreatingStorageAtURL_hardwareModel_options_error(VZMacAuxiliaryStorage::alloc(), &url(&dir.join("aux.img")), &hardware, VZMacAuxiliaryStorageInitializationOptions::empty()) }.map_err(|e| format!("its auxiliary storage: {}", e.localizedDescription()))?;
+    std::fs::File::create(dir.join("disk.img")).and_then(|f| f.set_len(DISK_GB << 30)).map_err(|e| format!("its disk: {e}"))?;
+    let machine = Machine { hardware, aux: dir.join("aux.img"), disk: dir.join("disk.img") };
+    let cpus = SETUP_CPUS.max(unsafe { needs.minimumSupportedCPUCount() });
+    let memory = SETUP_MEMORY_MB.max(unsafe { needs.minimumSupportedMemorySize() } >> 20);
+    let (link, _other) = superci_net::pair().map_err(|e| e.to_string())?;
+    let config = machine.config(cpus, memory, &link)?;
+    eprintln!("Installing macOS.");
+    let done: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
+    let to = done.clone();
+    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+    let installer = unsafe { VZMacOSInstaller::initWithVirtualMachine_restoreImageURL(VZMacOSInstaller::alloc(), &vm, &url(restore)) };
+    unsafe { installer.installWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map_or(Ok(()), |e| Err(e.localizedDescription().to_string()))) })) };
+    let (until, mut said) = (Instant::now() + Duration::from_secs(60 * 60), 0);
+    while done.borrow().is_none() && Instant::now() < until {
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
+        let part = (unsafe { installer.progress().fractionCompleted() } * 10.0) as u32;
+        if part > said { said = part; eprintln!("  {}%", part * 10); }
+    }
+    let got = done.borrow_mut().take().ok_or("the install took more than an hour")?;
+    got.map_err(|e| format!("the install: {e}"))
+}
+
+/// The setup script the image's VM is handed at the metadata address, run with its own sudo: the runner's sudo
+/// without a password, no sleep, no indexing, no updates installed by themselves, GitHub's runner (checked by its
+/// SHA-256), and the LaunchDaemon that runs each job's script; then the VM powers off.
+fn setup_script() -> String {
+    let (version, sha) = RUNNER;
+    format!(r#"#!/bin/bash
+set -euo pipefail
+echo 'runner ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/runner && chmod 440 /etc/sudoers.d/runner
+pmset -a sleep 0 displaysleep 0 disksleep 0 powernap 0 || true
+systemsetup -setcomputersleep Never >/dev/null 2>&1 || true
+mdutil -a -i off >/dev/null 2>&1 || true
+softwareupdate --schedule off >/dev/null 2>&1 || true
+defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false
+defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
+defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
+curl -fsSL --retry 5 -o /tmp/runner.tgz https://github.com/actions/runner/releases/download/v{version}/actions-runner-osx-arm64-{version}.tar.gz
+echo "{sha}  /tmp/runner.tgz" | shasum -a 256 -c -
+mkdir -p /Users/runner/actions-runner && tar -xzf /tmp/runner.tgz -C /Users/runner/actions-runner && rm /tmp/runner.tgz
+chown -R runner:staff /Users/runner/actions-runner
+mkdir -p /usr/local/bin
+cat > /usr/local/bin/superci-job <<'EOF'
+#!/bin/bash
+# A job's script, read once from SuperCI's metadata address, run as root; no script in 2 minutes: power off.
+for i in $(seq 120); do
+  if curl -sf --max-time 2 -o /var/root/superci-job.sh http://169.254.169.254/superci/config; then exec /bin/bash /var/root/superci-job.sh; fi
+  sleep 1
+done
+shutdown -h now
+EOF
+chmod 755 /usr/local/bin/superci-job
+cat > /Library/LaunchDaemons/dev.superci.job.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.superci.job</string>
+  <key>ProgramArguments</key><array><string>/usr/local/bin/superci-job</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/var/log/superci-job.log</string>
+  <key>StandardErrorPath</key><string>/var/log/superci-job.log</string>
+</dict></plist>
+EOF
+chmod 644 /Library/LaunchDaemons/dev.superci.job.plist
+rm -f /Users/runner/.zsh_history /Users/runner/.bash_history
+echo superci-setup-done
+shutdown -h +0
+"#)
+}
+
+/// A password for the image's `runner` account: 20 letters and digits (kept in its folder, owner-only).
+fn password() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 20];
+    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    const ABC: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    b.iter().map(|x| ABC[*x as usize % ABC.len()] as char).collect()
+}
+
+/// The VM's screen in a window of this program's own: what it shows, read; keys and clicks, sent.
+struct Screen { window: Retained<NSWindow>, view: Retained<VZVirtualMachineView> }
+
+/// A piece of text on the screen and where (its middle, in the window's points).
+#[derive(Debug, Clone)]
+struct Text { text: String, at: NSPoint }
+
+impl Screen {
+    fn new(mtm: MainThreadMarker, vm: &VZVirtualMachine) -> Screen {
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(SCREEN.0, SCREEN.1));
+        let window = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, NSWindowStyleMask::Titled | NSWindowStyleMask::Miniaturizable, NSBackingStoreType::Buffered, false) };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&NSString::from_str("SuperCI: setting up macOS for jobs"));
+        let view = unsafe { VZVirtualMachineView::initWithFrame(VZVirtualMachineView::alloc(mtm), frame) };
+        unsafe { view.setVirtualMachine(Some(vm)); view.setCapturesSystemKeys(true); }
+        window.setContentView(Some(&view));
+        window.makeKeyAndOrderFront(None);
+        let _ = window.makeFirstResponder(Some(&view));
+        Screen { window, view }
+    }
+
+    /// The text on the screen now, as Vision reads it.
+    fn read(&self) -> Vec<Text> {
+        use objc2_vision::*;
+        let bounds = self.view.bounds();
+        let Some(rep) = self.view.bitmapImageRepForCachingDisplayInRect(bounds) else { return vec![] };
+        self.view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let Some(image) = rep.CGImage() else { return vec![] };
+        let request = VNRecognizeTextRequest::new();
+        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        request.setUsesLanguageCorrection(false);
+        let handler = unsafe { VNImageRequestHandler::initWithCGImage_options(VNImageRequestHandler::alloc(), &image, &NSDictionary::new()) };
+        if handler.performRequests_error(&NSArray::from_slice(&[&***request as &VNRequest])).is_err() { return vec![] }
+        let Some(found) = request.results() else { return vec![] };
+        found.iter().filter_map(|o| {
+            let text = o.topCandidates(1).firstObject()?.string().to_string();
+            let b = unsafe { o.boundingBox() };
+            Some(Text { text, at: NSPoint::new((b.origin.x + b.size.width / 2.0) * bounds.size.width, (b.origin.y + b.size.height / 2.0) * bounds.size.height) })
+        }).collect()
+    }
+
+    /// The screen's pixels as a PNG (what it showed when it stopped).
+    fn png(&self) -> Vec<u8> {
+        let bounds = self.view.bounds();
+        let Some(rep) = self.view.bitmapImageRepForCachingDisplayInRect(bounds) else { return vec![] };
+        self.view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        unsafe { rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &NSDictionary::new()) }.map_or(vec![], |d| d.to_vec())
+    }
+
+    fn event(&self, kind: NSEventType, at: NSPoint, flags: NSEventModifierFlags) -> Option<Retained<NSEvent>> {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(kind, at, flags, 0.0, self.window.windowNumber(), None, 0, 1, 1.0)
+    }
+
+    fn click(&self, at: NSPoint) {
+        for (kind, pressure) in [(NSEventType::LeftMouseDown, ()), (NSEventType::LeftMouseUp, ())] {
+            let _ = pressure;
+            let Some(e) = self.event(kind, at, NSEventModifierFlags::empty()) else { continue };
+            if kind == NSEventType::LeftMouseDown { self.view.mouseDown(&e) } else { self.view.mouseUp(&e) }
+            pump(Duration::from_millis(80));
+        }
+    }
+
+    /// One key (a virtual key code), with Shift or Command held. (The device's own modifier bits as well as the
+    /// general ones: without them the VM sees no Shift.)
+    fn key(&self, code: u16, chars: &str, shift: bool, command: bool) {
+        let mut flags = NSEventModifierFlags::empty();
+        if shift { flags |= NSEventModifierFlags::Shift | NSEventModifierFlags::from_bits_retain(0x2) }
+        if command { flags |= NSEventModifierFlags::Command | NSEventModifierFlags::from_bits_retain(0x8) }
+        let at = NSPoint::new(0.0, 0.0);
+        let held = |code: u16, f: NSEventModifierFlags| {
+            if let Some(e) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(NSEventType::FlagsChanged, at, f, 0.0, self.window.windowNumber(), None, &NSString::new(), &NSString::new(), false, code) { self.view.flagsChanged(&e) }
+        };
+        if shift { held(56, flags) }
+        if command { held(55, flags) }
+        let s = NSString::from_str(chars);
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            if let Some(e) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(kind, at, flags, 0.0, self.window.windowNumber(), None, &s, &s, false, code) {
+                if kind == NSEventType::KeyDown { self.view.keyDown(&e) } else { self.view.keyUp(&e) }
+            }
+            pump(Duration::from_millis(15));
+        }
+        if command { held(55, NSEventModifierFlags::empty()) }
+        if shift { held(56, NSEventModifierFlags::empty()) }
+        pump(Duration::from_millis(15));
+    }
+
+    /// Text typed on a US keyboard.
+    fn typed(&self, text: &str) {
+        for c in text.chars() {
+            if let Some((code, shift)) = key_of(c) { self.key(code, &c.to_string(), shift, false) }
+        }
+    }
+    fn enter(&self) { self.key(36, "\r", false, false) }
+    fn tab(&self) { self.key(48, "\t", false, false) }
+}
+
+/// The main run loop, run for a while (the VM and its window are run by it).
+fn pump(d: Duration) { NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(d.as_secs_f64())); }
+
+/// A character's virtual key on a US keyboard, and whether Shift makes it.
+fn key_of(c: char) -> Option<(u16, bool)> {
+    const PLAIN: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
+    const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";
+    match c {
+        ' ' => return Some((49, false)),
+        '`' => return Some((50, false)),
+        '~' => return Some((50, true)),
+        '\n' => return Some((36, false)),
+        _ => {}
+    }
+    PLAIN.chars().position(|p| p == c).map(|i| (i as u16, false)).or_else(|| SHIFTED.chars().position(|p| p == c).map(|i| (i as u16, true)))
+}
+
+/// The buttons Setup Assistant's screens are answered with, first found first: what shares nothing, skips, or goes on.
+const BUTTONS: &[&str] = &["Not Now", "Set Up Later", "Skip", "Don't Use", "Only Download Automatically", "Agree", "Continue", "Get Started"];
+/// Choices left off (each is a checkbox's words): what would share with Apple or turn on what jobs do not need.
+const UNCHECKED: &[&str] = &["Share Mac Analytics with Apple", "Enable Location Services", "Enable Ask Siri", "Share crash and usage data with app developers", "Improve Siri & Dictation"];
+
+/// macOS in `dir` set up for jobs: Setup Assistant gone through, then the setup script run in its Terminal. The
+/// VM powers itself off when done.
+fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
+    use superci_net::{pair, Settings, Stack};
+    let machine = Machine::kept(dir)?;
+    let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
+    let stack = Stack::start(stack_end, Settings::new(setup_script().into_bytes()));
+    let config = machine.config(SETUP_CPUS, SETUP_MEMORY_MB, &vm_end)?;
+    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+    let started: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
+    let to = started.clone();
+    unsafe { vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map_or(Ok(()), |e| Err(e.localizedDescription().to_string()))) })) };
+    wait_for(&started, Duration::from_secs(60)).ok_or("its VM did not start")?.map_err(|e| format!("its VM did not start: {e}"))?;
+    let screen = Screen::new(mtm, &vm);
+    let secret = password();
+    std::fs::write(dir.join("password"), &secret).map_err(|e| e.to_string())?;
+    let _ = std::fs::set_permissions(dir.join("password"), std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    let went = assistant(&screen, &vm, &secret);
+    let went = went.and_then(|()| terminal(&screen, &vm, &secret));
+    if let Err(e) = &went {
+        let shot = dir.with_extension("stuck.png");
+        let _ = std::fs::write(&shot, screen.png());
+        let _ = unsafe { vm.stopWithCompletionHandler(&block2::RcBlock::new(|_: *mut NSError| {})) };
+        pump(Duration::from_secs(2));
+        stack.stop();
+        return Err(format!("{e} (its screen then: {})", shot.display()))
+    }
+    screen.window.orderOut(None);
+    stack.stop();
+    Ok(())
+}
+
+/// Setup Assistant, screen by screen, until the desktop (its menu bar's Finder) shows.
+fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
+    let (until, mut last, mut since, mut account) = (Instant::now() + SETUP_MOST, String::new(), Instant::now(), false);
+    loop {
+        if Instant::now() > until { return Err("Setup Assistant took more than 20 minutes".into()) }
+        if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped during Setup Assistant".into()) }
+        pump(Duration::from_secs(2));
+        let texts = screen.read();
+        let seen: String = texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ");
+        if seen != last { eprintln!("  screen: {}", seen.chars().take(160).collect::<String>()); last = seen.clone(); since = Instant::now() }
+        if since.elapsed() > STUCK { return Err(format!("Setup Assistant stayed on one screen ({})", last.chars().take(120).collect::<String>())) }
+        let has = |s: &str| texts.iter().any(|t| t.text.contains(s));
+        let exactly = |s: &str| texts.iter().find(|t| t.text.trim() == s).cloned();
+        // The desktop: Finder's menu bar, and no assistant window.
+        if exactly("Finder").is_some() && !has("Continue") && texts.iter().any(|t| t.text.trim() == "Go") { return Ok(()) }
+        // The first screen: the language list, English first and chosen.
+        if has("English") && has("Español") && !has("Continue") { screen.enter(); continue }
+        if (has("Create a Mac Account") || has("Full Name")) && !account {
+            let Some(name) = texts.iter().find(|t| t.text.contains("Full Name")).cloned() else { continue };
+            screen.click(name.at);
+            screen.typed("runner");
+            screen.tab();
+            // (The account's name is made from the full name: left as it is.)
+            screen.tab();
+            screen.typed(secret);
+            screen.tab();
+            screen.typed(secret);
+            pump(Duration::from_millis(500));
+            account = true;
+            if let Some(b) = exactly("Continue") { screen.click(b.at) }
+            continue
+        }
+        if let Some(t) = UNCHECKED.iter().find_map(|c| exactly(c)) {
+            // (Each once: a second click would turn it on again; the screen changes after Continue.)
+            if !last.contains("[unchecked]") { screen.click(NSPoint::new(t.at.x - (t.text.len() as f64 * 3.5) - 14.0, t.at.y)); last.push_str(" [unchecked]"); }
+        }
+        if let Some(b) = BUTTONS.iter().find_map(|b| exactly(b)) { screen.click(b.at) }
+    }
+}
+
+/// In the VM's Terminal, the setup script from the metadata address run with sudo; done when the VM powers off.
+fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
+    // Spotlight, then Terminal.
+    screen.key(49, " ", false, true);
+    pump(Duration::from_secs(2));
+    screen.typed("Terminal");
+    pump(Duration::from_secs(1));
+    screen.enter();
+    let until = Instant::now() + Duration::from_secs(60);
+    while !screen.read().iter().any(|t| t.text.contains("runner@") || t.text.contains("% ")) {
+        if Instant::now() > until { return Err("its Terminal did not open".into()) }
+        pump(Duration::from_secs(1));
+    }
+    screen.typed("curl -sf http://169.254.169.254/superci/config -o /tmp/setup.sh && sudo bash /tmp/setup.sh");
+    screen.enter();
+    pump(Duration::from_secs(3));
+    screen.typed(secret);
+    screen.enter();
+    let until = Instant::now() + Duration::from_secs(20 * 60);
+    while unsafe { vm.state() } != VZVirtualMachineState::Stopped {
+        if Instant::now() > until { return Err("its setup script took more than 20 minutes".into()) }
+        pump(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+/// What a macOS job needs: the image's folder, its folder, its size, its script, the ports forwarded to the
+/// computer, and how long it may run.
+pub struct Boot { pub image: PathBuf, pub dir: PathBuf, pub cpus: u32, pub memory_mb: u64, pub script: Vec<u8>, pub forward: Vec<(u16, std::net::SocketAddr)>, pub most: Duration }
+
+/// Runs a macOS job's VM to its end, from clones of the image's disk and auxiliary storage (removed after). Its
+/// console: the script's own log is in the VM; here, what the VM did.
+pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
+    use superci_net::{pair, Settings, Stack};
+    let image = Machine::kept(&boot.image)?;
+    std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
+    let (disk, aux) = (boot.dir.join("disk.img"), boot.dir.join("aux.img"));
+    clone(&image.disk, &disk)?;
+    clone(&image.aux, &aux)?;
+    let machine = Machine { hardware: image.hardware, aux: aux.clone(), disk: disk.clone() };
+    let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
+    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.script.clone()) });
+    let ended = (|| {
+        let config = machine.config(boot.cpus as usize, boot.memory_mb, &vm_end)?;
+        let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+        let failed: Rc<RefCell<Option<Option<String>>>> = Default::default();
+        let to = failed.clone();
+        unsafe { vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map(|e| e.localizedDescription().to_string())) })) };
+        let started = Instant::now();
+        let mut over = false;
+        let status = loop {
+            pump(Duration::from_millis(200));
+            if let Some(Some(e)) = failed.borrow().clone() { break format!("did not start ({e})") }
+            let state = unsafe { vm.state() };
+            if failed.borrow().is_some() && state == VZVirtualMachineState::Stopped { break "ended".into() }
+            if state == VZVirtualMachineState::Error { break "failed".into() }
+            if !over && started.elapsed() >= boot.most {
+                over = true;
+                unsafe { vm.stopWithCompletionHandler(&block2::RcBlock::new(|_: *mut NSError| {})) };
+            }
+        };
+        Ok::<_, String>(crate::vm::Ended { status, over, console: String::new() })
+    })();
+    stack.stop();
+    drop(vm_end);
+    let _ = std::fs::remove_file(&disk);
+    let _ = std::fs::remove_file(&aux);
+    ended
+}
+
+/// An APFS clone of a file (its blocks shared until written).
+fn clone(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (f, t) = (c(from)?, c(to)?);
+    let _ = std::fs::remove_file(to);
+    // SAFETY: two valid C strings.
+    if unsafe { libc::clonefile(f.as_ptr(), t.as_ptr(), 0) } != 0 { return Err(format!("{}: {}", to.display(), std::io::Error::last_os_error())) }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_us_keyboard_types_letters_digits_and_a_command_line() {
+        assert_eq!((key_of('a'), key_of('A'), key_of('1'), key_of('!'), key_of(' ')), (Some((0, false)), Some((0, true)), Some((18, false)), Some((18, true)), Some((49, false))));
+        assert_eq!((key_of('/'), key_of('&'), key_of('.'), key_of(':'), key_of('-')), (Some((44, false)), Some((26, true)), Some((47, false)), Some((41, true)), Some((27, false))));
+        assert!("curl -sf http://169.254.169.254/superci/config -o /tmp/setup.sh && sudo bash /tmp/setup.sh".chars().all(|c| key_of(c).is_some()));
+        assert!(password().chars().all(|c| key_of(c).is_some()) && password().len() == 20 && password() != password());
+    }
+}

@@ -4983,10 +4983,12 @@ impl<'a> ControlPlane<'a> {
                         told["max_minutes"] = minutes.into();
                         // (What its VM runs, as root in the job's image: an AWS machine's start-up script, Docker
                         // started by it, as a VM has no systemd.)
-                        let script = crate::aws::vm_script(&work, minutes)?;
+                        // (A macOS job: in a macOS VM, its runner the image's; GitHub's cache as GitHub keeps it.)
+                        let macos = spec.os() == "macos";
+                        let script = if macos { told["os"] = "macos".into(); crate::aws::mac_vm_script(&work, minutes)? } else { crate::aws::vm_script(&work, minutes)? };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
-                        let cache = (!self.config.routing.cache.off && !gitlab && plane_url.starts_with("https://")).then(|| crate::crypto::random_token(18));
+                        let cache = (!self.config.routing.cache.off && !gitlab && !macos && plane_url.starts_with("https://")).then(|| crate::crypto::random_token(18));
                         told["script"] = match &cache { Some(t) => aws::with_cache(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
                             Some((host, size)) => {
@@ -5211,10 +5213,10 @@ impl<'a> ControlPlane<'a> {
         let Ok((jit, runner_id)) = github::jit_config(self.http, &app.api(), &token, &owner, &job.repo, &name, &[&label], "/home/runner/work").await else { return self.fail_later(job, why).await };
         // Known by its name, as a job's runner is: it may take another job with the label (see `failed_by_runner`).
         let _ = self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await;
-        // macOS (no provider here runs it yet): what to do, in so many words.
+        // macOS (only a Mac of one's own runs it): what to do, in so many words.
         let mac = self.config.parse(&label).and_then(|s| s.ok()).is_some_and(|s| s.os() == "macos") && why.starts_with("nowhere to run");
         let called = self.config.name();
-        let line = if mac { format!("::error title={called} could not run this job::{called} runs no macOS jobs yet. Use runs-on: macos-latest for GitHub's own.") }
+        let line = if mac { format!("::error title={called} could not run this job::{called} has no Mac taking macOS jobs: `superci-computer serve --macos-jobs=1` on a Mac, or runs-on: macos-latest for GitHub's own.") }
             // A limit for the month: what to do is raising it or waiting (the whole CI's says so itself).
             else if why.contains(" reached its ") { format!("::error title={called} could not run this job::{}.{}", why.replace(['\r', '\n'], " ").trim_end_matches('.'), if why.contains("until the limit is raised") || why.contains(BUDGET_STOPPED) { String::new() } else { format!(" Raise that limit on Runners in the {called} dashboard, or wait for {}.", if why.contains(" a day") { "tomorrow" } else { "next month" }) }) }
             // A label that is not understood says itself what to write: nothing to add in the dashboard.

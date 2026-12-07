@@ -1661,6 +1661,31 @@ const VM_DOCKER: &str = r#"jq '.["registry-mirrors"]=["http://169.254.169.254:83
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";
 
+/// How a runner is started: its job-started hook, written first, and the command. A failing runner's hook says why and
+/// fails the job before any step; a queue with rules' asks whether the job it was given may use the queue (see
+/// `check_hook`).
+fn runner_hook(fail: Option<&str>, check: Option<&str>) -> Result<(String, &'static str)> {
+    Ok(match (fail, check) {
+        (Some(why), _) => (format!("printf '#!/bin/bash\\necho {why} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh\n"), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh"),
+        (None, Some(link)) => (format!("echo {} | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh\n", check_hook(link)?), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh"),
+        (None, None) => (String::new(), "./run.sh"),
+    })
+}
+
+/// What a macOS job's VM on one of your own Macs runs, as root (its image's LaunchDaemon reads it at the metadata
+/// address): the runner its image carries, for its one job, as the runner's user; then the VM powers off, at its
+/// longest time at the latest. GitHub's jobs only (GitLab's runner is started as on Linux).
+pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
+    let (jit, fail, check) = match work {
+        crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
+        crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
+        crate::io::Work::GitLab { .. } => return Err("macOS machines run GitHub's jobs only".into()),
+    };
+    if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
+    let (hook, run) = runner_hook(fail, check)?;
+    Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs}; shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
+}
+
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
     let (jit_config, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
@@ -1675,13 +1700,7 @@ pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<Stri
     let base64 = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
     // (A failing runner's words are base64 as the control plane wrote them.)
     if !base64(jit_config) { return Err("invalid runner config".into()); }
-    // A failing runner: its job-started hook says why and fails the job before any step.
-    let (hook, run) = match (fail, check) {
-        (Some(why), _) => (format!("printf '#!/bin/bash\\necho {why} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh\n"), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh"),
-        // A queue with rules: its job-started hook asks whether the job it was given may use the queue (see `check_hook`).
-        (None, Some(link)) => (format!("echo {} | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh\n", check_hook(link)?), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh"),
-        (None, None) => (String::new(), "./run.sh"),
-    };
+    let (hook, run) = runner_hook(fail, check)?;
     Ok(format!(concat!(r#"#!/bin/bash
 exec > >(tee /var/log/superci.log > /dev/console) 2>&1
 "#, bound!(), r#"
