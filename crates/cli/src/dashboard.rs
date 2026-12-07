@@ -12106,7 +12106,7 @@ mod rest_tests {
         for (status, said) in [("passed", ("good", "Passed")), ("failed", ("bad", "Failed")), ("cancelled", ("", "Cancelled")), ("running", ("accent", "Running")), ("done", ("good", "Done"))] {
             assert_eq!(run_state(&serde_json::json!({ "status": status })), said);
         }
-        let row = |host: &str| run_table(&[serde_json::json!({ "id": 1, "repo": "acme/app", "host": host, "status": "passed", "jobs": 1, "job_ids": [1] })]);
+        let row = |host: &str| run_table(&[serde_json::json!({ "id": 1, "repo": "acme/app", "code_host": host, "status": "passed", "jobs": 1, "job_ids": [1] })]);
         assert!(row("gitlab").contains(&logo("gitlab", 14)) && !row("gitlab").contains(&logo("github", 14)) && row("github").contains(&logo("github", 14)));
         // A record's time.
         assert_eq!((time_ms(&serde_json::json!("2026-11-29T14:00:00Z")), time_ms(&serde_json::json!(null))), (1_795_960_800_000, 0));
