@@ -3158,7 +3158,9 @@ impl Dashboard {
                 let account = match &plane { Plane::Aws { account_id, .. } => Some(account_id.clone()), _ => status["aws"]["account_id"].as_str().map(str::to_string) };
                 // (AWS in no account it knows of, removed already: nothing there to sign in to or delete.)
                 let nowhere = cloud == "aws" && account.is_none();
-                let only = only || nowhere;
+                // (Your own computers: no cloud to sign in to; its computers are taken out, below.)
+                let computers = records.provider_of(&cloud) == superci_core::hosts::PROVIDER;
+                let only = only || nowhere || computers;
                 // Signed in where its part is, before anything changes.
                 if !only {
                     let signed_in = match cloud.as_str() {
@@ -3214,6 +3216,14 @@ impl Dashboard {
                 let id = plane.plane_id().to_string();
                 let mut left = vec![];
                 match (cloud.as_str(), only, &aws_creds, &cf, &md) {
+                    // Its computers out of the CI, their keys ended (each stops asking for work).
+                    _ if computers => {
+                        let hosts = cloudflare::plane_get(plane.url(), &self.status_key, "/hosts").map(|v| v["hosts"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+                        for h in hosts.iter().filter(|h| h["runner"] == cloud.as_str()) {
+                            let host = h["id"].as_str().unwrap_or_default();
+                            if let (code @ 300.., v) = cloudflare::plane_send("DELETE", plane.url(), &self.status_key, &format!("/hosts/{host}"), &serde_json::json!({})) { left.push(format!("the computer {} ({})", h["name"].as_str().unwrap_or(host), v["error"].as_str().map_or(code.to_string(), str::to_string))) }
+                        }
+                    }
                     (_, _, Some(creds), _, _) => {
                         // What lets the control plane start machines goes first: none can start after, whether or
                         // not it has taken the change yet. Then its machines and their network, once more if a

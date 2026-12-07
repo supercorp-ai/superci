@@ -326,3 +326,24 @@ fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_a
     assert!(status == 503 && words(&said).contains("Not removed") && words(&said).contains("did not answer"), "{status} {}", words(&said));
     let _ = child.kill();
 }
+
+#[test]
+fn the_runner_of_computers_removed_takes_its_computers_out_with_no_sign_in_asked() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_, j) = ask(&served, "/hosts/join", None, machine());
+    assert_eq!(json(&home, &["hosts", "approve", j["code"].as_str().unwrap()]).0, 0);
+    let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
+    let key = got["key"].as_str().unwrap().to_string();
+    let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 200);
+    // (No cloud is signed in to for it: there is none.)
+    let (status, done) = json(&home, &["runners", "delete", "computers", "--confirm"]);
+    assert_eq!(status, 0, "{done}");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["runners", "list"]).stdout).to_string();
+    assert!(!said.contains("computers"), "{said}");
+    // Its computer out of the CI, its key ended.
+    let (_, list) = json(&home, &["hosts", "list"]);
+    assert_eq!(list["hosts"], serde_json::json!([]), "{list}");
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 401);
+}
