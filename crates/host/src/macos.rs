@@ -625,13 +625,18 @@ fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32) -> Result<PathB
     Ok(at)
 }
 
-/// A job's script set to start with the computer's time (a VM resumed from a saved state wakes at the time it was
-/// saved: TLS and the runner need the time now).
-fn with_time(script: &[u8]) -> Vec<u8> {
+/// A job's script set to start with the computer's time and fresh randomness from it: a VM resumed from a saved state
+/// wakes at the time it was saved (TLS and the runner need the time now), with the random pool every job from that
+/// state shares; what is written to /dev/random is mixed into it. Nothing secret is made before the save: the image
+/// has no SSH, and the runner's registration comes with the script.
+fn fresh(script: &[u8]) -> Vec<u8> {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::gmtime_r(&now, &mut t) };
-    let line = format!("date -u {:02}{:02}{:02}{:02}{}.{:02} >/dev/null\n", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_year + 1900, t.tm_sec);
+    let mut seed = [0u8; 64];
+    unsafe { libc::arc4random_buf(seed.as_mut_ptr().cast(), seed.len()) };
+    let seed: String = seed.iter().map(|b| format!("{b:02x}")).collect();
+    let line = format!("date -u {:02}{:02}{:02}{:02}{}.{:02} >/dev/null; echo {seed} >/dev/random\n", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_year + 1900, t.tm_sec);
     match script.iter().position(|b| *b == b'\n').filter(|_| script.starts_with(b"#!")) {
         Some(i) => [&script[..=i], line.as_bytes(), &script[i + 1..]].concat(),
         None => [line.as_bytes(), script].concat(),
@@ -658,7 +663,7 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
     clone(&from.aux, &aux)?;
     if resume { clone(&saved.join("state.vzvmsave"), &state)? }
     let machine = Machine { hardware: from.hardware, aux: aux.clone(), disk: disk.clone(), identity: from.identity };
-    let script = if resume { with_time(&boot.script) } else { boot.script.clone() };
+    let script = if resume { fresh(&boot.script) } else { boot.script.clone() };
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(script) });
     let ended = (|| {
@@ -718,12 +723,16 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_job_sets_the_time_first() {
-        let set = String::from_utf8(with_time(b"#!/bin/bash\necho hi\n")).unwrap();
+    fn a_resumed_job_sets_the_time_and_reseeds_first() {
+        let set = String::from_utf8(fresh(b"#!/bin/bash\necho hi\n")).unwrap();
         let (first, rest) = set.split_once('\n').unwrap();
         let (line, rest) = rest.split_once('\n').unwrap();
         assert_eq!((first, rest), ("#!/bin/bash", "echo hi\n"));
-        assert!(line.starts_with("date -u ") && line.ends_with(" >/dev/null") && line[8..23].chars().filter(|c| c.is_ascii_digit()).count() == 14, "{line}");
-        assert!(String::from_utf8(with_time(b"echo hi\n")).unwrap().starts_with("date -u "));
+        let (date, seed) = line.split_once("; ").unwrap();
+        assert!(date.starts_with("date -u ") && date.ends_with(" >/dev/null") && date[8..23].chars().filter(|c| c.is_ascii_digit()).count() == 14, "{line}");
+        let seed = seed.strip_prefix("echo ").and_then(|s| s.strip_suffix(" >/dev/random")).unwrap();
+        assert!(seed.len() == 128 && seed.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
+        assert_ne!(fresh(b"echo hi\n"), fresh(b"echo hi\n"), "each job its own seed");
+        assert!(String::from_utf8(fresh(b"echo hi\n")).unwrap().starts_with("date -u "));
     }
 }
