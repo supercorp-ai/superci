@@ -242,6 +242,14 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     // Nothing waiting: the page says only its computers.
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
     assert!(!page.contains("Waiting") && page.contains("studio office · macOS"), "{page}");
+    // A deleted runner of computers' word is its again: brought back by the next computer approved into it.
+    let (_, attic) = ask(&served, "/hosts/join", None, serde_json::json!({ "name": "attic", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 16384, "version": "0.23.0-rc.1" }));
+    let (status, done) = json(&home, &["hosts", "approve", attic["code"].as_str().unwrap(), "--runner=old-lab"]);
+    assert_eq!(status, 0, "{done}");
+    let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": attic["code"], "device": attic["device"] }));
+    assert_eq!(got["runner"], "old-lab");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    assert!(said.contains("attic") && said.contains("old-lab"), "{said}");
     let _ = child.kill();
 
     // What a computer says of itself: a name with a control character, another architecture, too little memory, a

@@ -4096,11 +4096,16 @@ impl Dashboard {
                     (_, several) => return Ok(message(400, "Say which runner", &esc(&format!("This CI's runners of computers: {}.", several.join(", "))))),
                 };
                 if !runners.contains(&runner) {
-                    if !superci_core::plane::valid_word(&runner) || records.accounts.iter().any(|a| a.name == runner) || records.runners.iter().any(|r| r.name == runner) || CLOUDS.contains(&runner.as_str()) {
+                    // (A deleted runner of computers' word is its again: brought back, as `computers` after the first is
+                    // deleted.)
+                    let back = records.runners.iter().any(|r| r.name == runner && r.gone && r.account == runner)
+                        && records.accounts.iter().filter(|a| a.name == runner).all(|a| a.provider == superci_core::hosts::PROVIDER);
+                    if !superci_core::plane::valid_word(&runner) || (!back && (records.accounts.iter().any(|a| a.name == runner) || records.runners.iter().any(|r| r.name == runner))) || CLOUDS.contains(&runner.as_str()) {
                         return Ok(message(400, "That cannot be its runner's word", "Lowercase letters, digits and dashes, 2 to 32, one no account or runner has."))
                     }
                     let mut now = records.clone();
-                    now.accounts.push(Account { name: runner.clone(), provider: superci_core::hosts::PROVIDER.into(), cloud_id: None });
+                    now.runners.retain(|r| r.name != runner);
+                    if !now.accounts.iter().any(|a| a.name == runner) { now.accounts.push(Account { name: runner.clone(), provider: superci_core::hosts::PROVIDER.into(), cloud_id: None }) }
                     now.runners.push(RunnerRecord { name: runner.clone(), account: runner.clone(), gone: false, on_demand: false, function: false });
                     let before = serde_json::json!({ "accounts": json_value(&records.accounts), "runners": json_value(&records.runners) });
                     let after = serde_json::json!({ "accounts": json_value(&now.accounts), "runners": json_value(&now.runners) });
