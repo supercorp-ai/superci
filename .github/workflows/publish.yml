@@ -262,6 +262,14 @@ jobs:
           carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs $([ "${{ matrix.zig }}" = true ] || echo target/vm/$arch/vmlinux target/vm/$arch/superci-cache-macos) | wc -c)
           size=$(wc -c < host/${{ matrix.file }}); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried of target/vm/$arch it carries" >&2; exit 1; }
           (cd host && shasum -a 256 ${{ matrix.file }} > ${{ matrix.file }}.sha256 && cat ${{ matrix.file }}.sha256)
+      - name: Linux packages of it (.deb, .rpm)
+        if: matrix.zig
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          sudo apt-get install -y -qq rpm >/dev/null
+          case ${{ matrix.target }} in x86_64-*) set -- amd64 x86_64 ;; *) set -- arm64 aarch64 ;; esac
+          ./scripts/host-packages.sh host/${{ matrix.file }} "$RELEASE_VERSION" "$1" "$2" host
       - name: It runs and says its version
         if: matrix.target != 'aarch64-unknown-linux-musl'
         env:
@@ -297,6 +305,18 @@ jobs:
             ditto -c -k --keepParent "$app" host/SuperCI-mac.zip
           fi
           (cd host && shasum -a 256 SuperCI-mac.zip > SuperCI-mac.zip.sha256 && cat SuperCI-mac.zip.sha256)
+      - name: Signed with SuperCI's release key (computers take no update without it)
+        env:
+          HOST_SIGNING_KEY: ${{ secrets.HOST_SIGNING_KEY }}
+        run: |
+          [ -n "$HOST_SIGNING_KEY" ] || { echo "No HOST_SIGNING_KEY secret: computers would refuse this release's superci-host." >&2; exit 1; }
+          k="$RUNNER_TEMP/host-signing.pem"
+          printf '%s\n' "$HOST_SIGNING_KEY" > "$k"
+          # (The key superci-host carries is this one's public half.)
+          carried=$(sed -n 's/^const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/host/src/update.rs)
+          [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key superci-host carries." >&2; exit 1; }
+          openssl dgst -sha256 -sign "$k" host/${{ matrix.file }} | base64 | tr -d '\n' > host/${{ matrix.file }}.sig
+          rm "$k"
       - uses: actions/upload-artifact@v4
         with:
           name: host-${{ matrix.target }}

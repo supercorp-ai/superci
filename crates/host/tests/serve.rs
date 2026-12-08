@@ -467,7 +467,12 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     std::fs::write(bin.join("systemctl"), format!("#!/bin/sh\necho \"$*\" >> {}\n", asked.display())).unwrap();
     std::fs::set_permissions(bin.join("systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("HOME", &home).env_remove("XDG_CONFIG_HOME").env("PATH", &path).output().unwrap();
+    let run_of = |exe: &std::path::Path, args: &[&str]| (0..100).find_map(|_| match Command::new(exe).args(args).env("HOME", &home).env_remove("XDG_CONFIG_HOME").env_remove("SUPERCI_HOME").env("PATH", &path).output() {
+        // (Started while Linux says the copy is busy: another test's process, forked meanwhile, held it open.)
+        Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => { std::thread::sleep(std::time::Duration::from_millis(20)); None }
+        o => Some(o.unwrap()),
+    }).expect("the program stayed busy");
+    let run = |args: &[&str]| run_of(std::path::Path::new(env!("CARGO_BIN_EXE_superci-host")), args);
     let folder_flag = format!("--folder={}", folder.display());
 
     let not_joined = run(&["service", "create", &folder_flag]);
@@ -475,8 +480,18 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": "https://plane.example", "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     let made = run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]);
     assert!(made.status.success() && String::from_utf8_lossy(&made.stdout).contains("Serving with this computer"), "{made:?}");
+    // (This program outside its home folder, as a package's: the service runs a copy in SuperCI's folder, which may
+    // update itself; that copy's own service, itself.)
+    let copy = home.join(".superci/bin/superci-host");
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
     let unit = std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap();
-    assert!(unit.contains(&format!("ExecStart=\"{}\" \"serve\" \"--folder={}\" \"--image=ghcr.io/acmeci/image:1\" \"--jobs=1\"", env!("CARGO_BIN_EXE_superci-host"), folder.display())), "{unit}");
+    assert!(unit.contains(&format!("ExecStart=\"{}\" \"serve\" \"--folder={}\" \"--image=ghcr.io/acmeci/image:1\" \"--jobs=1\"", copy.display(), folder.display())), "{unit}");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &copy).unwrap();
+    assert!(run_of(&copy, &["service", "create", &folder_flag, "--jobs=1"]).status.success());
+    assert!(std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap().contains(&format!("ExecStart=\"{}\" \"serve\"", copy.display())));
+    std::fs::write(&asked, "").unwrap();
+    run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]);
     assert!(unit.contains("KillMode=process") && unit.contains("Restart=always") && unit.contains(&format!("append:{}", folder.join("serve.log").display())), "{unit}");
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--user daemon-reload\n--user enable superci-host.service\n--user restart superci-host.service\n");
 
@@ -541,10 +556,9 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
 }
 
 #[test]
-fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_its_checksum() {
-    use sha2::Digest;
+fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_its_signature() {
     let new: &'static str = "#!/bin/sh\necho \"the new one ran: $*\"\n";
-    let sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(new.as_bytes())).into_boxed_str());
+    let sum = signature(new.as_bytes());
     let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
     let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     // A copy of this program, which it puts the new one in place of.
@@ -555,7 +569,7 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
         std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
         // (Started again while Linux says the copy is busy: another test's process, forked meanwhile, held it open for
         // writing till its own exec.)
-        let o = (0..100).find_map(|_| match Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).envs(envs.iter().copied()).output() {
+        let o = (0..100).find_map(|_| match Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).env("SUPERCI_HOST_SIGNED_BY", signer()).envs(envs.iter().copied()).output() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => { std::thread::sleep(std::time::Duration::from_millis(20)); None }
             o => Some(o.unwrap()),
         }).expect("the copy stayed busy");
@@ -570,16 +584,19 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     assert!(code == Some(0) && said.contains("Updating to 9.9.9, as the control plane.") && said.contains("the new one ran: serve --folder="), "{said}");
     assert_eq!(now, new.as_bytes());
     let asked = asked.join().unwrap();
-    assert!(asked[0].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu}.sha256 ")) && asked[1].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu} ")), "{asked:?}");
+    assert!(asked[0].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu}.sig ")) && asked[1].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu} ")), "{asked:?}");
 
-    // A file its checksum does not name: not put in place, said once, and not asked for again soon.
-    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
-    let (releases, _) = scripted(vec![Some((200, "0000  superci-host\n")), Some((200, new))]);
-    let (code, said, now) = run(&plane, &releases);
-    assert!(code == Some(1) && said.matches("Not updated to 9.9.9: ").count() == 1 && said.contains("is not the file its checksum names") && said.contains("removed from the CI"), "{said}");
-    assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
+    // A file not signed with the release key (no signature, one of something else, or by another key): not put in
+    // place, said once, and not asked for again soon.
+    for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab")] {
+        let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
+        let (releases, _) = scripted(vec![Some((200, sig)), Some((200, new))]);
+        let (code, said, now) = run_with(&plane, &releases, &[("SUPERCI_HOST_SIGNED_BY", signed_by)]);
+        assert!(code == Some(1) && said.matches("Not updated to 9.9.9: ").count() == 1 && said.contains("is not signed with SuperCI's release key") && said.contains("removed from the CI"), "{sig}: {said}");
+        assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
+    }
     // Tried again at once for another version, and for the same once its hour is over (here at once).
-    let bad = |n: usize| scripted((0..n).flat_map(|_| [Some((200, "0000  superci-host\n")), Some((200, new))]).collect()).0;
+    let bad = |n: usize| scripted((0..n).flat_map(|_| [Some((200, "AAAA")), Some((200, new))]).collect()).0;
     let (plane, _) = scripted(vec![Some((200, hello)), Some((200, r#"{"work":[],"stop":[],"version":"9.9.8"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, &bad(2));
     assert!(said.contains("Not updated to 9.9.9: ") && said.contains("Not updated to 9.9.8: "), "{said}");
@@ -590,9 +607,9 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, "http://127.0.0.1:9");
     assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
-    // One its checksum names that is no program: put in place, but not started; said.
+    // One signed that is no program: put in place, but not started; said.
     let junk: &'static str = "#!/nowhere/sh\n";
-    let junk_sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(junk.as_bytes())).into_boxed_str());
+    let junk_sum = signature(junk.as_bytes());
     let (plane, _) = scripted(vec![Some((200, hello)), Some((401, REMOVED))]);
     let (releases, _) = scripted(vec![Some((200, junk_sum)), Some((200, junk))]);
     let (code, said, _) = run(&plane, &releases);
@@ -918,9 +935,8 @@ fn every_step_of_a_computer_deleted_on_itself_failing_is_said() {
 #[cfg(target_os = "linux")]
 #[test]
 fn every_step_of_a_computer_moving_to_its_control_planes_version_failing_is_said() {
-    use sha2::Digest;
     let new: &'static str = "#!/bin/sh\necho \"the new one ran: $*\"\n";
-    let sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(new.as_bytes())).into_boxed_str());
+    let sum = signature(new.as_bytes());
     sweep(&|envs| {
         let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((401, REMOVED))]);
         let (releases, _) = scripted(vec![Some((200, sum)), Some((200, new))]);
@@ -929,6 +945,7 @@ fn every_step_of_a_computer_moving_to_its_control_planes_version_failing_is_said
         std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_RELEASES", &releases));
+        envs.push(("SUPERCI_HOST_SIGNED_BY", signer()));
         // (A copy of this program, which puts the new one in its place; started again while Linux says the copy is
         // busy, as in the test of its update.)
         let folder_flag = format!("--folder={}", folder.display());
@@ -1018,6 +1035,20 @@ fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::
 /// This computer's architecture, as registries say it.
 const REG_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
 const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+/// A test's release key in place of SuperCI's (`SUPERCI_HOST_SIGNED_BY`): its public half, and a file's signature
+/// with it as a release gives it (DER, in base64).
+fn test_key() -> p256::ecdsa::SigningKey { p256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap() }
+fn signer() -> &'static str {
+    let point = test_key().verifying_key().to_encoded_point(false);
+    Box::leak(point.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>().into_boxed_str())
+}
+fn signature(body: &[u8]) -> &'static str {
+    use base64::Engine;
+    use p256::ecdsa::signature::Signer;
+    let sig: p256::ecdsa::Signature = test_key().sign(body);
+    Box::leak(base64::engine::general_purpose::STANDARD.encode(sig.to_der().as_bytes()).into_boxed_str())
+}
 
 fn sha(b: &[u8]) -> String { use sha2::Digest; format!("sha256:{:x}", sha2::Sha256::digest(b)) }
 

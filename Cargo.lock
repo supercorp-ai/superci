@@ -2419,6 +2419,7 @@ dependencies = [
 name = "superci-host"
 version = "0.21.1"
 dependencies = [
+ "base64 0.22.1",
  "block2",
  "libc",
  "objc2",
@@ -2427,6 +2428,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-virtualization",
  "objc2-vision",
+ "p256",
  "serde",
  "serde_json",
  "sha2",

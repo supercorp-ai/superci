@@ -822,6 +822,15 @@ fn service(args: &Args) -> Result<()> {
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
             let exe = std::env::current_exe().step().map_err(|e| Fail::Failed(e.to_string()))?;
+            // (A program outside the home folder, as a package's in /usr/bin or Homebrew's, is not this user's to
+            // update: the service runs a copy of it in SuperCI's folder, which moves to its control plane's version.)
+            let exe = if exe.starts_with(&home) { exe } else {
+                let copy = superci_home().unwrap_or(home.join(".superci")).join("bin/superci-host");
+                let part = copy.with_extension("part");
+                std::fs::create_dir_all(copy.parent().unwrap_or(&home)).and_then(|()| std::fs::copy(&exe, &part)).and_then(|_| std::fs::rename(&part, &copy)).step()
+                    .map_err(|e| Fail::Failed(format!("{}: {e}", copy.display())))?;
+                copy
+            };
             let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
             println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
             #[cfg(target_os = "linux")]
