@@ -957,6 +957,32 @@ fn dropping_first(url: &str) -> String {
     at
 }
 
+/// A server in front of the one at `url` that cuts off its first layer's answer midway (its head and a few bytes of
+/// it passed on): whether it has.
+fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::{Read, Write};
+    let to = url.trim_start_matches("http://").to_string();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let was = cut.clone();
+    std::thread::spawn(move || for mut c in l.incoming().flatten() {
+        let (to, cut) = (to.clone(), cut.clone());
+        std::thread::spawn(move || {
+            let mut server = std::net::TcpStream::connect(&to).unwrap();
+            let mut asked = [0u8; 8192];
+            let n = c.read(&mut asked).unwrap_or(0);
+            let _ = server.write_all(&asked[..n]);
+            let layer = String::from_utf8_lossy(&asked[..n]).contains("/blobs/") && !cut.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let mut answer = vec![];
+            let _ = server.read_to_end(&mut answer);
+            let head = answer.windows(4).position(|w| w == b"\r\n\r\n").map_or(answer.len(), |p| p + 4);
+            let _ = c.write_all(if layer { &answer[..(head + 4).min(answer.len())] } else { &answer });
+        });
+    });
+    (at, was)
+}
+
 /// This computer's architecture, as registries say it.
 const REG_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
 const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
@@ -1008,9 +1034,11 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
     // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
     // (The registry drops its first connection: asked again.)
-    let reg = dropping_first(&registry(images(), None, ""));
+    // (And cuts its first layer off midway: fetched again.)
+    let (reg, cut) = cutting_first_layer(&dropping_first(&registry(images(), None, "")));
     let folder = temp("pull");
     let (code, said) = disk(&reg, &folder, &app);
+    assert!(cut.load(std::sync::atomic::Ordering::SeqCst), "{said}");
     assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
         && said.contains("Unpacking 2 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
     assert!(folder.join("blobs").join(sha(b"layer one").replace(':', "-")).is_file() && std::fs::read_dir(folder.join("disks")).unwrap().count() == 0);

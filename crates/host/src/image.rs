@@ -119,24 +119,32 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         if !kind.contains("gzip") { return Err(format!("{reference}: a layer of {kind}, not gzip")) }
         let file = blobs.join(d.replace(':', "-"));
         if !file.exists() {
-            let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
-            if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
-            let part = file.with_extension("part");
-            let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
-            let (mut hash, mut b, mut body) = (Sha256::new(), vec![0; 1 << 20], r.body_mut().with_config().limit(u64::MAX).reader());
-            loop {
-                let n = body.read(&mut b).step().map_err(|e| format!("{reference}: layer {d}: {e}"))?;
-                if n == 0 { break }
-                hash.update(&b[..n]);
-                out.write_all(&b[..n]).step().map_err(|e| e.to_string())?;
-            }
-            let got = format!("sha256:{:x}", hash.finalize());
-            if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{reference}: layer {d} came as {got}")) }
-            std::fs::rename(&part, &file).step().map_err(|e| e.to_string())?;
+            // (A download cut off midway, as a registry's CDN may: asked again twice, a second apart.)
+            let mut got = fetch(&mut reg, reference, &d, &file);
+            for _ in 0..2 { if got.is_ok() { break } std::thread::sleep(std::time::Duration::from_secs(1)); got = fetch(&mut reg, reference, &d, &file); }
+            got?;
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(Layers { digest, layers, only: only.to_string() })
+}
+
+/// A layer fetched into `file`, checked by its digest `d`.
+fn fetch(reg: &mut Registry, reference: &str, d: &str, file: &Path) -> Result<(), String> {
+    let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
+    if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
+    let part = file.with_extension("part");
+    let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
+    let (mut hash, mut b, mut body) = (Sha256::new(), vec![0; 1 << 20], r.body_mut().with_config().limit(u64::MAX).reader());
+    loop {
+        let n = body.read(&mut b).step().map_err(|e| format!("{reference}: layer {d}: {e}"))?;
+        if n == 0 { break }
+        hash.update(&b[..n]);
+        out.write_all(&b[..n]).step().map_err(|e| e.to_string())?;
+    }
+    let got = format!("sha256:{:x}", hash.finalize());
+    if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{reference}: layer {d} came as {got}")) }
+    std::fs::rename(&part, file).step().map_err(|e| e.to_string())
 }
 
 /// The layers in `blobs` served on this computer (127.0.0.1, a port of its own) to a builder VM: `GET /<digest>`.
