@@ -277,7 +277,7 @@ fn allowing(addrs: &[SocketAddr]) -> Settings {
 }
 
 #[test]
-fn a_vm_is_given_its_address_gateway_and_resolver_and_only_the_gateway_answers_arp_and_pings() {
+fn a_vm_is_given_its_address_gateway_and_resolver_and_only_the_gateway_and_metadata_answer_arp_and_pings() {
     let (vm, lease) = Vm::up(Settings::default());
     assert_eq!(lease.address, Ipv4Cidr::new(GUEST, 24));
     assert_eq!(lease.router, Some(GATEWAY));
@@ -291,6 +291,7 @@ fn a_vm_is_given_its_address_gateway_and_resolver_and_only_the_gateway_answers_a
     let answers = raw.answers(&[
         arp(ArpOperation::Request, GATEWAY),
         dhcp_from(&dhcp(DhcpMessageType::Request)),
+        arp(ArpOperation::Request, *METADATA.ip()),
         // Nothing for each of these.
         arp(ArpOperation::Request, Ipv4Addr::new(10, 0, 2, 9)),
         arp(ArpOperation::Reply, GATEWAY),
@@ -316,7 +317,10 @@ fn a_vm_is_given_its_address_gateway_and_resolver_and_only_the_gateway_answers_a
     let packet = DhcpPacket::new_checked(&udp[8..]).unwrap();
     let ack = DhcpRepr::parse(&packet).unwrap();
     assert_eq!((from, ack.message_type, ack.your_ip, ack.transaction_id), (GATEWAY, DhcpMessageType::Ack, GUEST, 9));
-    assert!(answers[2..].iter().all(Vec::is_empty), "{answers:?}");
+    // macOS asks for the metadata address itself; the gateway answers for it.
+    let metadata_reply = ArpRepr::parse(&ArpPacket::new_checked(EthernetFrame::new_checked(&answers[2][0][..]).unwrap().payload()).unwrap()).unwrap();
+    assert_eq!(metadata_reply, ArpRepr::EthernetIpv4 { operation: ArpOperation::Reply, source_hardware_addr: GATEWAY_MAC, source_protocol_addr: *METADATA.ip(), target_hardware_addr: VM_MAC, target_protocol_addr: GUEST });
+    assert!(answers[3..].iter().all(Vec::is_empty), "{answers:?}");
     raw.stack.stop();
 }
 

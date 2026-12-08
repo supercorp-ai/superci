@@ -216,7 +216,7 @@ fn joins_are_refused_what_they_cannot_be() {
 fn with_records() -> Served {
     serve(|c| c.records = serde_json::from_value(serde_json::json!({
         "accounts": [{ "name": "acct-x", "provider": "modal" }, { "name": "office", "provider": "machine" }, { "name": "old-lab", "provider": "machine" }],
-        "runners": [{ "name": "run-y", "account": "acct-x" }, { "name": "office", "account": "office" }, { "name": "old-lab", "account": "old-lab", "gone": true }],
+        "runners": [{ "name": "run-y", "account": "acct-x" }, { "name": "office", "account": "office" }, { "name": "old-lab", "account": "old-lab", "gone": true }, { "name": "was-y", "account": "acct-x", "gone": true }],
     })).unwrap())
 }
 
@@ -246,7 +246,8 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     assert!(words(&page).contains("macOS · arm64 · 12 CPU · 32 GB") && !page.contains("<select"), "{}", words(&page));
     // Words a runner of computers cannot be made with: another account's, another runner's, or one the control plane
     // keeps for its own (refused by it, said).
-    for (word, why) in [("acct-x", "cannot be its runner"), ("run-y", "cannot be its runner"), ("aws-on-demand", "needs no record")] {
+    // (A deleted runner of another account's is no word a runner of computers takes back.)
+    for (word, why) in [("acct-x", "cannot be its runner"), ("run-y", "cannot be its runner"), ("was-y", "cannot be its runner"), ("aws-on-demand", "needs no record")] {
         let (status, _, said) = post(&link, "/hosts/approve", &[("code", &code), ("runner", word)]);
         assert!(status >= 400 && words(&said).contains(why), "{word}: {status} {}", words(&said));
     }
@@ -385,4 +386,23 @@ fn the_runner_of_computers_removed_takes_its_computers_out_with_no_sign_in_asked
     let (_, list) = json(&home, &["hosts", "list"]);
     assert_eq!(list["hosts"], serde_json::json!([]), "{list}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 401);
+}
+
+#[test]
+fn a_computer_the_control_plane_does_not_take_out_with_its_runner_is_said_as_left() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_, j) = ask(&served, "/hosts/join", None, machine());
+    assert_eq!(json(&home, &["hosts", "approve", j["code"].as_str().unwrap()]).0, 0);
+    let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
+    let key = got["key"].as_str().unwrap().to_string();
+    // (The control plane busy for each computer's own address: the runner goes, its computer is not taken out.)
+    let busy = superci_testkit::busy_for(&served.url, "/hosts/h", 1000);
+    let file = home.join("workspaces/default/sign-ins.json");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&served.url, &busy)).unwrap();
+    let (status, done) = json(&home, &["runners", "delete", "computers", "--confirm"]);
+    assert!(status == 0 && done.to_string().contains("the computer ") && done.to_string().contains("(503)"), "{done}");
+    // Still in the CI, its key working: taken out by hand.
+    let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 200);
 }
