@@ -573,7 +573,7 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1"], &mac);
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
     assert_eq!(line_with(&rx, "macOS jobs' image was not made"), "The macOS jobs' image was not made: The macOS jobs' image is made on a Mac only.");
-    until("without jobs, saying why", &|h| h["os"] == "macos" && h["room"]["jobs"] == 0 && h["room"]["macos_jobs"].is_null()
+    until("without jobs, saying why", &|h| h["machine"]["os"] == "macos" && h["room"]["jobs"] == 0 && h["room"]["macos_jobs"].is_null()
         && h["room"]["notes"].to_string().contains("No macOS jobs: The macOS jobs' image is made on a Mac only."));
     let _ = child.kill();
     let _ = child.wait();
@@ -883,7 +883,7 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     }
     // A token the registry does not take after all; and a registry that does not answer.
     let (code, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/wrong",service="reg",scope="pull""#), &temp("refused"), &app);
-    assert!(code == Some(1) && said.contains("acme/app: refused"), "{said}");
+    assert!(code == Some(1) && said.contains("acme/app:1: 401"), "{said}");
     let (code, said) = disk("http://127.0.0.1:9", &temp("down"), &app);
     assert!(code == Some(1) && said.contains("acme/app: "), "{said}");
 }

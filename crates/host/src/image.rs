@@ -41,15 +41,17 @@ impl Registry {
     }
 
     pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-        for _ in 0..2 {
-            let mut req = self.agent.get(&format!("{}/{path}", self.base)).header("accept", accept);
-            if let Some(t) = &self.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
-            let r = req.call().map_err(|e| format!("{}: {e}", self.repo)).step()?;
-            if r.status() != 401 || self.bearer.is_some() { return Ok(r) }
-            let challenge = r.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-            self.bearer = Some(self.token(&challenge).step()?);
-        }
-        Err(format!("{}: refused", self.repo))
+        let call = |me: &Self| {
+            let mut req = me.agent.get(&format!("{}/{path}", me.base)).header("accept", accept);
+            if let Some(t) = &me.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
+            req.call().map_err(|e| format!("{}: {e}", me.repo))
+        };
+        let r = call(self).step()?;
+        // (Asked for a token first: one taken, then asked again with it; what it answers then, given on.)
+        if r.status() != 401 || self.bearer.is_some() { return Ok(r) }
+        let challenge = r.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        self.bearer = Some(self.token(&challenge).step()?);
+        call(self).step()
     }
 
     /// A token from the realm the registry's challenge names (anonymous: public images).

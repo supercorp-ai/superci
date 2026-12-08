@@ -88,8 +88,11 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
         .args(["--cpus", "boot=2", "--memory", "size=512M,shared=on", "--fs", &format!("tag=superci,socket={},num_queues=1,queue_size=512", fs.display())])
         .args(["--serial", "tty", "--console", "off"]);
     if let Some(net) = net { ch.args(["--net", &format!("vhost_user=true,socket={},num_queues=2,queue_size=256", net.display())]); }
-    if !given.disks.is_empty() { ch.arg("--disk").args(given.disks.iter().map(|(d, rw)| format!("path={},readonly={}", d.display(), if *rw { "off" } else { "on" }))); }
-    let mut ch = ch.stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    if !given.disks.is_empty() { ch.arg("--disk").args(given.disks.iter().map(|(d, rw)| format!("path={},image_type=raw,readonly={}", d.display(), if *rw { "off" } else { "on" }))); }
+    let mut ch = ch.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // (What Cloud Hypervisor itself says, among the console's lines: why a VM did not start.)
+    let errors = BufReader::new(ch.stderr.take().unwrap());
+    let errors = std::thread::spawn(move || errors.lines().map_while(Result::ok).map(|l| format!("cloud-hypervisor: {l}")).collect::<Vec<_>>());
     let pid = ch.id() as i32;
     let watch = std::thread::spawn(move || {
         let t = Instant::now();
@@ -97,7 +100,8 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
         while t.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(100)); if unsafe { libc::kill(pid, 0) } != 0 { return } }
         unsafe { libc::kill(pid, libc::SIGKILL) };
     });
-    let lines: Vec<String> = BufReader::new(ch.stdout.take().unwrap()).lines().map_while(Result::ok).inspect(|l| eprintln!("vm: {l}")).collect();
+    let mut lines: Vec<String> = BufReader::new(ch.stdout.take().unwrap()).lines().map_while(Result::ok).inspect(|l| eprintln!("vm: {l}")).collect();
+    lines.extend(errors.join().unwrap());
     eprintln!("cloud-hypervisor ended {} after {:.2} s", ch.wait().unwrap(), t.elapsed().as_secs_f64());
     watch.join().unwrap();
     stop(virtiofsd);
@@ -124,7 +128,10 @@ impl Network {
     fn boot_given(&self, kit: &Path, dir: &Path, root: &Path, given: &Given) -> Vec<String> {
         let served = vhost::serve(&self.socket, self.vm_end.try_clone().unwrap()).unwrap();
         let lines = boot(kit, dir, root, Some(&self.socket), given);
-        served.join().unwrap();
+        // (Its device's thread ends once the VM let go of it; a VM that never took it leaves it waiting: left.)
+        let t = Instant::now();
+        while !served.is_finished() && t.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(20)) }
+        if served.is_finished() { served.join().unwrap(); }
         lines
     }
 }
