@@ -1611,7 +1611,9 @@ fn what_little_there_is_is_said_as_it_stands() {
         let k = format!("job:{id}");
         let mut j: serde_json::Value = serde_json::from_str(&m[&k]).unwrap();
         j["machine_type"] = "c8a.large".into();
-        j["asks"] = serde_json::json!([{ "at": 1, "kind": "c7a.large", "spot": true, "said": "InsufficientInstanceCapacity", "ms": 5 }, { "at": 2, "kind": "m7a.large", "spot": true, "said": "InsufficientInstanceCapacity", "ms": 5 }]);
+        j["asks"] = serde_json::json!([{ "at": 1, "kind": "c7a.large", "spot": true, "said": "InsufficientInstanceCapacity", "ms": 5 }, { "at": 2, "kind": "m7a.large", "spot": true, "said": "InsufficientInstanceCapacity", "ms": 5 },
+            // (Many pools asked at once, none given: no type of its own to say.)
+            { "at": 3, "kind": "", "spot": true, "said": "InsufficientInstanceCapacity", "pools": 4, "ms": 5 }]);
         m.insert(k, j.to_string());
     }
     let said = String::from_utf8_lossy(&superci(&home, &["jobs", "retrieve", &format!("--run={run}"), "--job=tests"]).stdout).into_owned();

@@ -928,7 +928,8 @@ fn passed_over(j: &serde_json::Value) -> Vec<String> {
     let mut said: Vec<String> = vec![];
     for a in j["asks"].as_array().into_iter().flatten() {
         let kind = a["kind"].as_str().unwrap_or_default();
-        if a["spot"] == true && a["said"] == "InsufficientInstanceCapacity" && kind != got && !kinds.iter().any(|k| k == kind) {
+        // (A request of many pools at once that AWS gave none of names no type: those are said as pools, not here.)
+        if a["spot"] == true && a["said"] == "InsufficientInstanceCapacity" && !kind.is_empty() && kind != got && !kinds.iter().any(|k| k == kind) {
             kinds.push(kind.to_string());
             // (Where, and at what price, when the control plane kept them: why a pricier one was taken.)
             let zone = a["zone"].as_str().filter(|z| !z.is_empty()).map(|z| format!(" in {z}")).unwrap_or_default();
