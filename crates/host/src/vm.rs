@@ -233,12 +233,12 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
         let mut disks = vec![];
         for (path, read_only) in &boot.disks {
-            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only).step().map_err(|e| format!("{}: {}", path.display(), e.localizedDescription()))?;
+            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only).map_err(|e| format!("{}: {}", path.display(), e.localizedDescription())).step()?;
             disks.push(VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &a));
         }
         let disks: Vec<&VZStorageDeviceConfiguration> = disks.iter().map(|d| &***d).collect();
         config.setStorageDevices(&NSArray::from_slice(&disks));
-        config.validateWithError().step().map_err(|e| format!("its configuration: {}", e.localizedDescription()))?;
+        config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription())).step()?;
         let vm: Retained<VZVirtualMachine> = VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config);
         // (Stopped until its start completes: only then is a stop its end.)
         let (said, begun) = (failed.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));

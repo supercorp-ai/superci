@@ -211,12 +211,11 @@ impl Proc {
     fn running(&mut self) -> bool {
         match self {
             Proc::Started(c) => matches!(c.try_wait(), Ok(None)),
-            // (Not this service's child: the system's init waits for it.)
-            // (Or one this process started before it was updated in place: ended, it is waited for here.)
-            Proc::Adopted(p) => match unsafe { libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG) } {
-                0 => true,
-                w if w == *p => false,
-                _ => unsafe { libc::kill(*p, 0) == 0 },
+            // (Not this service's child: the system's init waits for it. Or one this process started before it was
+            // updated in place: ended, it is waited for here first, so that it is gone.)
+            Proc::Adopted(p) => unsafe {
+                libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
+                libc::kill(*p, 0) == 0
             },
         }
     }
@@ -247,10 +246,10 @@ fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX
 impl Vms {
     fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new(), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default() } }
 
-    /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
+    /// The room free where jobs' disks are, in GB, when jobs run in VMs here (its image's disk made).
     fn free_gb(&self) -> Option<u64> {
-        if !matches!(*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) || stand_in().is_some() { return None }
-        free_gb(self.jobs.parent()?)
+        if !matches!(*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { return None }
+        free_gb(self.jobs.parent().unwrap_or(&self.jobs))
     }
 
     /// Whether jobs can start here now (none while the image's disk is being made, or when it could not be).
@@ -324,7 +323,8 @@ impl Vms {
         for dir in std::fs::read_dir(&self.jobs).into_iter().flatten().flatten().map(|e| e.path()) {
             let state: Option<State> = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
             match state {
-                Some(s) if s.pid > 0 && unsafe { libc::kill(s.pid, 0) } == 0 && !self.running.contains_key(&s.name) => {
+                // (Before any job is started here: none of them is running yet.)
+                Some(s) if s.pid > 0 && unsafe { libc::kill(s.pid, 0) } == 0 => {
                     let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
                     taken.push(s.name.clone());
                     self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about });
@@ -363,29 +363,26 @@ const LOGS_KEPT: usize = 20;
 fn keep_console(logs: &Path, name: &str, dir: &Path) {
     // The VM's console (a Linux job's), then what its process said (a macOS job's has no other).
     let said: Vec<u8> = ["console.log", "job.log"].iter().filter_map(|f| std::fs::read(dir.join(f)).ok()).collect::<Vec<_>>().concat();
-    if said.is_empty() || std::fs::create_dir_all(logs).is_err() || std::fs::write(logs.join(format!("{name}.log")), said).is_err() { return }
-    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
-    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    if said.is_empty() { return }
+    // (Not kept where it cannot be: nothing else depends on it.)
+    let _ = std::fs::create_dir_all(logs);
+    let _ = std::fs::write(logs.join(format!("{name}.log")), said);
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| e.metadata().and_then(|m| m.modified()).ok().map(|t| (t, e.path()))).collect();
+    kept.sort_by_key(|k| std::cmp::Reverse(k.0));
     for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(p); }
 }
 
 /// What the files under a folder take on the disk, in bytes (none: 0).
 fn size_of(dir: &Path) -> u64 {
-    let mut stack = vec![dir.to_path_buf()];
-    let mut size = 0;
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            // (What it takes on the disk: the images' disks are sparse.)
-            match e.metadata() { Ok(m) if m.is_dir() => stack.push(e.path()), Ok(m) => size += std::os::unix::fs::MetadataExt::blocks(&m) * 512, Err(_) => {} }
-        }
-    }
-    size
+    // (What it takes on the disk: the images' disks are sparse.)
+    std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|e| e.metadata().map_or(0, |m| if m.is_dir() { size_of(&e.path()) } else { std::os::unix::fs::MetadataExt::blocks(&m) * 512 })).sum()
 }
 
 /// Removes the kits of other versions that no job running uses (one an older version started keeps its own).
 fn old_kits(folder: &Path) {
     let used: Vec<String> = std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten()
-        .filter_map(|e| serde_json::from_str::<State>(&std::fs::read_to_string(e.path().join("state.json")).ok()?).ok()).map(|s| s.version).collect();
+        .filter_map(|e| std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok())).map(|s| s.version).collect();
     for e in std::fs::read_dir(folder.join("kit")).into_iter().flatten().flatten() {
         let v = e.file_name().to_string_lossy().to_string();
         if v != env!("CARGO_PKG_VERSION") && !used.contains(&v) { let _ = std::fs::remove_dir_all(e.path()); }
@@ -411,7 +408,7 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
     };
     let image = image_of(args).to_string();
     println!("Making the job image's disk ({image}).");
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
     command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}"), format!("--job-disk-gb={job_disk_gb}")]);
     let made = disk.clone();
     let fetch = given.is_none().then(|| PathBuf::from(&kit));
@@ -420,19 +417,39 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
         let ready = match fetch {
             None => Ok(()),
             Some(dir) => { println!("  Getting the VM's programs."); *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = "Getting the VM's programs.".into(); vm::Kit::make(&dir).map(|_| ()) }
-        }.and_then(|()| if cfg!(target_os = "linux") && std::fs::metadata("/dev/kvm").is_err() { Err("this computer has no KVM (/dev/kvm)".into()) } else { Ok(()) });
+        }.and_then(|()| kvm());
         // (What it says as it goes, said here; its last line, why it failed.)
-        let got = ready.and_then(|()| command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())).and_then(|mut c| {
-            let mut last = String::new();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line); last = line }
-            let mut out = String::new();
-            let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
-            match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
-        });
+        let got = ready.and_then(|()| made_by(command, &said));
         match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {}.", e.trim_end_matches('.')) }
         set(&made, got);
     });
     (disk, Some(kit))
+}
+
+/// What a program making an image's disk or the macOS jobs' image (in a process of its own) made: the path it says,
+/// once it ends well; what it says as it goes said here (and kept in `said`), its last line why it failed.
+fn made_by(mut command: std::process::Command, said: &Said) -> std::result::Result<PathBuf, String> {
+    use std::process::Stdio;
+    let mut c = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().step().map_err(|e| e.to_string())?;
+    let mut last = String::new();
+    std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok)
+        .for_each(|line| { println!("  {line}"); said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line); last = line });
+    let mut out = String::new();
+    let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
+    match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
+}
+
+/// Why jobs' VMs cannot run here: Linux's KVM missing (`/dev/kvm`; in a debug build, `SUPERCI_HOST_KVM` in its place).
+fn kvm() -> std::result::Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let at = std::path::PathBuf::from("/dev/kvm");
+        #[cfg(debug_assertions)]
+        let at = std::env::var_os("SUPERCI_HOST_KVM").map_or(at, PathBuf::from);
+        std::fs::metadata(&at).map(|_| ()).map_err(|_| format!("this computer has no KVM ({})", at.display()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(())
 }
 
 /// The macOS jobs' image, made in the background by `superci-host macos` in a process of its own (the framework's
@@ -444,18 +461,12 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
     let ready = macos_ready(folder);
     if let Some(r) = &ready { *image.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ok(r.clone())) }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
     command.args(["macos".to_string(), format!("--folder={}", folder.display()), format!("--save={}x{}", size.0, size.1), format!("--places={jobs}")]);
     let made = image.clone();
     let said = said.clone();
     std::thread::spawn(move || {
-        let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
-            let mut last = String::new();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line); last = line }
-            let mut out = String::new();
-            let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
-            match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
-        });
+        let got = made_by(command, &said);
         match (&got, &ready) {
             (Ok(_), _) => println!("The macOS jobs' image is made."),
             (Err(e), Some(r)) => println!("A newer macOS jobs' image was not made ({}); jobs go on with {}.", e.trim_end_matches('.'), r.display()),
@@ -504,7 +515,12 @@ fn disk(args: &Args) -> Result<()> {
 /// Elsewhere than on a Mac there is no macOS jobs' image to make. (Matched on every system: an arm only some builds
 /// compile is one a coverage run cannot count.)
 #[cfg(not(target_os = "macos"))]
-fn macos_image(_: &Args) -> Result<()> { Err(Fail::Usage("The macOS jobs' image is made on a Mac only.".into())) }
+fn macos_image(_: &Args) -> Result<()> {
+    // (A test's Linux computer taken for a Mac: the image a stand-in says it made, `SUPERCI_HOST_MACOS_IMAGE`.)
+    #[cfg(debug_assertions)]
+    if let Some(made) = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE") { println!("{}", Path::new(&made).display()); return Ok(()) }
+    Err(Fail::Usage("The macOS jobs' image is made on a Mac only.".into()))
+}
 
 /// `macos --folder=DIR [--save=CPUSxMB --places=N]`: the macOS jobs' image, made (or found made) in the folder, and
 /// saved states for jobs of that size, one for each of N jobs at once; its folder.
@@ -537,7 +553,8 @@ fn image_of(args: &Args) -> &str {
 
 /// The room free on the disk a path is on, in GB.
 pub(crate) fn free_gb(at: &Path) -> Option<u64> {
-    let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).ok()?;
+    // (A path with a NUL in it is none: statvfs then fails.)
+    let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap_or_default();
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(at.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64) >> 30)
 }
@@ -599,7 +616,7 @@ fn join_only(args: &Args) -> Result<()> {
     if let Some(k) = kept(&folder) { return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))) }
     let plane = args.get("plane").map(|p| p.trim_end_matches('/').to_string()).filter(|p| p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))
         .ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into())).step()?;
-    let k = join(&plane, args.get("name"), &folder).inspect_err(|e| if let Fail::Failed(e) = e { write_status(&folder, json!({ "state": "failed", "plane": plane, "said": e })) }).step()?;
+    let k = join(&plane, args.get("name"), &folder).inspect_err(|e| write_status(&folder, json!({ "state": "failed", "plane": plane, "said": match e { Fail::Failed(e) | Fail::Usage(e) => e } }))).step()?;
     keep(&folder, &k).step()?;
     write_status(&folder, json!({ "state": "joined", "plane": k.plane, "host": k.host, "runner": k.runner }));
     println!("This computer is {} in {}.", k.host, k.runner);
@@ -654,7 +671,8 @@ fn serve(args: &Args) -> Result<()> {
             room["notes"] = notes.into();
         }
         let short = give.short_of_disk(&room);
-        if short != said_short { if let Some(s) = &short { println!("{s}") } said_short = short }
+        if let Some(s) = short.as_ref().filter(|_| short != said_short) { println!("{s}") }
+        said_short = short;
         match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": room, "running": running, "stored": stored })) {
             Ok((200, said)) => {
                 down = false;
@@ -670,7 +688,7 @@ fn serve(args: &Args) -> Result<()> {
                 // Its control plane's version, at a quiet moment (no disk being made); a version that failed is tried
                 // again after an hour.
                 let version = said["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION"));
-                let again = tried.as_ref().is_none_or(|(v, at)| v != version || at.elapsed() > Duration::from_secs(3600));
+                let again = tried.as_ref().is_none_or(|(v, at)| v != version || at.elapsed() > retry());
                 if let Some(exe) = exe.as_ref().filter(|_| version != env!("CARGO_PKG_VERSION") && again && vms.quiet()) {
                     println!("Updating to {version}, as the control plane.");
                     match update::fetch(version, exe) {
@@ -708,6 +726,14 @@ fn serve(args: &Args) -> Result<()> {
     Err(ended)
 }
 
+/// How long a version that could not be moved to is left before it is tried again: an hour (in a debug build,
+/// `SUPERCI_HOST_RETRY_MS` in its place).
+fn retry() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("SUPERCI_HOST_RETRY_MS").ok().and_then(|v| v.parse().ok()) { return Duration::from_millis(ms) }
+    Duration::from_secs(3600)
+}
+
 /// `service create|delete`: serve started with this computer, or no longer.
 fn service(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
@@ -722,7 +748,8 @@ fn service(args: &Args) -> Result<()> {
             let exe = std::env::current_exe().step().map_err(|e| Fail::Failed(e.to_string()))?;
             let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
             println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
-            if cfg!(target_os = "linux") { println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.") }
+            #[cfg(target_os = "linux")]
+            println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.");
             Ok(())
         }
         Some("delete") => {
@@ -761,12 +788,12 @@ fn delete(args: &Args) -> Result<()> {
             let p = e.path();
             if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.step().map_err(|e| Fail::Failed(format!("{}: {e}", p.display())))?;
         }
-        if let Err(e) = std::fs::remove_dir(&folder) {
+        if let Err(e) = std::fs::remove_dir(&folder).step() {
             if e.kind() != std::io::ErrorKind::PermissionDenied { return Err(Fail::Failed(format!("{}: {e}", folder.display()))) }
             println!("Its folder {} is empty (the folder it is in is not this user's to change).", folder.display());
         }
     }
-    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_else(|_| "superci-host".into());
+    let exe = std::env::current_exe().unwrap_or_default().display().to_string();
     println!("Nothing of superci-host is left here but the program ({exe}).");
     Ok(())
 }
