@@ -690,6 +690,8 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     // A macOS job running (a stand-in's VM): its place taken; paused, no room for more of either.
     let stand_in = vm(&folder, true);
     let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_VM", &stand_in)]);
+    // (Its room said first: Linux jobs too now, with a VM to run them in.)
+    until("taking jobs of both", &|h| h["room"]["macos_jobs"] == 1 && h["room"]["linux_jobs"].is_null());
     let (_, q) = served.github.queue("ios", if cfg!(target_arch = "x86_64") { "superci/os=macos/arch=x64" } else { "superci/os=macos" }, served.now_ms());
     served.webhook(q);
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
