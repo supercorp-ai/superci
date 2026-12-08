@@ -59,9 +59,10 @@ mod linux {
         };
         say(&status);
         say("power off");
-        // (One statement: what was written, this too, is on its disk before the VM ends.)
+        // (One statement: what was written, this too, is on its disk before the VM ends; and what was said has left by
+        // the console, as a terminal's output waits to be sent: a power off cut a last line in half, its end lost.)
         // SAFETY: plain system calls; the VM ends here.
-        unsafe { (libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
+        unsafe { (libc::tcdrain(2), libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
     }
 
     /// The VM's console as this program's input and output, whatever it was given: a root that is no initramfs has no
