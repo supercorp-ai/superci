@@ -74,9 +74,13 @@ pub fn size(reference: &str) -> Result<(String, u64), String> {
     Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum()))
 }
 
+/// How a disk is made (GitHub's runner account added where an image has none, since 2): a disk made otherwise is made
+/// again.
+const DISK_SETUP: u32 = 2;
+
 /// The name of the disk of these images (each one's digest and the folder taken from it), as `disk` keeps it.
 pub fn disk_name(images: &[(&str, &str)]) -> String {
-    format!("{:x}.ext4", Sha256::digest(images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" ")))
+    format!("{:x}.ext4", Sha256::digest(format!("{DISK_SETUP} {}", images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" "))))
 }
 
 /// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already

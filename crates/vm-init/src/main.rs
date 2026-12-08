@@ -203,11 +203,34 @@ mod disks {
                 n += unpack(layer["url"].as_str().unwrap_or_default(), layer["only"].as_str().unwrap_or_default(), Path::new("/image"))?;
                 println!("layer {} of {} unpacked", i + 1, layers.len());
             }
+            runner_user(Path::new("/image"))?;
             // SAFETY: sync(2) and umount(2): what was written is on the disk.
             unsafe { libc::sync(); libc::umount(c("/image").as_ptr()) };
             Ok::<u64, String>(n)
         })();
         Some(done.map_or_else(|e| format!("build: {e}"), |n| format!("build: {disk} made, {n} files")))
+    }
+
+    /// GitHub's `runner` account (uid and gid 1001, sudo without a password, as GitHub's runner image has it) in an
+    /// image that has none (a slim one): its runner is started as it.
+    fn runner_user(root: &Path) -> Result<(), String> {
+        let etc = root.join("etc");
+        let has = |file: &str| std::fs::read_to_string(etc.join(file)).is_ok_and(|t| t.lines().any(|l| l.starts_with("runner:")));
+        let add = |file: &str, line: &str| -> Result<(), String> {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(etc.join(file)).map_err(|e| format!("{file}: {e}"))?;
+            writeln!(f, "{line}").map_err(|e| format!("{file}: {e}"))
+        };
+        if !etc.join("passwd").exists() || has("passwd") { return Ok(()) }
+        add("passwd", "runner:x:1001:1001:runner:/home/runner:/bin/bash")?;
+        if !has("group") { add("group", "runner:x:1001:")? }
+        if etc.join("shadow").exists() && !has("shadow") { add("shadow", "runner:*:19000:0:99999:7:::")? }
+        if etc.join("sudoers.d").is_dir() {
+            let at = etc.join("sudoers.d/runner");
+            std::fs::write(&at, "runner ALL=(ALL) NOPASSWD:ALL\n").map_err(|e| format!("sudoers: {e}"))?;
+            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o440)).map_err(|e| format!("sudoers: {e}"))?;
+        }
+        Ok(())
     }
 
     /// A layer read from `url` (plain HTTP, through the job's network) onto `to`: its files, those under `only`

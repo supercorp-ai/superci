@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for (what, m) in [("Linux image", s.image), ("macOS image", s.macos_image)] {
                 if let m, m.state == "making" { line("Making the \(what)" + (m.said.map { ": \($0)" } ?? "")) }
             }
-            for n in s.room?.notes ?? [] where !n.hasPrefix("Paused") { line(n, warn: true) }
+            for n in s.room?.notes ?? [] where !n.hasPrefix("Paused") { line(inApp(n), warn: true) }
         }
         menu.addItem(.separator())
         if HostProgram.joined && fresh {
@@ -110,6 +110,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let quit = add("Quit SuperCI", #selector(quit), key: "q")
         if HostProgram.joined { quit.toolTip = "Jobs go on: superci-host serves without the app." }
+    }
+
+    /// What superci-host says, with its flags said as the app's Settings.
+    func inApp(_ note: String) -> String {
+        note.replacingOccurrences(of: "or --macos-jobs=0", with: "or no macOS jobs in Settings")
+            .replacingOccurrences(of: "lower --disk-gb", with: "a smaller job disk in Settings")
+            .replacingOccurrences(of: "use --image=slim", with: "Slim in Settings")
     }
 
     /// Where its control plane runs, from its address.
