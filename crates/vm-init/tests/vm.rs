@@ -145,7 +145,11 @@ fn folder(name: &str) -> PathBuf {
 
 /// Whether the console said `what`: on one line, or on one the kernel's own messages broke into as they were written
 /// to the same console (`[    1.991048] …` to the end of its line: superci-init's own begin `[0.5s]`).
-fn said(lines: &[String], what: &str) -> bool {
+fn said(lines: &[String], what: &str) -> bool { mended(lines).contains(what) }
+
+/// A VM's console whole: each line the kernel's own messages broke into joined again (a "[ …" fragment dropped up to its
+/// newline).
+fn mended(lines: &[String]) -> String {
     let all = lines.join("\n");
     let (mut mended, mut rest) = (String::new(), all.as_str());
     while let Some(at) = rest.find("[ ") {
@@ -153,7 +157,7 @@ fn said(lines: &[String], what: &str) -> bool {
         rest = rest[at..].split_once('\n').map_or("", |(_, r)| r);
     }
     mended.push_str(rest);
-    mended.contains(what)
+    mended
 }
 
 #[test]
@@ -502,7 +506,8 @@ fn each_step_of_making_a_disk_and_switching_to_it_failing_is_said() {
     let Some(mke2fs) = mke2fs() else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
     let Some((lines, _)) = make("steps", image_layers(&tool), |at| serde_json::from_str(&image_config(at)).unwrap(), vec!["SUPERCI_INIT_FAULTS=1".into()]) else { return };
-    let steps: Vec<String> = lines.iter().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect();
+    // (Read from the console mended: a step's line the kernel broke into is not passed over.)
+    let steps: Vec<String> = mended(&lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect();
     assert!(steps.len() > 20 && said(&lines, "ended: exit status: 0"), "{lines:#?}");
     by_four(steps.into_iter().enumerate().collect(), move |(n, step)| {
         let (lines, _) = make(&format!("step-{n}"), image_layers(&tool), |at| serde_json::from_str(&image_config(at)).unwrap(), vec![format!("SUPERCI_INIT_FAULT={step}")]).unwrap();
