@@ -141,7 +141,7 @@ jobs:
           SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
           "$RUNNER_TEMP/bin/superci" --version
 
-  # The tests, in four parts side by side, run from the build's archive (unpacked where it was built, so the paths
+  # The tests, in eight parts side by side, run from the build's archive (unpacked where it was built, so the paths
   # compiled into the tests are where they were). Each sweep's scenario runs once here.
   test:
     needs: build
@@ -151,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v6
       - uses: taiki-e/install-action@v2
@@ -175,7 +175,7 @@ jobs:
         env:
           ONLY: ${{ inputs.only }}
         run: |
-          set -- --profile ci --partition count:${{ matrix.part }}/4 --no-fail-fast
+          set -- --profile ci --partition count:${{ matrix.part }}/8 --no-fail-fast
           if [ -n "$ONLY" ]; then set -- "$@" -E "$ONLY"; fi
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@"
       # (Each test's time, for Coverage's parts: see `times`.)
@@ -214,7 +214,7 @@ jobs:
           key: test-times-${{ github.run_id }}
 
   # Each sweep again with each of its calls and store operations failing in turn, and the core's control plane tests
-  # likewise (in process): six machines side by side, each making every sweep's n-th fault from its own (a sweep can
+  # likewise (in process): twelve machines side by side, each making every sweep's n-th fault from its own (a sweep can
   # take longer than all the others together, so its faults are shared out, not the sweeps).
   sweeps:
     needs: build
@@ -224,10 +224,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
       SUPERCI_SWEEP_FAULTS: "1"
-      SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/6
+      SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/12
     steps:
       - uses: actions/checkout@v6
       - uses: taiki-e/install-action@v2
