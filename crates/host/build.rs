@@ -10,6 +10,7 @@ fn main() {
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-env-changed=SUPERCI_BUILT");
+    println!("cargo::rustc-check-cfg=cfg(carries_cache)");
     let mac = std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
     let files = [("VM_INIT", "superci-init"), ("VM_MKE2FS", "mke2fs"), ("VM_MKE2FS_LICENSES", "mke2fs.LICENSES"), ("VM_CACHE", "superci-cache"), ("VM_KERNEL", "vmlinux")];
     for (name, file) in files {
@@ -26,5 +27,7 @@ fn main() {
             none
         });
         println!("cargo:rustc-env={name}={}", found.display());
+        // (Whether the job's cache program is carried, for the node to serve it or say it has none.)
+        if name == "VM_CACHE" && std::fs::metadata(&found).is_ok_and(|m| m.len() > 0) { println!("cargo:rustc-cfg=carries_cache") }
     }
 }

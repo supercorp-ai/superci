@@ -106,3 +106,109 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     let _ = node.kill();
     let _ = node.wait();
 }
+
+/// A control plane that answers each question with what it was sent (its body as it is): what a test sends is what
+/// the node is told.
+fn echoing() -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || for mut c in l.incoming().flatten() {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut h = String::new();
+            if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() { break }
+            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") { length = v.trim().parse().unwrap_or(0) }
+        }
+        let mut body = vec![0; length];
+        let _ = r.read_exact(&mut body);
+        let _ = c.write_all(&[format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes(), body].concat());
+    });
+    url
+}
+
+/// What a node is asked that it does not take, and what its control plane names that it does not, each refused; an
+/// object written once and whole, read whole, by a range or empty; and its folder kept to its age and size.
+#[test]
+fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_size() {
+    let dir = std::env::temp_dir().join(format!("superci-host-node-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    // Kept before it starts: an object past its age, a piece unfinished for two days, one unfinished an hour, and two
+    // (sparse) of 600 MB each, the older of which goes (one GB at most).
+    std::fs::create_dir_all(dir.join("c/old")).unwrap();
+    let file = |name: &str, len: u64, secs: u64| {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        f.set_len(len).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    };
+    file("c/old/x", 1, 10 * 86_400);
+    file("c/old/y.part-1", 1, 2 * 86_400);
+    file("c/old/z.part-2", 1, 3600);
+    file("c/big-older", 600 << 20, 7200);
+    file("c/big-newer", 600 << 20, 60);
+    let plane = echoing();
+    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={plane}"), &format!("--dir={}", dir.display()), "--most-gb=1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut at = String::new();
+    BufReader::new(node.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    let base = format!("http://{}", at.trim());
+    let mut left: Vec<String> = ["c/old/x", "c/old/y.part-1", "c/old/z.part-2", "c/big-older", "c/big-newer"].into_iter().filter(|f| dir.join(f).exists()).map(String::from).collect();
+    left.sort();
+    assert_eq!(left, ["c/big-newer", "c/old/z.part-2"]);
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    // Not a job's question: another path, method or shape, or more than a question is.
+    for (method, path) in [("GET", "/nothing"), ("DELETE", "/cache/l/lookup"), ("GET", "/cache/l/a/b"), ("PUT", "/cache/l/lookup")] {
+        let status = match method { "GET" => agent.get(&format!("{base}{path}")).call(), "DELETE" => agent.delete(&format!("{base}{path}")).call(), _ => agent.put(&format!("{base}{path}")).send(&b""[..]) }.unwrap().status();
+        assert_eq!(status, 404, "{method} {path}");
+    }
+    assert_eq!(agent.post(&format!("{base}/cache/l/lookup")).send(&vec![b' '; (1 << 20) + 1][..]).unwrap().status(), 413);
+    // Asked with its question cut short: nothing done.
+    let mut raw = std::net::TcpStream::connect(at.trim()).unwrap();
+    std::io::Write::write_all(&mut raw, b"GET /nothing HTTP/1.1\r\nhost: x\r\n").unwrap();
+    raw.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut said = String::new();
+    let _ = std::io::Read::read_to_string(&mut raw, &mut said);
+    assert!(said.starts_with("HTTP/1.1 404"), "{said}");
+    // What the control plane names: only an object's own folders and file.
+    let ask = |what: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
+        let mut r = agent.post(&format!("{base}/cache/l/{what}?q=1")).send(body.to_string()).unwrap();
+        (r.status().as_u16(), r.body_mut().read_json().unwrap_or_default())
+    };
+    let long = "a".repeat(512);
+    for name in ["", long.as_str(), "a//b", "a/./b", "a/../b", "a/b c"] {
+        assert_eq!(ask("sign", serde_json::json!({ "urls": [format!("superci-host:{name}")] })).0, 502, "{name:?}");
+    }
+    // An answer that is not JSON goes back as it is.
+    let mut r = agent.post(&format!("{base}/cache/l/sign")).send(&b"not json"[..]).unwrap();
+    assert_eq!((r.status().as_u16(), r.body_mut().read_to_string().unwrap()), (200, "not json".to_string()));
+    // Written once and whole: one cut short is not kept, and may be sent again.
+    let (_, signed) = ask("sign", serde_json::json!({ "urls": ["superci-host:c/e/empty", "superci-host:c/e/five"] }));
+    let url = |u: &serde_json::Value| u.as_str().unwrap().replace("http://169.254.169.254:82", &base);
+    let (empty, five) = (url(&signed["urls"][0]), url(&signed["urls"][1]));
+    let mut cut = std::net::TcpStream::connect(at.trim()).unwrap();
+    std::io::Write::write_all(&mut cut, format!("PUT {} HTTP/1.1\r\ncontent-length: 5\r\n\r\nab", five.trim_start_matches(&base)).as_bytes()).unwrap();
+    cut.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut said = String::new();
+    let _ = std::io::Read::read_to_string(&mut cut, &mut said);
+    assert!(said.starts_with("HTTP/1.1 400") && !dir.join("c/e/five").exists(), "{said}");
+    assert_eq!(agent.put(&five).send(&b"12345"[..]).unwrap().status(), 200);
+    assert_eq!(agent.put(&empty).send(&b""[..]).unwrap().status(), 200);
+    // Read: empty, whole, and a range that is none.
+    let (_, found) = ask("lookup", serde_json::json!({ "pieces": [{ "url": "superci-host:c/e/empty" }, { "url": "superci-host:c/e/five" }] }));
+    let (empty, five) = (url(&found["pieces"][0]["url"]), url(&found["pieces"][1]["url"]));
+    let mut r = agent.get(&empty).call().unwrap();
+    assert_eq!((r.status().as_u16(), r.body_mut().read_to_vec().unwrap().len()), (200, 0));
+    assert_eq!(agent.get(&five).header("range", "bytes=3-1").call().unwrap().status(), 416);
+    // Gone from the folder since it was found: not found.
+    std::fs::remove_file(dir.join("c/e/five")).unwrap();
+    assert_eq!(agent.get(&five).call().unwrap().status(), 404);
+    let _ = node.kill();
+    let _ = node.wait();
+    // A control plane that does not answer: said as the node's own error.
+    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut at = String::new();
+    BufReader::new(node.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    assert_eq!(agent.post(&format!("http://{}/cache/l/lookup", at.trim())).send(&b"{}"[..]).unwrap().status(), 502);
+    let _ = node.kill();
+    let _ = node.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}

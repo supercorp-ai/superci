@@ -20,10 +20,10 @@ pub fn serve(dir: &Path, most_gb: u64) -> std::io::Result<SocketAddr> {
     let l = TcpListener::bind("127.0.0.1:0").step()?;
     let at = l.local_addr().step()?;
     let dir = dir.to_path_buf();
-    std::thread::spawn(move || for c in l.incoming().flatten() {
+    std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let dir = dir.clone();
         std::thread::spawn(move || { let _ = answer(c, &dir); });
-    });
+    }));
     Ok(at)
 }
 

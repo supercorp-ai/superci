@@ -20,8 +20,11 @@ const HERE: &str = "http://169.254.169.254:82/o/";
 /// Objects unused this long go (as a bucket's own rule removes them: `superci_core::cache::BUCKET_DAYS`).
 const MAX_AGE: Duration = Duration::from_secs(9 * 86_400);
 
-/// What this program carries for a job's VM: `superci-cache` for its architecture (empty in a build without it).
-const PROGRAM: &[u8] = include_bytes!(env!("VM_CACHE"));
+/// What this program carries for a job's VM: `superci-cache` for its architecture (a build without it has none to give).
+#[cfg(carries_cache)]
+fn program(c: &mut TcpStream) -> std::io::Result<()> { reply(c, 200, "content-type: application/octet-stream\r\n", include_bytes!(env!("VM_CACHE"))) }
+#[cfg(not(carries_cache))]
+fn program(c: &mut TcpStream) -> std::io::Result<()> { reply(c, 404, "", b"") }
 
 struct Node { plane: String, dir: PathBuf, agent: ureq::Agent, allowed: Mutex<HashSet<(bool, String)>> }
 
@@ -34,10 +37,10 @@ pub fn serve(plane: &str, dir: &Path, most_gb: u64) -> std::io::Result<SocketAdd
     let at = l.local_addr().step()?;
     let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
     let node = Arc::new(Node { plane: plane.trim_end_matches('/').to_string(), dir: dir.to_path_buf(), agent, allowed: Default::default() });
-    std::thread::spawn(move || for c in l.incoming().flatten() {
+    std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let node = node.clone();
         std::thread::spawn(move || { let _ = node.answer(c); });
-    });
+    }));
     Ok(at)
 }
 
@@ -69,10 +72,7 @@ impl Node {
         let done = match (method.as_str(), path.split_once('?').map_or(path.as_str(), |(p, _)| p)) {
             ("GET", p) if p.starts_with("/o/") => self.read(&mut c, &p[3..], range.as_deref()),
             ("PUT", p) if p.starts_with("/o/") => self.write(&mut c, &p[3..], &mut body, length),
-            ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => match PROGRAM.is_empty() {
-                true => reply(&mut c, 404, "", b""),
-                false => reply(&mut c, 200, "content-type: application/octet-stream\r\n", PROGRAM),
-            },
+            ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => program(&mut c),
             (m, p) if p.starts_with("/cache/") && p[7..].split('/').count() == 2 && (m == "GET" || m == "POST") => {
                 let mut sent = vec![];
                 if length > 1 << 20 { return reply(&mut c, 413, "", b"") }
@@ -132,15 +132,21 @@ impl Node {
 
     /// An object the job was given to write, once: kept whole or not at all.
     fn write(&self, c: &mut TcpStream, name: &str, body: &mut impl Read, length: u64) -> std::io::Result<()> {
-        if !self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&(false, name.to_string())) { return reply(c, 403, "", b"") }
+        // (Taken now, so that two at once do not both write it; given back if it does not all come.)
+        let allowed = (false, name.to_string());
+        if !self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&allowed) { return reply(c, 403, "", b"") }
         let at = self.dir.join(name);
         let part = at.with_extension(format!("part-{}", std::process::id()));
         std::fs::create_dir_all(at.parent().unwrap_or(&self.dir)).step()?;
         let copied = std::fs::File::create(&part).and_then(|mut f| std::io::copy(body, &mut f));
         match copied {
             // (Written once: what is kept is not written over by the job afterwards.)
-            Ok(n) if n == length && self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(false, name.to_string())) => { std::fs::rename(&part, &at).step()?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
-            _ => { let _ = std::fs::remove_file(&part); reply(c, 400, "", b"not all of it came") }
+            Ok(n) if n == length => { std::fs::rename(&part, &at).step()?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
+            _ => {
+                let _ = std::fs::remove_file(&part);
+                self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(allowed);
+                reply(c, 400, "", b"not all of it came")
+            }
         }
     }
 }
@@ -156,24 +162,28 @@ fn rewrite(v: &mut serde_json::Value, named: &mut Vec<String>) {
 }
 
 /// Removes objects unused past their age, then the least recently used beyond `most` bytes (and pieces never
-/// finished), and folders left empty.
+/// finished).
 pub fn tidy(dir: &Path, most: u64) {
     let mut files = vec![];
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() { stack.push(e.path()); continue }
+    gather(dir, &mut files);
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut kept = 0;
+    files.into_iter().for_each(|(_, len, path)| {
+        kept += len;
+        if kept > most { let _ = std::fs::remove_file(path); }
+    });
+}
+
+/// The files under `dir` still kept (each when it was last used, its size and path): those past their age, and pieces
+/// unfinished a day on, removed.
+fn gather(dir: &Path, files: &mut Vec<(SystemTime, u64, PathBuf)>) {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().for_each(|e| {
+        let _ = e.metadata().map(|m| {
+            if m.is_dir() { return gather(&e.path(), files) }
             let used = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let age = SystemTime::now().duration_since(used).unwrap_or_default();
             let unfinished = e.path().extension().is_some_and(|x| x.to_string_lossy().starts_with("part-")) && age > Duration::from_secs(86_400);
             if age > MAX_AGE || unfinished { let _ = std::fs::remove_file(e.path()); } else { files.push((used, m.len(), e.path())) }
-        }
-    }
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let mut kept = 0;
-    for (_, len, path) in files {
-        kept += len;
-        if kept > most { let _ = std::fs::remove_file(path); }
-    }
+        });
+    });
 }
