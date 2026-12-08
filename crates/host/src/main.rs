@@ -77,10 +77,25 @@ const ASK_S: u64 = 3;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Kept { plane: String, host: String, runner: String, key: String }
 
-/// The folder this computer's runner keeps its things in: `--folder`, else `host` in SuperCI's folder.
-fn folder(args: &Args) -> Option<PathBuf> {
+/// SuperCI's folder: SUPERCI_HOME, else `.superci` in the home folder.
+fn superci_home() -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
-    args.get("folder").map(PathBuf::from).or_else(|| var("SUPERCI_HOME").or_else(|| var("HOME").map(|h| h.join(".superci"))).map(|r| r.join("host")))
+    var("SUPERCI_HOME").or_else(|| var("HOME").map(|h| h.join(".superci")))
+}
+
+/// The folder this computer's runner keeps its things in: `--folder`; else the one it last served from (`host-at` in
+/// SuperCI's folder: a folder given once, found again by its app and by commands with none given), where it joined;
+/// else `host` in SuperCI's folder.
+fn folder(args: &Args) -> Option<PathBuf> {
+    if let Some(f) = args.get("folder") { return Some(PathBuf::from(f)) }
+    let home = superci_home()?;
+    let at = std::fs::read_to_string(home.join("host-at")).ok().map(|t| PathBuf::from(t.trim_end())).filter(|f| f.join("host.json").is_file());
+    Some(at.unwrap_or_else(|| home.join("host")))
+}
+
+/// Where this computer serves from, kept for its app and later commands (see `folder`).
+fn served_at(folder: &Path) {
+    if let Some(home) = superci_home() { let _ = std::fs::create_dir_all(&home).and_then(|()| std::fs::write(home.join("host-at"), std::path::absolute(folder).unwrap_or(folder.into()).display().to_string())); }
 }
 
 /// Where it stands, for this computer's app (`status.json` in its folder, written whole each time): joining (its
@@ -650,9 +665,14 @@ fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
 /// `service create` then serves.
 fn join_only(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
-    if let Some(k) = kept(&folder) { return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))) }
     let plane = args.get("plane").map(|p| p.trim_end_matches('/').to_string()).filter(|p| p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))
         .ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into())).step()?;
+    // (Joined to it already, as from its command line before its app: that one is this computer, its images kept.)
+    match kept(&folder) {
+        Some(k) if k.plane == plane => { println!("This computer is {} in {} already.", k.host, k.runner); return Ok(()) }
+        Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
+        None => {}
+    }
     let k = join(&plane, args.get("name"), &folder).inspect_err(|e| write_status(&folder, json!({ "state": "failed", "plane": plane, "said": match e { Fail::Failed(e) | Fail::Usage(e) => e } }))).step()?;
     keep(&folder, &k).step()?;
     write_status(&folder, json!({ "state": "joined", "plane": k.plane, "host": k.host, "runner": k.runner }));
@@ -676,6 +696,14 @@ fn serve(args: &Args) -> Result<()> {
             k
         }
     };
+    // (One serve to a folder: another, as the service started from its app while one runs from a terminal, waits for
+    // it to end.)
+    let lock = std::fs::File::create(folder.join("serve.lock")).step().map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?;
+    if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        println!("Another superci-host serves from {}: this one waits for it to end.", folder.display());
+        lock.lock().step().map_err(|e| Fail::Failed(e.to_string()))?;
+    }
+    served_at(&folder);
     println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said);

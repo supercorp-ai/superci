@@ -1,19 +1,30 @@
 // What the app knows of superci-host: its folder, its status file, its settings, and running it.
 import Foundation
 
-/// Where superci-host keeps its key and status: SUPERCI_HOME/host, else ~/.superci/host (as superci-host's own default).
+/// Where superci-host keeps its key and status, as superci-host finds it: the folder it last served from (`host-at`
+/// in SuperCI's folder, as from its command line before this app), where it joined; else `host` in SuperCI's folder
+/// (SUPERCI_HOME, else ~/.superci).
 let hostFolder: URL = {
-    if let h = ProcessInfo.processInfo.environment["SUPERCI_HOME"], !h.isEmpty { return URL(fileURLWithPath: h).appendingPathComponent("host") }
-    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".superci/host")
+    if let at = try? String(contentsOf: superciHome.appendingPathComponent("host-at"), encoding: .utf8) {
+        let folder = URL(fileURLWithPath: at.trimmingCharacters(in: .newlines))
+        if FileManager.default.fileExists(atPath: folder.appendingPathComponent("host.json").path) { return folder }
+    }
+    return superciHome.appendingPathComponent("host")
 }()
 
-/// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app beside its
+/// SuperCI's folder: SUPERCI_HOME, else ~/.superci.
+let superciHome: URL = {
+    if let h = ProcessInfo.processInfo.environment["SUPERCI_HOME"], !h.isEmpty { return URL(fileURLWithPath: h) }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".superci")
+}()
+
+/// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app in SuperCI's
 /// folder (it updates itself to its control plane's version, which it could not inside the signed app), copied again
 /// when the app's is newer.
 let hostProgram: URL? = {
     if let p = ProcessInfo.processInfo.environment["SUPERCI_HOST_PROGRAM"], !p.isEmpty { return URL(fileURLWithPath: p) }
     guard let inside = Bundle.main.url(forResource: "superci-host", withExtension: nil) else { return nil }
-    let copy = hostFolder.deletingLastPathComponent().appendingPathComponent("bin/superci-host")
+    let copy = superciHome.appendingPathComponent("bin/superci-host")
     if version(of: copy).lexicographicallyPrecedes(version(of: inside)) {
         let fm = FileManager.default
         try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -351,9 +351,11 @@ fn join_alone_shows_its_code_in_its_status_keeps_its_key_and_ends() {
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("in computers."), "{out:?}");
     let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap()).unwrap();
     assert!(s["state"] == "joined" && s["runner"] == "computers" && folder.join("host.json").is_file(), "{s}");
-    // Joined: again is refused, and an address that is none.
-    let again = host(&["join", &format!("--plane={}", served.url), &format!("--folder={}", folder.display())]);
-    assert!(again.status.code() == Some(1) && String::from_utf8_lossy(&again.stderr).contains("runs jobs for"), "{again:?}");
+    // Joined: again to its control plane, it is that computer still; to another, refused; and an address that is none.
+    let again = host(&["join", &format!("--plane={}/", served.url), &format!("--folder={}", folder.display())]);
+    assert!(again.status.success() && String::from_utf8_lossy(&again.stdout).contains("in computers already."), "{again:?}");
+    let other = host(&["join", "--plane=https://127.0.0.1:9", &format!("--folder={}", folder.display())]);
+    assert!(other.status.code() == Some(1) && String::from_utf8_lossy(&other.stderr).contains("runs jobs for"), "{other:?}");
     let none = host(&["join", "--plane=ftp://x", &format!("--folder={}", temp("join-none").display())]);
     assert!(none.status.code() == Some(2) && String::from_utf8_lossy(&none.stderr).contains("--plane is"), "{none:?}");
     // Addresses a control plane may have: https, or this computer's own by name (none answers here).
@@ -366,6 +368,31 @@ fn join_alone_shows_its_code_in_its_status_keeps_its_key_and_ends() {
     let refused = host(&["join", "--plane=http://127.0.0.1:9", &format!("--folder={}", gone.display())]);
     let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(gone.join("status.json")).unwrap()).unwrap();
     assert!(refused.status.code() == Some(1) && s["state"] == "failed" && s["said"].as_str().is_some_and(|e| e.contains("did not answer")), "{refused:?} {s}");
+}
+
+/// A computer served from a folder of its own: found there again by commands that name none (as its app's); a second
+/// serve of that folder waits for the first to end.
+#[test]
+fn a_folder_served_from_is_found_again_and_served_by_one_at_a_time() {
+    let served = with_computers();
+    let folder = temp("served-at");
+    let (mut first, rx) = serving(&served, &folder, &[]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    line_with(&rx, "This computer is");
+    let (mut second, rx2) = serving(&served, &folder, &[]);
+    line_with(&rx2, "Another superci-host serves from");
+    let _ = first.kill();
+    let _ = first.wait();
+    line_with(&rx2, "This computer is");
+    let _ = second.kill();
+    let _ = second.wait();
+    // (Its folder named nowhere: the one it served from, kept in SuperCI's folder.)
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["join", &format!("--plane={}", served.url)]).env("SUPERCI_HOME", folder.join("home")).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("already"), "{o:?}");
+    // (One no longer joined there: not.)
+    std::fs::remove_file(folder.join("host.json")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["service", "create"]).env("SUPERCI_HOME", folder.join("home")).env("HOME", folder.join("home")).output().unwrap();
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("Join this computer first"), "{o:?}");
 }
 
 #[test]
