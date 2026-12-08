@@ -252,3 +252,44 @@ fn a_computer_with_too_little_free_disk_for_a_jobs_disk_takes_none_and_says_why(
     let _ = service.kill();
     let _ = service.wait();
 }
+
+/// `superci-host job` in its folder (`job.json`: a disk of 1 MB for its image, its own 1 GB, its longest time none),
+/// with these values, ended after 30 s if it has not ended: all it said.
+fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String {
+    let dir = temp("job");
+    let image = dir.join("image.raw");
+    std::fs::File::create(&image).unwrap().set_len(1 << 20).unwrap();
+    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256 }).to_string()).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())])
+        .envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while c.try_wait().unwrap().is_none() && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)) }
+    let _ = c.kill();
+    let out = c.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}
+
+#[test]
+fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failing_is_said() {
+    let Some(kit) = kit() else { return };
+    // Its time over as it starts: its VM ended, so said.
+    let said = a_job(&kit, &[]);
+    assert!(said.contains("The job's VM its longest time passed."), "{said}");
+    // A folder for its network's socket too long for one: said, and that folder gone.
+    let long = temp(&"t".repeat(120));
+    let said = a_job(&kit, &[("TMPDIR", long.to_str().unwrap())]);
+    assert!(said.contains("its network: ") && std::fs::read_dir(&long).unwrap().count() == 0, "{said}");
+    // Each step that can fail, failing in turn (four at once): said, never a panic.
+    let list = temp("steps").join("steps");
+    a_job(&kit, &[("SUPERCI_HOST_FAULTS", list.to_str().unwrap())]);
+    let steps: Vec<String> = std::fs::read_to_string(&list).unwrap_or_default().lines().map(str::to_string).collect();
+    assert!(steps.len() > 5, "{steps:?}");
+    std::thread::scope(|s| for chunk in steps.chunks(steps.len().div_ceil(4)) {
+        let kit = &kit;
+        s.spawn(move || for step in chunk {
+            let file = temp("step").join("steps");
+            let said = a_job(kit, &[("SUPERCI_HOST_FAULTS", file.to_str().unwrap()), ("SUPERCI_HOST_FAULT", step)]);
+            assert!(std::fs::read_to_string(&file).unwrap_or_default().lines().any(|l| l == format!("failed {step}")) && said.contains("failed, as the test asked") && !said.contains("panicked"), "{step}: {said}");
+        });
+    });
+}

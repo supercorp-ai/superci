@@ -172,7 +172,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         .args(["--cpus", &format!("boot={}", boot.cpus), "--memory", &format!("size={}M,shared=on", boot.memory_mb)])
         .args(["--net", &format!("vhost_user=true,socket={},num_queues=2,queue_size=256", socket.display())])
         .args(["--serial", &format!("file={}", console.display()), "--console", "off"]);
-    if !disks.is_empty() { ch.arg("--disk").args(&disks); }
+    ch.arg("--disk").args(&disks);
     // (What it says, in a file: a pipe read only at its end could fill and stop it.)
     let said = boot.dir.join("cloud-hypervisor.log");
     let log = std::fs::File::create(&said).map_err(|e| e.to_string()).step()?;

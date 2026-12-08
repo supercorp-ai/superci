@@ -6,6 +6,7 @@
 //! In a debug build only: a release build passes all.
 
 /// An error a step fails with, said in its own type.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub trait Fault { fn fault(said: String) -> Self; }
 impl Fault for String { fn fault(said: String) -> Self { said } }
 impl Fault for std::io::Error { fn fault(said: String) -> Self { std::io::Error::other(said) } }
