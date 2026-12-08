@@ -60,15 +60,23 @@ impl Registry {
     }
 }
 
-/// An image's layers' size (this computer's architecture), as its registry says it: what pulling it fetches.
-pub fn size(reference: &str) -> Result<u64, String> {
+/// An image's digest (as `pull` keeps it) and its layers' size (this computer's architecture), as its registry says
+/// them: what pulling it fetches.
+pub fn size(reference: &str) -> Result<(String, u64), String> {
     let (mut reg, at) = Registry::of(reference);
     let mut m = reg.manifest(&at)?;
+    let mut digest = at;
     if let Some(list) = m["manifests"].as_array() {
         let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == ARCH).ok_or_else(|| format!("{reference} has no linux/{ARCH} image"))?;
-        m = reg.manifest(one["digest"].as_str().unwrap_or_default())?;
+        digest = one["digest"].as_str().unwrap_or_default().to_string();
+        m = reg.manifest(&digest)?;
     }
-    Ok(m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum())
+    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum()))
+}
+
+/// The name of the disk of these images (each one's digest and the folder taken from it), as `disk` keeps it.
+pub fn disk_name(images: &[(&str, &str)]) -> String {
+    format!("{:x}.ext4", Sha256::digest(images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" ")))
 }
 
 /// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already
@@ -137,7 +145,7 @@ fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
 /// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image), kept
 /// in `disks` by their digests; one made already is reused. Its path.
 pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path) -> Result<PathBuf, String> {
-    let name = format!("{:x}.ext4", Sha256::digest(images.iter().map(|i| format!("{}:{}", i.digest, i.only)).collect::<Vec<_>>().join(" ")));
+    let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>());
     let disk = disks.join(&name);
     if disk.exists() { return Ok(disk) }
     std::fs::create_dir_all(disks).map_err(|e| e.to_string())?;

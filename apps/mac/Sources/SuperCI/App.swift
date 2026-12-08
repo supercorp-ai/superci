@@ -22,11 +22,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A control plane a superci://join link named, for the join window.
     var linked: String?
 
+    // (Before launching ends: a superci:// link that launches the app arrives then.)
+    func applicationWillFinishLaunching(_ note: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(url(_:with:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
-        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(url(_:with:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .common)
         refresh()

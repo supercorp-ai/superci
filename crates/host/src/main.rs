@@ -413,6 +413,12 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
 fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
     let image: Disk = Default::default();
     if jobs == 0 { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("this computer takes no macOS jobs".into())); return image }
+    // (One made already serves jobs at once, while a newer one is made beside it; it stays if that cannot be.)
+    #[cfg(target_os = "macos")]
+    let ready = macos::ready(folder);
+    #[cfg(not(target_os = "macos"))]
+    let ready: Option<PathBuf> = None;
+    if let Some(r) = &ready { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r.clone())) }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
     command.args(["macos".to_string(), format!("--folder={}", folder.display()), format!("--save={}x{}", size.0, size.1), format!("--places={jobs}")]);
@@ -426,8 +432,12 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
             let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
             match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
         });
-        match &got { Ok(_) => println!("The macOS jobs' image is made."), Err(e) => println!("The macOS jobs' image was not made: {}.", e.trim_end_matches('.')) }
-        *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+        match (&got, &ready) {
+            (Ok(_), _) => println!("The macOS jobs' image is made."),
+            (Err(e), Some(r)) => println!("A newer macOS jobs' image was not made ({}); jobs go on with {}.", e.trim_end_matches('.'), r.display()),
+            (Err(e), None) => println!("The macOS jobs' image was not made: {}.", e.trim_end_matches('.')),
+        }
+        if got.is_ok() || ready.is_none() { *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got) }
     });
     image
 }
@@ -436,15 +446,19 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
 /// The first one is made only with room for it and a job's disk besides (never a smaller image in its place).
 fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), image_of(args));
-    let first = !std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "ext4"));
-    if first {
+    // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
+    // smaller image in its place.)
+    let (digest, size) = image::size(image).map_err(Fail::Failed)?;
+    let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed)?) };
+    let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _)| (d.as_str(), "home/runner/"))).collect();
+    if !folder.join("disks").join(image::disk_name(&parts)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
-        let need = |r: &str| image::size(r).map(|b| (b * 4 + image::size(RUNNER_IMAGE).unwrap_or(0)).div_ceil(1 << 30)).map_err(Fail::Failed);
-        let (gb, free) = (need(image)?, free_gb(&folder).unwrap_or(u64::MAX));
+        let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);
+        let (gb, free) = (need(size), free_gb(&folder).unwrap_or(u64::MAX));
         if free < gb + job + DISK_KEPT_GB {
             let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
-            let slim = if image == SLIM_IMAGE { String::new() } else { need(SLIM_IMAGE).map(|g| format!(", or use --image=slim (fewer tools, about {g} GB)")).unwrap_or_default() };
+            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
             return Err(Fail::Failed(format!("{name} needs about {gb} GB and a job {job} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, lower --disk-gb{slim}")))
         }
     }
