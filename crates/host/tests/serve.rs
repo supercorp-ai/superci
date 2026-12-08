@@ -1166,6 +1166,9 @@ fn a_jobs_docker_hub_mirror_keeps_only_what_its_digest_holds_and_says_what_it_co
     let layer = format!("/v2/library/alpine/blobs/{}", sha(b"a layer"));
     assert_eq!(get(&layer).2, b"a layer");
     let kept = dir.join("registry").join(sha(b"a layer").replace(':', "-"));
+    // (Kept just after it is given on: the job has it all first.)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !kept.is_file() && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) }
     assert!(kept.is_file());
     assert_eq!(head(&layer), (200, Some("7".into())));
     std::fs::write(&kept, b"kept here").unwrap();
