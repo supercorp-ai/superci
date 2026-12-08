@@ -2,8 +2,9 @@
 //! (GitHub's runner image, smaller than the full one it runs by default), runs a job's script as root in it, keeps the
 //! job running while the service is ended and started again (taken on, not started anew), and ends its VM when told.
 //!
-//! Needs the programs `./build.sh` makes for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`), which the program
-//! carries: the first test's computer gets the rest of its kit itself; the second's is CI's (`SUPERCI_VM_KIT`).
+//! Needs the programs `./build.sh` makes for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`, in the checkout
+//! `SUPERCI_BUILT` names where set), which the program carries: the first test's computer gets the rest of its kit
+//! itself; the second's is CI's (`SUPERCI_VM_KIT`).
 #![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,9 @@ use superci_testkit::serve;
 /// The kit: Cloud Hypervisor and its kernel from CI's, superci-init and mke2fs as `./build.sh` made them.
 fn kit() -> Option<PathBuf> {
     let ch = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| k.join("cloud-hypervisor").exists() && k.join("vmlinux").exists());
-    let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vm/x86_64");
+    // (A coverage tool builds from a copy of the sources: `SUPERCI_BUILT` names the checkout `./build.sh` built in.)
+    let root = std::env::var("SUPERCI_BUILT").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let made = root.join("target/vm/x86_64");
     let Some(ch) = ch.filter(|_| made.join("superci-init").exists() && made.join("mke2fs").exists()) else {
         if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no VM kit here (SUPERCI_VM_KIT, target/vm), and this run skips nothing") }
         return None;
