@@ -438,13 +438,16 @@ mod linux {
           let _ = std::thread::Builder::new().spawn(move || { let mut last = u64::MAX; loop {
             std::thread::sleep(Duration::from_secs(1));
             s.make_room(&mut s.state.lock().unwrap(), false);
-            let (pieces, dropped) = (s.fetched_pieces.load(Ordering::Relaxed), s.dropped_pieces.load(Ordering::Relaxed));
-            let mark = pieces + dropped + ((s.state.lock().unwrap().used.len() as u64) << 32);
+            let (pieces, dropped, failed) = (s.fetched_pieces.load(Ordering::Relaxed), s.dropped_pieces.load(Ordering::Relaxed), s.failed_pieces.load(Ordering::Relaxed));
+            // (A piece that failed counts as a change too: else one failing after the last write went unsaid.)
+            let mark = pieces + dropped + (failed << 20) + ((s.state.lock().unwrap().used.len() as u64) << 32);
             if mark == last { continue }
             last = mark;
             let stats = serde_json::json!({ "pieces": pieces, "bytes": s.fetched_bytes.load(Ordering::Relaxed), "reads_that_waited": s.asked_pieces.load(Ordering::Relaxed),
-                "dropped": dropped, "failed": s.failed_pieces.load(Ordering::Relaxed), "kept_bytes": s.state.lock().unwrap().kept_bytes, "seconds": started.elapsed().as_secs() });
-            let _ = std::fs::write(format!("{dir}/stats.json"), stats.to_string());
+                "dropped": dropped, "failed": failed, "kept_bytes": s.state.lock().unwrap().kept_bytes, "seconds": started.elapsed().as_secs() });
+            // (Whole or not at all, for one reading it meanwhile.)
+            let part = format!("{dir}/stats.json.part");
+            if std::fs::write(&part, stats.to_string()).is_ok() { let _ = std::fs::rename(&part, format!("{dir}/stats.json")); }
             if let Some(file) = &record { let used = s.state.lock().unwrap().used.clone(); let _ = std::fs::write(file, serde_json::to_string(&used).unwrap_or_default()); }
           } }); }
 

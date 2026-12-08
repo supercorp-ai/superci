@@ -50,7 +50,9 @@ bad=$(sums b)
 ok "a file in the changed piece is refused" "$(echo "$bad" | grep -c 'Input/output error')" 1
 ok "other files still read" "$(echo "$bad" | grep -v 'error' | grep -c -F -f <(grep -v big.bin /t/expected.txt | cut -d' ' -f1))" 9
 ok "the changed piece is said" "$(grep -c 'piece 20: not what the index says' /mnt/b/log | sed 's/[1-9][0-9]*/some/')" some
-ok "counted as failed" "$( [ "$(stat_of b failed)" -ge 1 ] && echo yes)" yes
+# (Written within a second or so of the failure; a busy machine may take longer: asked for up to ten seconds.)
+counted=no; for i in $(seq 1 8); do [ "$(stat_of b failed)" -ge 1 ] 2>/dev/null && { counted=yes; break; }; done
+ok "counted as failed" "$counted" yes
 
 # 3. Another index than the address names: the reader stops.
 mkdir -p /mnt/c/file /mnt/c/cache

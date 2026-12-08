@@ -93,6 +93,11 @@ jobs:
       - name: worker-build
         if: steps.programs.outputs.cache-hit != 'true'
         run: cargo install --locked worker-build@0.8.7
+      - name: worker-build's programs, fetched with this run's token
+        if: steps.programs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/worker-tools.sh
       - name: Build
         if: steps.programs.outputs.cache-hit != 'true'
         run: ./build.sh

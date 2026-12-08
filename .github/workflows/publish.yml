@@ -97,6 +97,10 @@ jobs:
           tool: cargo-zigbuild
       - name: worker-build
         run: cargo install --locked worker-build@0.8.7
+      - name: worker-build's programs, fetched with this run's token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/worker-tools.sh
       - name: What the program carries
         run: SUPERCI_PROGRAMS_ONLY=1 ./build.sh
       # (Only a run that ran every test counts: the Test workflow's on a push to main, or Coverage's of every test. Test
