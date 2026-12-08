@@ -855,12 +855,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 let mut said = vec![format!("{} ({}) in {}: {}, SuperCI {}.", h["name"].as_str().unwrap_or_default(), w(2), h["runner"].as_str().unwrap_or_default(), size(h), h["version"].as_str().unwrap_or_default())];
                 let running: Vec<&str> = h["running"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 said.push(match h["on"].as_bool() {
-                    Some(true) if running.is_empty() => format!("On, with room for {} more jobs.", h["room"]["jobs"]),
+                    Some(true) if running.is_empty() => format!("On, with room for {} more job{}.", h["room"]["jobs"], ["s", ""][(h["room"]["jobs"] == 1) as usize]),
                     Some(true) => format!("On, running {}; room for {} more.", running.join(", "), h["room"]["jobs"]),
                     _ => "Off.".to_string(),
                 });
                 if h["os"] == "macos" && h["on"] == true {
-                    said.push(match h["room"]["macos_jobs"].as_u64() { Some(n) => format!("Room for {n} more macOS jobs (two at once at most)."), None => "Takes no macOS jobs.".into() });
+                    said.push(match h["room"]["macos_jobs"].as_u64() { Some(n) => format!("Room for {n} more macOS job{} (two at once at most).", ["s", ""][(n == 1) as usize]), None => "Takes no macOS jobs.".into() });
                 }
                 if h["on"] == true { said.extend(h["room"]["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string)) }
                 if let Some((free, disk)) = superci_core::hosts::short_of_disk(h).filter(|_| h["on"] == true) {

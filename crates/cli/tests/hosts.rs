@@ -282,7 +282,7 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     // Its room for macOS jobs as it says it: some, none now (its image being made, or two running), or none taken at all.
     let key = got["key"].as_str().unwrap().to_string();
     let id = json(&home, &["hosts", "list"]).1["hosts"][0]["id"].as_str().unwrap().to_string();
-    for (macos, cli, page) in [(Some(1), "Room for 1 more macOS jobs (two at once at most).", "on · room for 1 macOS job"), (Some(2), "Room for 2 more macOS jobs", "on · room for 2 macOS jobs"),
+    for (macos, cli, page) in [(Some(1), "Room for 1 more macOS job (two at once at most).", "on · room for 1 macOS job"), (Some(2), "Room for 2 more macOS jobs", "on · room for 2 macOS jobs"),
         (Some(0), "Room for 0 more macOS jobs", "on · no room for macOS jobs now"), (None, "Takes no macOS jobs.", "32 GB · on")] {
         let mut room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 60 });
         if let Some(m) = macos { room["macos_jobs"] = m.into() }
