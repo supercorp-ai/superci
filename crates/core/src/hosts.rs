@@ -362,9 +362,9 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (
     tried.iter().find_map(|t| t.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", tried.iter().find_map(|t| t.as_ref().err()).cloned().unwrap_or_default())))
 }
 
-/// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id, or none when
+/// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id and name, or none when
 /// none is on with room now (all busy, or the room taken by another job a moment before). Its room is taken at once, so that the next job goes elsewhere until it asks again.
-pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value) -> Result<Option<(String, Size)>> {
+pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value) -> Result<Option<(String, String, Size)>> {
     let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s, spec.os() == "macos")).map(|s| (h, s))).collect();
     hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
     for (h, size) in hosts {
@@ -373,7 +373,7 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
         if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less(size, spec.os() == "macos"), ..h.clone() })).await? { continue }
         let offer = Offer { name: name.to_string(), job: job.to_string(), work: work.clone(), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false };
         store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
-        return Ok(Some((h.id, size)))
+        return Ok(Some((h.id, h.machine.name, size)))
     }
     Ok(None)
 }

@@ -58,7 +58,7 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     // What it keeps, said; its caches cleared from the CLI.
     ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 1_300_000_000u64, "layers": 0 } }));
     let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
-    assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers 0.0 GB."), "{said}");
+    assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers none."), "{said}");
     assert_eq!(json(&home, &["hosts", "update", &id]).0, 2);
     assert_eq!(json(&home, &["hosts", "update", "--clear-caches"]).0, 2);
     let (status, cleared) = json(&home, &["hosts", "update", &id, "--clear-caches"]);
@@ -105,10 +105,13 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
 fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
-    // Two runners of computers: which one is asked.
-    let (_, first) = ask(&served, "/hosts/join", None, machine());
     let (link_child, link) = common::dashboard(&home);
     let mut link_child = link_child;
+    // None yet: the page says so, and reads itself again soon (one may be on its way).
+    let none = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); part(&link, "/?p=provider&id=machine&fragment=1").1 }).find(|p| p.contains("No computers yet")).unwrap_or_default();
+    assert!(none.contains(r#"<div data-refresh="3">"#), "{none}");
+    // Two runners of computers: which one is asked.
+    let (_, first) = ask(&served, "/hosts/join", None, machine());
     let (status, _, said) = post(&link, "/hosts/approve", &[("code", first["code"].as_str().unwrap()), ("runner", "office")]);
     assert_eq!(status, 303, "{}", words(&said));
     let (_, second) = ask(&served, "/hosts/join", None, machine());
@@ -124,6 +127,8 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert!(page.contains("curl -fsSL https://superci.dev/install-host.sh | sh") && page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(&format!("href=\"superci://join?plane={}\"", served.url.replace(':', "%3A").replace('/', "%2F"))), "{html}");
+    // A computer waiting: read again soon, so its approval shows without a reload.
+    assert!(html.contains(r#"<div data-refresh="3">"#), "{html}");
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".
     let providers = words(&part(&link, "/?p=providers&fragment=1").1);
@@ -282,6 +287,8 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     // Nothing waiting: the page says only its computers.
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
     assert!(!page.contains("Waiting") && page.contains("studio office · macOS"), "{page}");
+    // (Then now and then: what its computers run.)
+    assert!(part(&link, "/?p=provider&id=machine&fragment=1").1.contains(r#"<div data-refresh="10">"#));
     // Its room for macOS jobs as it says it: some, none now (its image being made, or two running), or none taken at all.
     let key = got["key"].as_str().unwrap().to_string();
     let id = json(&home, &["hosts", "list"]).1["hosts"][0]["id"].as_str().unwrap().to_string();

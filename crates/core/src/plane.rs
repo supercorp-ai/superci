@@ -357,6 +357,8 @@ pub struct Job {
     pub runner: Option<String>, pub runner_id: Option<u64>, pub installation_id: u64,
     /// The runner it ran on ("aws", "cloudflare", "modal", or a further one's word), the machine's id there, and its kind.
     pub cloud: String, pub machine_id: Option<String>, pub machine_type: Option<String>,
+    /// The computer of your own it ran on, by its name (a runner of computers' job).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub computer: Option<String>,
     pub error: Option<String>, pub seen_in_progress: bool,
     /// The label it asked for (`superci`, `superci/cpu=8/arch=arm64`): what machine, and what its runner registers as.
     #[serde(default)] pub label: String,
@@ -4994,13 +4996,13 @@ impl<'a> ControlPlane<'a> {
                         let cache = (!self.config.routing.cache.off && !gitlab && !macos && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
                         told["script"] = match &cache { Some(t) => aws::with_cache(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
-                            Some((host, size)) => {
+                            Some((host, computer, size)) => {
                                 if let Some(t) = &cache {
                                     let until = self.clock.now_ms() + (minutes as u64 + 30) * 60_000;
                                     let arch = if spec.arch() == "arm64" { "aarch64" } else { "x86_64" };
                                     let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: name.clone(), job: key.clone() }).await;
                                 }
-                                job.cpu = Some(size.cpu);
+                                (job.cpu, job.computer) = (Some(size.cpu), Some(computer));
                                 // (Not woken: the sweep, each minute, places it again all the same.)
                                 let _ = self.timer.wake_in(crate::hosts::OFFER_MS).await;
                                 Ok(Tried::Started(format!("{host}/{name}"), machine_name(size)))

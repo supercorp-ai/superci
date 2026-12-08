@@ -69,7 +69,7 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     let j = job(&served, id);
     let machine = j["machine_id"].as_str().unwrap().to_string();
     let name = j["runner"].as_str().unwrap().to_string();
-    assert!(j["cloud"] == "computers" && j["state"] == "launched" && machine == format!("{host}/{name}") && j["usd_per_hour"] == 0.0 && j["machine_type"] == "4cpu-16gb", "{j}");
+    assert!(j["cloud"] == "computers" && j["state"] == "launched" && machine == format!("{host}/{name}") && j["usd_per_hour"] == 0.0 && j["machine_type"] == "4cpu-16gb" && j["computer"] == "build-box", "{j}");
     assert!(served.machines.0.lock().unwrap().is_empty());
     // Taken on its next ask, once: its runner's config, its size, the longest it may run.
     let said = hello(&served, &key, room(2), &[]);

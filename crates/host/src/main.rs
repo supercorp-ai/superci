@@ -446,6 +446,21 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
 
 /// What a program making an image's disk or the macOS jobs' image (in a process of its own) made: the path it says,
 /// once it ends well; what it says as it goes said here (and kept in `said`), its last line why it failed.
+/// What an image not made for want of room says (its own words end with what to do).
+const SHORT: &str = "Free some room";
+
+/// An image not made for want of room is made again once more is free than when it could not be: whether now. `then`
+/// keeps how much was free then (none while it is made, or was).
+fn room_again(image: &Disk, free: Option<u64>, then: &mut Option<u64>) -> bool {
+    let short = matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(e)) if e.contains(SHORT));
+    let now = free.unwrap_or(0);
+    match (short, *then) {
+        (false, _) => { *then = None; false }
+        (true, None) => { *then = Some(now); false }
+        (true, Some(t)) => { let again = now > t; if again { *then = None } again }
+    }
+}
+
 fn made_by(mut command: std::process::Command, said: &Said) -> std::result::Result<PathBuf, String> {
     use std::process::Stdio;
     let mut c = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().step().map_err(|e| e.to_string())?;
@@ -569,8 +584,11 @@ fn image_of(args: &Args) -> &str {
     match args.get("image") { None | Some("full") => FULL_IMAGE, Some("slim") => SLIM_IMAGE, Some(r) => r }
 }
 
-/// The room free on the disk a path is on, in GB.
+/// The room free on the disk a path is on, in GB (in a debug build, `SUPERCI_HOST_FREE`: a file saying it, as a test
+/// changes it).
 pub(crate) fn free_gb(at: &Path) -> Option<u64> {
+    #[cfg(debug_assertions)]
+    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok()?.trim().parse().ok() }
     // (A path with a NUL in it is none: statvfs then fails.)
     let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap_or_default();
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -671,7 +689,13 @@ fn serve(args: &Args) -> Result<()> {
     let mut tried: Option<(String, std::time::Instant)> = None;
     let (mut stored, mut measured) = (json!({}), None::<std::time::Instant>);
     let mut said_short = None::<String>;
+    let (mut disk_short, mut macos_short) = (None, None);
     let ended = loop {
+        // (An image not made for want of room: made again by itself once there is more; jobs of the other kind
+        // meanwhile.)
+        let free = free_gb(&folder);
+        if room_again(&vms.disk, free, &mut disk_short) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said).0 }
+        if room_again(&vms.macos, free, &mut macos_short) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps, measured once a minute (and after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) { stored = json!({ "images": size_of(&folder.join("disks")), "caches": size_of(&folder.join("cache")), "layers": size_of(&folder.join("registry")) }); measured = Some(std::time::Instant::now()) }
         let over = vms.ended();

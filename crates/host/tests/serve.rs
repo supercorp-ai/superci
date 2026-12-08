@@ -1147,6 +1147,29 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     });
 }
 
+/// An image's disk not made for want of room is made by itself once there is more (no restart): jobs only then.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
+    let served = with_computers();
+    let folder = temp("roomless");
+    let free = temp("roomless-free").join("free");
+    std::fs::write(&free, "5").unwrap();
+    let (reg, kit) = (registry(images(), None, ""), saying_kit("build: /dev/vda made"));
+    let (mut child, rx) = serving_with(&served, &folder, &[&format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--disk-gb=1"],
+        &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", free.to_str().unwrap()), ("SUPERCI_HOST_KVM", free.to_str().unwrap())]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    assert!(line_with(&rx, "The job image's disk was not made").contains("5 GB is free here. Free some room"));
+    // (No more room than then: not tried again; its control plane told why it takes no jobs.)
+    let told = (0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No jobs: ")) });
+    assert!(told && !rx.try_iter().any(|l| l.contains("Making the job image's disk")));
+    std::fs::write(&free, "50").unwrap();
+    line_with(&rx, "Making the job image's disk");
+    line_with(&rx, "The job image's disk is made.");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn every_step_of_an_images_disk_made_failing_is_said() {

@@ -1080,7 +1080,9 @@ fn runner_text(j: &serde_json::Value) -> (String, String) {
         _ => {
             // "4cpu-12gb" as "4 CPU · 12 GB".
             let size = kind.split_once("cpu-").and_then(|(c, r)| Some(format!("{c} CPU · {} GB", r.strip_suffix("gb")?)));
-            (cloud.to_string(), size.unwrap_or_else(|| cloud_name(cloud).to_string()))
+            // (On one of your own computers: which, by its name.)
+            let on = j["computer"].as_str().map(|c| format!(" · on {c}")).unwrap_or_default();
+            (cloud.to_string(), size.unwrap_or_else(|| cloud_name(cloud).to_string()) + &on)
         }
     }
 }
@@ -6908,7 +6910,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         _ => String::new(),
     };
     // What it keeps: its images, its jobs' caches and Docker Hub's layers.
-    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let gb = kept_words;
     let kept = |h: &serde_json::Value| h["stored"]["caches"].as_u64().unwrap_or(0) + h["stored"]["layers"].as_u64().unwrap_or(0);
     let stores = |h: &serde_json::Value| match h["stored"].as_object().filter(|o| !o.is_empty()) {
         None => String::new(),
@@ -6925,9 +6927,11 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
             esc(h["id"].as_str().unwrap_or_default()), said(h) + &stores(h))
     }).collect();
     let command = format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", v.plane.url());
+    // (Read again by itself: soon while a computer is on its way (one waits, or none has joined), now and then after.)
+    let again = format!(r#"<div data-refresh="{}"></div>"#, if waiting.is_empty() && !joined.is_empty() { 10 } else { 3 });
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="pools">{waiting}</ul></section>"#) };
     let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="pools">{joined}</ul>"#) };
-    format!(r#"<div class="bar"><h1 class="page-title">Your own computers</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
+    format!(r#"{again}<div class="bar"><h1 class="page-title">Your own computers</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
         esc(&command), esc(&format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>())))
 }
 
@@ -8185,6 +8189,9 @@ fn kept_views_are_read_again(now: u64, at: u64, refreshing: bool) -> bool {
 }
 
 /// A size in words: 940 MB, 3.4 GB.
+/// What a computer keeps of something: its size, or none.
+pub(crate) fn kept_words(bytes: u64) -> String { if bytes == 0 { "none".to_string() } else { size_words(bytes) } }
+
 pub(crate) fn size_words(bytes: u64) -> String { if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) } else if bytes >= 10_000_000 { format!("{} MB", (bytes + 500_000) / 1_000_000) } else if bytes >= 1_000_000 { format!("{:.1} MB", bytes as f64 / 1e6) } else { format!("{} KB", bytes.div_ceil(1000)) } }
 
 /// How long ago, in words: 5 minutes, 3 hours, 2 days.
@@ -12252,6 +12259,8 @@ mod rest_tests {
         assert_eq!(job_cost(&job("aws")), None);
         // A container's size that is not CPU and GB is said by its provider's name; its memory is none.
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "cloudflare", "machine_type": "4cpu-12tb" })).1, "Cloudflare");
+        // One of your own computers: which, by its name.
+        assert_eq!(runner_text(&serde_json::json!({ "cloud": "computers", "machine_type": "4cpu-8gb", "computer": "build-box" })).1, "4 CPU · 8 GB · on build-box");
         assert_eq!((container_gb("4cpu-12gb"), container_gb("4cpu-12tb"), container_gb("basic")), (12.0, 0.0, 0.0));
         // A key's end, from a name that has none.
         assert_eq!((key_until("DEVICE_KEY_"), key_until("DEVICE_KEY_4102444800_AB")), (0, 4102444800));
