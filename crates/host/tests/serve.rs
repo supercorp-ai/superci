@@ -395,6 +395,9 @@ fn join_alone_shows_its_code_for_its_app_keeps_its_key_and_ends() {
     assert!(std::fs::read_to_string(folder.join("host.json")).unwrap().contains(served.url.as_str()));
     let none = host(&["join", "--plane=ftp://x", &format!("--folder={}", temp("join-none").display())]);
     assert!(none.status.code() == Some(2) && String::from_utf8_lossy(&none.stderr).contains("--plane is"), "{none:?}");
+    // (And none said at all.)
+    let unsaid = host(&["join", &format!("--folder={}", temp("join-unsaid").display())]);
+    assert!(unsaid.status.code() == Some(2) && String::from_utf8_lossy(&unsaid.stderr).contains("--plane is the control plane's address"), "{unsaid:?}");
     // Addresses a control plane may have: https, or this computer's own by name (none answers here).
     for plane in ["https://127.0.0.1:9", "http://localhost:9"] {
         let o = host(&["join", &format!("--plane={plane}"), &format!("--folder={}", temp("join-at").display())]);

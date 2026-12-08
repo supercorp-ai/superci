@@ -651,7 +651,7 @@ fn image_of(args: &Args) -> &str {
 /// changes it).
 pub(crate) fn free_gb(at: &Path) -> Option<u64> {
     #[cfg(debug_assertions)]
-    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok()?.trim().parse().ok() }
+    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok().and_then(|s| s.trim().parse().ok()) }
     // (A path with a NUL in it is none: statvfs then fails.)
     let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap_or_default();
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
