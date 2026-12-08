@@ -7348,7 +7348,8 @@ impl<'a> ControlPlane<'a> {
                     _ => {
                         let Some((at, entry)) = cache::artifact(self.store, &run, name, true).await? else { return missing() };
                         self.store.delete(&at).await?;
-                        if let Some(creds) = &creds { for (p, _) in &entry.pieces { let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, &entry.region), &entry.region, &format!("{}/{p}", entry.prefix(&ns))), &entry.region, creds, vec![], &[], now).await; } }
+                        // (Its pieces in the bucket: an artifact is never on one's own computer, so the cache's creds are there.)
+                        for (creds, (p, _)) in creds.iter().flat_map(|c| entry.pieces.iter().map(move |p| (c, p))) { let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, &entry.region), &entry.region, &format!("{}/{p}", entry.prefix(&ns))), &entry.region, creds, vec![], &[], now).await; }
                         Ok(Response::json(&serde_json::json!({ "ok": true, "id": cache::artifact_id(&entry) })))
                     }
                 }

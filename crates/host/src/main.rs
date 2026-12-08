@@ -292,17 +292,15 @@ impl Vms {
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
                 (child, None)
             }
-            None if macos => {
-                let image = match &*self.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its macOS image is still being made".into()) };
-                let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).step().map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, true, &about).step()?
-            }
             None => {
-                let disk = match &*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
+                // (A job of either OS, on its image: made, or why not.)
+                let made = if macos { &self.macos } else { &self.disk };
+                let image = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or(Err(format!("its {}image is still being made", ["", "macOS "][macos as usize])))?;
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).step().map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, false, &about).step()?
+                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] }) }
+                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") }) };
+                job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, macos, &about).step()?
             }
         };
         self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos, about });
@@ -348,7 +346,7 @@ impl Vms {
     }
 
     /// Whether nothing is under way that a restart would cut: the job image's disk is made (or will not be).
-    fn quiet(&self) -> bool { self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() && self.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() }
+    fn quiet(&self) -> bool { [&self.disk, &self.macos].iter().all(|d| d.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()) }
 
     /// Ends a job's VM (its whole process group) and forgets it.
     fn stop(&mut self, name: &str) -> bool {

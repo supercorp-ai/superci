@@ -1,5 +1,5 @@
 //! A computer's join and life with each call and each of the control plane's store operations failing in turn, and
-//! with outages from each on (`superci_testkit::sweep_with_outages`: a job placed again while the store is down): asked for a code, waiting, approved, its key taken, saying it is there, listed, taken
+//! with outages from each on (`superci_testkit::sweep_with_outages`: a job placed again while the store is down): asked for a code, waiting, approved, its key taken, saying it is there, a job it does not run failed three times, listed, taken
 //! out. Whatever fails, nothing panics, every refusal says why, a code never gives two keys, and the control plane
 //! never keeps a key itself.
 use serde_json::{json, Value};
@@ -51,8 +51,14 @@ fn life(fault: Fault) -> Outcome {
     let _ = served.try_upkeep();
     served.later(181_000);
     let _ = served.try_upkeep();
+    // The one not begun, taken and not run till it has failed three times (its only runner).
     let _ = other;
-    for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
+    for _ in 0..3 {
+        for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
+        served.later(16_000);
+        for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
+        let _ = served.try_upkeep();
+    }
     let (_, list) = ask(&served, "GET", "/hosts", Some(&served.key), Value::Null);
     // Its caches cleared (by the dashboard's key only), then it takes itself out; what is left taken out.
     for h in list["hosts"].as_array().into_iter().flatten() {

@@ -15,9 +15,13 @@ fn ask(served: &Served, path: &str, key: Option<&str>, body: Value) -> (u16, Val
 }
 
 /// A control plane whose CI has the runner of computers `computers`, in its order before what is after it (`cloudflare`: its own containers).
-fn with_order(order: &[&str]) -> Served {
+fn with_order(order: &[&str]) -> Served { with_order_and(order, |_| {}) }
+
+/// The same, with more set.
+fn with_order_and(order: &[&str], more: impl Fn(&mut superci_core::plane::Config) + Send + 'static) -> Served {
     let order: Vec<String> = order.iter().map(|o| o.to_string()).collect();
     let served = serve(move |c| {
+        more(c);
         c.records = serde_json::from_value(json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap();
         // (Cloudflare, its own containers, turned off unless in the order: the default queue would take it after.)
         c.routing.order = order.iter().map(|o| superci_core::plane::Pool::of(o)).collect();
@@ -131,6 +135,49 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     }
     served.github.fail_none();
     assert_eq!(hello(&served, &key, room(2), &[])["work"], json!([]));
+
+    // The same, as GitHub has it: queued there still, it fails there too (a failing runner registered for it); not
+    // when its record is for another job, of another App this control plane has not, or on GitLab.
+    for (edit, failing) in [(json!({}), 1), (json!({ "for_job": 77 }), 0), (json!({ "app_id": 999 }), 0), (json!({ "provider": "gitlab" }), 0)] {
+        let served = with_order(&["computers"]);
+        let (key, _) = joined(&served, "x64");
+        hello(&served, &key, room(2), &[]);
+        let id = queued(&served, "superci");
+        let jits = || served.github.asked.lock().unwrap().iter().filter(|a| a.contains("generate-jitconfig")).count();
+        for time in 1..=3 {
+            hello(&served, &key, room(2), &[]);
+            served.later(16_000);
+            hello(&served, &key, room(2), &[]);
+            if time == 3 {
+                let mut m = served.store.0.lock().unwrap();
+                let k = format!("job:{id}");
+                let mut j: Value = serde_json::from_str(&m[&k]).unwrap();
+                for (f, v) in edit.as_object().unwrap() { j[f] = v.clone() }
+                m.insert(k, j.to_string());
+            }
+            let before = jits();
+            served.upkeep();
+            if time == 3 { assert_eq!(jits() - before, failing, "{edit}") }
+        }
+        let j = job(&served, id);
+        assert!(j["state"] == "failed" && j["error"] == "computers: its computer did not run it, three times", "{edit}: {j}");
+    }
+}
+
+/// A job on a computer has GitHub's cache there when the cache is on and the control plane at an address the computer
+/// can trust (https).
+#[test]
+fn a_computers_job_has_githubs_own_cache_with_the_cache_off_or_a_plain_http_control_plane() {
+    for (off, public) in [(true, None), (false, Some("http://plane.acme.test"))] {
+        let served = with_order_and(&["computers"], move |c| c.routing.cache.off = off);
+        if let Some(p) = public { *served.public.lock().unwrap() = Some(p.into()) }
+        let (key, _) = joined(&served, "x64");
+        hello(&served, &key, room(2), &[]);
+        queued(&served, "superci");
+        let said = hello(&served, &key, room(2), &[]);
+        let script = said["work"][0]["work"]["script"].as_str().unwrap_or_default();
+        assert!(!script.is_empty() && !script.contains("/cache/") && served.store.under("cachem:").is_empty(), "{said}");
+    }
 }
 
 /// The computers' list, as the CLI reads it.

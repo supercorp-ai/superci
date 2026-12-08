@@ -209,12 +209,13 @@ mod disks {
         let done = (|| {
             format(disk)?;
             mount(disk, "/image", "ext4", 0, "")?;
-            let (mut n, layers) = (0, said["layers"].as_array().cloned().unwrap_or_default());
+            let layers = said["layers"].as_array().cloned().unwrap_or_default();
             // (Each layer said as it is done: a long build shows how far it is.)
-            for (i, layer) in layers.iter().enumerate() {
-                n += unpack(layer["url"].as_str().unwrap_or_default(), layer["only"].as_str().unwrap_or_default(), Path::new("/image"))?;
+            let n = layers.iter().enumerate().try_fold(0, |n, (i, layer)| {
+                let got = unpack(layer["url"].as_str().unwrap_or_default(), layer["only"].as_str().unwrap_or_default(), Path::new("/image"))?;
                 println!("layer {} of {} unpacked", i + 1, layers.len());
-            }
+                Ok::<u64, String>(n + got)
+            })?;
             runner_user(Path::new("/image"))?;
             Ok::<u64, String>(n)
         })();

@@ -169,6 +169,16 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
         let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &envs);
         assert!(code == Some(1) && said.contains(why) && !said.contains("Job a started"), "{said}");
     }
+
+    // A name that is no folder of its own here: not started.
+    // (On a Mac, with a stand-in: no macOS jobs unless said.)
+    let (plane, asked) = scripted(vec![Some((200, r#"{"work":[{"name":".x","work":{}},{"name":"a/b","work":{}},{"name":"","work":{}}]}"#)), Some((401, "{}"))]);
+    let folder = temp("badname");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_OS", "macos")]);
+    let room: serde_json::Value = serde_json::from_str(asked.join().unwrap()[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(room["room"]["jobs"] == 2 && room["room"].get("macos_jobs").is_none(), "{room}");
+    assert!(code == Some(1) && said.matches("not started: its name is not one this computer takes.").count() == 3 && !said.contains("started.\n"), "{said}");
 }
 
 #[test]
@@ -454,16 +464,19 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
 }
 
 /// A job's process as `superci-host` starts one: in a group of its own, holding its folder's lock while it runs.
-fn locked_job(dir: &std::path::Path) -> std::process::Child {
+fn locked_job(dir: &std::path::Path) -> std::process::Child { locked_job_for(dir, "30") }
+
+fn locked_job_for(dir: &std::path::Path, seconds: &str) -> std::process::Child {
     use std::os::unix::process::CommandExt;
     let lock = std::fs::File::create(dir.join("lock")).unwrap();
     lock.lock().unwrap();
-    Command::new("sleep").arg("30").process_group(0).stdin(lock).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    Command::new("sleep").arg(seconds).process_group(0).stdin(lock).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
 }
 
 #[test]
 fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
-    let (plane, _) = scripted(vec![Some((401, "{}"))]);
+    // (Asked again and again till the job taken on that ends by itself has ended, some seconds.)
+    let (plane, _) = scripted(std::iter::repeat_n(Some((200, "{}")), 400).chain([Some((401, "{}"))]).collect());
     let folder = temp("kits");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     for v in ["0.0.1", "0.0.2", env!("CARGO_PKG_VERSION")] { std::fs::create_dir_all(folder.join("kit").join(v)).unwrap() }
@@ -481,8 +494,13 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
         std::fs::write(folder.join("jobs").join(name).join("state.json"), serde_json::json!({ "name": name, "pid": pid, "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
     }
     std::fs::create_dir_all(folder.join("jobs/nothing")).unwrap();
+    // One taken on that ends by itself while this one serves: forgotten, its folder gone.
+    std::fs::create_dir_all(folder.join("jobs/short")).unwrap();
+    let mut short = locked_job_for(&folder.join("jobs/short"), "3");
+    std::fs::write(folder.join("jobs/short/state.json"), serde_json::json!({ "name": "short", "pid": short.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
-    assert!(code == Some(1) && said.contains("Job old runs still: taken on.") && !said.contains("Job ended") && !said.contains("Job reused") && !said.contains("Job none"), "{said}");
+    let _ = short.wait();
+    assert!(code == Some(1) && said.contains("Job old runs still: taken on.") && said.contains("Job short runs still: taken on.") && said.contains("Job short ended.") && !said.contains("Job ended") && !said.contains("Job reused") && !said.contains("Job none"), "{said}");
     // (Removed from its CI, it ended the job it took on, as its own: its folder gone with it.)
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&job.wait().unwrap()), Some(libc::SIGKILL));
     assert_eq!(std::fs::read_dir(folder.join("jobs")).unwrap().count(), 0);
@@ -579,12 +597,18 @@ fn a_computer_deleted_on_itself_leaves_its_ci_by_its_own_key_and_its_folder_goes
     let home = temp("leave-home");
     // (A job's folder with nothing kept in it, and a link to a folder elsewhere: the link goes, not what it links to.)
     std::fs::create_dir_all(folder.join("jobs/nothing")).unwrap();
+    // (Jobs that run no more: one with no process, one whose lock none holds: not ended again.)
+    for (name, pid) in [("none", 0), ("done", std::process::id())] {
+        std::fs::create_dir_all(folder.join("jobs").join(name)).unwrap();
+        std::fs::write(folder.join("jobs").join(name).join("lock"), "").unwrap();
+        std::fs::write(folder.join("jobs").join(name).join("state.json"), serde_json::json!({ "name": name, "pid": pid, "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
+    }
     let elsewhere = temp("leave-elsewhere");
     std::fs::write(elsewhere.join("kept"), "kept").unwrap();
     std::os::unix::fs::symlink(&elsewhere, folder.join("linked")).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", folder.display())]).env("HOME", &home).output().unwrap();
     let said = String::from_utf8_lossy(&o.stdout).to_string();
-    assert!(o.status.success() && said.contains(&format!("This computer is out of the CI at {}.", served.url)) && !said.contains("service"), "{o:?}");
+    assert!(o.status.success() && said.contains(&format!("This computer is out of the CI at {}.", served.url)) && !said.contains("service") && !said.contains("Job "), "{o:?}");
     // Out of the CI (in its record of changes, by its name), its key ended; nothing of it left here.
     assert!(served.store.under("host:").is_empty() && served.store.under("hkey:").is_empty());
     assert!(served.store.under("change:").iter().any(|(_, c)| c["who"] == "the computer office-mini" && c["what"].as_str().unwrap_or_default().contains("removed from computers")), "{:?}", served.store.under("change:"));
@@ -1081,6 +1105,13 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     // Said not made by its VM: why.
     let (code, said) = disk(&saying_kit("build: /dev/vda: no room"), &temp("not-made"));
     assert!(code == Some(1) && said.contains("the image's disk was not made: build: /dev/vda: no room"), "{said}");
+    // Each step of one said made failing: said.
+    let kit = saying_kit("build: /dev/vda made");
+    sweep(&|envs| {
+        let mut envs = envs.to_vec();
+        envs.push(("SUPERCI_HOST_REGISTRY", &reg));
+        within(&["disk", &format!("--folder={}", temp("swept-made").display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -1300,4 +1331,12 @@ fn a_computer_without_a_whole_vm_kit_or_kvm_says_why_it_takes_no_jobs() {
     let envs: Vec<(&str, &str)> = parts.iter().map(|(k, v)| (*k, v.as_str())).chain([("SUPERCI_HOST_KVM", "/nowhere/kvm")]).collect();
     let (_, said) = ended(&["serve", &format!("--folder={}", folder.display())], &envs);
     assert!(said.contains("The job image's disk was not made: this computer has no KVM (/nowhere/kvm)."), "{said}");
+}
+
+#[test]
+fn a_job_without_a_vm_kit_says_so() {
+    let dir = temp("nokit");
+    std::fs::write(dir.join("job.json"), "{}").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display())]).env_remove("SUPERCI_HOST_KIT").output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no VM kit: set --kit or SUPERCI_HOST_KIT"), "{o:?}");
 }

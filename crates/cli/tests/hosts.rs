@@ -83,6 +83,8 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let (status, gone) = json(&home, &["hosts", "delete", &id, "--confirm"]);
     assert_eq!(status, 0, "{gone}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({})).0, 401);
+    // (Its key gone, it cannot take itself out again.)
+    assert_eq!(ask(&served, "/hosts/leave", Some(&key), serde_json::json!({})).0, 401);
     let (_, list) = json(&home, &["hosts", "list"]);
     assert_eq!(list["hosts"], serde_json::json!([]));
     let (status, missing) = json(&home, &["hosts", "delete", &id, "--confirm"]);
@@ -227,8 +229,9 @@ fn joins_are_refused_what_they_cannot_be() {
 /// of other words.
 fn with_records() -> Served {
     serve(|c| c.records = serde_json::from_value(serde_json::json!({
-        "accounts": [{ "name": "acct-x", "provider": "modal" }, { "name": "office", "provider": "machine" }, { "name": "old-lab", "provider": "machine" }],
-        "runners": [{ "name": "run-y", "account": "acct-x" }, { "name": "office", "account": "office" }, { "name": "old-lab", "account": "old-lab", "gone": true }, { "name": "was-y", "account": "acct-x", "gone": true }],
+        "accounts": [{ "name": "acct-x", "provider": "modal" }, { "name": "office", "provider": "machine" }, { "name": "old-lab", "provider": "machine" }, { "name": "cf-old", "provider": "cloudflare" }],
+        "runners": [{ "name": "run-y", "account": "acct-x" }, { "name": "office", "account": "office" }, { "name": "old-lab", "account": "old-lab", "gone": true }, { "name": "was-y", "account": "acct-x", "gone": true },
+            { "name": "cf-old", "account": "cf-old", "gone": true }],
     })).unwrap())
 }
 
@@ -258,8 +261,9 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     assert!(words(&page).contains("macOS · arm64 · 12 CPU · 32 GB") && !page.contains("<select"), "{}", words(&page));
     // Words a runner of computers cannot be made with: another account's, another runner's, or one the control plane
     // keeps for its own (refused by it, said).
-    // (A deleted runner of another account's is no word a runner of computers takes back.)
-    for (word, why) in [("acct-x", "cannot be its runner"), ("run-y", "cannot be its runner"), ("was-y", "cannot be its runner"), ("aws-on-demand", "needs no record")] {
+    // (A deleted runner of another account's, or of another provider's account of its word, is no word a runner of
+    // computers takes back.)
+    for (word, why) in [("acct-x", "cannot be its runner"), ("run-y", "cannot be its runner"), ("was-y", "cannot be its runner"), ("cf-old", "cannot be its runner"), ("aws-on-demand", "needs no record")] {
         let (status, _, said) = post(&link, "/hosts/approve", &[("code", &code), ("runner", word)]);
         assert!(status >= 400 && words(&said).contains(why), "{word}: {status} {}", words(&said));
     }

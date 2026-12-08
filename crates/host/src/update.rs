@@ -33,7 +33,7 @@ pub fn fetch(version: &str, exe: &Path) -> Result<(), String> {
     let url = format!("{}/v{version}/{}", releases(), file());
     let get = |url: &str, most: u64| -> Result<Vec<u8>, String> {
         let mut r = agent.get(url).call().step().map_err(|e| format!("{url}: {e}"))?;
-        r.body_mut().with_config().limit(most).read_to_vec().map_err(|e| format!("{url}: {e}"))
+        r.body_mut().with_config().limit(most).read_to_vec().step().map_err(|e| format!("{url}: {e}"))
     };
     let sum = String::from_utf8_lossy(&get(&format!("{url}.sha256"), 4096).step()?).split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     let body = get(&url, 256 << 20).step()?;
@@ -43,5 +43,5 @@ pub fn fetch(version: &str, exe: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).step().map_err(|e| e.to_string())?;
     // (A rename: a job's process running the old file keeps it.)
-    std::fs::rename(&new, exe).map_err(|e| format!("{}: {e}", exe.display()))
+    std::fs::rename(&new, exe).step().map_err(|e| format!("{}: {e}", exe.display()))
 }

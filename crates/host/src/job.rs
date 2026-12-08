@@ -35,16 +35,12 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
         "run": ["/bin/bash", "-c", job["script"].as_str().unwrap_or_default()],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
-    // Its cache node, at the metadata address (none without its control plane: the job's cache is GitHub's then).
-    let forward = match (job["plane"].as_str().filter(|p| !p.is_empty()), job["cache"].as_str()) {
-        (Some(plane), Some(cache)) => vec![(crate::cache::PORT, crate::cache::serve(plane, Path::new(cache), job["cache_gb"].as_u64().unwrap_or(20)).step().map_err(|e| format!("its cache: {e}"))?)],
-        _ => vec![],
-    };
-    // Its Docker Hub mirror (the layers its jobs pulled, kept by digest).
-    let forward = match job["registry"].as_str() {
-        Some(r) => forward.into_iter().chain([(crate::mirror::PORT, crate::mirror::serve(Path::new(r), job["cache_gb"].as_u64().unwrap_or(20)).step().map_err(|e| format!("its registry mirror: {e}"))?)]).collect(),
-        None => forward,
-    };
+    // Its cache node and its Docker Hub mirror (the layers its jobs pulled, kept by digest), at the metadata address.
+    let (text, gb) = (|k: &str| job[k].as_str().unwrap_or_default().to_string(), job["cache_gb"].as_u64().unwrap_or(20));
+    let forward = vec![
+        (crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb).step().map_err(|e| format!("its cache: {e}"))?),
+        (crate::mirror::PORT, crate::mirror::serve(Path::new(&text("registry")), gb).step().map_err(|e| format!("its registry mirror: {e}"))?),
+    ];
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
         disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],
