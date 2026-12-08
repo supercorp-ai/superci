@@ -720,7 +720,9 @@ fn serve(args: &Args) -> Result<()> {
                     tried = Some((version.to_string(), std::time::Instant::now()));
                 }
             }
-            Ok((401, _)) => {
+            // (Removed in so many words: another 401, as from a control plane put back to a version with no
+            // computers, is asked again, the key kept.)
+            Ok((401, said)) if said["removed"] == true => {
                 let _ = std::fs::remove_file(folder.join("host.json"));
                 write_status(&folder, json!({ "state": "removed", "plane": k.plane }));
                 break Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-host serve --plane=…` joins it again.".into())

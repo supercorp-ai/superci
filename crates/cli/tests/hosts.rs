@@ -82,7 +82,9 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     assert_eq!(json(&home, &["hosts", "delete"]).0, 2);
     let (status, gone) = json(&home, &["hosts", "delete", &id, "--confirm"]);
     assert_eq!(status, 0, "{gone}");
-    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({})).0, 401);
+    // Said removed in so many words: what the computer forgets its key on.
+    let (status, removed) = ask(&served, "/hosts/hello", Some(&key), serde_json::json!({}));
+    assert!(status == 401 && removed["removed"] == true, "{removed}");
     // (Its key gone, it cannot take itself out again.)
     assert_eq!(ask(&served, "/hosts/leave", Some(&key), serde_json::json!({})).0, 401);
     let (_, list) = json(&home, &["hosts", "list"]);

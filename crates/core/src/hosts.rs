@@ -308,7 +308,11 @@ pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
 /// with its runner's config) and the ones to stop (told to, or none of its own any more). When it was last heard
 /// from is kept half a minute apart at most, and at once when its room or what it runs changed.
 pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Result<Response> {
-    let Some(mut host) = of_key(store, given).await? else { return Ok(error(401, "This computer's key is not one this CI takes: it was removed. Join it again with `superci-host serve`")) };
+    // (Said as removed in so many words: a computer forgets its key only on this, never on another 401, as an older
+    // control plane put back, which has no computers, or a proxy answers.)
+    let Some(mut host) = of_key(store, given).await? else {
+        return Ok(Response::json(&json!({ "error": "This computer's key is not one this CI takes: it was removed. Join it again with `superci-host serve`", "removed": true })).with_status(401))
+    };
     let v: Value = serde_json::from_slice(body).unwrap_or_default();
     let Some(mut room) = Room::of(&v["room"]) else { return Ok(error(400, "Say the computer's room (jobs, cpus, memory_mb, job_cpus, job_memory_mb, job_disk_gb) and the jobs it runs")) };
     let running: Vec<&str> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();

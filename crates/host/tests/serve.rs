@@ -151,7 +151,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
         Some((200, r#"{"work":[{"name":"b","work":{"jit":"y"},"cpu":1,"ram_gb":1}]}"#)),
         Some((200, r#"{"stop":["b"]}"#)),
         Some((200, r#"{"work":[{"name":"c","work":{}}]}"#)),
-        Some((401, r#"{"error":"removed"}"#))]);
+        Some((401, REMOVED))]);
     let folder = temp("longest");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", &forever)]);
@@ -163,7 +163,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
 
     // No VM to run it in (none yet in this build without a stand-in), or one that cannot start: said, not run.
     for (envs, why) in [(vec![], "Job a not started: this computer has no VM to run it in yet."), (vec![("SUPERCI_HOST_VM", "/nowhere/vm")], "Job a not started: ")] {
-        let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"a","work":{}}]}"#)), Some((401, "{}"))]);
+        let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"a","work":{}}]}"#)), Some((401, REMOVED))]);
         let folder = temp("novm");
         std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
         let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &envs);
@@ -172,7 +172,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
 
     // A name that is no folder of its own here: not started.
     // (On a Mac, with a stand-in: no macOS jobs unless said.)
-    let (plane, asked) = scripted(vec![Some((200, r#"{"work":[{"name":".x","work":{}},{"name":"a/b","work":{}},{"name":"","work":{}}]}"#)), Some((401, "{}"))]);
+    let (plane, asked) = scripted(vec![Some((200, r#"{"work":[{"name":".x","work":{}},{"name":"a/b","work":{}},{"name":"","work":{}}]}"#)), Some((401, REMOVED))]);
     let folder = temp("badname");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_OS", "macos")]);
@@ -276,6 +276,9 @@ fn it_says_its_version_and_help_and_refuses_what_is_no_command() {
 
 /// A control plane that answers as `script` says, one connection each, in turn (`None`: the connection dropped with
 /// no answer), then no more connections. What each request was is given back, in turn.
+/// What a control plane answers a computer it removed.
+const REMOVED: &str = r#"{"error":"removed","removed":true}"#;
+
 fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -391,12 +394,14 @@ fn a_key_that_cannot_be_kept_is_said() {
 
 #[test]
 fn a_joined_computer_says_once_when_the_control_plane_errs_or_does_not_answer_and_stops_when_taken_out() {
-    let (plane, asked) = scripted(vec![Some((500, r#"{"error":"busy"}"#)), Some((500, "{}")), None, Some((200, "{}")), None, None, Some((200, "{}")), Some((401, r#"{"error":"removed"}"#))]);
+    // (A 401 that does not say it was removed, as from a control plane put back to a version with no computers: asked
+    // again, its key kept.)
+    let (plane, asked) = scripted(vec![Some((500, r#"{"error":"busy"}"#)), Some((500, "{}")), None, Some((200, "{}")), None, None, Some((200, "{}")), Some((401, "Key refused (SuperCI 0.21.1)")), Some((200, "{}")), Some((401, REMOVED))]);
     let folder = temp("hello");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
     assert!(code == Some(1) && said.contains("This computer was removed from the CI"), "{said}");
-    assert_eq!((said.matches("answered 500: busy; asking again").count(), said.matches("did not answer").count()), (1, 1), "{said}");
+    assert_eq!((said.matches("answered 500: busy; asking again").count(), said.matches("did not answer").count(), said.matches("answered 401; asking again").count()), (1, 1, 1), "{said}");
     assert!(asked.join().unwrap().iter().all(|a| a.starts_with("POST /hosts/hello ") && a.contains("authorization: Bearer superci_host_x")));
     assert!(!folder.join("host.json").exists());
 }
@@ -476,7 +481,7 @@ fn locked_job_for(dir: &std::path::Path, seconds: &str) -> std::process::Child {
 #[test]
 fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     // (Asked again and again till the job taken on that ends by itself has ended, some seconds.)
-    let (plane, _) = scripted(std::iter::repeat_n(Some((200, "{}")), 400).chain([Some((401, "{}"))]).collect());
+    let (plane, _) = scripted(std::iter::repeat_n(Some((200, "{}")), 400).chain([Some((401, REMOVED))]).collect());
     let folder = temp("kits");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     for v in ["0.0.1", "0.0.2", env!("CARGO_PKG_VERSION")] { std::fs::create_dir_all(folder.join("kit").join(v)).unwrap() }
@@ -541,27 +546,27 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     assert!(asked[0].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu}.sha256 ")) && asked[1].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu} ")), "{asked:?}");
 
     // A file its checksum does not name: not put in place, said once, and not asked for again soon.
-    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, "{}"))]);
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
     let (releases, _) = scripted(vec![Some((200, "0000  superci-host\n")), Some((200, new))]);
     let (code, said, now) = run(&plane, &releases);
     assert!(code == Some(1) && said.matches("Not updated to 9.9.9: ").count() == 1 && said.contains("is not the file its checksum names") && said.contains("removed from the CI"), "{said}");
     assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
     // Tried again at once for another version, and for the same once its hour is over (here at once).
     let bad = |n: usize| scripted((0..n).flat_map(|_| [Some((200, "0000  superci-host\n")), Some((200, new))]).collect()).0;
-    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, r#"{"work":[],"stop":[],"version":"9.9.8"}"#)), Some((401, "{}"))]);
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, r#"{"work":[],"stop":[],"version":"9.9.8"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, &bad(2));
     assert!(said.contains("Not updated to 9.9.9: ") && said.contains("Not updated to 9.9.8: "), "{said}");
-    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, "{}"))]);
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
     let (_, said, _) = run_with(&plane, &bad(2), &[("SUPERCI_HOST_RETRY_MS", "0")]);
     assert_eq!(said.matches("Not updated to 9.9.9: ").count(), 2, "{said}");
     // A version that is none: nothing asked of the releases.
-    let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, "{}"))]);
+    let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, "http://127.0.0.1:9");
     assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
     // One its checksum names that is no program: put in place, but not started; said.
     let junk: &'static str = "#!/nowhere/sh\n";
     let junk_sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(junk.as_bytes())).into_boxed_str());
-    let (plane, _) = scripted(vec![Some((200, hello)), Some((401, "{}"))]);
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((401, REMOVED))]);
     let (releases, _) = scripted(vec![Some((200, junk_sum)), Some((200, junk))]);
     let (code, said, _) = run(&plane, &releases);
     assert!(code == Some(1) && said.contains("Not started again on 9.9.9: "), "{said}");
@@ -576,7 +581,7 @@ fn a_computer_does_not_move_to_another_version_while_its_disk_is_made() {
     std::thread::spawn(move || { let held: Vec<_> = silent.incoming().flatten().collect(); drop(held) });
     let carried = temp("carried-slow");
     for f in ["superci-init", "mke2fs", "mke2fs.LICENSES", "vmlinux", "vmlinux.SOURCE"] { std::fs::write(carried.join(f), b"x").unwrap() }
-    let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((200, r#"{"version":"9.9.9"}"#)), Some((401, "{}"))]);
+    let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((200, r#"{"version":"9.9.9"}"#)), Some((401, REMOVED))]);
     let folder = temp("not-quiet");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     let fetched = format!("cloud-hypervisor http://{at}/ch 00");
@@ -652,7 +657,7 @@ fn a_computer_deleted_in_a_folder_not_its_users_empties_its_own_and_says_so() {
 
 #[test]
 fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
-    let (plane, asked) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"clear":true}"#)), Some((401, "{}"))]);
+    let (plane, asked) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"clear":true}"#)), Some((401, REMOVED))]);
     let folder = temp("clear");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     for (d, bytes) in [("cache/c/ns/e1", 10_000), ("registry", 20_000), ("disks", 30_000)] {
@@ -802,7 +807,7 @@ fn every_step_of_a_computers_life_failing_is_said_and_gone_on_from() {
     sweep(&|envs| {
         // Joins, takes a job (a stand-in's VM) and is told of one not here, stops it, clears its caches, is taken out.
         let (plane, _) = scripted(vec![Some(JOIN), Some(JOINED), Some((200, r#"{"work":[{"name":"a","work":{"jit":"x"},"cpu":1,"ram_gb":1}],"stop":["nothere"]}"#)),
-            Some((200, r#"{"stop":["a"]}"#)), Some((200, r#"{"clear":true}"#)), Some((401, "{}"))]);
+            Some((200, r#"{"stop":["a"]}"#)), Some((200, r#"{"clear":true}"#)), Some((401, REMOVED))]);
         let folder = temp("swept");
         // (A stand-in for the job's VM that ends by itself, so that none outlives a run ended.)
         let stand_in = folder.join("vm");
@@ -819,7 +824,7 @@ fn every_step_of_a_computers_life_failing_is_said_and_gone_on_from() {
 fn every_step_of_a_macs_macos_job_failing_is_said_and_gone_on_from() {
     sweep(&|envs| {
         // (A Linux computer taken for a Mac, with a macOS image made: its job's process started, which ends here.)
-        let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"m","work":{"os":"macos","script":"true"},"cpu":1,"ram_gb":1}]}"#)), Some((200, "{}")), Some((200, "{}")), Some((401, "{}"))]);
+        let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"m","work":{"os":"macos","script":"true"},"cpu":1,"ram_gb":1}]}"#)), Some((200, "{}")), Some((200, "{}")), Some((401, REMOVED))]);
         let folder = joined_folder(&plane);
         std::fs::create_dir_all(folder.join("macos/25A1-2")).unwrap();
         std::fs::write(folder.join("macos/25A1-2/ready"), "").unwrap();
@@ -890,7 +895,7 @@ fn every_step_of_a_computer_moving_to_its_control_planes_version_failing_is_said
     let new: &'static str = "#!/bin/sh\necho \"the new one ran: $*\"\n";
     let sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(new.as_bytes())).into_boxed_str());
     sweep(&|envs| {
-        let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((401, "{}"))]);
+        let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((401, REMOVED))]);
         let (releases, _) = scripted(vec![Some((200, sum)), Some((200, new))]);
         let folder = joined_folder(&plane);
         let exe = folder.join("superci-host");
@@ -1340,7 +1345,7 @@ fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
 #[test]
 fn a_computer_without_a_whole_vm_kit_or_kvm_says_why_it_takes_no_jobs() {
     let notes = |args: &[&str], envs: &[(&str, &str)]| {
-        let (plane, asked) = scripted(vec![Some((200, "{}")), Some((401, "{}"))]);
+        let (plane, asked) = scripted(vec![Some((200, "{}")), Some((401, REMOVED))]);
         let folder = joined_folder(&plane);
         let (code, said) = ended(&[&["serve", &format!("--folder={}", folder.display())][..], args].concat(), envs);
         assert_eq!(code, Some(1), "{said}");
@@ -1353,7 +1358,7 @@ fn a_computer_without_a_whole_vm_kit_or_kvm_says_why_it_takes_no_jobs() {
     let said = notes(&[], &[("SUPERCI_HOST_KIT", ""), ("SUPERCI_HOST_VM", "/bin/true")]);
     assert_eq!(said, "null");
     // (Its kit made of a test's own parts, then KVM looked for where it is not.)
-    let (plane, _) = scripted((0..100).map(|_| Some((200, "{}"))).chain([Some((401, "{}"))]).collect());
+    let (plane, _) = scripted((0..100).map(|_| Some((200, "{}"))).chain([Some((401, REMOVED))]).collect());
     let folder = joined_folder(&plane);
     let parts = kit_parts(|_| {});
     let envs: Vec<(&str, &str)> = parts.iter().map(|(k, v)| (*k, v.as_str())).chain([("SUPERCI_HOST_KVM", "/nowhere/kvm")]).collect();
