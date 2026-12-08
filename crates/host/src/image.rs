@@ -42,9 +42,19 @@ impl Registry {
 
     pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         let call = |me: &Self| {
-            let mut req = me.agent.get(&format!("{}/{path}", me.base)).header("accept", accept);
-            if let Some(t) = &me.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
-            req.call().map_err(|e| format!("{}: {e}", me.repo))
+            let once = || {
+                let mut req = me.agent.get(&format!("{}/{path}", me.base)).header("accept", accept);
+                if let Some(t) = &me.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
+                req.call()
+            };
+            // (A connection the registry drops or resets, asked again twice, a second apart: it answers by its status.)
+            let mut r = once();
+            for _ in 0..2 {
+                if r.is_ok() { break }
+                std::thread::sleep(Duration::from_secs(1));
+                r = once();
+            }
+            r.map_err(|e| format!("{}: {e}", me.repo))
         };
         let r = call(self).step()?;
         // (Asked for a token first: one taken, then asked again with it; what it answers then, given on.)

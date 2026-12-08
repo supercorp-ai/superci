@@ -919,6 +919,20 @@ fn registry(routes: Vec<Route>, token: Option<&'static str>, challenge: &'static
     url
 }
 
+/// A server in front of the one at `url` that drops the first connection made to it and passes the others on.
+fn dropping_first(url: &str) -> String {
+    let to = url.trim_start_matches("http://").to_string();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || for c in l.incoming().flatten().skip(1) {
+        let server = std::net::TcpStream::connect(&to).unwrap();
+        for (mut from, mut into) in [(c.try_clone().unwrap(), server.try_clone().unwrap()), (server, c)] {
+            std::thread::spawn(move || { let _ = std::io::copy(&mut from, &mut into); let _ = into.shutdown(std::net::Shutdown::Write); });
+        }
+    });
+    at
+}
+
 /// This computer's architecture, as registries say it.
 const REG_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
 const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
@@ -969,7 +983,8 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     };
     let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
     // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
-    let reg = registry(images(), None, "");
+    // (The registry drops its first connection: asked again.)
+    let reg = dropping_first(&registry(images(), None, ""));
     let folder = temp("pull");
     let (code, said) = disk(&reg, &folder, &app);
     assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
