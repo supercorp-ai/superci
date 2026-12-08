@@ -71,6 +71,11 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     let said = hello(&served, &key, room(2), &[]);
     let work = &said["work"][0];
     assert!(work["name"] == name.as_str() && work["work"]["jit"].is_string() && work["work"]["max_minutes"] == 360 && work["cpu"] == 4 && work["ram_gb"] == 16 && said["ask_s"] == 3, "{said}");
+    // Its cache through the computer's own cache node, at the metadata address: the cache's records are a machine's
+    // of the computer's own region.
+    assert!(work["work"]["script"].as_str().unwrap().contains(&format!("c='{}/cache/", superci_core::hosts::CACHE_NODE)), "{said}");
+    let cached = served.store.under("cachem:");
+    assert!(cached.len() == 1 && cached[0].1["region"] == format!("host-{host}").as_str() && cached[0].1["arch"] == "x86_64", "{cached:?}");
     assert_eq!(hello(&served, &key, room(1), &[&name])["work"], json!([]));
     // Listed with its room.
     let (_, list) = common_list(&served);
@@ -300,6 +305,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     // A Linux job beside them goes to Linux or the Mac as ever (the Mac's macOS room is not its room).
     let linux_job = queued(&served, "superci/arch=arm64");
     assert_eq!(job(&served, linux_job)["cloud"], "computers");
+    assert!(served.store.under("cachem:").iter().any(|(_, m)| m["arch"] == "aarch64"), "{:?}", served.store.under("cachem:"));
     // A computer that says more than two macOS jobs at once is refused.
     let (status, said) = ask(&served, "/hosts/hello", Some(&mac), json!({ "room": mac_room(4, 3), "running": [] }));
     assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");

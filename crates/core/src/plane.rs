@@ -4991,7 +4991,7 @@ impl<'a> ControlPlane<'a> {
                         let script = if macos { told["os"] = "macos".into(); crate::aws::mac_vm_script(&work, minutes)? } else { crate::aws::vm_script(&work, minutes)? };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
-                        let cache = (!self.config.routing.cache.off && !gitlab && !macos && plane_url.starts_with("https://")).then(|| crate::crypto::random_token(18));
+                        let cache = (!self.config.routing.cache.off && !gitlab && !macos && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
                         told["script"] = match &cache { Some(t) => aws::with_cache(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
                             Some((host, size)) => {

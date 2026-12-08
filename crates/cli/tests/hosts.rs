@@ -60,6 +60,7 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers 0.0 GB."), "{said}");
     assert_eq!(json(&home, &["hosts", "update", &id]).0, 2);
+    assert_eq!(json(&home, &["hosts", "update", "--clear-caches"]).0, 2);
     let (status, cleared) = json(&home, &["hosts", "update", &id, "--clear-caches"]);
     assert_eq!(status, 0, "{cleared}");
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"] })).1["clear"], true);
@@ -259,6 +260,27 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     // Nothing waiting: the page says only its computers.
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
     assert!(!page.contains("Waiting") && page.contains("studio office · macOS"), "{page}");
+    // Its room for macOS jobs as it says it: some, none now (its image being made, or two running), or none taken at all.
+    let key = got["key"].as_str().unwrap().to_string();
+    let id = json(&home, &["hosts", "list"]).1["hosts"][0]["id"].as_str().unwrap().to_string();
+    for (macos, cli, page) in [(Some(1), "Room for 1 more macOS jobs (two at once at most).", "on · room for 1 macOS job"), (Some(2), "Room for 2 more macOS jobs", "on · room for 2 macOS jobs"),
+        (Some(0), "Room for 0 more macOS jobs", "on · no room for macOS jobs now"), (None, "Takes no macOS jobs.", "32 GB · on")] {
+        let mut room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 60 });
+        if let Some(m) = macos { room["macos_jobs"] = m.into() }
+        assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 200);
+        let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
+        assert!(said.contains(cli), "{cli}: {said}");
+        let shown = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
+        assert!(shown.contains(page) && (macos.is_some() || !shown.contains("macOS job")), "{page}: {shown}");
+    }
+    // Not heard from for a minute: off, and when it was last seen; its room and notes not said.
+    assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 0, "cpus": 8, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 60, "macos_jobs": 1, "notes": ["No Linux jobs: too little room."] }, "running": [] })).0, 200);
+    served.later(61_000);
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
+    assert!(said.contains("Off.") && !said.contains("macOS jobs") && !said.contains("too little room"), "{said}");
+    assert!(String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).contains(" off"));
+    let shown = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
+    assert!(shown.contains("32 GB · off · seen") && !shown.contains("macOS job") && !shown.contains("too little room"), "{shown}");
     let _ = child.kill();
 
     // What a computer says of itself: a name with a control character, another architecture, too little memory, a
@@ -319,16 +341,16 @@ fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_a
     // No control plane yet.
     let account = superci_testkit::Aws::serve();
     let alone = common::aws_only(&account);
-    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "list"], &["hosts", "delete", "habc", "--confirm"]] {
+    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "list"], &["hosts", "delete", "habc", "--confirm"], &["hosts", "update", "habc", "--clear-caches"]] {
         let (status, v) = json(&alone, args);
         assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
     }
     let (mut child, link) = common::dashboard(&alone);
-    for path in ["/hosts/approve", "/hosts/remove"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
+    for path in ["/hosts/approve", "/hosts/remove", "/hosts/clear"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
     let _ = child.kill();
     // Its key alone, no sign-in to its cloud: nothing changed.
     let keyed = common::home(&served);
-    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "delete", "habc", "--confirm"]] {
+    for args in [&["hosts", "approve", "BCDF-GHJK"][..], &["hosts", "delete", "habc", "--confirm"], &["hosts", "update", "habc", "--clear-caches"]] {
         let (status, v) = json(&keyed, args);
         assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
     }
