@@ -482,11 +482,10 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     }
     std::fs::create_dir_all(folder.join("jobs/nothing")).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
-    let _ = job.kill();
-    let _ = job.wait();
     assert!(code == Some(1) && said.contains("Job old runs still: taken on.") && !said.contains("Job ended") && !said.contains("Job reused") && !said.contains("Job none"), "{said}");
-    let left: Vec<String> = std::fs::read_dir(folder.join("jobs")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-    assert_eq!(left, ["old"]);
+    // (Removed from its CI, it ended the job it took on, as its own: its folder gone with it.)
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&job.wait().unwrap()), Some(libc::SIGKILL));
+    assert_eq!(std::fs::read_dir(folder.join("jobs")).unwrap().count(), 0);
     let kits: std::collections::BTreeSet<String> = std::fs::read_dir(folder.join("kit")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert_eq!(kits, ["0.0.2", env!("CARGO_PKG_VERSION")].map(String::from).into(), "{said}");
 }
