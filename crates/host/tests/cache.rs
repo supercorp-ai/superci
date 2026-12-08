@@ -5,6 +5,10 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use superci_testkit::serve;
 
+/// A cache node this test started: ended with the test however it ends (one left running would hold its output).
+struct Node(std::process::Child);
+impl Drop for Node { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+
 #[test]
 fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_that() {
     let served = serve(|_| {});
@@ -13,9 +17,9 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
     let link = "host-cache-link-000000000001";
     served.store.0.lock().unwrap().insert(format!("cachem:{link}"), serde_json::json!({ "region": "host-habc", "arch": "x86_64", "until": u64::MAX / 4, "runner": "a-runner" }).to_string());
     let dir = std::env::temp_dir().join(format!("superci-host-cache-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
-    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={}", served.url), &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={}", served.url), &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     let mut at = String::new();
-    BufReader::new(node.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
     let base = format!("http://{}", at.trim());
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let post = |what: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
@@ -64,15 +68,14 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
     let program = agent.get(&format!("{base}/cache/{link}/program")).call().unwrap().status().as_u16();
     let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vm/x86_64/superci-cache").exists();
     assert!(program == 200 || !built && program == 404, "{program}");
-    let _ = node.kill();
-    let _ = node.wait();
+    drop(node);
 }
 
 #[test]
 fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_always_asked_of_docker_hub() {
     let dir = std::env::temp_dir().join(format!("superci-host-registry-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
-    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())]).stdout(Stdio::piped()).spawn().unwrap();
-    let mut out = BufReader::new(node.stdout.take().unwrap());
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut out = BufReader::new(node.0.stdout.take().unwrap());
     let (mut cache, mut at) = (String::new(), String::new());
     out.read_line(&mut cache).unwrap();
     out.read_line(&mut at).unwrap();
@@ -103,8 +106,7 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     assert_eq!(blob("latest").0, 404);
     assert_eq!(agent.get(&format!("{base}/v2/library/../x/blobs/{config}")).call().unwrap().status(), 404);
     assert_eq!(agent.post(&format!("{base}/v2/library/alpine/blobs/uploads/")).send(&b""[..]).unwrap().status(), 405);
-    let _ = node.kill();
-    let _ = node.wait();
+    drop(node);
 }
 
 /// A control plane that answers each question with what it was sent (its body as it is): what a test sends is what
@@ -147,9 +149,9 @@ fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_
     file("c/big-older", 600 << 20, 7200);
     file("c/big-newer", 600 << 20, 60);
     let plane = echoing();
-    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={plane}"), &format!("--dir={}", dir.display()), "--most-gb=1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={plane}"), &format!("--dir={}", dir.display()), "--most-gb=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     let mut at = String::new();
-    BufReader::new(node.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
     let base = format!("http://{}", at.trim());
     let mut left: Vec<String> = ["c/old/x", "c/old/y.part-1", "c/old/z.part-2", "c/big-older", "c/big-newer"].into_iter().filter(|f| dir.join(f).exists()).map(String::from).collect();
     left.sort();
@@ -160,7 +162,12 @@ fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_
         let status = match method { "GET" => agent.get(&format!("{base}{path}")).call(), "DELETE" => agent.delete(&format!("{base}{path}")).call(), _ => agent.put(&format!("{base}{path}")).send(&b""[..]) }.unwrap().status();
         assert_eq!(status, 404, "{method} {path}");
     }
-    assert_eq!(agent.post(&format!("{base}/cache/l/lookup")).send(&vec![b' '; (1 << 20) + 1][..]).unwrap().status(), 413);
+    // (Said by its length, before it is sent: refused at once.)
+    let mut big = std::net::TcpStream::connect(at.trim()).unwrap();
+    std::io::Write::write_all(&mut big, format!("POST /cache/l/lookup HTTP/1.1\r\ncontent-length: {}\r\n\r\n", (1 << 20) + 1).as_bytes()).unwrap();
+    let mut said = String::new();
+    let _ = std::io::Read::read_to_string(&mut big, &mut said);
+    assert!(said.starts_with("HTTP/1.1 413"), "{said}");
     // Asked with its question cut short: nothing done.
     let mut raw = std::net::TcpStream::connect(at.trim()).unwrap();
     std::io::Write::write_all(&mut raw, b"GET /nothing HTTP/1.1\r\nhost: x\r\n").unwrap();
@@ -201,14 +208,12 @@ fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_
     // Gone from the folder since it was found: not found.
     std::fs::remove_file(dir.join("c/e/five")).unwrap();
     assert_eq!(agent.get(&five).call().unwrap().status(), 404);
-    let _ = node.kill();
-    let _ = node.wait();
+    drop(node);
     // A control plane that does not answer: said as the node's own error.
-    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.display())]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     let mut at = String::new();
-    BufReader::new(node.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
     assert_eq!(agent.post(&format!("http://{}/cache/l/lookup", at.trim())).send(&b"{}"[..]).unwrap().status(), 502);
-    let _ = node.kill();
-    let _ = node.wait();
+    drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }

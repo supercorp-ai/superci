@@ -458,7 +458,7 @@ fn locked_job(dir: &std::path::Path) -> std::process::Child {
     use std::os::unix::process::CommandExt;
     let lock = std::fs::File::create(dir.join("lock")).unwrap();
     lock.lock().unwrap();
-    Command::new("sleep").arg("30").process_group(0).stdin(lock).spawn().unwrap()
+    Command::new("sleep").arg("30").process_group(0).stdin(lock).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
 }
 
 #[test]

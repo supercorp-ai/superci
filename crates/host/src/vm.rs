@@ -90,7 +90,7 @@ impl Kit {
             if std::fs::read(&at).ok().as_deref() != Some(&**bytes) { std::fs::write(&at, bytes).step().map_err(|e| e.to_string())?; executable(&at)?; }
             Ok(())
         })?;
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
         fetched.iter().try_for_each(|(name, url, sha)| {
             let at = dir.join(name);
             let sum = |p: &Path| std::fs::read(p).map(|b| format!("{:x}", Sha256::digest(&b))).unwrap_or_default();

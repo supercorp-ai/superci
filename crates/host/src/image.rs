@@ -36,7 +36,7 @@ impl Registry {
         let (host, repo) = name.split_once('/').filter(|(h, _)| h.contains('.') || h.contains(':')).unwrap_or(("docker.io", name));
         let repo = if host == "docker.io" && !repo.contains('/') { format!("library/{repo}") } else { repo.to_string() };
         let host = if host == "docker.io" { "registry-1.docker.io" } else { host };
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
         (Registry { agent, base: format!("{}/v2/{repo}", registry(host)), repo, bearer: None }, at)
     }
 
