@@ -20,23 +20,33 @@ const HERE: &str = "http://169.254.169.254:82/o/";
 /// Objects unused this long go (as a bucket's own rule removes them: `superci_core::cache::BUCKET_DAYS`).
 const MAX_AGE: Duration = Duration::from_secs(9 * 86_400);
 
-/// What this program carries for a job's VM: `superci-cache` for its architecture (a build without it has none to give).
+/// What this program carries for a job's VM: `superci-cache` for its architecture, Linux's and (on a Mac) macOS's (a
+/// build without one has none to give).
 #[cfg(carries_cache)]
-fn program(c: &mut TcpStream) -> std::io::Result<()> { reply(c, 200, "content-type: application/octet-stream\r\n", include_bytes!(env!("VM_CACHE"))) }
+const LINUX: &[u8] = include_bytes!(env!("VM_CACHE"));
 #[cfg(not(carries_cache))]
-fn program(c: &mut TcpStream) -> std::io::Result<()> { reply(c, 404, "", b"") }
+const LINUX: &[u8] = b"";
+#[cfg(carries_macos_cache)]
+const MACOS: &[u8] = include_bytes!(env!("VM_CACHE_MACOS"));
+#[cfg(not(carries_macos_cache))]
+const MACOS: &[u8] = b"";
 
-struct Node { plane: String, dir: PathBuf, agent: ureq::Agent, allowed: Mutex<HashSet<(bool, String)>> }
+fn program(c: &mut TcpStream, macos: bool) -> std::io::Result<()> {
+    match [LINUX, MACOS][macos as usize] { [] => reply(c, 404, "", b""), p => reply(c, 200, "content-type: application/octet-stream\r\n", p) }
+}
+
+struct Node { plane: String, dir: PathBuf, agent: ureq::Agent, allowed: Mutex<HashSet<(bool, String)>>, macos: bool }
 
 /// Serves the node on 127.0.0.1 (forwarded to the job's metadata address by its network stack), after the folder's
-/// objects past their age, or beyond `most_gb` (the least recently used first), are removed.
-pub fn serve(plane: &str, dir: &Path, most_gb: u64) -> std::io::Result<SocketAddr> {
+/// objects past their age, or beyond `most_gb` (the least recently used first), are removed. (`macos`: a macOS job's,
+/// given macOS's `superci-cache`.)
+pub fn serve(plane: &str, dir: &Path, most_gb: u64, macos: bool) -> std::io::Result<SocketAddr> {
     std::fs::create_dir_all(dir).step()?;
     tidy(dir, most_gb << 30);
     let l = TcpListener::bind("127.0.0.1:0").step()?;
     let at = l.local_addr().step()?;
     let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
-    let node = Arc::new(Node { plane: plane.trim_end_matches('/').to_string(), dir: dir.to_path_buf(), agent, allowed: Default::default() });
+    let node = Arc::new(Node { plane: plane.trim_end_matches('/').to_string(), dir: dir.to_path_buf(), agent, allowed: Default::default(), macos });
     std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let node = node.clone();
         std::thread::spawn(move || { let _ = node.answer(c); });
@@ -72,7 +82,7 @@ impl Node {
         let done = match (method.as_str(), path.split_once('?').map_or(path.as_str(), |(p, _)| p)) {
             ("GET", p) if p.starts_with("/o/") => self.read(&mut c, &p[3..], range.as_deref()),
             ("PUT", p) if p.starts_with("/o/") => self.write(&mut c, &p[3..], &mut body, length),
-            ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => program(&mut c),
+            ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => program(&mut c, self.macos),
             (m, p) if p.starts_with("/cache/") && p[7..].split('/').count() == 2 && (m == "GET" || m == "POST") => {
                 let mut sent = vec![];
                 if length > 1 << 20 { return reply(&mut c, 413, "", b"") }

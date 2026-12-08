@@ -81,12 +81,12 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     assert!(work["work"]["script"].as_str().unwrap().contains(&format!("c='{}/cache/", superci_core::hosts::CACHE_NODE)), "{said}");
     let cached = served.store.under("cachem:");
     assert!(cached.len() == 1 && cached[0].1["region"] == format!("host-{host}").as_str() && cached[0].1["arch"] == "x86_64", "{cached:?}");
-    // (Artifacts are not kept there yet: said.)
+    // (Artifacts are kept in this control plane's bucket, not the computer's: here, a control plane with none, said.)
     let token = superci_testkit::GitHub::job_token(&json!({ "repository_id": "197814629", "ac": json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
     let link = cached[0].0.trim_start_matches("cachem:");
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let said = agent.post(&format!("{}/cache/{link}/artifact-begin", served.url)).send(json!({ "token": token, "name": "report" }).to_string()).unwrap().body_mut().read_to_string().unwrap();
-    assert!(said.contains("keeps no artifacts yet"), "{said}");
+    assert!(said.contains("this control plane has no AWS account"), "{said}");
     assert_eq!(hello(&served, &key, room(1), &[&name])["work"], json!([]));
     // Listed with its room.
     let (_, list) = common_list(&served);
@@ -358,14 +358,16 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     hello(&served, &mac, mac_room(2, 0), &[]);
     let id = queued(&served, "superci/os=macos");
     assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
-    // Made: the job goes to the Mac, with the script its macOS VM runs (the runner its image carries), not to Linux.
+    // Made: the job goes to the Mac, with the script its macOS VM runs (the runner its image carries, GitHub's cache
+    // through the Mac's cache node), not to Linux.
     hello(&served, &mac, mac_room(2, 2), &[]);
     served.upkeep();
     assert_eq!(hello(&served, &linux, room(2), &[])["work"], json!([]));
     let said = hello(&served, &mac, mac_room(2, 2), &[]);
     let work = &said["work"][0]["work"];
     let script = work["script"].as_str().unwrap();
-    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H ./run.sh --jitconfig ") && script.contains("shutdown -h now") && !script.contains("/cache/"), "{said}");
+    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H ./run.sh --jitconfig ") && script.contains("shutdown -h now")
+        && script.contains("c='http://169.254.169.254:82/cache/") && script.contains("SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e"), "{said}");
     // Its runner works where GitHub's Macs do (a Linux path is no folder the runner can make there).
     let jit = script.split("--jitconfig ").nth(1).unwrap().split_whitespace().next().unwrap();
     let files: serde_json::Value = serde_json::from_slice(&base64::Engine::decode(&base64::engine::general_purpose::STANDARD, jit).unwrap()).unwrap();

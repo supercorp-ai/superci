@@ -312,7 +312,7 @@ impl Vms {
                 let made = if macos { &self.macos } else { &self.disk };
                 let image = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or(Err(format!("its {}image is still being made", ["", "macOS "][macos as usize])))?;
                 let dir = self.jobs.join(&name);
-                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] }) }
+                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB }) }
                     else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") }) };
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
                 self.job_process(&dir, &name, cpu, memory_mb, minutes, macos, &about).step()?
@@ -895,7 +895,7 @@ fn run(args: &Args) -> Result<()> {
         // (A job's cache node alone, for its tests: its address, then serving till ended.)
         #[cfg(debug_assertions)]
         Some("cache-node") => {
-            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).step().map_err(|e| Fail::Failed(e.to_string()))?;
+            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB), args.flags.contains_key("macos")).step().map_err(|e| Fail::Failed(e.to_string()))?;
             println!("{at}");
             if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).step().map_err(|e| Fail::Failed(e.to_string()))?) }
             loop { std::thread::sleep(Duration::from_secs(3600)) }

@@ -8303,8 +8303,8 @@ fn a_runs_artifacts_and_its_tools_cache_refuse_what_cannot_be_kept_and_say_what_
     store.0.borrow_mut().insert("identity".into(), serde_json::json!({ "signing": key }).to_string());
     store.0.borrow_mut().insert("run:41".into(), serde_json::json!({ "at_ms": t, "repository": "acme/app", "ref": "refs/heads/main", "cache": { "ns": "gh77", "default_branch": "main" }, "jobs": [{ "key": "a", "state": "started", "job_id": "9" }] }).to_string());
     store.0.borrow_mut().insert("job:9".into(), serde_json::json!({ "job_id": 9, "run_id": 41, "repo": "acme/app", "state": "running", "at_ms": t, "installation_id": 0, "cloud": "aws", "seen_in_progress": true, "provider": "local", "name": "a" }).to_string());
-    let (good, bad) = ("machine-cache-link-000000000good", "machine-cache-link-0000000000bad");
-    for (link, region) in [(good, "us-east-1"), (bad, "us east-1")] {
+    let (good, bad, host) = ("machine-cache-link-000000000good", "machine-cache-link-0000000000bad", "machine-cache-link-00000000host");
+    for (link, region) in [(good, "us-east-1"), (bad, "us east-1"), (host, "host-habc")] {
         store.0.borrow_mut().insert(format!("cachem:{link}"), serde_json::json!({ "region": region, "arch": "x86_64", "until": u64::MAX / 4, "runner": "", "job": "job:9" }).to_string());
     }
     let token = |scp: bool| {
@@ -8324,6 +8324,11 @@ fn a_runs_artifacts_and_its_tools_cache_refuse_what_cannot_be_kept_and_say_what_
     assert_eq!(call(good, "artifact-delete", serde_json::json!({ "name": "report" })).0, 200);
     store.0.borrow_mut().insert("artifact:41:empty".into(), serde_json::json!({ "id": "e", "region": "us-east-1", "made": t, "done": true }).to_string());
     assert_eq!(call(good, "artifact-delete", serde_json::json!({ "name": "empty" })).0, 200);
+    // From one of your own computers: kept as a cloud machine's, in the bucket of the control plane's own region (its
+    // VM sends the pieces straight there), not on that computer.
+    assert_eq!(call(host, "artifact-begin", serde_json::json!({ "name": "built" })).0, 200);
+    let (status, said) = call(host, "artifact-sign", serde_json::json!({ "name": "built", "names": ["p0"] }));
+    assert!(status == 200 && said.contains(&format!("superci-plane-{PLANE_ID}-us-east-1")) && !said.contains("superci-host:"), "{said}");
     // Begun by a token of the control plane's that says no job: kept by none.
     let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{good}/artifact-begin")).with_body(serde_json::json!({ "token": token(false), "name": "unkept" }).to_string())));
     assert_eq!(r.status, 200);

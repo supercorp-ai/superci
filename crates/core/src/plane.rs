@@ -4991,13 +4991,14 @@ impl<'a> ControlPlane<'a> {
                         told["title"] = job.name.clone().into();
                         // (What its VM runs, as root in the job's image: an AWS machine's start-up script, Docker
                         // started by it, as a VM has no systemd.)
-                        // (A macOS job: in a macOS VM, its runner the image's; GitHub's cache as GitHub keeps it.)
+                        // (A macOS job: in a macOS VM, its runner the image's.)
                         let macos = spec.os() == "macos";
                         let script = if macos { told["os"] = "macos".into(); crate::aws::mac_vm_script(&work, minutes)? } else { crate::aws::vm_script(&work, minutes)? };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
-                        let cache = (!self.config.routing.cache.off && !gitlab && !macos && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
-                        told["script"] = match &cache { Some(t) => aws::with_cache(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
+                        let cache = (!self.config.routing.cache.off && !gitlab && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
+                        let with = if macos { aws::with_cache_macos } else { aws::with_cache };
+                        told["script"] = match &cache { Some(t) => with(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told).await? {
                             Some((host, computer, size)) => {
                                 if let Some(t) = &cache {
@@ -7235,14 +7236,15 @@ impl<'a> ControlPlane<'a> {
         let mut access = match access? { Ok(a) => a, Err(e) => return refuse(&e) };
         // A job on one of your own computers keeps its entries on that computer: their own namespace (another
         // computer's are not there), and in place of a link, the object's name, which its cache node serves.
+        // A run's artifacts from one of your own computers are kept as a cloud machine's are, in this control plane's
+        // bucket in its own region (read from anywhere later): the job's VM sends them straight there.
         let on_host = crate::hosts::is_cache_region(&machine.region);
-        let creds = if on_host {
-            if what.starts_with("artifact") { return refuse("a run on your own computer keeps no artifacts yet") }
+        let (creds, region) = if on_host && !what.starts_with("artifact") {
             access.ns = format!("{}-{}", access.ns, machine.region);
-            None
+            (None, machine.region.clone())
         } else {
             let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return refuse("this control plane has no AWS account") };
-            Some(self.aws_creds(plane_url, &a).await?)
+            (Some(self.aws_creds(plane_url, &a).await?), if on_host { a.region.clone() } else { machine.region.clone() })
         };
         let (key, version) = (body["key"].as_str().unwrap_or_default(), body["version"].as_str().unwrap_or_default());
         let link = |method: &str, region: &str, object: &str| match &creds {
@@ -7322,7 +7324,7 @@ impl<'a> ControlPlane<'a> {
                 let (name, ns) = (body["name"].as_str().unwrap_or_default(), cache::artifact_ns(&run));
                 let missing = || Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no such artifact" })).with_status(404));
                 match what {
-                    "artifact-begin" => match cache::begin_artifact(self.store, &run, name, &machine.region, self.artifact_keeper(&access).await?, now).await {
+                    "artifact-begin" => match cache::begin_artifact(self.store, &run, name, &region, self.artifact_keeper(&access).await?, now).await {
                         Ok(_) => Ok(Response::json(&serde_json::json!({ "ok": true }))),
                         Err(cache::Refused::Bad(e)) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": e })).with_status(400)),
                         // (Its only other refusal: any job of a run may keep artifacts.)
@@ -7353,7 +7355,7 @@ impl<'a> ControlPlane<'a> {
                     _ => {
                         let Some((at, entry)) = cache::artifact(self.store, &run, name, true).await? else { return missing() };
                         self.store.delete(&at).await?;
-                        // (Its pieces in the bucket: an artifact is never on one's own computer, so the cache's creds are there.)
+                        // (Its pieces in the bucket: an artifact is never kept on one's own computer, so creds are there.)
                         for (creds, (p, _)) in creds.iter().flat_map(|c| entry.pieces.iter().map(move |p| (c, p))) { let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, &entry.region), &entry.region, &format!("{}/{p}", entry.prefix(&ns))), &entry.region, creds, vec![], &[], now).await; }
                         Ok(Response::json(&serde_json::json!({ "ok": true, "id": cache::artifact_id(&entry) })))
                     }

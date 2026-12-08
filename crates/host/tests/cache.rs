@@ -215,5 +215,12 @@ fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_
     BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
     assert_eq!(agent.post(&format!("http://{}/cache/l/lookup", at.trim())).send(&b"{}"[..]).unwrap().status(), 502);
     drop(node);
+    // A macOS job's node gives macOS's program: none, where this build carries none (a Linux computer's).
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.display()), "--macos"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut at = String::new();
+    BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    let built = cfg!(target_os = "macos") && std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vm/aarch64/superci-cache-macos").exists();
+    assert_eq!(agent.get(&format!("http://{}/cache/l/program", at.trim())).call().unwrap().status().as_u16(), if built { 200 } else { 404 });
+    drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }

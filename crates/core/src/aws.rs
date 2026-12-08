@@ -1686,6 +1686,17 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
     Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs}; shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
 }
 
+/// A macOS job's script (`mac_vm_script`) with GitHub's cache on its computer: `superci-cache`, macOS's, from its
+/// computer's cache node (`plane`, its link there), in front of the runner's Node, serving on the VM itself (no
+/// containers there to reach it).
+pub fn with_cache_macos(script: String, plane: &str) -> Result<String> {
+    if !plane.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b)) { return Err("invalid cache link".into()) }
+    const RUNNER: &str = "cd /Users/runner/actions-runner && ";
+    let (before, after) = script.split_once(RUNNER).ok_or("no runner in the script")?;
+    Ok(format!(concat!("{before}c='{plane}';e=/Users/runner/actions-runner/externals;(f=/usr/local/bin/superci-cache;mkdir -p /usr/local/bin&&curl -fsSL --retry 2 -m 30 -o $f \"$c/program\"&&chmod 755 $f&&$f wrap $e",
+        "&&SUPERCI_CACHE_PLANE=\"$c\" SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e>/var/log/superci-cache.log 2>&1</dev/null&)>/dev/null 2>&1\n{RUNNER}{after}"), before = before, plane = plane, RUNNER = RUNNER, after = after))
+}
+
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
     let (jit_config, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
@@ -2113,6 +2124,8 @@ mod tests {
     fn a_job_vm_on_ones_own_computer_runs_what_it_can_and_refuses_the_rest() {
         use crate::io::Work;
         let mac = mac_vm_script(&Work::Fail { jit: "abc".into(), why: "eA==".into() }, 10).unwrap();
+        assert!(with_cache_macos(mac.clone(), "http://x/c'").unwrap_err().to_string().contains("invalid cache link"));
+        assert!(with_cache_macos("#!/bin/bash\n".into(), "http://x/c").unwrap_err().to_string().contains("no runner"));
         assert!(mac.contains("/tmp/superci-fail.sh") && mac.contains("--jitconfig abc") && mac.contains("sleep 600"), "{mac}");
         assert!(mac_vm_script(&Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("GitHub's jobs only"));
         assert!(mac_vm_script(&Work::GitHub { jit: "a b".into(), check: None }, 10).unwrap_err().to_string().contains("invalid runner config"));

@@ -21,9 +21,13 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     // A macOS job: in a macOS VM from its image, its script read at the metadata address.
     #[cfg(target_os = "macos")]
     if job["os"] == "macos" {
+        // (Its cache node, as a Linux job's; no Docker, so no mirror.)
+        let (text, gb) = (|k: &str| job[k].as_str().unwrap_or_default().to_string(), job["cache_gb"].as_u64().unwrap_or(20));
+        let forward = vec![(crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb, true).step().map_err(|e| format!("its cache: {e}"))?)];
         let ended = crate::macos::run(crate::macos::Boot {
+            forward,
             image: job["image"].as_str().unwrap_or_default().into(), dir: dir.to_path_buf(), cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
-            script: job["script"].as_str().unwrap_or_default().as_bytes().to_vec(), forward: vec![], most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
+            script: job["script"].as_str().unwrap_or_default().as_bytes().to_vec(), most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
         }).step()?;
         return Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
     }
@@ -38,7 +42,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     // Its cache node and its Docker Hub mirror (the layers its jobs pulled, kept by digest), at the metadata address.
     let (text, gb) = (|k: &str| job[k].as_str().unwrap_or_default().to_string(), job["cache_gb"].as_u64().unwrap_or(20));
     let forward = vec![
-        (crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb).step().map_err(|e| format!("its cache: {e}"))?),
+        (crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb, false).step().map_err(|e| format!("its cache: {e}"))?),
         (crate::mirror::PORT, crate::mirror::serve(Path::new(&text("registry")), gb).step().map_err(|e| format!("its registry mirror: {e}"))?),
     ];
     let boot = crate::vm::Boot {
