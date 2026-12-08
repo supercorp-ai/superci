@@ -226,12 +226,22 @@ fn a_computer_with_too_little_free_disk_for_a_jobs_disk_takes_none_and_says_why(
     });
     served.connect_github();
     let folder = temp("short");
-    // (A job's disk larger than any disk here.)
+    // (A job's disk larger than any disk here: the image's disk is not even made, saying why.)
     let (mut service, rx) = serving_disks(&served.url, &folder, Some(&kit), 16_000);
     let code = line_with(&rx, "Approve this computer", Duration::from_secs(30)).split_whitespace().find(|w| w.len() == 10 && w.as_bytes()[4] == b'-').unwrap().trim_end_matches(':').to_string();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     assert_eq!(agent.post(&format!("{}/hosts/approve", served.url)).header("authorization", &format!("Bearer {}", served.key)).send(serde_json::json!({ "code": code, "runner": "computers" }).to_string()).unwrap().status(), 200);
+    let said = line_with(&rx, "The job image's disk was not made", Duration::from_secs(120));
+    assert!(said.contains("and a job 16000 GB, with 10 GB kept free") && said.contains("--image=slim"), "{said}");
+    until(Duration::from_secs(20), "its reason not on the plane", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 0 && h["room"]["notes"].to_string().contains("16000 GB")), || format!("{:?}", served.store.under("host:")));
+    let _ = service.kill();
+    let _ = service.wait();
+    // Made with a job's disk that fits, then served again with the larger: the made disk stays, and no job has room.
+    let (mut service, rx) = serving_disks(&served.url, &folder, Some(&kit), 4);
     line_with(&rx, "The job image's disk is made.", Duration::from_secs(420));
+    let _ = service.kill();
+    let _ = service.wait();
+    let (mut service, rx) = serving_disks(&served.url, &folder, Some(&kit), 16_000);
     let said = line_with(&rx, "No room for a job", Duration::from_secs(30));
     assert!(said.contains("GB free here, and a job's disk is 16000 GB with 10 GB kept free (--disk-gb)."), "{said}");
     until(Duration::from_secs(20), "its free disk not said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 0 && h["room"]["free_disk_gb"].as_u64().is_some_and(|f| f < 16_000)), || format!("{:?}", served.store.under("host:")));
