@@ -143,7 +143,18 @@ fn folder(name: &str) -> PathBuf {
     d
 }
 
-fn said(lines: &[String], what: &str) -> bool { lines.iter().any(|l| l.contains(what)) }
+/// Whether the console said `what`: on one line, or on one the kernel's own messages broke into as they were written
+/// to the same console (`[    1.991048] …` to the end of its line: superci-init's own begin `[0.5s]`).
+fn said(lines: &[String], what: &str) -> bool {
+    let all = lines.join("\n");
+    let (mut mended, mut rest) = (String::new(), all.as_str());
+    while let Some(at) = rest.find("[ ") {
+        mended.push_str(&rest[..at]);
+        rest = rest[at..].split_once('\n').map_or("", |(_, r)| r);
+    }
+    mended.push_str(rest);
+    mended.contains(what)
+}
 
 #[test]
 fn a_job_in_a_vm_gets_its_config_once_the_internet_and_nothing_else() {
