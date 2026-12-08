@@ -4,7 +4,8 @@ name: Test
 # week (each test's time, kept for Coverage's parts) and by hand. Main itself takes only what passed Coverage in its
 # merge queue, which measures every test and sweep on what main becomes: run again on every push to main, they were
 # run twice. On a pull request: what Coverage does not do. By hand (Actions → Test), `only` runs just the tests a
-# nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run.
+# nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run. Publish calls it
+# for a release whose commit passed no run of every test yet, beside its own builds.
 on:
   schedule:
     - cron: "41 5 * * 1"
@@ -17,6 +18,11 @@ on:
         description: A nextest filter (test(=name) | test(=other)); empty, every test and sweep
         type: string
         default: ""
+  workflow_call:
+    inputs:
+      only:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -24,8 +30,9 @@ permissions:
   # last over, so its failure is left a failure.)
   actions: write
 
+# (Called by Publish, github.workflow is Publish's: its run is not cancelled by a Test run of the same branch.)
 concurrency:
-  group: test-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

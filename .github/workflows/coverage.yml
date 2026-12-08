@@ -54,9 +54,11 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-cache
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
-  # How many parts every test is measured in, side by side (the mutants' shares are listed below). GitHub lets the
-  # organization run 120 jobs at once: a pull request's run, a mutants run and the Test workflow together stay under it.
-  PARTS: "32"
+  # How many parts every test is measured in, side by side (the mutants' shares are listed below). Each part spends about
+  # 7 minutes on its own setup (the instrumented workspace, its build) whatever its share, so more parts cut a round
+  # less than in proportion: 56 took the slowest part from about 20 minutes to about 13. GitHub lets the organization
+  # run 120 jobs at once: a pull request's run and its merge queue's together stay about under it.
+  PARTS: "56"
 
 jobs:
   # Whether this very code (its git tree) already passed every test here, measured: a merge queue's group that is one
@@ -325,8 +327,13 @@ jobs:
         if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         run: test "${{ needs.all.result }}" = success || { echo "A part of the tests failed or did not finish (${{ needs.all.result }})" >&2; exit 1; }
       - name: 100% of lines, branches and MC/DC conditions
-        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
+        if: ${{ !cancelled() && needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all' }}
         run: .github/coverage-gate.sh
+      # (Each file short of it, its missing conditions written in gaps/: only those files, side by side. Every file's,
+      # one after another, took ten minutes of each run, passed or not.)
+      - name: Each file short of it, its gaps
+        if: ${{ failure() && needs.tested.outputs.by == '' }}
+        run: .github/coverage-gaps.sh files
       - uses: actions/upload-artifact@v4
         if: always() && needs.tested.outputs.by == ''
         with:
