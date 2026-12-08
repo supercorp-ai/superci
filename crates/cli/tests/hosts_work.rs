@@ -167,16 +167,22 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
 /// A job on a computer has GitHub's cache there when the cache is on and the control plane at an address the computer
 /// can trust (https).
 #[test]
-fn a_computers_job_has_githubs_own_cache_with_the_cache_off_or_a_plain_http_control_plane() {
-    for (off, public) in [(true, None), (false, Some("http://plane.acme.test"))] {
+fn a_computers_job_has_its_cache_only_with_the_cache_on_an_https_control_plane_and_github() {
+    // (At an https address, its cache; a GitLab job there has GitLab's own.)
+    for (off, public, gitlab, cached) in [(true, None, false, false), (false, Some("http://plane.acme.test"), false, false), (false, Some("https://plane.acme.test"), false, true), (false, None, true, false)] {
         let served = with_order_and(&["computers"], move |c| c.routing.cache.off = off);
         if let Some(p) = public { *served.public.lock().unwrap() = Some(p.into()) }
         let (key, _) = joined(&served, "x64");
         hello(&served, &key, room(2), &[]);
-        queued(&served, "superci");
+        if gitlab {
+            served.connect_gitlab();
+            assert_eq!(ask(&served, "/gitlab/projects", Some(&served.key), json!({ "all_on": true })).0, 200);
+            let (_, pending) = served.gitlab.pending("tests", &["superci"], served.now_ms());
+            served.gitlab_webhook(pending);
+        } else { queued(&served, "superci"); }
         let said = hello(&served, &key, room(2), &[]);
         let script = said["work"][0]["work"]["script"].as_str().unwrap_or_default();
-        assert!(!script.is_empty() && !script.contains("/cache/") && served.store.under("cachem:").is_empty(), "{said}");
+        assert!(!script.is_empty() && script.contains("/cache/") == cached && served.store.under("cachem:").is_empty() != cached, "{off} {public:?} {gitlab}: {said}");
     }
 }
 

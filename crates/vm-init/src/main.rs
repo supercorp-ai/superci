@@ -182,7 +182,7 @@ mod disks {
 
     /// The job's root: the image's disk read-only, the job's own on it, switched to. What was done.
     pub fn root(said: &Value) -> Option<Result<String, String>> {
-        let (base, own) = (said["base"].as_str()?, said["own"].as_str()?);
+        let (base, own) = said["base"].as_str().zip(said["own"].as_str())?;
         let done = (|| {
             mount(base, "/lower", "ext4", libc::MS_RDONLY, "")?;
             format(own)?;
