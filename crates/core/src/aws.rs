@@ -2110,6 +2110,17 @@ mod tests {
     }
 
     #[test]
+    fn a_job_vm_on_ones_own_computer_runs_what_it_can_and_refuses_the_rest() {
+        use crate::io::Work;
+        let mac = mac_vm_script(&Work::Fail { jit: "abc".into(), why: "eA==".into() }, 10).unwrap();
+        assert!(mac.contains("/tmp/superci-fail.sh") && mac.contains("--jitconfig abc") && mac.contains("sleep 600"), "{mac}");
+        assert!(mac_vm_script(&Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("GitHub's jobs only"));
+        assert!(mac_vm_script(&Work::GitHub { jit: "a b".into(), check: None }, 10).unwrap_err().to_string().contains("invalid runner config"));
+        assert!(mac_vm_script(&Work::GitHub { jit: "abc".into(), check: Some("http://no".into()) }, 10).unwrap_err().to_string().contains("invalid check address"));
+        assert!(vm_script(&Work::GitLab { url: "https://gitlab.com/a b".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("invalid GitLab runner settings"));
+    }
+
+    #[test]
     fn a_given_network_names_real_ids() {
         assert!(aws_id("subnet-0abc1234", "subnet-") && aws_id("sg-0123456789abcdef0", "sg-"));
         for bad in ["subnet-", "subnet-xyz12345", "sg-0abc1234", "subnet-0abc1234; reboot", "subnet-0abc12345678901234567"] { assert!(!aws_id(bad, "subnet-"), "{bad}") }

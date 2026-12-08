@@ -50,7 +50,8 @@ pub const DISK_KEPT_GB: u64 = 10;
 
 /// Why a computer (as `/hosts` lists it) has no room for a job, when that is its disk: its free GB and a job's.
 pub fn short_of_disk(h: &Value) -> Option<(u64, u64)> {
-    let (free, disk) = (h["room"]["free_disk_gb"].as_u64()?, h["room"]["job_disk_gb"].as_u64()?);
+    // (A room always says its job's disk: see `Room::of`.)
+    let (free, disk) = (h["room"]["free_disk_gb"].as_u64()?, h["room"]["job_disk_gb"].as_u64().unwrap_or_default());
     (h["room"]["jobs"] == 0 && free < disk + DISK_KEPT_GB).then_some((free, disk))
 }
 
@@ -142,8 +143,8 @@ impl Room {
         self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024 && if macos { self.macos_jobs.unwrap_or(0) >= 1 } else { self.linux_jobs.is_none_or(|l| l >= 1) }
     }
     /// What is left once a machine of `size` is in it.
-    fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, macos_jobs: self.macos_jobs.map(|m| if macos { m.saturating_sub(1) } else { m }),
-        linux_jobs: self.linux_jobs.map(|l| if macos { l } else { l.saturating_sub(1) }), ..self.clone() } }
+    fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, macos_jobs: self.macos_jobs.map(|m| m - macos as u32),
+        linux_jobs: self.linux_jobs.map(|l| l - !macos as u32), ..self.clone() } }
 }
 
 /// A computer joined: the runner it is in, who approved it and when, when it was last heard from, its room.

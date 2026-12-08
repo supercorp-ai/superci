@@ -54,6 +54,11 @@ fn life(fault: Fault) -> Outcome {
     let _ = other;
     for k in &keys { ask(&served, "POST", "/hosts/hello", Some(k), room()); }
     let (_, list) = ask(&served, "GET", "/hosts", Some(&served.key), Value::Null);
+    // Its caches cleared (by the dashboard's key only), then it takes itself out; what is left taken out.
+    for h in list["hosts"].as_array().into_iter().flatten() {
+        for key in [&served.run_key, &served.key] { ask(&served, "POST", &format!("/hosts/{}/clear", h["id"].as_str().unwrap_or_default()), Some(key), Value::Null); }
+    }
+    for k in &keys { ask(&served, "POST", "/hosts/leave", Some(k), Value::Null); }
     for h in list["hosts"].as_array().into_iter().flatten() { ask(&served, "DELETE", &format!("/hosts/{}", h["id"].as_str().unwrap_or_default()), Some(&served.key), Value::Null); }
     // (After a long while, one more of each, with nothing failing.)
     served.faults().calm();

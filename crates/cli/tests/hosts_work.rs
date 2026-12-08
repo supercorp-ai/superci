@@ -76,6 +76,12 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     assert!(work["work"]["script"].as_str().unwrap().contains(&format!("c='{}/cache/", superci_core::hosts::CACHE_NODE)), "{said}");
     let cached = served.store.under("cachem:");
     assert!(cached.len() == 1 && cached[0].1["region"] == format!("host-{host}").as_str() && cached[0].1["arch"] == "x86_64", "{cached:?}");
+    // (Artifacts are not kept there yet: said.)
+    let token = superci_testkit::GitHub::job_token(&json!({ "repository_id": "197814629", "ac": json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
+    let link = cached[0].0.trim_start_matches("cachem:");
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let said = agent.post(&format!("{}/cache/{link}/artifact-begin", served.url)).send(json!({ "token": token, "name": "report" }).to_string()).unwrap().body_mut().read_to_string().unwrap();
+    assert!(said.contains("keeps no artifacts yet"), "{said}");
     assert_eq!(hello(&served, &key, room(1), &[&name])["work"], json!([]));
     // Listed with its room.
     let (_, list) = common_list(&served);
@@ -111,6 +117,8 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     let (key, _) = joined(&served, "x64");
     hello(&served, &key, room(2), &[]);
     let id = queued(&served, "superci");
+    // (GitHub not answering what the job's state is: not failed there.)
+    served.github.fail("GET", "/actions/jobs/", 500, "a bad day");
     for time in 1..=3 {
         let name = job(&served, id)["runner"].as_str().unwrap().to_string();
         assert_eq!(hello(&served, &key, room(2), &[])["work"][0]["name"], name.as_str(), "taken, time {time}");
@@ -121,6 +129,7 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
         if time < 3 { assert!(j["cloud"] == "computers" && j["state"] != "failed", "{j}") }
         else { assert!(j["state"] == "failed" && j["error"] == "computers: its computer did not run it, three times", "{j}") }
     }
+    served.github.fail_none();
     assert_eq!(hello(&served, &key, room(2), &[])["work"], json!([]));
 }
 
@@ -312,6 +321,8 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     // GitHub's answer that is no runner configuration: nothing offered to the Mac with it.
     served.github.answer_with("POST", "generate-jitconfig", 201, &[], &json!({ "runner": { "id": 91, "name": "superci-runner-91" }, "encoded_jit_config": "not a configuration!" }).to_string());
     let bad = queued(&served, "superci/os=macos");
+    assert!(job(&served, bad)["error"].as_str().unwrap_or_default().contains("invalid runner config"), "{}", job(&served, bad));
+    let bad = queued(&served, "superci/arch=arm64");
     assert!(job(&served, bad)["error"].as_str().unwrap_or_default().contains("invalid runner config"), "{}", job(&served, bad));
     served.github.fail_none();
 }
