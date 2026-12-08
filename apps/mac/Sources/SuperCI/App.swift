@@ -50,19 +50,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refresh() {
         let (s, fresh) = HostProgram.status()
-        let name: String
+        let look: Mark.Look
         switch (HostProgram.joined, s?.state, fresh) {
-        case (false, "joining", _): name = "ellipsis.circle"
-        case (false, _, _): name = "circle.dashed"
-        case (true, "paused", true): name = "pause.circle"
-        case (true, "on", true) where !(s?.room?.notes ?? []).isEmpty: name = "exclamationmark.circle"
-        case (true, "on", true): name = (s?.running ?? []).isEmpty ? "circle.circle" : "circle.circle.fill"
-        default: name = "exclamationmark.circle"
+        case (false, "joining", _): look = .joining
+        case (false, _, _): look = .out
+        case (true, "paused", true): look = .paused
+        case (true, "on", true) where !(s?.room?.notes ?? []).isEmpty: look = .attention
+        case (true, "on", true): look = (s?.running ?? []).isEmpty ? .idle : .running
+        default: look = .attention
         }
-        item.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "SuperCI")
+        if look != shown { item.button?.image = Mark.image(look); shown = look }
         if menu.highlightedItem == nil && isOpen { build() }
     }
     var isOpen = false
+    /// The icon's look now (drawn again only when it changes).
+    var shown: Mark.Look?
     func menuWillOpen(_ menu: NSMenu) { isOpen = true }
     func menuDidClose(_ menu: NSMenu) { isOpen = false }
 
