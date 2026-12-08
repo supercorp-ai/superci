@@ -42,9 +42,11 @@ mod linux {
         let network = network();
         say(&format!("network: {network}"));
         let config = config();
-        let made = config.as_ref().map(|c| (crate::disks::build(&c["build"]), crate::disks::root(&c["root"])));
-        if let Some((built, rooted)) = &made { for said in [built, rooted].into_iter().flatten() { say(said) } }
-        let status = match config.as_ref().and_then(|c| c["run"].as_array().filter(|r| !r.is_empty()).cloned()) {
+        // (A disk or root not made: no job, rather than one run where it would not be what it asks for.)
+        let made: Vec<Result<String, String>> = config.as_ref().map(|c| [crate::disks::build(&c["build"]), crate::disks::root(&c["root"])].into_iter().flatten().collect()).unwrap_or_default();
+        for said in &made { say(said.as_ref().unwrap_or_else(|e| e)) }
+        let failed = made.iter().any(Result::is_err);
+        let status = match config.as_ref().and_then(|c| c["run"].as_array().filter(|r| !r.is_empty() && !failed).cloned()) {
             Some(run) => {
                 let argv: Vec<String> = run.iter().map(|a| a.as_str().unwrap_or_default().to_string()).collect();
                 say(&format!("running {}", argv[0]));
@@ -52,6 +54,7 @@ mod linux {
                 std::process::Command::new(&argv[0]).args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
                     .status().map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
             }
+            None if failed => "no job: its disk was not made".to_string(),
             None => format!("no job: {}", config.map_or("no config".into(), |c| c.to_string())),
         };
         say(&status);
@@ -178,7 +181,7 @@ mod disks {
     }
 
     /// The job's root: the image's disk read-only, the job's own on it, switched to. What was done.
-    pub fn root(said: &Value) -> Option<String> {
+    pub fn root(said: &Value) -> Option<Result<String, String>> {
         let (base, own) = (said["base"].as_str()?, said["own"].as_str()?);
         let done = (|| {
             mount(base, "/lower", "ext4", libc::MS_RDONLY, "")?;
@@ -197,11 +200,11 @@ mod disks {
             crate::linux::mounts();
             Ok::<(), String>(())
         })();
-        Some(done.map_or_else(|e| format!("root: {e}"), |_| format!("root: {base} under {own}")))
+        Some(done.map(|_| format!("root: {base} under {own}")).map_err(|e| format!("root: {e}")))
     }
 
     /// An image's disk made from its layers. What was done.
-    pub fn build(said: &Value) -> Option<String> {
+    pub fn build(said: &Value) -> Option<Result<String, String>> {
         let disk = said["disk"].as_str()?;
         let done = (|| {
             format(disk)?;
@@ -213,11 +216,12 @@ mod disks {
                 println!("layer {} of {} unpacked", i + 1, layers.len());
             }
             runner_user(Path::new("/image"))?;
-            // SAFETY: sync(2) and umount(2): what was written is on the disk.
-            unsafe { libc::sync(); libc::umount(c("/image").as_ptr()) };
             Ok::<u64, String>(n)
         })();
-        Some(done.map_or_else(|e| format!("build: {e}"), |n| format!("build: {disk} made, {n} files")))
+        // (Made or not, the disk let go of: what was written is on it.)
+        // SAFETY: sync(2) and umount(2).
+        unsafe { libc::sync(); libc::umount(c("/image").as_ptr()) };
+        Some(done.map(|n| format!("build: {disk} made, {n} files")).map_err(|e| format!("build: {e}")))
     }
 
     /// GitHub's `runner` account (uid and gid 1001, sudo without a password, as GitHub's runner image has it) in an
@@ -267,7 +271,8 @@ mod disks {
         let mut n = 0;
         for entry in tar.entries().step().map_err(|e| format!("{url}: {e}"))? {
             let mut entry = entry.step().map_err(|e| format!("{url}: {e}"))?;
-            let path = entry.path().step().map_err(|e| format!("{url}: {e}"))?.into_owned();
+            // (A folder's name as a layer writes it, `f/`, is the folder `f`.)
+            let path: PathBuf = entry.path().step().map_err(|e| format!("{url}: {e}"))?.components().collect();
             if !path.starts_with(only) || path.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) { continue }
             let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let parent: PathBuf = to.join(path.parent().unwrap_or(Path::new("")));

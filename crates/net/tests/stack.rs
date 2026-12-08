@@ -370,7 +370,16 @@ fn tcp_goes_both_ways_where_it_is_let_through_and_ends_as_either_end_ends_it() {
 
     // (Its reset may come before the VM has the connection, or after.)
     let c = vm.connect(v4(resetter_at));
-    vm.until("reset", |vm| (vm.tcp(c).state() == tcp::State::Closed).then_some(()));
+    let mut seen = vec![];
+    let start = Instant::now();
+    loop {
+        vm.turn();
+        let state = vm.tcp(c).state();
+        if seen.last() != Some(&state) { seen.push(state) }
+        if state == tcp::State::Closed { break }
+        assert!(start.elapsed() < Duration::from_secs(5), "never reset: {seen:?}");
+        thread::sleep(Duration::from_millis(1));
+    }
     vm.stack.stop();
 }
 

@@ -585,7 +585,8 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     until("taking a macOS job and no Linux job", &|h| h["room"]["jobs"] == 2 && h["room"]["linux_jobs"] == 0 && h["room"]["macos_jobs"] == 1
         && h["room"]["notes"] == serde_json::json!(["No Linux jobs: this computer has no VM to run it in yet."]));
     // A macOS job: started in a process of its own (which, here, has no Mac to run it in, and ends).
-    let (_, q) = served.github.queue("ios", "superci/os=macos", served.now_ms());
+    // (A Mac of this computer's architecture: an Intel one is asked for by its own label.)
+    let (_, q) = served.github.queue("ios", if cfg!(target_arch = "x86_64") { "superci/os=macos/arch=x64" } else { "superci/os=macos" }, served.now_ms());
     served.webhook(q);
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));

@@ -317,7 +317,7 @@ fn debugfs(disk: &Path, command: &str) -> String {
 fn names(disk: &Path, folder: &str) -> Vec<String> {
     let mut names: Vec<String> = debugfs(disk, &format!("ls -p {folder}")).lines().filter_map(|l| {
         let f: Vec<&str> = l.split('/').collect();
-        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if f[2].starts_with("40") { "/" } else { "" }))
+        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if f[2].trim_start_matches('0').starts_with("40") { "/" } else { "" }))
     }).collect();
     names.sort();
     names
@@ -455,6 +455,8 @@ fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
         ("refused", vec![], Box::new(|at: SocketAddrV4| serde_json::json!({ "build": { "disk": "/dev/vda", "layers": [{ "url": format!("http://{}:{}/1", at.ip(), at.port() ^ 1) }] } })), "Connection refused"),
         ("closed", vec![], Box::new(|at| build(at, &["/closed"])), "/closed: failed to fill whole buffer"),
         ("missing", vec![], Box::new(|at| build(at, &["/missing"])), "/missing: HTTP/1.1 404 Not Found"),
+        // (A job whose disk was not made is not run.)
+        ("not-run", vec![], Box::new(|at| { let mut c = build(at, &["/missing"]); c["run"] = serde_json::json!(["/init"]); c }), "no job: its disk was not made"),
         ("junk", junk("/1.tar.gz"), Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: unexpected end of file"),
         ("link", vec![("/1.tar.gz", layer(&[("k", 'l', b"missing")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: k to missing: No such file or directory"),
         ("under-a-file", vec![("/1.tar.gz", layer(&[("p", 'f', b"p"), ("p/x", 'f', b"x")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: p/x: failed to unpack `/image/p/x`: failed to unpack `p/x` into `/image/p/x`: Not a directory"),
