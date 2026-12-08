@@ -1156,6 +1156,9 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     let free = temp("roomless-free").join("free");
     std::fs::write(&free, "5").unwrap();
     let (reg, kit) = (registry(images(), None, ""), saying_kit("build: /dev/vda made"));
+    // (Its builder VM a second long: its step is seen by its control plane meanwhile.)
+    let ch = kit.join("cloud-hypervisor");
+    std::fs::write(&ch, std::fs::read_to_string(&ch).unwrap().replacen("\n", "\nsleep 1\n", 1)).unwrap();
     let (mut child, rx) = serving_with(&served, &folder, &[&format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--disk-gb=1"],
         &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", free.to_str().unwrap()), ("SUPERCI_HOST_KVM", free.to_str().unwrap())]);
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
@@ -1165,7 +1168,10 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     assert!(told && !rx.try_iter().any(|l| l.contains("Making the job image's disk")));
     std::fs::write(&free, "50").unwrap();
     line_with(&rx, "Making the job image's disk");
+    let host = || served.store.under("host:").iter().map(|(_, h)| h.to_string()).collect::<String>();
+    assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); host().contains(r#""making":{"image":"Unpacking"#) }), "{}", host());
     line_with(&rx, "The job image's disk is made.");
+    assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); !host().contains(r#""making""#) }), "{}", host());
     let _ = child.kill();
     let _ = child.wait();
 }

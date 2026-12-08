@@ -56,9 +56,9 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
     assert!(said.contains("On, running stray; room for 1 more."), "{said}");
     // What it keeps, said; its caches cleared from the CLI.
-    ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 1_300_000_000u64, "layers": 0 } }));
+    ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 1_300_000_000u64, "layers": 0 }, "making": { "macos_image": "Installing macOS: 40%." } }));
     let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &id]).stdout).to_string();
-    assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers none."), "{said}");
+    assert!(said.contains("Keeps images 19.0 GB, caches 1.3 GB, Docker Hub's layers none.") && said.contains("Making the macOS image: Installing macOS: 40%."), "{said}");
     assert_eq!(json(&home, &["hosts", "update", &id]).0, 2);
     assert_eq!(json(&home, &["hosts", "update", "--clear-caches"]).0, 2);
     let (status, cleared) = json(&home, &["hosts", "update", &id, "--clear-caches"]);
@@ -176,9 +176,10 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     // What it keeps that is no size: left out.
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": [], "stored": { "images": "big" } }));
     // What it keeps, and its caches cleared on the page: told once on its next ask.
-    ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 2_000_000_000u64, "layers": 500_000_000u64, "other": 1 } }));
+    ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"], "stored": { "images": 19_000_000_000u64, "caches": 2_000_000_000u64, "layers": 500_000_000u64, "other": 1 },
+        "making": { "image": "Pulling acme/app:1: layer 1 of 2 (3 MB).", "macos_image": 40, "other": "x" } }));
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
-    assert!(page.contains("Images 19.0 GB · caches 2.5 GB") && page.contains("Clear caches"), "{page}");
+    assert!(page.contains("Images 19.0 GB · caches 2.5 GB") && page.contains("Clear caches") && page.contains("Making the Linux image: Pulling acme/app:1: layer 1 of 2 (3 MB).") && !page.contains("macOS image"), "{page}");
     let (status, _, _) = post(&link, "/hosts/clear", &[("id", lab["host"].as_str().unwrap())]);
     assert_eq!(status, 303);
     assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("caches 2.5 GB · clearing"));

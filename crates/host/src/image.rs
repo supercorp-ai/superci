@@ -113,12 +113,14 @@ pub fn disk_name(images: &[(&str, &str)]) -> String {
 pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String> {
     let (mut reg, digest, m) = manifest(reference).step()?;
     std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
-    let layers = m["layers"].as_array().into_iter().flatten().map(|l| {
+    let all = m["layers"].as_array().map_or(0, Vec::len);
+    let layers = m["layers"].as_array().into_iter().flatten().enumerate().map(|(i, l)| {
         let d = l["digest"].as_str().unwrap_or_default().to_string();
         let kind = l["mediaType"].as_str().unwrap_or_default();
         if !kind.contains("gzip") { return Err(format!("{reference}: a layer of {kind}, not gzip")) }
         let file = blobs.join(d.replace(':', "-"));
         if !file.exists() {
+            eprintln!("Pulling {reference}: layer {} of {all} ({} MB).", i + 1, l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
             // (A download cut off midway, as a registry's CDN may: asked again twice, a second apart.)
             let mut got = fetch(&mut reg, reference, &d, &file);
             for _ in 0..2 { if got.is_ok() { break } std::thread::sleep(std::time::Duration::from_secs(1)); got = fetch(&mut reg, reference, &d, &file); }

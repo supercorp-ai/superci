@@ -3,6 +3,7 @@
 //! single-use config; one not taken in time goes to the next runner; a computer that stops answering is lost, as a
 //! spot machine taken back, and told to stop the job when it comes back. (The computer's own side, `superci-host`,
 //! is tested in its crate; here it is played by its requests.)
+mod common;
 use serde_json::{json, Value};
 use superci_testkit::{serve, Served};
 
@@ -199,13 +200,24 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     let served = with_order(&["computers"]);
     let id = queued(&served, "superci");
     assert_eq!(job(&served, id)["error"], "waiting: computers has no computers yet");
-    let (key, _) = joined(&served, "x64");
+    let (key, host) = joined(&served, "x64");
     hello(&served, &key, room(0), &[]);
     served.upkeep();
     assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
     served.later(61_000);
     served.upkeep();
     assert_eq!(job(&served, id)["error"], "waiting: computers has none of its computers on");
+    // (Its computer, off, said with the job that waits for it, in the CLI and on its page; on again, not.)
+    assert_eq!(common_list(&served).1["hosts"][0]["jobs_waiting"], 1);
+    let home = common::signed_in(&served);
+    let said = String::from_utf8_lossy(&common::superci(&home, &["hosts", "retrieve", &host]).stdout).to_string();
+    assert!(said.contains("Off; 1 job waits for it."), "{said}");
+    let (mut child, link) = common::dashboard(&home);
+    let page = common::words(&common::part(&link, "/?p=provider&id=computers&fragment=1").1);
+    assert!(page.contains("off · seen") && page.contains(" · 1 job waits for it"), "{page}");
+    let _ = child.kill();
+    hello(&served, &key, room(0), &[]);
+    assert!(common_list(&served).1["hosts"][0].get("jobs_waiting").is_none());
     // Room for a job, but not CPUs or memory enough for its machine: busy all the same.
     for short in [json!({ "jobs": 1, "cpus": 2, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), json!({ "jobs": 1, "cpus": 8, "memory_mb": 8192, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 })] {
         hello(&served, &key, short, &[]);

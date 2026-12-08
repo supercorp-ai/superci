@@ -128,7 +128,8 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let whole = agent.head(url).call().map_err(|e| format!("{url}: {e}"))?.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or_else(|| format!("{url}: no size"))?;
     if size(to) == whole { return Ok(()) }
-    eprintln!("Downloading macOS from Apple ({} GB).", whole.div_ceil(1 << 30));
+    let gb = whole.div_ceil(1 << 30);
+    eprintln!("Downloading macOS from Apple: {}% of {gb} GB.", size(&part) * 100 / whole);
     let mut tries = 0;
     while size(&part) < whole {
         let from = size(&part);
@@ -136,15 +137,15 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
         let mut r = match r { Ok(r) if r.status() == 206 => r, Ok(r) => return Err(format!("{url}: {}", r.status())), Err(e) if tries < 5 => { tries += 1; eprintln!("  {e}; going on."); std::thread::sleep(Duration::from_secs(5)); continue } Err(e) => return Err(format!("{url}: {e}")) };
         let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|e| e.to_string())?;
         let mut body = r.body_mut().with_config().limit(whole - from + 1).reader();
-        let (mut buf, mut said) = (vec![0u8; 1 << 20], from * 10 / whole);
+        let (mut buf, mut said) = (vec![0u8; 1 << 20], from * 100 / whole);
         loop {
             match body.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => { out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?; }
                 Err(e) => { if tries >= 5 { return Err(format!("{url}: {e}")) } tries += 1; eprintln!("  {e}; going on."); break }
             }
-            let done = size(&part) * 10 / whole;
-            if done > said { said = done; eprintln!("  {}%", done * 10); }
+            let done = size(&part) * 100 / whole;
+            if done > said { said = done; eprintln!("Downloading macOS from Apple: {done}% of {gb} GB."); }
         }
     }
     std::fs::rename(&part, to).map_err(|e| e.to_string())
@@ -231,7 +232,7 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
     // (No network: Apple's installer reaches Apple through its own way; a network card here takes the guest's
     // requests and the install fails at its security update, "failed to install splat".)
     let config = machine.config(cpus, memory, None)?;
-    eprintln!("Installing macOS.");
+    eprintln!("Installing macOS: 0%.");
     let done: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
     let to = done.clone();
     let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
@@ -240,8 +241,8 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
     let (until, mut said) = (Instant::now() + Duration::from_secs(60 * 60), 0);
     while done.borrow().is_none() && Instant::now() < until {
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
-        let part = (unsafe { installer.progress().fractionCompleted() } * 10.0) as u32;
-        if part > said { said = part; eprintln!("  {}%", part * 10); }
+        let part = (unsafe { installer.progress().fractionCompleted() } * 100.0) as u32;
+        if part > said { said = part; eprintln!("Installing macOS: {part}%."); }
     }
     let got = done.borrow_mut().take().ok_or("the install took more than an hour")?;
     got.map_err(|e| format!("the install: {e}"))

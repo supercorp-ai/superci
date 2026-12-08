@@ -857,12 +857,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 said.push(match h["on"].as_bool() {
                     Some(true) if running.is_empty() => format!("On, with room for {} more job{}.", h["room"]["jobs"], ["s", ""][(h["room"]["jobs"] == 1) as usize]),
                     Some(true) => format!("On, running {}; room for {} more.", running.join(", "), h["room"]["jobs"]),
-                    _ => "Off.".to_string(),
+                    _ => crate::dashboard::waiting_on(h).map_or("Off.".to_string(), |w| format!("Off; {w}.")),
                 });
                 if h["os"] == "macos" && h["on"] == true {
                     said.push(match h["room"]["macos_jobs"].as_u64() { Some(n) => format!("Room for {n} more macOS job{} (two at once at most).", ["s", ""][(n == 1) as usize]), None => "Takes no macOS jobs.".into() });
                 }
-                if h["on"] == true { said.extend(h["room"]["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string)) }
+                if h["on"] == true { said.extend(h["room"]["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).chain(crate::dashboard::making_words(h))) }
                 if let Some((free, disk)) = superci_core::hosts::short_of_disk(h).filter(|_| h["on"] == true) {
                     said.push(format!("Too little free disk for a job: {free} GB free, and a job's disk is {disk} GB with {} GB kept free (`superci-host serve --disk-gb`).", superci_core::hosts::DISK_KEPT_GB));
                 }

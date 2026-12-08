@@ -2077,7 +2077,10 @@ impl<'a> ControlPlane<'a> {
             }
             ("POST", "/hosts/leave") => crate::hosts::leave(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
             ("POST", "/hosts/hello") => crate::hosts::hello(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default(), &req.body).await,
-            ("GET", "/hosts") if self.reader(&req) => crate::hosts::list(self.store, self.clock.now_ms()).await,
+            ("GET", "/hosts") if self.reader(&req) => {
+                let waits = crate::hosts::waiting_for_off(self.live_jobs().await?.into_iter().filter_map(|(_, j)| j.error));
+                crate::hosts::list(self.store, self.clock.now_ms(), waits).await
+            }
             ("POST", p) if p.starts_with("/hosts/") && p.ends_with("/clear") && self.dashboard(&req) => {
                 let by = self.device_key_name(&req).unwrap_or_default();
                 crate::hosts::clear(self.store, self.clock.now_ms(), p["/hosts/".len()..].trim_end_matches("/clear"), &by).await

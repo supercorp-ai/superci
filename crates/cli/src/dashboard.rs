@@ -6902,7 +6902,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         (Some(true), 0) if superci_core::hosts::short_of_disk(h).is_some() => "on · too little free disk".to_string(),
         (Some(true), 0) => "on".to_string(),
         (Some(true), n) => format!("{n} running"),
-        _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))),
+        _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))) + &waiting_on(h).map(|w| format!(" · {w}")).unwrap_or_default(),
     } + &match (h["on"] == true && h["os"] == "macos", h["room"]["macos_jobs"].as_u64()) {
         // A Mac's room for macOS jobs (none while their image is made or two run: Apple's limit).
         (true, Some(0)) => " · no room for macOS jobs now".to_string(),
@@ -6916,9 +6916,10 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         None => String::new(),
         Some(_) => format!(r#"<p class="note">Images {} · caches {}{}</p>"#, gb(h["stored"]["images"].as_u64().unwrap_or(0)), gb(kept(h)), if h["clearing"] == true { " · clearing" } else { "" }),
     };
-    // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made).
+    // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made), and the step of each
+    // image it is making.
     let said = |h: &serde_json::Value| if h["on"] != true { String::new() } else {
-        h["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(|n| format!(r#"<p class="note">{}</p>"#, esc(n))).collect()
+        h["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(str::to_string).chain(making_words(h)).map(|n| format!(r#"<p class="note">{}</p>"#, esc(&n))).collect()
     };
     let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
         format!(r#"<li class="pool step still"><div class="step-top ends">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span><span class="step-do">{}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></span></div>{}</li>"#,
@@ -8190,6 +8191,16 @@ fn kept_views_are_read_again(now: u64, at: u64, refreshing: bool) -> bool {
 
 /// A size in words: 940 MB, 3.4 GB.
 /// What a computer keeps of something: its size, or none.
+/// How many jobs wait for an off computer's runner, none of whose computers is on ("2 jobs wait for it").
+pub(crate) fn waiting_on(h: &serde_json::Value) -> Option<String> {
+    h["jobs_waiting"].as_u64().map(|n| format!("{n} {} for it", if n == 1 { "job waits" } else { "jobs wait" }))
+}
+
+/// The step of each image a computer is making, as it last said ("Making the macOS image: Installing macOS: 40%.").
+pub(crate) fn making_words(h: &serde_json::Value) -> Vec<String> {
+    [("image", "Linux"), ("macos_image", "macOS")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
+}
+
 pub(crate) fn kept_words(bytes: u64) -> String { if bytes == 0 { "none".to_string() } else { size_words(bytes) } }
 
 pub(crate) fn size_words(bytes: u64) -> String { if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) } else if bytes >= 10_000_000 { format!("{} MB", (bytes + 500_000) / 1_000_000) } else if bytes >= 1_000_000 { format!("{:.1} MB", bytes as f64 / 1e6) } else { format!("{} KB", bytes.div_ceil(1000)) } }

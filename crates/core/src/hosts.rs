@@ -162,6 +162,8 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub running: Vec<String>,
     /// What it keeps, in bytes, as it last said: its jobs' images, their caches, Docker Hub's layers.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub stored: std::collections::BTreeMap<String, u64>,
+    /// The step of each image it is making, as it last said (`image`, `macos_image`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub making: std::collections::BTreeMap<String, String>,
     /// Its caches to be cleared, as a person asked: said on its next ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub clear: bool,
 }
@@ -170,7 +172,7 @@ impl Host {
     /// As it is shown: never its key's hash.
     pub fn shown(&self) -> Value {
         json!({ "id": self.id, "runner": self.runner, "name": self.machine.name, "os": self.machine.os, "arch": self.machine.arch, "cpus": self.machine.cpus,
-            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running, "stored": self.stored, "clearing": self.clear })
+            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running, "stored": self.stored, "making": self.making, "clearing": self.clear })
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
@@ -237,7 +239,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), clear: false };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), making: Default::default(), clear: false };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -263,12 +265,19 @@ pub async fn approve(store: &dyn Store, now: u64, body: &[u8], by: &str, runners
 }
 
 /// The computers joined, and those waiting for an approval.
-pub async fn list(store: &dyn Store, now: u64) -> Result<Response> {
+/// (`off_waits`: how many jobs wait for each runner's computers, all of them off, as `waiting_for_off` counts.)
+pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTreeMap<String, usize>) -> Result<Response> {
     let mut hosts: Vec<Host> = store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
     hosts.sort_by(|a, b| (&a.runner, &a.machine.name, &a.id).cmp(&(&b.runner, &b.machine.name, &b.id)));
     let waiting: Vec<Value> = waiting(store, now).await?.into_iter().filter(|j| j.approved.is_none())
         .map(|j| json!({ "code": j.code, "name": j.machine.name, "os": j.machine.os, "arch": j.machine.arch, "cpus": j.machine.cpus, "memory_mb": j.machine.memory_mb, "until_ms": j.at_ms + JOIN_MS })).collect();
-    let hosts: Vec<Value> = hosts.iter().map(|h| { let mut v = h.shown(); v["on"] = h.on(now).into(); v }).collect();
+    // (An off computer of a runner whose jobs wait for one: said with how many wait.)
+    let hosts: Vec<Value> = hosts.iter().map(|h| {
+        let mut v = h.shown();
+        v["on"] = h.on(now).into();
+        if let Some(n) = off_waits.get(&h.runner).filter(|_| !h.on(now)) { v["jobs_waiting"] = (*n).into() }
+        v
+    }).collect();
     Ok(Response::json(&json!({ "hosts": hosts, "waiting": waiting, "now_ms": now })))
 }
 
@@ -339,13 +348,29 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     for name in running { if !mine.iter().any(|(_, _, o)| o.name == name) { stop.push(name.to_string()) } }
     let said: Vec<String> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let stored: std::collections::BTreeMap<String, u64> = v["stored"].as_object().map(|o| o.iter().filter(|(k, _)| ["images", "caches", "layers"].contains(&k.as_str())).filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_else(|| host.stored.clone());
+    let making: std::collections::BTreeMap<String, String> = v["making"].as_object().map(|o| o.iter().filter(|(k, _)| ["image", "macos_image"].contains(&k.as_str()))
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.chars().take(200).collect()))).collect()).unwrap_or_default();
     let clear = std::mem::take(&mut host.clear);
     // (Within half of `ON_MS`: it stays on while it asks.)
-    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running || stored != host.stored || clear {
-        (host.last_ms, host.room, host.running, host.stored) = (now, room, said, stored);
+    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running || stored != host.stored || making != host.making || clear {
+        (host.last_ms, host.room, host.running, host.stored, host.making) = (now, room, said, stored, making);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
     Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION"), "clear": clear })))
+}
+
+/// Why a job waits for a runner's computers, all of them off: after the runner's name.
+pub const NONE_ON: &str = "has none of its computers on";
+
+/// How many jobs wait for each runner's computers, all of them off, from jobs' reasons (`waiting: <runner> has none
+/// of its computers on`, perhaps among others').
+pub fn waiting_for_off(reasons: impl Iterator<Item = String>) -> std::collections::BTreeMap<String, usize> {
+    let mut n = std::collections::BTreeMap::new();
+    for why in reasons {
+        let Some(why) = why.strip_prefix("waiting: ") else { continue };
+        for part in why.split("; ") { if let Some(runner) = part.strip_suffix(&format!(" {NONE_ON}")) { *n.entry(runner.to_string()).or_insert(0) += 1 } }
+    }
+    n
 }
 
 /// The computers of a runner.
@@ -358,7 +383,7 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
 /// computers is on) or for good (too large for each, or of another architecture).
 pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (bool, String)> {
     let tried: Vec<std::result::Result<Size, String>> = hosts.iter().filter(|h| h.on(now)).map(|h| h.capacity().fit(spec)).collect();
-    if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { "has none of its computers on".into() })) }
+    if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
     tried.iter().find_map(|t| t.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", tried.iter().find_map(|t| t.as_ref().err()).cloned().unwrap_or_default())))
 }
 
@@ -410,3 +435,13 @@ pub async fn change(store: &dyn Store, now: u64, who: &str, what: &str, before: 
 }
 
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn jobs_waiting_for_off_computers_are_counted_by_runner() {
+        let reasons = ["waiting: office has none of its computers on", "waiting: aws runs 2 at once; lab has none of its computers on", "waiting: office has no computers yet", "it failed: office has none of its computers on", "waiting: office has none of its computers on"];
+        let n = super::waiting_for_off(reasons.into_iter().map(str::to_string));
+        assert_eq!(n.into_iter().collect::<Vec<_>>(), [("lab".to_string(), 1), ("office".to_string(), 2)]);
+    }
+}

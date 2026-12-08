@@ -444,8 +444,6 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
     (disk, Some(kit))
 }
 
-/// What a program making an image's disk or the macOS jobs' image (in a process of its own) made: the path it says,
-/// once it ends well; what it says as it goes said here (and kept in `said`), its last line why it failed.
 /// What an image not made for want of room says (its own words end with what to do).
 const SHORT: &str = "Free some room";
 
@@ -461,12 +459,15 @@ fn room_again(image: &Disk, free: Option<u64>, then: &mut Option<u64>) -> bool {
     }
 }
 
+/// What a program making an image's disk or the macOS jobs' image (in a process of its own) made: the path it says,
+/// once it ends well; what it says as it goes said here (and kept in `said`), its last line why it failed.
+/// (Its steps are its lines at the left; lines set in, their details, are not kept.)
 fn made_by(mut command: std::process::Command, said: &Said) -> std::result::Result<PathBuf, String> {
     use std::process::Stdio;
     let mut c = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().step().map_err(|e| e.to_string())?;
     let mut last = String::new();
     std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok)
-        .for_each(|line| { println!("  {line}"); said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line); last = line });
+        .for_each(|line| { println!("  {line}"); if !line.starts_with(' ') { said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line) } last = line });
     let mut out = String::new();
     let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
     match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
@@ -715,7 +716,15 @@ fn serve(args: &Args) -> Result<()> {
         let short = give.short_of_disk(&room);
         if let Some(s) = short.as_ref().filter(|_| short != said_short) { println!("{s}") }
         said_short = short;
-        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": room, "running": running, "stored": stored })) {
+        let making = |d: &Disk, said: &Said| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            None => json!({ "state": "making", "said": *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }),
+            Some(Ok(_)) => json!({ "state": "made" }),
+            Some(Err(e)) => json!({ "state": "failed", "said": e }),
+        };
+        // (Where an image is being made, its step, for its CI's people too.)
+        let steps: serde_json::Map<String, Value> = [("image", making(&vms.disk, &vms.disk_said)), ("macos_image", if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null })]
+            .into_iter().filter(|(_, m)| m["state"] == "making").map(|(k, m)| (k.to_string(), m["said"].clone())).collect();
+        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": room, "running": running, "stored": stored, "making": steps })) {
             Ok((200, said)) => {
                 down = false;
                 if said["clear"] == true {
@@ -755,11 +764,6 @@ fn serve(args: &Args) -> Result<()> {
             Ok((status, said)) => { if !down { println!("The control plane answered {status}{}; asking again.", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down = true }
             Err(e) => { if !down { println!("The control plane did not answer ({e}); asking again.") } down = true }
         }
-        let making = |d: &Disk, said: &Said| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            None => json!({ "state": "making", "said": *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }),
-            Some(Ok(_)) => json!({ "state": "made" }),
-            Some(Err(e)) => json!({ "state": "failed", "said": e }),
-        };
         let jobs: Vec<Value> = vms.running.iter().map(|(name, v)| json!({ "name": name, "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.about.title, "started_ms": v.about.started_ms })).collect();
         write_status(&folder, json!({ "state": if down { "off" } else if paused { "paused" } else { "on" }, "plane": k.plane, "host": k.host, "runner": k.runner, "room": room, "running": jobs,
             "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null } }));
