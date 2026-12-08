@@ -1102,14 +1102,14 @@ mod answers {
         assert!(published_image(&listed(200, "[]"), "ubuntu24-full-x64").unwrap_err().starts_with("The maker's list of runner images has no ubuntu24-full-x64 image now"));
         assert_eq!(published_image(&listed(200, &releases("us-east-1")), "ubuntu24-full-x64").unwrap(), ("20261006080949".to_string(), vec![("us-east-1".to_string(), "ami-0123456789abcdef0".to_string())]));
         // The release the pinned build came of, not a newer one (a copy of it is named as its maker names that build);
-        // once it is no longer listed, the oldest newer one. Each kind by its own build: Ubuntu 24.04 for arm64 is
-        // pinned to the next day's.
+        // once it is no longer listed, the oldest newer one. Each kind by its own build: a release between the pinned one
+        // and Ubuntu 24.04 for arm64's own build is arm64's.
         let release = |stamp: &str, ami: &str| serde_json::json!({ "tag_name": format!("linux-{stamp}"), "body": format!("### `ubuntu24-full-x64`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n") });
-        let (pinned, newer, newest) = (aws::IMAGE_RELEASE.to_string(), "20261127000000".to_string(), "29991231235959".to_string());
+        let (pinned, newer, newest) = (aws::IMAGE_RELEASE.to_string(), "20261205000000".to_string(), "29991231235959".to_string());
         let of = |list: Vec<serde_json::Value>| published_image(&listed(200, &serde_json::Value::from(list).to_string()), "ubuntu24-full-x64").unwrap().0;
         assert_eq!(of(vec![release(&newest, "ami-0000000000000000c"), release(&pinned, "ami-0000000000000000a"), release("20250101000000", "ami-0000000000000000d")]), aws::pinned_build("ubuntu24-full-x64").unwrap());
         let arm = |stamp: &str, ami: &str| serde_json::json!({ "tag_name": format!("linux-{stamp}"), "body": format!("### `ubuntu24-full-arm64`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n") });
-        let arms = serde_json::Value::from(vec![arm("20261126074500", "ami-0000000000000000f"), arm(&pinned, "ami-0000000000000000e")]).to_string();
+        let arms = serde_json::Value::from(vec![arm("20261204135200", "ami-0000000000000000f"), arm(&pinned, "ami-0000000000000000e")]).to_string();
         assert_eq!(published_image(&listed(200, &arms), "ubuntu24-full-arm64").unwrap(), (aws::pinned_build("ubuntu24-full-arm64").unwrap().to_string(), vec![("eu-west-1".to_string(), "ami-0000000000000000f".to_string())]));
         assert_eq!(copy_name("ubuntu26-full-arm64", aws::pinned_build("ubuntu26-full-arm64").unwrap()), format!("runs-on-v2.2-ubuntu26-full-arm64-{}", aws::pinned_build("ubuntu26-full-arm64").unwrap()));
         assert_eq!(of(vec![release(&newest, "ami-0000000000000000c"), release(&newer, "ami-0000000000000000b"), release("20250101000000", "ami-0000000000000000d")]), newer);
@@ -1144,7 +1144,7 @@ mod answers {
             });
             (url, asked)
         };
-        let published = "<item><imageId>ami-0123456789abcdef0</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>runs-on-v2.2-ubuntu26-full-x64-20261125104817</name></item>";
+        let published: &'static str = format!("<item><imageId>ami-0123456789abcdef0</imageId><imageState>available</imageState><creationDate>2026-11-25T10:55:00.000Z</creationDate><name>runs-on-v2.2-ubuntu26-full-x64-{x64}</name></item>").leak();
         // Published there, no copies: nothing to copy.
         let (url, asked) = at(String::new(), published, None);
         with(&url, || assert_eq!(copy_images_in(&creds(), "eu-west-1").unwrap(), Vec::<String>::new()));
