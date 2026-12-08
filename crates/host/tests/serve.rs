@@ -582,7 +582,8 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1"], &mac);
     let said = line_with(&rx, "macOS jobs' image was not made");
     assert!(said.starts_with("A newer macOS jobs' image was not made (The macOS jobs' image is made on a Mac only); jobs go on with ") && said.ends_with("25A200-2."), "{said}");
-    until("taking a macOS job and no Linux job", &|h| h["room"]["jobs"] == 2 && h["room"]["linux_jobs"] == 0 && h["room"]["macos_jobs"] == 1);
+    until("taking a macOS job and no Linux job", &|h| h["room"]["jobs"] == 2 && h["room"]["linux_jobs"] == 0 && h["room"]["macos_jobs"] == 1
+        && h["room"]["notes"] == serde_json::json!(["No Linux jobs: this computer has no VM to run it in yet."]));
     // A macOS job: started in a process of its own (which, here, has no Mac to run it in, and ends).
     let (_, q) = served.github.queue("ios", "superci/os=macos", served.now_ms());
     served.webhook(q);
