@@ -158,15 +158,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(i)
     }
 
-    /// A job: its repository and job, then (right) its system and how long it has run.
+    /// A job: its repository and job, then its system and how long it has run.
     func job(_ j: Job) {
         let left = [j.repo, j.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let minutes = j.started_ms.map { max(0, (Int(Date().timeIntervalSince1970 * 1000) - $0) / 60_000) }
         let right = (j.os == "macos" ? "macOS" : "Linux") + (minutes.map { " · \($0) min" } ?? "")
-        let p = NSMutableParagraphStyle()
-        p.tabStops = [NSTextTab(textAlignment: .right, location: 300)]
-        let s = NSMutableAttributedString(string: left.isEmpty ? j.name : left, attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: p])
-        s.append(NSAttributedString(string: "\t" + right, attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]))
+        let s = NSMutableAttributedString(string: left.isEmpty ? j.name : left, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+        s.append(NSAttributedString(string: " · " + right, attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor]))
         let i = NSMenuItem(title: left, action: nil, keyEquivalent: "")
         i.attributedTitle = s
         i.isEnabled = false
