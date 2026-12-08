@@ -10,6 +10,8 @@ on:
   schedule:
     - cron: "41 5 * * 1"
   pull_request:
+    # (Text alone, the Markdown files at the top, runs no tests.)
+    paths-ignore: ["*.md"]
   workflow_dispatch:
     inputs:
       only:
