@@ -477,6 +477,11 @@ fn disk(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Elsewhere than on a Mac there is no macOS jobs' image to make. (Matched on every system: an arm only some builds
+/// compile is one a coverage run cannot count.)
+#[cfg(not(target_os = "macos"))]
+fn macos_image(_: &Args) -> Result<()> { Err(Fail::Usage("The macOS jobs' image is made on a Mac only.".into())) }
+
 /// `macos --folder=DIR [--save=CPUSxMB --places=N]`: the macOS jobs' image, made (or found made) in the folder, and
 /// saved states for jobs of that size, one for each of N jobs at once; its folder.
 #[cfg(target_os = "macos")]
@@ -757,7 +762,6 @@ fn run(args: &Args) -> Result<()> {
         Some("join") => join_only(args),
         Some("job") => job(args),
         Some("disk") => disk(args),
-        #[cfg(target_os = "macos")]
         Some("macos") => macos_image(args),
         Some("service") => service(args),
         Some("delete") => delete(args),

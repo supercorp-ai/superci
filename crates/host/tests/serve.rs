@@ -246,6 +246,11 @@ fn it_says_its_version_and_help_and_refuses_what_is_no_command() {
     }
     let no = host(&["frobnicate"]);
     assert!(no.status.code() == Some(2) && String::from_utf8_lossy(&no.stderr).contains("No command frobnicate"));
+    // (macOS jobs' image is made on a Mac alone: elsewhere the word is refused, saying so.)
+    if cfg!(not(target_os = "macos")) {
+        let mac = host(&["macos", "--folder=nowhere"]);
+        assert!(mac.status.code() == Some(2) && String::from_utf8_lossy(&mac.stderr).contains("on a Mac only"));
+    }
 }
 
 /// A control plane that answers as `script` says, one connection each, in turn (`None`: the connection dropped with
