@@ -19,11 +19,13 @@ const FILES: [&str; 3] = ["vmlinux", "superci-init", "mke2fs"];
 pub struct Kit(PathBuf);
 
 /// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses, and on a Mac the kernel
-/// with where its source is (empty in a build made without them).
+/// with where its source is (empty in a build made without them: then what makes it is said).
+const PROGRAMS: &str = "VM programs (./build.sh makes them)";
 #[cfg(target_os = "linux")]
-const CARRIED: &[(&str, &[u8])] = &[("superci-init", include_bytes!(env!("VM_INIT"))), ("mke2fs", include_bytes!(env!("VM_MKE2FS"))), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")))];
+const CARRIED: &[(&str, &[u8], &str)] = &[("superci-init", include_bytes!(env!("VM_INIT")), PROGRAMS), ("mke2fs", include_bytes!(env!("VM_MKE2FS")), PROGRAMS), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")), PROGRAMS)];
 #[cfg(not(target_os = "linux"))]
-const CARRIED: &[(&str, &[u8])] = &[("superci-init", include_bytes!(env!("VM_INIT"))), ("mke2fs", include_bytes!(env!("VM_MKE2FS"))), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES"))), ("vmlinux", include_bytes!(env!("VM_KERNEL"))), ("vmlinux.SOURCE", KERNEL_SOURCE.as_bytes())];
+const CARRIED: &[(&str, &[u8], &str)] = &[("superci-init", include_bytes!(env!("VM_INIT")), PROGRAMS), ("mke2fs", include_bytes!(env!("VM_MKE2FS")), PROGRAMS), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")), PROGRAMS),
+    ("vmlinux", include_bytes!(env!("VM_KERNEL")), "kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)"), ("vmlinux.SOURCE", KERNEL_SOURCE.as_bytes(), PROGRAMS)];
 
 /// Where the Mac's kernel comes from (GPL-2.0): Linux's own source and SuperCI's config and script for it.
 #[cfg(not(target_os = "linux"))]
@@ -44,6 +46,33 @@ const FETCHED: &[(&str, &str, &str)] = &[
 #[cfg(not(target_os = "linux"))]
 const FETCHED: &[(&str, &str, &str)] = &[];
 
+/// What a kit is made of: what this program carries (a debug build may be given a folder of others instead, for its
+/// tests: `SUPERCI_HOST_CARRIED`, a file missing there carried empty), and what it fetches (`SUPERCI_HOST_FETCHED`:
+/// lines of `name url sha256`).
+#[allow(clippy::type_complexity)]
+fn parts() -> (Vec<(&'static str, std::borrow::Cow<'static, [u8]>, &'static str)>, Vec<(String, String, String)>) {
+    let carried: Vec<_> = CARRIED.iter().map(|&(n, b, w)| (n, std::borrow::Cow::Borrowed(b), w)).collect();
+    let fetched: Vec<_> = FETCHED.iter().map(|&(n, u, s)| (n.to_string(), u.to_string(), s.to_string())).collect();
+    #[cfg(debug_assertions)]
+    let carried = match std::env::var_os("SUPERCI_HOST_CARRIED") {
+        Some(dir) => carried.into_iter().map(|(n, _, w)| (n, std::fs::read(Path::new(&dir).join(n)).unwrap_or_default().into(), w)).collect(),
+        None => carried,
+    };
+    #[cfg(debug_assertions)]
+    let fetched = match std::env::var("SUPERCI_HOST_FETCHED") {
+        Ok(said) => said.lines().map(|l| { let mut w = l.split_whitespace().map(str::to_string); (w.next().unwrap_or_default(), w.next().unwrap_or_default(), w.next().unwrap_or_default()) }).collect(),
+        Err(_) => fetched,
+    };
+    (carried, fetched)
+}
+
+/// `p` made one that runs.
+#[track_caller]
+fn executable(p: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).step().map_err(|e| e.to_string())
+}
+
 impl Kit {
     /// The folder of this version's kit in a computer's folder (its own per version: a job keeps the kit it started
     /// with while a newer version runs).
@@ -53,27 +82,25 @@ impl Kit {
     /// and checked by its SHA-256.
     pub fn make(dir: &Path) -> Result<Kit, String> {
         use sha2::{Digest, Sha256};
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display())).step()?;
-        let executable = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string());
-        for &(name, bytes) in CARRIED {
-            if bytes.is_empty() && name == "vmlinux" { return Err("this build of superci-host carries no kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)".into()) }
-            if bytes.is_empty() { return Err("this build of superci-host carries no VM programs (./build.sh makes them)".into()) }
+        std::fs::create_dir_all(dir).step().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let (carried, fetched) = parts();
+        for (name, bytes, what) in &carried {
+            if bytes.is_empty() { return Err(format!("this build of superci-host carries no {what}")) }
             let at = dir.join(name);
-            if std::fs::read(&at).ok().as_deref() != Some(bytes) { std::fs::write(&at, bytes).map_err(|e| e.to_string()).step()?; executable(&at).step()?; }
+            if std::fs::read(&at).ok().as_deref() != Some(&**bytes) { std::fs::write(&at, bytes).step().map_err(|e| e.to_string())?; executable(&at)?; }
         }
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
-        for (name, url, sha) in FETCHED {
+        for (name, url, sha) in &fetched {
             let at = dir.join(name);
             let sum = |p: &Path| std::fs::read(p).map(|b| format!("{:x}", Sha256::digest(&b))).unwrap_or_default();
             if sum(&at) == *sha { continue }
             let part = at.with_extension("part");
-            let mut body = agent.get(*url).call().map_err(|e| format!("{url}: {e}")).step()?;
-            let mut out = std::fs::File::create(&part).map_err(|e| e.to_string()).step()?;
-            std::io::copy(&mut body.body_mut().with_config().limit(1 << 30).reader(), &mut out).map_err(|e| format!("{url}: {e}")).step()?;
+            let mut body = agent.get(url).call().map_err(|e| format!("{url}: {e}")).step()?;
+            let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
+            std::io::copy(&mut body.body_mut().with_config().limit(1 << 30).reader(), &mut out).step().map_err(|e| format!("{url}: {e}"))?;
             if sum(&part) != *sha { let _ = std::fs::remove_file(&part); return Err(format!("{url} is not the one pinned")) }
-            std::fs::rename(&part, &at).map_err(|e| e.to_string()).step()?;
-            executable(&at).step()?;
+            std::fs::rename(&part, &at).step().map_err(|e| e.to_string())?;
+            executable(&at)?;
         }
         Kit::find(Some(&dir.to_string_lossy()))
     }

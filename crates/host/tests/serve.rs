@@ -891,13 +891,58 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
 #[cfg(target_os = "linux")]
 #[test]
 fn every_step_of_an_images_disk_made_failing_is_said() {
-    let kit = failing_kit();
     let reg = registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#);
+    let parts = kit_parts(|_| {});
     sweep(&|envs| {
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_REGISTRY", &reg));
-        within(&["disk", &format!("--folder={}", temp("swept-disk").display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
+        envs.extend(parts.iter().map(|(k, v)| (*k, v.as_str())));
+        within(&["disk", &format!("--folder={}", temp("swept-disk").display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
     });
+}
+
+#[cfg(target_os = "linux")]
+/// What a kit is made of in a test (`SUPERCI_HOST_CARRIED`, `SUPERCI_HOST_FETCHED`): carried files of its own, and a
+/// Cloud Hypervisor that fails at once and a kernel, fetched from a server of its own (`change` changing its answers).
+fn kit_parts(change: impl Fn(&mut Route)) -> [(&'static str, String); 3] {
+    let carried = temp("carried");
+    for f in ["superci-init", "mke2fs", "mke2fs.LICENSES"] { std::fs::write(carried.join(f), b"x").unwrap() }
+    let (ch, kernel) = (b"#!/bin/sh\necho no VM here >&2\nexit 1\n".to_vec(), b"a kernel".to_vec());
+    let mut routes: Vec<Route> = vec![("/ch".into(), 200, String::new(), Some(ch.clone())), ("/vmlinux".into(), 200, String::new(), Some(kernel.clone()))];
+    routes.iter_mut().for_each(change);
+    let at = registry(routes, None, "");
+    let hex = |b: &[u8]| sha(b).trim_start_matches("sha256:").to_string();
+    [("SUPERCI_HOST_KIT", String::new()), ("SUPERCI_HOST_CARRIED", carried.display().to_string()), ("SUPERCI_HOST_FETCHED", format!("cloud-hypervisor {at}/ch {}\nvmlinux {at}/vmlinux {}", hex(&ch), hex(&kernel)))]
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kit_is_made_of_what_the_program_carries_and_what_it_fetches_checked_by_its_sha256() {
+    let reg = registry(images(), None, "");
+    let disk = |folder: &std::path::Path, parts: &[(&'static str, String)]| {
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str())].into_iter().chain(parts.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        ended(&["disk", &format!("--folder={}", folder.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
+    };
+    // Made in the computer's folder, for this version: its VM (one that fails here) is started from it.
+    let folder = temp("kit-made");
+    let (code, said) = disk(&folder, &kit_parts(|_| {}));
+    assert!(code == Some(1) && said.contains("Getting the VM's programs.") && said.contains("Unpacking 2 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
+    let kit = folder.join("kit").join(env!("CARGO_PKG_VERSION"));
+    let mut files: Vec<String> = std::fs::read_dir(&kit).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    files.sort();
+    assert_eq!(files, ["cloud-hypervisor", "mke2fs", "mke2fs.LICENSES", "superci-init", "vmlinux"]);
+    // Made already: nothing fetched again (from a server that has nothing now).
+    let (_, said) = disk(&folder, &kit_parts(|r| r.1 = 404));
+    assert!(said.contains("Unpacking 2 layers in a VM."), "{said}");
+    // A build carrying no VM programs, a file not there, and one not the one pinned: each said, nothing half-fetched kept.
+    let (code, said) = disk(&temp("kit-none"), &[("SUPERCI_HOST_KIT", String::new()), ("SUPERCI_HOST_CARRIED", temp("carried-none").display().to_string())]);
+    assert!(code == Some(1) && said.contains("this build of superci-host carries no VM programs (./build.sh makes them)"), "{said}");
+    let (code, said) = disk(&temp("kit-404"), &kit_parts(|r| if r.0 == "/ch" { r.1 = 404 }));
+    assert!(code == Some(1) && said.contains("/ch: http status: 404"), "{said}");
+    let folder = temp("kit-other");
+    let (code, said) = disk(&folder, &kit_parts(|r| if r.0 == "/vmlinux" { r.3 = Some(b"another kernel".to_vec()) }));
+    assert!(code == Some(1) && said.contains("/vmlinux is not the one pinned"), "{said}");
+    assert!(!folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("vmlinux.part").exists() && !folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("vmlinux").exists());
 }
 
 /// A job's cache node with its Docker Hub mirror (`superci-host cache-node`), Docker Hub being this registry: it, its
