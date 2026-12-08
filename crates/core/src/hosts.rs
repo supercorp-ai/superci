@@ -124,6 +124,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     /// On a Mac with its macOS jobs' image made: how many further macOS jobs it takes now (Apple's limit is two
     /// macOS VMs at once on a Mac); none said, it takes no macOS jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub macos_jobs: Option<u32>,
+    /// How many further Linux jobs it takes now, when not as many as `jobs` (none while its Linux image's disk is made,
+    /// or when it cannot be: a Mac may still take macOS jobs).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub linux_jobs: Option<u32>,
     /// Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made: too little room).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub notes: Vec<String> }
 
@@ -131,13 +134,16 @@ impl Room {
     /// What it said, if it can be (within what a computer has).
     pub fn of(v: &Value) -> Option<Room> {
         let r: Room = serde_json::from_value(v.clone()).ok()?;
-        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE)
+        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
             && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))).then_some(r)
     }
     /// Whether a machine of `size` starts in it now (a macOS one: a macOS VM's room too).
-    fn takes(&self, size: Size, macos: bool) -> bool { self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024 && (!macos || self.macos_jobs.unwrap_or(0) >= 1) }
+    fn takes(&self, size: Size, macos: bool) -> bool {
+        self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024 && if macos { self.macos_jobs.unwrap_or(0) >= 1 } else { self.linux_jobs.is_none_or(|l| l >= 1) }
+    }
     /// What is left once a machine of `size` is in it.
-    fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, macos_jobs: self.macos_jobs.map(|m| if macos { m.saturating_sub(1) } else { m }), ..self.clone() } }
+    fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, macos_jobs: self.macos_jobs.map(|m| if macos { m.saturating_sub(1) } else { m }),
+        linux_jobs: self.linux_jobs.map(|l| if macos { l } else { l.saturating_sub(1) }), ..self.clone() } }
 }
 
 /// A computer joined: the runner it is in, who approved it and when, when it was last heard from, its room.

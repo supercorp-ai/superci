@@ -554,3 +554,42 @@ fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
     let body: serde_json::Value = serde_json::from_str(asked[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert!(body["stored"]["caches"] == 0 && body["stored"]["layers"] == 0, "measured again once cleared: {body}");
 }
+
+/// A Linux computer taken for a Mac (`SUPERCI_HOST_OS`, a debug build's): what a Mac does with macOS jobs' images
+/// that cannot be made here (`superci-host macos` is refused off a Mac), measured where coverage is.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes_macos_jobs_without_linux_room() {
+    let served = with_computers();
+    served.connect_github();
+    let folder = temp("as-mac");
+    let mac = [("SUPERCI_HOST_OS", "macos")];
+    let host_of = || served.store.under("host:").first().map(|(_, h)| h.clone()).unwrap_or_default();
+    let until = |what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ok(&host_of()) { assert!(std::time::Instant::now() < end, "not {what}: {}", host_of()); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    };
+    // None made: none can be here, so it takes no macOS jobs, and says why. (No VM kit either: no Linux jobs.)
+    let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1"], &mac);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    assert_eq!(line_with(&rx, "macOS jobs' image was not made"), "The macOS jobs' image was not made: The macOS jobs' image is made on a Mac only.");
+    until("without jobs, saying why", &|h| h["os"] == "macos" && h["room"]["jobs"] == 0 && h["room"]["macos_jobs"].is_null()
+        && h["room"]["notes"].to_string().contains("No macOS jobs: The macOS jobs' image is made on a Mac only."));
+    let _ = child.kill();
+    let _ = child.wait();
+    // One made (of this setup; one of an older setup is not taken): jobs go on with it while a newer one is made.
+    for d in ["25A100-1", "25A200-2"] { std::fs::create_dir_all(folder.join("macos").join(d)).unwrap(); std::fs::write(folder.join("macos").join(d).join("ready"), "").unwrap() }
+    let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1"], &mac);
+    let said = line_with(&rx, "macOS jobs' image was not made");
+    assert!(said.starts_with("A newer macOS jobs' image was not made (The macOS jobs' image is made on a Mac only); jobs go on with ") && said.ends_with("25A200-2."), "{said}");
+    until("taking a macOS job and no Linux job", &|h| h["room"]["jobs"] == 2 && h["room"]["linux_jobs"] == 0 && h["room"]["macos_jobs"] == 1);
+    // A macOS job: started in a process of its own (which, here, has no Mac to run it in, and ends).
+    let (_, q) = served.github.queue("ios", "superci/os=macos", served.now_ms());
+    served.webhook(q);
+    let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
+    assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));
+    // What its process said is kept, once its folder is gone.
+    assert!(std::fs::read_to_string(folder.join("logs").join(format!("{name}.log"))).is_ok_and(|l| !l.is_empty()));
+    let _ = child.kill();
+    let _ = child.wait();
+}

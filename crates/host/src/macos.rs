@@ -39,20 +39,11 @@ const SAVED_MAC: &str = "02:5c:00:00:00:10";
 /// How long a VM saved for jobs runs first: booted, its LaunchDaemon asking for a job's script.
 const SAVED_AFTER: Duration = Duration::from_secs(30);
 
-/// What the setup puts in an image: a newer one makes images again (those made before it go once it is made).
-const SETUP: u32 = 2;
+use crate::MACOS_SETUP as SETUP;
 
 /// The image's folder in a computer's folder: `macos/<build>-<setup>` with `disk.img`, `aux.img`, `hardware` and
 /// `ready`.
 pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(format!("{build}-{SETUP}")) }
-
-/// The newest image made in the folder (of this setup), if any: what jobs use while a newer one is made, or when it
-/// cannot be.
-pub fn ready(folder: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(folder.join("macos")).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&format!("-{SETUP}"))) && p.join("ready").is_file())
-        .max_by_key(|p| p.join("ready").metadata().and_then(|m| m.modified()).ok())
-}
 
 /// The image the newest supported macOS makes, made in the folder where it is not yet (or found made); its folder.
 /// What it does is said on stderr, line by line (as `disk` does).

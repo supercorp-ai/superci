@@ -131,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func count(_ n: Int, _ what: String) -> String { "\(n) \(what)\(n == 1 ? "" : "s")" }
 
     func room(_ r: Room) -> String {
-        var parts = ["Room: \(count(r.jobs, "Linux job"))"]
+        var parts = ["Room: \(count(r.linux_jobs ?? r.jobs, "Linux job"))"]
         if let m = r.macos_jobs { parts[0] += ", \(m) macOS" }
         if let f = r.free_disk_gb { parts.append("\(f) GB free") }
         return parts.joined(separator: " · ")

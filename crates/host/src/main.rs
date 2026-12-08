@@ -108,6 +108,26 @@ fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPE
 /// This computer's system and architecture, as the control plane says them.
 #[cfg(target_os = "macos")] const OS: &str = "macos";
 #[cfg(not(target_os = "macos"))] const OS: &str = "linux";
+
+/// This computer's system: `OS`, or in a debug build `SUPERCI_HOST_OS=macos`, a test's Linux computer taken for a Mac
+/// (its macOS jobs' image refused, as `superci-host macos` is elsewhere), so that what a Mac does runs where it is
+/// measured.
+#[cfg(debug_assertions)]
+fn os() -> &'static str { if std::env::var("SUPERCI_HOST_OS").as_deref() == Ok("macos") { "macos" } else { OS } }
+#[cfg(not(debug_assertions))]
+fn os() -> &'static str { OS }
+
+/// What the setup puts in a macOS jobs' image: a newer one makes images again (those made before it go once it is
+/// made).
+pub(crate) const MACOS_SETUP: u32 = 2;
+
+/// The newest macOS jobs' image made in the folder (of this setup), if any: what jobs use while a newer one is made,
+/// or when it cannot be.
+fn macos_ready(folder: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(folder.join("macos")).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&format!("-{MACOS_SETUP}"))) && p.join("ready").is_file())
+        .max_by_key(|p| p.join("ready").metadata().and_then(|m| m.modified()).ok())
+}
 #[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
 #[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
 
@@ -131,7 +151,10 @@ impl Give {
     }
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
-        let jobs = if vms.ready() { self.jobs } else { 0 };
+        // (Jobs while either image is ready: a Mac whose Linux image's disk cannot be made takes macOS jobs still.)
+        let image = vms.macos.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.is_ok());
+        let macos = self.macos_jobs > 0 && image == Some(true);
+        let jobs = if vms.ready() || macos { self.jobs } else { 0 };
         let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
         // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
         let free = vms.free_gb();
@@ -141,12 +164,12 @@ impl Give {
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
         let notes = vms.notes(self.macos_jobs);
         if !notes.is_empty() { room["notes"] = notes.into() }
+        if !vms.ready() { room["linux_jobs"] = 0.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
         // the jobs it takes. An image that could not be made: no macOS jobs.)
-        let image = vms.macos.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.is_ok());
         if self.macos_jobs > 0 && image != Some(false) {
             let running = vms.running.values().filter(|v| v.macos).count() as u32;
-            room["macos_jobs"] = if image == Some(true) { self.macos_jobs.saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32) } else { 0 }.into();
+            room["macos_jobs"] = if macos { self.macos_jobs.saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32) } else { 0 }.into();
         }
         room
     }
@@ -172,8 +195,8 @@ const MACOS_AT_ONCE: u32 = 2;
 /// stand-in's). Any makes their image first.
 fn macos_jobs(args: &Args) -> Result<u32> {
     match args.get("macos-jobs") {
-        None => Ok(u32::from(OS == "macos" && stand_in().is_none())),
-        Some(_) if OS != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
+        None => Ok(u32::from(os() == "macos" && stand_in().is_none())),
+        Some(_) if os() != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
         Some(v) => v.parse::<u32>().ok().filter(|n| *n <= MACOS_AT_ONCE).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
     }
 }
@@ -235,7 +258,9 @@ impl Vms {
     fn notes(&self, macos_jobs: u32) -> Vec<String> {
         let why = |d: &Disk| match &*d.lock().unwrap_or_else(|e| e.into_inner()) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
         let mut notes = vec![];
-        if stand_in().is_none() { if let Some(e) = why(&self.disk) { notes.push(format!("No jobs: {e}.")) } }
+        // (A Mac that takes macOS jobs takes those still.)
+        let jobs = if macos_jobs > 0 { "Linux jobs" } else { "jobs" };
+        if stand_in().is_none() { if let Some(e) = why(&self.disk) { notes.push(format!("No {jobs}: {e}.")) } }
         if macos_jobs > 0 { if let Some(e) = why(&self.macos) { notes.push(format!("No macOS jobs: {e}.")) } }
         notes
     }
@@ -414,10 +439,7 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
     let image: Disk = Default::default();
     if jobs == 0 { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("this computer takes no macOS jobs".into())); return image }
     // (One made already serves jobs at once, while a newer one is made beside it; it stays if that cannot be.)
-    #[cfg(target_os = "macos")]
-    let ready = macos::ready(folder);
-    #[cfg(not(target_os = "macos"))]
-    let ready: Option<PathBuf> = None;
+    let ready = macos_ready(folder);
     if let Some(r) = &ready { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r.clone())) }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
@@ -524,7 +546,7 @@ const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";
 fn machine(name: Option<&str>) -> Value {
     let host = name.map_or_else(hostname, str::to_string);
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    json!({ "name": host.chars().take(64).collect::<String>(), "os": OS, "arch": ARCH, "cpus": cpus, "memory_mb": memory_mb(), "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": host.chars().take(64).collect::<String>(), "os": os(), "arch": ARCH, "cpus": cpus, "memory_mb": memory_mb(), "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// The computer's host name (none when it cannot be read: the control plane then refuses to take it, saying so).

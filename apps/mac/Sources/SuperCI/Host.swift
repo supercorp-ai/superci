@@ -54,6 +54,7 @@ struct Making: Decodable { let state: String; let said: String? }
 
 struct Room: Decodable {
     let jobs: Int
+    let linux_jobs: Int?
     let macos_jobs: Int?
     let free_disk_gb: Int?
     let notes: [String]?

@@ -304,3 +304,24 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let (status, said) = ask(&served, "/hosts/hello", Some(&mac), json!({ "room": mac_room(4, 3), "running": [] }));
     assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
 }
+
+#[test]
+fn a_mac_without_room_for_linux_jobs_takes_macos_jobs_still() {
+    let served = with_order(&["computers"]);
+    // Its Linux image's disk could not be made (too little room): no Linux jobs, but its macOS image is made.
+    let (mac, _) = joined_as(&served, "macos", "arm64");
+    let mut r = room(2);
+    (r["macos_jobs"], r["linux_jobs"]) = (1.into(), 0.into());
+    hello(&served, &mac, r.clone(), &[]);
+    let linux_job = queued(&served, "superci/arch=arm64");
+    assert_eq!(job(&served, linux_job)["error"], "waiting: computers has no computer with room for it now");
+    let mac_job = queued(&served, "superci/os=macos");
+    served.upkeep();
+    let said = hello(&served, &mac, r.clone(), &[]);
+    let work = said["work"].as_array().unwrap();
+    assert!(work.len() == 1 && work[0]["work"]["os"] == "macos" && job(&served, mac_job)["cloud"] == "computers", "{said}");
+    // More Linux jobs than jobs is no room a computer has.
+    r["linux_jobs"] = 3.into();
+    let (status, said) = ask(&served, "/hosts/hello", Some(&mac), json!({ "room": r, "running": [] }));
+    assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
+}
