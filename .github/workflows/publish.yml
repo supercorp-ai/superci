@@ -430,7 +430,9 @@ jobs:
         run: |
           tag="v$RELEASE_VERSION"
           awk -v v="## $RELEASE_VERSION " 'index($0, v) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          # (A release candidate, 0.22.0-rc.1: a pre-release, never GitHub's latest.)
+          case "$RELEASE_VERSION" in *-*) set -- --prerelease ;; *) set -- ;; esac
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$@"
       - uses: actions/download-artifact@v4
         with:
           pattern: host-*
@@ -451,7 +453,7 @@ jobs:
             # this one; later releases publish it here.)
             echo "::warning::@superci/host is not on npm yet. Publish this version by hand: gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n npm -D superci-npm && npm publish superci-npm/superci-host-$RELEASE_VERSION.tgz --access public; then set its Trusted publisher on npmjs.com (supercorp-ai/superci, publish.yml)."
           elif [ -n "$(npm view "@superci/host@$RELEASE_VERSION" version 2>/dev/null)" ]; then echo "@superci/host@$RELEASE_VERSION is on npm already"
-          else npm publish target/npm/superci-host-[0-9]*.tgz --access public; fi
+          else case "$RELEASE_VERSION" in *-*) npm publish target/npm/superci-host-[0-9]*.tgz --access public --tag rc ;; *) npm publish target/npm/superci-host-[0-9]*.tgz --access public ;; esac; fi
 
   crates:
     # `cargo install superci`: the same source, with what the build job built inside it (superci-programs-*).
@@ -483,6 +485,8 @@ jobs:
     # to supercorp-ai/homebrew-tap; this workflow's own token reaches only this repository). Without it this job
     # fails and says so: a tap left a release behind would install the old program without a word.
     needs: publish
+    # (Not for a release candidate: the tap installs releases.)
+    if: ${{ !contains(inputs.version, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -529,6 +533,8 @@ jobs:
       - env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
+          # (A release candidate is installed by its version: the installer's own choice, npm's latest, stays before it.)
+          case "$RELEASE_VERSION" in *-*) export SUPERCI_VERSION="$RELEASE_VERSION" ;; esac
           SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
           [ "$("$RUNNER_TEMP/bin/superci" --version)" = "superci $RELEASE_VERSION" ]
           SUPERCI_VERSION="$RELEASE_VERSION" SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install-host.sh

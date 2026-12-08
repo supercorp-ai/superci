@@ -271,9 +271,12 @@ pub fn in_use(views: &[PlaneView]) -> usize {
         .or_else(|| active.first().copied()).or_else(|| staying.first().copied()).unwrap_or(0)
 }
 
+/// Whether version `a` (none: unknown) comes before `b`: by their numbers, a release after its candidates
+/// (`0.22.0-rc.1` before `0.22.0`), `-rc.1` before `-rc.2`.
 pub fn older(a: Option<&str>, b: &str) -> bool {
-    let parse = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    a.is_none_or(|a| parse(a) < parse(b))
+    let numbers = |v: &str| v.split('.').map(|n| n.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    let key = |v: &str| { let (release, candidate) = v.split_once('-').unwrap_or((v, "")); (numbers(release), candidate.is_empty(), numbers(candidate)) };
+    a.is_none_or(|a| key(a) < key(b))
 }
 
 pub fn plane_view(plane: &Plane, key: Option<&str>) -> PlaneView {
@@ -301,6 +304,16 @@ mod tests {
 
     fn seen(status: Option<Value>) -> PlaneView {
         PlaneView { plane: Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: None, status }
+    }
+
+    /// A release comes after its candidates, a later candidate after an earlier one, and numbers count as numbers.
+    #[test]
+    fn a_release_candidate_comes_before_its_release() {
+        for (a, b) in [("0.22.0-rc.1", "0.22.0"), ("0.22.0-rc.1", "0.22.0-rc.2"), ("0.21.9", "0.22.0-rc.1"), ("0.9.0", "0.10.0")] {
+            assert!(older(Some(a), b), "{a} before {b}");
+            assert!(!older(Some(b), a), "{b} not before {a}");
+        }
+        assert!(older(None, "0.22.0") && !older(Some("0.22.0"), "0.22.0"));
     }
 
     /// A GitLab token is said by how it stands: its end, a new one needed (refused, or ending within two weeks), not

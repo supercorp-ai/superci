@@ -742,10 +742,12 @@ fn join_only(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// The newest of versions (by their numbers, then as text).
+/// The newest of versions (by their numbers, a release after its candidates, `0.22.0-rc.2` after `-rc.1`; then as
+/// text).
 fn newest<'a>(versions: impl Iterator<Item = &'a String>) -> Option<&'a String> {
-    let numbers = |v: &str| v.split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    versions.max_by(|a, b| numbers(a).cmp(&numbers(b)).then(a.cmp(b)))
+    let numbers = |v: &str| v.split('.').map(|p| p.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let key = |v: &str| { let (release, candidate) = v.split_once('-').unwrap_or((v, "")); (numbers(release), candidate.is_empty(), numbers(candidate)) };
+    versions.max_by(|a, b| key(a).cmp(&key(b)).then(a.cmp(b)))
 }
 
 /// `serve`: joins the CI given, if not yet, then stays: asks each CI joined for its jobs, until removed from all.

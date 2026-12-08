@@ -35,7 +35,8 @@ let hostProgram: URL? = {
     return copy
 }()
 
-/// A program's version (`--version`) as numbers, none when it does not run.
+/// A program's version (`--version`) as numbers, none when it does not run: a release's, then 1 for a release and 0
+/// for one of its candidates (`0.22.0-rc.1` before `0.22.0`), then the candidate's (`-rc.1` before `-rc.2`).
 func version(of program: URL) -> [Int] {
     let p = Process()
     p.executableURL = program
@@ -46,7 +47,12 @@ func version(of program: URL) -> [Int] {
     guard (try? p.run()) != nil else { return [] }
     let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     p.waitUntilExit()
-    return (said.split(separator: " ").last ?? "").split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+    let v = (said.split(separator: " ").last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = v.split(separator: "-", maxSplits: 1)
+    let numbers = { (s: Substring) in s.split(separator: ".").map { Int($0.drop { !$0.isNumber }.prefix { $0.isNumber }) ?? 0 } }
+    // (Never run: none, before any.)
+    if parts.isEmpty { return [] }
+    return numbers(parts[0]) + [parts.count == 1 ? 1 : 0] + (parts.count > 1 ? numbers(parts[1]) : [])
 }
 
 /// A job running here, as its status says it.
