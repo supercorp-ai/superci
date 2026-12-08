@@ -1043,7 +1043,8 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     }
     let (code, said) = disk(&saying_kit("build: /dev/vda made, 2 files"), &folder);
     assert_eq!(code, Some(0), "{said}");
-    let made = said.lines().last().unwrap_or_default().to_string();
+    // (The disk's path on its own line: what it prints.)
+    let made = said.lines().find(|l| l.ends_with(".ext4")).unwrap_or_default().to_string();
     assert!(made.ends_with(".ext4") && std::path::Path::new(&made).is_file(), "{said}");
     let mut disks: Vec<String> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     disks.sort();
