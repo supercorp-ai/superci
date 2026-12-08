@@ -94,7 +94,8 @@ fn a_macs_job_runs_its_machines_script_as_root_in_a_linux_vm_of_its_own_and_ends
     let (_, q) = served.github.queue("build", "superci/arch=arm64", served.now_ms());
     served.webhook(q);
     let name = line_with(&rx, "started.", Duration::from_secs(90)).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
-    let dir = folder.join("jobs").join(&name);
+    // (Its folder: its computer's id in its CI, then its name.)
+    let dir = std::fs::read_dir(folder.join("jobs")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().ends_with(&format!("-{name}"))).unwrap();
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
     until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"), console);
     until(Duration::from_secs(120), "the job's script said nothing", || console().lines().any(|l| l.starts_with("overlay ")), console);

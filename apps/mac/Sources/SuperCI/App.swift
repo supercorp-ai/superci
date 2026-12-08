@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let (s, fresh) = HostProgram.status()
         let look: Mark.Look
         switch (HostProgram.joined, s?.state, fresh) {
-        case (false, "joining", _): look = .joining
+        case (false, _, _) where HostProgram.joining() != nil: look = .joining
         case (false, _, _): look = .out
         case (true, "paused", true): look = .paused
         case (true, "on", true) where !(s?.room?.notes ?? []).isEmpty: look = .attention
@@ -72,8 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func build() {
         menu.removeAllItems()
         let (s, fresh) = HostProgram.status()
+        let joining = HostProgram.joining()
         if !HostProgram.joined {
-            if let s, s.state == "joining", let code = s.code {
+            if let code = joining?.code {
                 title("SuperCI: waiting for its approval")
                 line("Approve \(code) on the dashboard")
                 add("Copy the code", #selector(copyCode))
@@ -88,14 +89,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let jobs = s.running ?? []
             let state = switch s.state {
             case "paused": jobs.isEmpty ? "paused" : "paused, finishing \(count(jobs.count, "job"))"
-            case "off": "can't reach its control plane"
+            case "off": (s.joins ?? []).count > 1 ? "can't reach its control planes" : "can't reach its control plane"
             default: jobs.isEmpty ? "on" : "on, running \(count(jobs.count, "job"))"
             }
             title("SuperCI: \(state)")
-            line("In the \(s.runner ?? "") runner" + (provider(s.plane).map { ", control plane on \($0)" } ?? ""))
+            // (Each CI it joined: its runner, where its control plane runs, and whether it answers.)
+            let cis = s.joins ?? []
+            for ci in cis {
+                line("In the \(ci.runner) runner" + (provider(ci.plane).map { ", control plane on \($0)" } ?? "") + (ci.state == "off" && s.state != "off" ? " (can't reach it)" : ""))
+            }
+            if let code = joining?.code { line("Another CI: approve \(code) on its dashboard"); add("Copy the code", #selector(copyCode)) }
             menu.addItem(.separator())
             if jobs.isEmpty { line("No jobs running") }
-            for j in jobs { job(j) }
+            for j in jobs { job(j, runner: cis.count > 1 ? j.runner : nil) }
             menu.addItem(.separator())
             if let r = s.room { line(room(r)) }
             for (what, m) in [("Linux image", s.image), ("macOS image", s.macos_image)] {
@@ -106,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         if HostProgram.joined && fresh {
             add(HostProgram.paused ? "Resume" : "Pause", #selector(pause))
+            add("Add this Mac to another CI…", #selector(openJoin))
         }
         add("Settings…", #selector(openSettings), key: ",")
         add("Show log", #selector(showLog))
@@ -160,11 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(i)
     }
 
-    /// A job: its repository and job, then its system and how long it has run.
-    func job(_ j: Job) {
+    /// A job: its repository and job, then its system and how long it has run (and its CI's runner, with several).
+    func job(_ j: Job, runner: String? = nil) {
         let left = [j.repo, j.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let minutes = j.started_ms.map { max(0, (Int(Date().timeIntervalSince1970 * 1000) - $0) / 60_000) }
-        let right = (j.os == "macos" ? "macOS" : "Linux") + (minutes.map { " · \($0) min" } ?? "")
+        let right = (runner.map { "\($0) · " } ?? "") + (j.os == "macos" ? "macOS" : "Linux") + (minutes.map { " · \($0) min" } ?? "")
         let s = NSMutableAttributedString(string: left.isEmpty ? j.name : left, attributes: [.font: NSFont.menuFont(ofSize: 0)])
         s.append(NSAttributedString(string: " · " + right, attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor]))
         let i = NSMenuItem(title: left, action: nil, keyEquivalent: "")
@@ -196,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func start() { let (ok, said) = HostProgram.serve(Settings.saved); if !ok { alert("Not started", said) } }
     @objc func copyCode() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(HostProgram.status().0?.code ?? "", forType: .string)
+        NSPasteboard.general.setString(HostProgram.joining()?.code ?? "", forType: .string)
     }
     @objc func showLog() { NSWorkspace.shared.open(hostFolder.appendingPathComponent("serve.log")) }
     @objc func quit() { NSApp.terminate(nil) }
@@ -218,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ? AnyView(JoinView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }))
             : AnyView(SettingsView())
         let w = NSWindow(contentViewController: NSHostingController(rootView: view))
-        w.title = which == "join" ? "Add this Mac to a CI" : "SuperCI Settings"
+        w.title = which == "join" ? (HostProgram.joined ? "Add this Mac to another CI" : "Add this Mac to a CI") : "SuperCI Settings"
         w.styleMask = [.titled, .closable]
         w.isReleasedWhenClosed = false
         w.center()

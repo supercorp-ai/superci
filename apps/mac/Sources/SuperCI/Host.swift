@@ -52,6 +52,8 @@ func version(of program: URL) -> [Int] {
 /// A job running here, as its status says it.
 struct Job: Decodable {
     let name: String
+    /// Its CI's runner of computers.
+    let runner: String?
     let os: String
     let cpu: Int
     let memory_mb: Int
@@ -71,21 +73,44 @@ struct Room: Decodable {
     let notes: [String]?
 }
 
-/// `status.json`: where superci-host stands (it writes it every few seconds while it serves).
+/// A CI this Mac joined: its control plane, this Mac's id and runner there, and whether it answers (on, off).
+struct CI: Decodable {
+    let plane: String
+    let host: String
+    let runner: String
+    let state: String
+}
+
+/// `status.json`: where superci-host stands (it writes it every few seconds while it serves): on, paused, off (no
+/// control plane answers) or removed, for the CIs it joined.
 struct Status: Decodable {
     let state: String
     let at_ms: Int?
-    let plane: String?
-    let runner: String?
-    let code: String?
-    let said: String?
+    let joins: [CI]?
     let room: Room?
     let running: [Job]?
     let image: Making?
     let macos_image: Making?
 }
 
+/// `joining.json`: a join under way (its code) or refused (why), as superci-host writes it.
+struct Joining: Decodable {
+    let state: String
+    let plane: String?
+    let code: String?
+    let said: String?
+    let at_ms: Int?
+}
+
 enum HostProgram {
+    /// A join waiting for its approval (its code lasts ten minutes), if one is.
+    static func joining() -> Joining? {
+        guard let data = try? Data(contentsOf: hostFolder.appendingPathComponent("joining.json")),
+              let j = try? JSONDecoder().decode(Joining.self, from: data), j.state == "joining" else { return nil }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        return now - (j.at_ms ?? 0) < 600_000 ? j : nil
+    }
+
     /// Its status, and whether it is fresh (written in the last 20 s: serve runs).
     static func status() -> (Status?, Bool) {
         guard let data = try? Data(contentsOf: hostFolder.appendingPathComponent("status.json")),
@@ -94,7 +119,7 @@ enum HostProgram {
         return (s, now - (s.at_ms ?? 0) < 20_000)
     }
 
-    /// Whether this Mac has joined a CI (its key kept).
+    /// Whether this Mac has joined a CI (its keys kept).
     static var joined: Bool { FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("host.json").path) }
 
     static var paused: Bool {
@@ -122,7 +147,8 @@ enum HostProgram {
         return (p.terminationStatus == 0, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Starts superci-host joining in the background (its code then in its status); ends with it.
+    /// Starts superci-host joining in the background (its code then in `joining.json`); ends with it. A serve running
+    /// serves that CI too.
     static func join(plane: String, name: String, done: @escaping (Bool, String) -> Void) -> Process? {
         guard let program = hostProgram else { done(false, "superci-host is missing from this app."); return nil }
         let p = Process()

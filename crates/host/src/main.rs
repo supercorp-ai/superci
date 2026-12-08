@@ -26,22 +26,25 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
-  superci-host delete --confirm [--folder=DIR]
+  superci-host delete [--plane=URL] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
-        own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in.
+        own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in. With another --plane,
+        it joins that CI too: it then runs the jobs of each, keeping each one's caches and jobs apart.
         --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
         together use half of this computer's CPUs and memory at most.
         --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
         from Apple's (about 60 GB).
-join    Only joins, as serve does first (its app's way: then service create).
+join    Only joins, as serve does first (its app's way: then service create). A serve running from
+        the folder runs that CI's jobs too.
 service Once joined: serve started with this computer and kept running (a systemd user unit on
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
-        service stopped, its jobs' VMs ended, its folder (key, images, caches) removed.
+        service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
+        several: out of the one --plane names, its jobs ended and its caches removed.
 
   --version  This program's version.
 
@@ -73,9 +76,14 @@ impl Args {
 /// How often a joined computer asks the control plane, in seconds (as the control plane's `hosts::ASK_S`).
 const ASK_S: u64 = 3;
 
-/// What this computer keeps once joined, in `host.json` in its folder (only its owner may read it).
+/// A CI this computer joined: its control plane, the computer's id and runner there, and its key. A computer may join
+/// several (each kept in `host.json` in its folder, which only its owner may read), and keeps them apart as if each
+/// were hostile to the others: each its own caches, Docker Hub mirror and jobs, and told only of its own.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Kept { plane: String, host: String, runner: String, key: String }
+
+#[derive(Serialize, Deserialize, Default)]
+struct Joins { joins: Vec<Kept> }
 
 /// SuperCI's folder: SUPERCI_HOME, else `.superci` in the home folder.
 fn superci_home() -> Option<PathBuf> {
@@ -107,16 +115,40 @@ fn write_status(folder: &Path, mut v: Value) {
     if std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, v.to_string())).is_ok() { let _ = std::fs::rename(&part, folder.join("status.json")); }
 }
 
-/// What was kept, if this computer joined.
-fn kept(folder: &Path) -> Option<Kept> { std::fs::read_to_string(folder.join("host.json")).ok().and_then(|t| serde_json::from_str(&t).ok()) }
+/// The CIs this computer joined (none: not joined).
+fn joins(folder: &Path) -> Vec<Kept> { std::fs::read_to_string(folder.join("host.json")).ok().and_then(|t| serde_json::from_str::<Joins>(&t).ok()).map(|j| j.joins).unwrap_or_default() }
 
-fn keep(folder: &Path, k: &Kept) -> Result<()> {
+/// The CIs this computer joined, changed by `change` under a lock (a join made beside a serve), and kept; as they are
+/// now. None left: `host.json` goes.
+fn change_joins(folder: &Path, change: impl FnOnce(&mut Vec<Kept>)) -> Result<Vec<Kept>> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
     std::fs::create_dir_all(folder).step().map_err(failed)?;
+    let lock = std::fs::File::create(folder.join("host.lock")).step().map_err(failed)?;
+    lock.lock().step().map_err(failed)?;
+    let mut joined = joins(folder);
+    change(&mut joined);
+    if joined.is_empty() { let _ = std::fs::remove_file(folder.join("host.json")); return Ok(joined) }
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(&mut o.open(folder.join("host.json")).step().map_err(failed)?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
+    let text = serde_json::to_string(&Joins { joins: joined.clone() }).unwrap_or_default();
+    std::io::Write::write_all(&mut o.open(folder.join("host.json")).step().map_err(failed)?, text.as_bytes()).map_err(failed)?;
+    Ok(joined)
+}
+
+/// What a CI's jobs keep on this computer, its own: their cache (`cache/<host>`) and Docker Hub's layers they pulled
+/// (`registry/<host>`).
+fn own(folder: &Path, what: &str, host: &str) -> PathBuf { folder.join(what).join(host) }
+
+/// What CIs this computer no longer serves left: their caches and layers, and their jobs' VMs.
+fn tidy(folder: &Path, joined: &[Kept], vms: &mut Vms) {
+    for what in ["cache", "registry"] {
+        for e in std::fs::read_dir(folder.join(what)).into_iter().flatten().flatten() {
+            if !joined.iter().any(|k| e.file_name() == k.host.as_str()) { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
+        }
+    }
+    let gone: Vec<String> = vms.running.iter().filter(|(_, v)| !joined.iter().any(|k| k.host == v.host)).map(|(key, _)| key.clone()).collect();
+    for key in gone { vms.stop(&key); }
 }
 
 /// How long to wait between two asks (`SUPERCI_HOST_EVERY_MS` in tests), else `default_s`.
@@ -199,7 +231,11 @@ impl Give {
 
 /// A job's VM running here: its process, its size, its folder (none for a stand-in's), when it ends at the latest,
 /// and whether it is macOS.
-struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About }
+struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
+
+/// A job's key here, and its folder's name in `jobs`: the computer's id in its CI, then its runner's name (a CI names
+/// its jobs as it likes: another's of the same name is never this one).
+fn job_key(host: &str, name: &str) -> String { format!("{host}-{name}") }
 
 /// What a job is, for this computer's app: its repository, job and when it started.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -252,7 +288,7 @@ type Said = std::sync::Arc<std::sync::Mutex<String>>;
 
 /// The jobs' VMs running here, by their runner's name; the folder their folders are in; the disk they boot from, and
 /// the macOS jobs' image's folder.
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, plane: String, macos: Disk, disk_said: Said, macos_said: Said }
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said }
 
 /// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
 /// and its work on its input.
@@ -263,12 +299,12 @@ fn stand_in() -> Option<String> { None }
 
 /// What a job's process keeps for the service that adopts it: its runner's name, process, size and end.
 #[derive(Serialize, Deserialize)]
-struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String, #[serde(default)] macos: bool, #[serde(default)] about: About }
+struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, version: String, #[serde(default)] macos: bool, #[serde(default)] about: About, #[serde(default)] host: String }
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), plane: String::new(), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default() } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default() } }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (its image's disk made).
     fn free_gb(&self) -> Option<u64> {
@@ -290,9 +326,9 @@ impl Vms {
         notes
     }
 
-    /// Starts a job's VM, with its work; why not, when it could not. Its process is in a process group of its own, so
-    /// it outlives this service (updated, or started again), and ends with its VM.
-    fn start(&mut self, job: &Value) -> std::result::Result<String, String> {
+    /// Starts a job's VM of the CI `k`, with its work; why not, when it could not. Its process is in a process group of
+    /// its own, so it outlives this service (updated, or started again), and ends with its VM.
+    fn start(&mut self, job: &Value, k: &Kept) -> std::result::Result<String, String> {
         use std::os::unix::process::CommandExt;
         let name = job["name"].as_str().unwrap_or_default().to_string();
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
@@ -311,20 +347,23 @@ impl Vms {
                 // (A job of either OS, on its image: made, or why not.)
                 let made = if macos { &self.macos } else { &self.disk };
                 let image = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or(Err(format!("its {}image is still being made", ["", "macOS "][macos as usize])))?;
-                let dir = self.jobs.join(&name);
-                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB }) }
-                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") }) };
+                let dir = self.jobs.join(job_key(&k.host, &name));
+                // (Its CI's own cache and mirror: no other CI's.)
+                let folder = self.jobs.parent().unwrap_or(&self.jobs);
+                let (cache, registry) = (own(folder, "cache", &k.host), own(folder, "registry", &k.host));
+                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB }) }
+                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB, "registry": registry }) };
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, macos, &about).step()?
+                self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?
             }
         };
-        self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos, about });
+        self.running.insert(job_key(&k.host, &name), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos, about, host: k.host.clone(), name: name.clone() });
         Ok(name)
     }
 
     /// A job's process (`job --dir`), in a process group of its own, what it is kept for its adoption.
     #[allow(clippy::too_many_arguments)]
-    fn job_process(&self, dir: &Path, name: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
+    fn job_process(&self, dir: &Path, name: &str, host: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
         use std::os::unix::process::CommandExt;
         let log = std::fs::File::create(dir.join("job.log")).step().map_err(|e| e.to_string())?;
         let me = std::env::current_exe().step().map_err(|e| e.to_string())?;
@@ -336,7 +375,7 @@ impl Vms {
         lock.lock().step().map_err(|e| e.to_string())?;
         let child = command.process_group(0)
             .stdin(lock).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step().map_err(|e| e.to_string())?;
-        let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone() };
+        let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone(), host: host.to_string() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
         Ok((child, Some(dir.to_path_buf())))
     }
@@ -352,7 +391,7 @@ impl Vms {
                 Some(s) if s.pid > 0 && held(&dir) => {
                     let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
                     taken.push(s.name.clone());
-                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about });
+                    self.running.insert(job_key(&s.host, &s.name), Vm { proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about, host: s.host, name: s.name });
                 }
                 _ => { let _ = std::fs::remove_dir_all(&dir); }
             }
@@ -363,9 +402,9 @@ impl Vms {
     /// Whether nothing is under way that a restart would cut: the job image's disk is made (or will not be).
     fn quiet(&self) -> bool { [&self.disk, &self.macos].iter().all(|d| d.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()) }
 
-    /// Ends a job's VM (its whole process group) and forgets it.
-    fn stop(&mut self, name: &str) -> bool {
-        let Some(mut vm) = self.running.remove(name) else { return false };
+    /// Ends a job's VM (its whole process group), by its key, and forgets it.
+    fn stop(&mut self, key: &str) -> bool {
+        let Some(mut vm) = self.running.remove(key) else { return false };
         match &mut vm.proc {
             // (Not waited for till now: its id is its still.)
             Proc::Started(c) => { unsafe { libc::kill(-(c.id() as i32), libc::SIGKILL); } let _ = c.wait(); }
@@ -376,16 +415,17 @@ impl Vms {
                 libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
             },
         }
-        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), name, d); let _ = std::fs::remove_dir_all(d); }
+        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), key, d); let _ = std::fs::remove_dir_all(d); }
         true
     }
 
-    /// The VMs that ended by themselves, or are past their job's longest time (ended now): forgotten, by name.
+    /// The VMs that ended by themselves, or are past their job's longest time (ended now): forgotten; their runners'
+    /// names.
     fn ended(&mut self) -> Vec<String> {
         let now = std::time::Instant::now();
-        let over: Vec<String> = self.running.iter().filter(|(_, vm)| now >= vm.until || !vm.proc.running()).map(|(n, _)| n.clone()).collect();
-        for n in &over { self.stop(n); }
-        over
+        let over: Vec<(String, String)> = self.running.iter().filter(|(_, vm)| now >= vm.until || !vm.proc.running()).map(|(key, vm)| (key.clone(), vm.name.clone())).collect();
+        for (key, _) in &over { self.stop(key); }
+        over.into_iter().map(|(_, name)| name).collect()
     }
 }
 
@@ -644,104 +684,138 @@ fn ask(plane: &str, path: &str, key: Option<&str>, body: &Value) -> std::result:
     Ok((status, serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()))
 }
 
-/// Joins: asks for a code, says it, and waits (ten minutes at most) for a person to approve it.
+/// Joins: asks for a code, says it (and in `joining.json`, for its app), and waits (ten minutes at most) for a person
+/// to approve it; kept with the CIs it joined before.
 fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
-    let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).step().map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
-    if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
-    let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
-    println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
-    write_status(folder, json!({ "state": "joining", "plane": plane, "code": code }));
-    loop {
-        std::thread::sleep(every(got["poll_s"].as_u64().unwrap_or(5)));
-        match ask(plane, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
-            Ok((200, k)) => return Ok(Kept { plane: plane.to_string(), host: k["host"].as_str().unwrap_or_default().into(), runner: k["runner"].as_str().unwrap_or_default().into(), key: k["key"].as_str().unwrap_or_default().into() }),
-            Ok((202, _)) | Err(_) => {}
-            Ok((_, e)) => return Err(Fail::Failed(format!("{}. Run `superci-host serve` again for a new code.", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
+    let joining = folder.join("joining.json");
+    let said = |v: Value| { let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&joining, v.to_string())); };
+    let ended = (|| {
+        let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).step().map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
+        if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
+        let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
+        println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
+        said(json!({ "state": "joining", "plane": plane, "code": code, "at_ms": now_ms() }));
+        loop {
+            std::thread::sleep(every(got["poll_s"].as_u64().unwrap_or(5)));
+            match ask(plane, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
+                Ok((200, k)) => break Ok(Kept { plane: plane.to_string(), host: k["host"].as_str().unwrap_or_default().into(), runner: k["runner"].as_str().unwrap_or_default().into(), key: k["key"].as_str().unwrap_or_default().into() }),
+                Ok((202, _)) | Err(_) => {}
+                Ok((_, e)) => break Err(Fail::Failed(format!("{}. Run `superci-host serve` again for a new code.", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
+            }
         }
-    }
+    })();
+    // (Its id names its own folders here: letters and digits, and no other CI's.)
+    let ended = ended.and_then(|k| {
+        if k.host.is_empty() || !k.host.bytes().all(|b| b.is_ascii_alphanumeric()) { return Err(Fail::Failed(format!("The control plane at {plane} named this computer {:?}, not an id.", k.host))) }
+        let mut taken = false;
+        change_joins(folder, |j| { taken = j.iter().any(|o| o.host == k.host && o.plane != k.plane); if !taken { j.retain(|o| o.plane != k.plane); j.push(k.clone()) } })?;
+        if taken { return Err(Fail::Failed(format!("The control plane at {plane} named this computer {}, as another CI it joined named it: not joined.", k.host))) }
+        Ok(k)
+    });
+    match &ended { Ok(_) => { let _ = std::fs::remove_file(&joining); } Err(Fail::Failed(e) | Fail::Usage(e)) => said(json!({ "state": "failed", "plane": plane, "said": e, "at_ms": now_ms() })) }
+    ended
 }
 
-/// `join --plane=URL [--name=NAME]`: joins (its code shown and in its status, for its app), keeps its key, and ends:
-/// `service create` then serves.
+/// The control plane's address given (`--plane`), checked.
+fn plane_of(args: &Args) -> Result<Option<String>> {
+    let given = args.get("plane").map(|p| p.trim_end_matches('/').to_string());
+    if given.as_deref().is_some_and(|p| !(p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))) { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) }
+    Ok(given)
+}
+
+/// `join --plane=URL [--name=NAME]`: joins a CI (its code shown and in `joining.json`, for its app), keeps its key with
+/// those of the CIs it joined before, and ends: a serve running takes it on, else `service create` serves.
 fn join_only(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
-    let plane = args.get("plane").map(|p| p.trim_end_matches('/').to_string()).filter(|p| p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))
-        .ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into())).step()?;
+    let plane = plane_of(args)?.ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into())).step()?;
     // (Joined to it already, as from its command line before its app: that one is this computer, its images kept.)
-    match kept(&folder) {
-        Some(k) if k.plane == plane => { println!("This computer is {} in {} already.", k.host, k.runner); return Ok(()) }
-        Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
-        None => {}
-    }
-    let k = join(&plane, args.get("name"), &folder).inspect_err(|e| write_status(&folder, json!({ "state": "failed", "plane": plane, "said": match e { Fail::Failed(e) | Fail::Usage(e) => e } }))).step()?;
-    keep(&folder, &k).step()?;
-    write_status(&folder, json!({ "state": "joined", "plane": k.plane, "host": k.host, "runner": k.runner }));
+    if let Some(k) = joins(&folder).into_iter().find(|k| k.plane == plane) { println!("This computer is {} in {} already.", k.host, k.runner); return Ok(()) }
+    let k = join(&plane, args.get("name"), &folder)?;
     println!("This computer is {} in {}.", k.host, k.runner);
     Ok(())
 }
 
-/// `serve`: joins once, then stays: says it is there, until it is removed from the CI.
+/// The newest of versions (by their numbers, then as text).
+fn newest<'a>(versions: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+    let numbers = |v: &str| v.split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    versions.max_by(|a, b| numbers(a).cmp(&numbers(b)).then(a.cmp(b)))
+}
+
+/// `serve`: joins the CI given, if not yet, then stays: asks each CI joined for its jobs, until removed from all.
 fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
-    let given = args.get("plane").map(|p| p.trim_end_matches('/').to_string());
-    if given.as_deref().is_some_and(|p| !(p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))) { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) }
+    let given = plane_of(args)?;
     let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb()).step()?;
-    let k = match kept(&folder) {
-        Some(k) if given.as_ref().is_none_or(|g| *g == k.plane) => k,
-        Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
-        None => {
-            let Some(plane) = given else { return Err(Fail::Usage("Say which control plane: `superci-host serve --plane=https://…` (the command on its dashboard page, Providers → Your own computer).".into())) };
-            let k = join(&plane, args.get("name"), &folder).step()?;
-            keep(&folder, &k).step()?;
-            k
-        }
-    };
+    let lock = || std::fs::File::create(folder.join("serve.lock")).step().map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())));
+    if let Some(plane) = given.filter(|p| !joins(&folder).iter().any(|k| k.plane == *p)) {
+        let k = join(&plane, args.get("name"), &folder)?;
+        // (Another serve from this folder, as its service: that one asks it for jobs too, from its next round.)
+        if let Err(std::fs::TryLockError::WouldBlock) = lock()?.try_lock() { println!("This computer is {} in {}: the superci-host serving from {} serves it too.", k.host, k.runner, folder.display()); return Ok(()) }
+    }
+    if joins(&folder).is_empty() { return Err(Fail::Usage("Say which control plane: `superci-host serve --plane=https://…` (the command on its dashboard page, Providers → Your own computer).".into())) }
     // (One serve to a folder: another, as the service started from its app while one runs from a terminal, waits for
     // it to end.)
-    let lock = std::fs::File::create(folder.join("serve.lock")).step().map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?;
+    let lock = lock()?;
     if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         println!("Another superci-host serves from {}: this one waits for it to end.", folder.display());
         lock.lock().step().map_err(|e| Fail::Failed(e.to_string()))?;
     }
     served_at(&folder);
-    println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane);
+    for k in joins(&folder) { println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane) }
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
     vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &macos_said);
     (vms.disk_said, vms.macos_said) = (disk_said, macos_said);
-    vms.plane = k.plane.clone();
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);
-    let mut down = false;
+    // (By each CI's id here: not reached, its last answer said.)
+    let mut down: std::collections::BTreeMap<String, bool> = Default::default();
     let exe = std::env::current_exe().ok();
-    let mut tried: Option<(String, std::time::Instant)> = None;
-    let (mut stored, mut measured) = (json!({}), None::<std::time::Instant>);
+    // (Versions that could not be moved to, and when.)
+    let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
+    let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
     let (mut disk_short, mut macos_short) = (None, None);
+    let mut round = 0usize;
     let ended = loop {
+        // (Joined beside it, or left, by another command: as it is now. What a CI left goes with it.)
+        let joined = joins(&folder);
+        if joined.is_empty() {
+            tidy(&folder, &joined, &mut vms);
+            write_status(&folder, json!({ "state": "removed" }));
+            break Fail::Failed("This computer was removed from its CIs: no key is kept here. `superci-host serve --plane=…` joins one again.".into())
+        }
+        tidy(&folder, &joined, &mut vms);
         // (An image not made for want of room: made again by itself once there is more; jobs of the other kind
         // meanwhile.)
         let free = free_gb(&folder);
         if room_again(&vms.disk, free, &mut disk_short) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said).0 }
         if room_again(&vms.macos, free, &mut macos_short) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
-        // What it keeps, measured once a minute (and after its caches are cleared).
-        if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) { stored = json!({ "images": size_of(&folder.join("disks")), "caches": size_of(&folder.join("cache")), "layers": size_of(&folder.join("registry")) }); measured = Some(std::time::Instant::now()) }
+        // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
+        // after its caches are cleared).
+        if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {
+            let images = size_of(&folder.join("disks"));
+            stored = joined.iter().map(|k| (k.host.clone(), json!({ "images": images, "caches": size_of(&own(&folder, "cache", &k.host)), "layers": size_of(&own(&folder, "registry", &k.host)) }))).collect();
+            measured = Some(std::time::Instant::now());
+        }
         let over = vms.ended();
         for name in &over { println!("Job {name} ended.") }
         if !over.is_empty() { old_kits(&folder) }
-        let running: Vec<&String> = vms.running.keys().collect();
-        let mut room = give.room(&vms);
         // (Paused from its app, a file in its folder: no further jobs; those running go on.)
         let paused = folder.join("paused").exists();
-        if paused {
-            room["jobs"] = 0.into();
-            if room.get("macos_jobs").is_some() { room["macos_jobs"] = 0.into() }
-            let mut notes = room["notes"].as_array().cloned().unwrap_or_default();
-            notes.insert(0, "Paused on this computer: no further jobs.".into());
-            room["notes"] = notes.into();
-        }
-        let short = give.short_of_disk(&room);
+        let room_now = |vms: &Vms| {
+            let mut room = give.room(vms);
+            if paused {
+                room["jobs"] = 0.into();
+                if room.get("macos_jobs").is_some() { room["macos_jobs"] = 0.into() }
+                let mut notes = room["notes"].as_array().cloned().unwrap_or_default();
+                notes.insert(0, "Paused on this computer: no further jobs.".into());
+                room["notes"] = notes.into();
+            }
+            room
+        };
+        let short = give.short_of_disk(&room_now(&vms));
         if let Some(s) = short.as_ref().filter(|_| short != said_short) { println!("{s}") }
         said_short = short;
         let making = |d: &Disk, said: &Said| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
@@ -749,56 +823,69 @@ fn serve(args: &Args) -> Result<()> {
             Some(Ok(_)) => json!({ "state": "made" }),
             Some(Err(e)) => json!({ "state": "failed", "said": e }),
         };
-        // (Where an image is being made, its step, for its CI's people too.)
+        // (Where an image is being made, its step, for its CIs' people too.)
         let steps: serde_json::Map<String, Value> = [("image", making(&vms.disk, &vms.disk_said)), ("macos_image", if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null })]
             .into_iter().filter(|(_, m)| m["state"] == "making").map(|(k, m)| (k.to_string(), m["said"].clone())).collect();
-        match ask(&k.plane, "/hosts/hello", Some(&k.key), &json!({ "room": room, "running": running, "stored": stored, "making": steps })) {
-            Ok((200, said)) => {
-                down = false;
-                if said["clear"] == true {
-                    for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(folder.join(d)); }
-                    println!("Its caches are cleared, as asked.");
-                    measured = None;
-                }
-                for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(name) { println!("Job {name} stopped.") } }
-                for job in said["work"].as_array().into_iter().flatten() {
-                    match vms.start(job) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
-                }
-                // Its control plane's version, at a quiet moment (no disk being made); a version that failed is tried
-                // again after an hour.
-                let version = said["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION"));
-                let again = tried.as_ref().is_none_or(|(v, at)| v != version || at.elapsed() > retry());
-                if let Some(exe) = exe.as_ref().filter(|_| version != env!("CARGO_PKG_VERSION") && again && vms.quiet()) {
-                    println!("Updating to {version}, as the control plane.");
-                    match update::fetch(version, exe) {
-                        Ok(()) => {
-                            use std::os::unix::process::CommandExt;
-                            let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
-                            println!("Not started again on {version}: {e}.");
-                        }
-                        Err(e) => println!("Not updated to {version}: {e}."),
+        // Each CI in turn (another first each round, so none takes the room first always), told only of its own: its
+        // jobs, its caches; its stops and clears reach only its own.
+        let mut versions = Vec::new();
+        round = round.wrapping_add(1);
+        for k in joined.iter().cycle().skip(round % joined.len()).take(joined.len()) {
+            let running: Vec<&String> = vms.running.values().filter(|v| v.host == k.host).map(|v| &v.name).collect();
+            let hello = json!({ "room": room_now(&vms), "running": running, "stored": stored.get(&k.host).cloned().unwrap_or_else(|| json!({})), "making": steps });
+            let was_down = down.get(&k.host).copied().unwrap_or(false);
+            match ask(&k.plane, "/hosts/hello", Some(&k.key), &hello) {
+                Ok((200, said)) => {
+                    down.insert(k.host.clone(), false);
+                    if said["clear"] == true {
+                        for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
+                        println!("The caches of {} are cleared, as asked.", k.runner);
+                        measured = None;
                     }
-                    tried = Some((version.to_string(), std::time::Instant::now()));
+                    for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(&job_key(&k.host, name)) { println!("Job {name} stopped.") } }
+                    for job in said["work"].as_array().into_iter().flatten() {
+                        match vms.start(job, k) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
+                    }
+                    if let Some(v) = said["version"].as_str() { versions.push(v.to_string()) }
                 }
+                // (Removed in so many words: its key forgotten, its jobs ended and what it kept here removed. Another
+                // 401, as from a control plane put back to a version with no computers, is asked again, the key kept.)
+                Ok((401, said)) if said["removed"] == true => {
+                    let _ = change_joins(&folder, |j| j.retain(|o| o.plane != k.plane));
+                    println!("This computer was removed from the CI at {}: its key is forgotten here.", k.plane);
+                }
+                // (Said once, and asked again.)
+                Ok((status, said)) => { if !was_down { println!("The control plane at {} answered {status}{}; asking again.", k.plane, said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down.insert(k.host.clone(), true); }
+                Err(e) => { if !was_down { println!("The control plane at {} did not answer ({e}); asking again.", k.plane) } down.insert(k.host.clone(), true); }
             }
-            // (Removed in so many words: another 401, as from a control plane put back to a version with no
-            // computers, is asked again, the key kept.)
-            Ok((401, said)) if said["removed"] == true => {
-                let _ = std::fs::remove_file(folder.join("host.json"));
-                write_status(&folder, json!({ "state": "removed", "plane": k.plane }));
-                break Fail::Failed("This computer was removed from the CI: its key is forgotten here. `superci-host serve --plane=…` joins it again.".into())
-            }
-            // (Said once, and asked again.)
-            Ok((status, said)) => { if !down { println!("The control plane answered {status}{}; asking again.", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down = true }
-            Err(e) => { if !down { println!("The control plane did not answer ({e}); asking again.") } down = true }
         }
-        let jobs: Vec<Value> = vms.running.iter().map(|(name, v)| json!({ "name": name, "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.about.title, "started_ms": v.about.started_ms })).collect();
-        write_status(&folder, json!({ "state": if down { "off" } else if paused { "paused" } else { "on" }, "plane": k.plane, "host": k.host, "runner": k.runner, "room": room, "running": jobs,
+        // The newest version its CIs' control plane run, at a quiet moment (no disk being made): none older for one CI
+        // when another runs a newer. A version that failed is tried again after an hour, the others meanwhile.
+        tried.retain(|_, at| at.elapsed() <= retry());
+        if let (Some(version), Some(exe)) = (newest(versions.iter().filter(|v| !tried.contains_key(*v))).cloned(), exe.as_ref()) {
+            if version != env!("CARGO_PKG_VERSION") && vms.quiet() {
+                println!("Updating to {version}, as {}.", if joined.len() > 1 { "the newest of its control planes" } else { "the control plane" });
+                match update::fetch(&version, exe) {
+                    Ok(()) => {
+                        use std::os::unix::process::CommandExt;
+                        let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
+                        println!("Not started again on {version}: {e}.");
+                    }
+                    Err(e) => println!("Not updated to {version}: {e}."),
+                }
+                tried.insert(version, std::time::Instant::now());
+            }
+        }
+        let joined = joins(&folder);
+        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.about.title, "started_ms": v.about.started_ms })).collect();
+        let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
+        let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
+        write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
             "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
     };
     // (Its jobs' VMs end with it.)
-    for name in vms.running.keys().cloned().collect::<Vec<_>>() { vms.stop(&name); }
+    for key in vms.running.keys().cloned().collect::<Vec<_>>() { vms.stop(&key); }
     Err(ended)
 }
 
@@ -817,7 +904,7 @@ fn service(args: &Args) -> Result<()> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into())).step()?;
     match args.words.get(1).map(String::as_str) {
         Some("create") => {
-            if kept(&folder).is_none() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
+            if joins(&folder).is_empty() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
             let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
@@ -846,27 +933,43 @@ fn service(args: &Args) -> Result<()> {
     }
 }
 
-/// `delete --confirm`: this computer out of its CI (by its own key), its service stopped, its jobs' VMs ended and its
-/// folder removed.
+/// `delete [--plane=URL] --confirm`: this computer out of a CI it joined (by its own key), that CI's jobs ended and what
+/// it kept here removed. Out of its last (or only) one: its service stopped and its folder removed too.
 fn delete(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder: set --folder or SUPERCI_HOME.".into())) };
+    let joined = joins(&folder);
+    let plane = plane_of(args)?;
+    let leave = |k: &Kept| match ask(&k.plane, "/hosts/leave", Some(&k.key), &json!({})) {
+        Ok((200 | 401, _)) => println!("This computer is out of the CI at {}.", k.plane),
+        Ok((status, said)) => println!("The control plane answered {status}{}: take it out there too (`superci hosts delete {} --confirm`).", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default(), k.host),
+        Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
+    };
+    // (Jobs running here, of a CI (its id) or all: ended.)
+    let end_jobs = |host: Option<&str>| for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
+        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && host.is_none_or(|h| h == s.host) && held(&e.path())) {
+            unsafe { libc::kill(-s.pid, libc::SIGKILL); }
+            println!("Job {} ended.", s.name);
+        }
+    };
+    let list = || joined.iter().map(|k| format!("  {} ({} there)", k.plane, k.host)).collect::<Vec<_>>().join("\n");
+    if let Some(plane) = plane.as_ref().filter(|_| joined.len() > 1) {
+        let Some(k) = joined.iter().find(|k| k.plane == *plane) else { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) };
+        if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of the CI at {plane}, ends its jobs here and removes what it kept here. Add --confirm."))) }
+        change_joins(&folder, |j| j.retain(|o| o.plane != k.plane))?;
+        end_jobs(Some(&k.host));
+        for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
+        leave(k);
+        return Ok(())
+    }
+    // (Several, none named: which one is the person's to say.)
+    if joined.len() > 1 { return Err(Fail::Usage(format!("This computer joined several CIs: say which to leave with --plane=URL.\n{}", list()))) }
+    if let Some(plane) = plane.filter(|p| joined.first().is_some_and(|k| k.plane != *p)) { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) }
     if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
         if service::delete(Path::new(&home)).map_err(Fail::Failed).step()? { println!("Its service is stopped and removed.") }
     }
-    for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
-        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && held(&e.path())) {
-            unsafe { libc::kill(-s.pid, libc::SIGKILL); }
-            println!("Job {} ended.", s.name);
-        }
-    }
-    if let Some(k) = kept(&folder) {
-        match ask(&k.plane, "/hosts/leave", Some(&k.key), &json!({})) {
-            Ok((200 | 401, _)) => println!("This computer is out of the CI at {}.", k.plane),
-            Ok((status, said)) => println!("The control plane answered {status}{}: take it out there too (`superci hosts delete {} --confirm`).", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default(), k.host),
-            Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
-        }
-    }
+    end_jobs(None);
+    for k in &joined { leave(k) }
     // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
     if folder.exists() {
         for e in std::fs::read_dir(&folder).step().map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?.flatten() {

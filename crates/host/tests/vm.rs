@@ -102,7 +102,8 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     let (id, q) = served.github.queue("build", "superci", served.now_ms());
     served.webhook(q);
     let name = line_with(&rx, "started.", Duration::from_secs(90)).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
-    let dir = folder.join("jobs").join(&name);
+    // (Its folder: its computer's id in its CI, then its name.)
+    let dir = std::fs::read_dir(folder.join("jobs")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().ends_with(&format!("-{name}"))).unwrap();
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
     until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"), console);
     // (Its script's first words: the root's size, from `df -h /`, the overlay of the image and its own disk.)
@@ -159,11 +160,11 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let Some(kit) = kit() else { return };
     let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving(&plane, &folder, Some(&kit));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
     assert_eq!(line_with(&rx, "Job a", Duration::from_secs(30)), "Job a started.");
-    let dir = folder.join("jobs/a");
+    let dir = folder.join("jobs/habc-a");
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
     until(Duration::from_secs(120), "the job did not start", || console().contains("the job runs"), console);
     let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
@@ -192,11 +193,11 @@ fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
     let Some(kit) = kit() else { return };
     let (plane, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("deleted");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving(&plane, &folder, Some(&kit));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
     assert_eq!(line_with(&rx, "Job b", Duration::from_secs(30)), "Job b started.");
-    let dir = folder.join("jobs/b");
+    let dir = folder.join("jobs/habc-b");
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
     until(Duration::from_secs(120), "the job did not start", || console().contains("the job runs"), console);
     let pid = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap()["pid"].as_i64().unwrap() as i32;

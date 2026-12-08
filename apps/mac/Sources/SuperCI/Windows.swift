@@ -97,7 +97,7 @@ struct JoinView: View {
         .padding(20)
         .frame(width: 420)
         .onReceive(timer) { _ in
-            if joining != nil, let s = HostProgram.status().0, s.state == "joining" { code = s.code }
+            if joining != nil, let j = HostProgram.joining(), j.plane == plane.trimmingCharacters(in: .whitespaces) { code = j.code }
         }
     }
 
@@ -107,6 +107,8 @@ struct JoinView: View {
             joining = nil
             code = nil
             guard ok else { said = out; return }
+            // (Served already: that serve takes this CI on.)
+            if HostProgram.status().1 { close(); return }
             let (served, why) = HostProgram.serve(Settings.saved)
             if served { close() } else { said = why }
         }

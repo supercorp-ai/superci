@@ -116,7 +116,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ok(&status()) { assert!(std::time::Instant::now() < end, "its status not {what}: {}", status()); std::thread::sleep(std::time::Duration::from_millis(20)) }
     };
-    until("running it", &|s| s["state"] == "on" && s["runner"] == "computers" && s["running"][0]["name"] == name.as_str() && s["running"][0]["title"] == "build" && s["running"][0]["os"] == "linux");
+    until("running it", &|s| s["state"] == "on" && s["joins"][0]["runner"] == "computers" && s["running"][0]["runner"] == "computers" && s["running"][0]["name"] == name.as_str() && s["running"][0]["title"] == "build" && s["running"][0]["os"] == "linux");
     served.webhook(served.github.start(id));
     served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
     assert_eq!(line_with(&rx, "stopped."), format!("Job {name} stopped."));
@@ -153,7 +153,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
         Some((200, r#"{"work":[{"name":"c","work":{}}]}"#)),
         Some((401, REMOVED))]);
     let folder = temp("longest");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", &forever)]);
     assert!(code == Some(1) && said.contains("Job a started.\nJob a ended.\nJob b started.\nJob b stopped.\nJob c started.") && !said.contains("nothere") && said.contains("removed from the CI"), "{said}");
     let asked = asked.join().unwrap();
@@ -165,7 +165,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
     for (envs, why) in [(vec![], "Job a not started: this computer has no VM to run it in yet."), (vec![("SUPERCI_HOST_VM", "/nowhere/vm")], "Job a not started: ")] {
         let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"a","work":{}}]}"#)), Some((401, REMOVED))]);
         let folder = temp("novm");
-        std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+        std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
         let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &envs);
         assert!(code == Some(1) && said.contains(why) && !said.contains("Job a started"), "{said}");
     }
@@ -174,11 +174,44 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
     // (On a Mac, with a stand-in: no macOS jobs unless said.)
     let (plane, asked) = scripted(vec![Some((200, r#"{"work":[{"name":".x","work":{}},{"name":"a/b","work":{}},{"name":"","work":{}}]}"#)), Some((401, REMOVED))]);
     let folder = temp("badname");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_OS", "macos")]);
     let room: serde_json::Value = serde_json::from_str(asked.join().unwrap()[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert!(room["room"]["jobs"] == 2 && room["room"].get("macos_jobs").is_none(), "{room}");
     assert!(code == Some(1) && said.matches("not started: its name is not one this computer takes.").count() == 3 && !said.contains("started.\n"), "{said}");
+}
+
+/// A computer joined to two CIs (two companies, say, each taken as hostile to the other): each told only of its own
+/// jobs and caches, its stops and clears reaching only its own (a job of the same name included); the newest version
+/// of theirs moved to; what a CI left goes with it.
+#[test]
+fn a_computer_in_two_cis_keeps_each_ones_jobs_and_caches_apart() {
+    let dir = temp("two");
+    let forever = vm(&dir, false);
+    let (a, asked_a) = scripted(vec![Some((200, r#"{"work":[{"name":"x","work":{},"cpu":1,"ram_gb":1}]}"#)), Some((200, "{}")), Some((200, r#"{"clear":true,"version":"9.9.8"}"#)), Some((401, REMOVED))]);
+    let (b, asked_b) = scripted(vec![Some((200, r#"{"work":[{"name":"x","work":{},"cpu":1,"ram_gb":1}]}"#)), Some((200, r#"{"stop":["x"]}"#)), Some((200, r#"{"version":"9.9.9"}"#)), Some((200, "{}")), Some((401, REMOVED))]);
+    let folder = temp("two-folder");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": a, "host": "haaa", "runner": "a-ci", "key": "superci_host_a" }, { "plane": b, "host": "hbbb", "runner": "b-ci", "key": "superci_host_b" }] }).to_string()).unwrap();
+    for (d, bytes) in [("cache/haaa", 10_000), ("cache/hbbb", 50_000), ("cache/hgone", 1), ("registry/hgone", 1)] {
+        std::fs::create_dir_all(folder.join(d)).unwrap();
+        std::fs::write(folder.join(d).join("f"), vec![1u8; bytes]).unwrap();
+    }
+    std::fs::write(folder.join("cache/stray"), "x").unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2"], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_RELEASES", "http://127.0.0.1:9")]);
+    assert!(code == Some(1) && said.matches("Job x started.").count() == 2 && said.matches("Job x stopped.").count() == 1 && said.contains("The caches of a-ci are cleared, as asked."), "{said}");
+    assert!(said.contains("Updating to 9.9.9, as the newest of its control planes.") && !said.contains("Updating to 9.9.8") && said.contains("removed from its CIs"), "{said}");
+    let bodies = |asked: Vec<String>, key: &str| -> Vec<serde_json::Value> {
+        assert!(asked.iter().all(|a| a.contains(&format!("authorization: Bearer {key}"))), "{asked:?}");
+        asked.iter().map(|a| serde_json::from_str(a.split("\r\n\r\n").nth(1).unwrap()).unwrap()).collect()
+    };
+    let (a, b) = (bodies(asked_a.join().unwrap(), "superci_host_a"), bodies(asked_b.join().unwrap(), "superci_host_b"));
+    // (b's stop of its x: a's x runs on; each told only of its own.)
+    assert!(a[1]["running"] == serde_json::json!(["x"]) && a[2]["running"] == serde_json::json!(["x"]) && b[1]["running"] == serde_json::json!(["x"]) && b[2]["running"] == serde_json::json!([]), "{a:?} {b:?}");
+    // (Each one's caches its own: a's cleared, b's kept.)
+    let caches = |v: &serde_json::Value| v["stored"]["caches"].as_u64().unwrap();
+    assert!((10_000..50_000).contains(&caches(&a[0])) && caches(&b[0]) >= 50_000 && caches(&b[3]) >= 50_000, "{a:?} {b:?}");
+    // (What CIs no longer joined left, gone; and at the end, all.)
+    assert!(!folder.join("cache/hgone").exists() && !folder.join("cache/stray").exists() && !folder.join("cache/hbbb").exists() && !folder.join("registry/hgone").exists() && !folder.join("host.json").exists());
 }
 
 #[test]
@@ -207,17 +240,20 @@ fn a_computer_joins_keeps_its_key_for_its_owner_and_stops_when_taken_out() {
     let joined = line_with(&rx, "This computer is");
     assert!(joined.contains("in computers") && joined.contains(&served.url), "{joined}");
     let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("host.json")).unwrap()).unwrap();
+    let kept = &kept["joins"][0];
     let key = kept["key"].as_str().unwrap().to_string();
     assert!(key.starts_with("superci_host_") && kept["runner"] == "computers", "{kept}");
     #[cfg(unix)] assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(folder.join("host.json")).unwrap().permissions()) & 0o777, 0o600);
     let id = kept["host"].as_str().unwrap().to_string();
 
-    // Started again, it is the same computer (no new code); for another control plane, refused.
+    // Started again, it is the same computer (no new code); for another control plane, it joins that one too (here
+    // one that does not answer: the one it joined kept).
     let _ = child.kill();
     let (mut again, rx) = serving(&served, &folder, &[]);
     assert!(line_with(&rx, "This computer is").contains(&id));
-    let other = host(&["serve", "--plane=https://elsewhere.example", &format!("--folder={}", folder.display())]);
-    assert!(other.status.code() == Some(1) && String::from_utf8_lossy(&other.stderr).contains("runs jobs for"), "{other:?}");
+    let other = host(&["serve", "--plane=http://127.0.0.1:9", &format!("--folder={}", folder.display())]);
+    assert!(other.status.code() == Some(1) && String::from_utf8_lossy(&other.stderr).contains("did not answer"), "{other:?}");
+    assert!(std::fs::read_to_string(folder.join("host.json")).unwrap().contains(&id));
 
     // Taken out: its key ends, and the computer forgets it.
     let (status, _) = superci_testkit_delete(&served, &id);
@@ -332,7 +368,7 @@ fn a_join_waits_through_a_control_plane_that_drops_a_question_and_ends_when_its_
 }
 
 #[test]
-fn join_alone_shows_its_code_in_its_status_keeps_its_key_and_ends() {
+fn join_alone_shows_its_code_for_its_app_keeps_its_key_and_ends() {
     let served = with_computers();
     let folder = temp("join");
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
@@ -341,21 +377,22 @@ fn join_alone_shows_its_code_in_its_status_keeps_its_key_and_ends() {
     // (Its code, as its app reads it.)
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let code = loop {
-        let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
+        let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("joining.json")).unwrap_or_default()).unwrap_or_default();
         if s["state"] == "joining" { assert_eq!(s["plane"], served.url.as_str()); break s["code"].as_str().unwrap().to_string() }
-        assert!(std::time::Instant::now() < end, "no code in its status");
+        assert!(std::time::Instant::now() < end, "no code for its app");
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     approve(&served, &code);
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("in computers."), "{out:?}");
-    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap()).unwrap();
-    assert!(s["state"] == "joined" && s["runner"] == "computers" && folder.join("host.json").is_file(), "{s}");
-    // Joined: again to its control plane, it is that computer still; to another, refused; and an address that is none.
+    assert!(!folder.join("joining.json").exists() && std::fs::read_to_string(folder.join("host.json")).unwrap().contains(r#""runner":"computers""#));
+    // Joined: again to its control plane, it is that computer still; another is joined beside it (here one that does
+    // not answer: the one joined kept); and an address that is none.
     let again = host(&["join", &format!("--plane={}/", served.url), &format!("--folder={}", folder.display())]);
     assert!(again.status.success() && String::from_utf8_lossy(&again.stdout).contains("in computers already."), "{again:?}");
     let other = host(&["join", "--plane=https://127.0.0.1:9", &format!("--folder={}", folder.display())]);
-    assert!(other.status.code() == Some(1) && String::from_utf8_lossy(&other.stderr).contains("runs jobs for"), "{other:?}");
+    assert!(other.status.code() == Some(1) && String::from_utf8_lossy(&other.stderr).contains("did not answer"), "{other:?}");
+    assert!(std::fs::read_to_string(folder.join("host.json")).unwrap().contains(served.url.as_str()));
     let none = host(&["join", "--plane=ftp://x", &format!("--folder={}", temp("join-none").display())]);
     assert!(none.status.code() == Some(2) && String::from_utf8_lossy(&none.stderr).contains("--plane is"), "{none:?}");
     // Addresses a control plane may have: https, or this computer's own by name (none answers here).
@@ -363,10 +400,10 @@ fn join_alone_shows_its_code_in_its_status_keeps_its_key_and_ends() {
         let o = host(&["join", &format!("--plane={plane}"), &format!("--folder={}", temp("join-at").display())]);
         assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("did not answer"), "{plane}: {o:?}");
     }
-    // A join refused: why, in its status.
+    // A join refused: why, for its app.
     let gone = temp("join-gone");
     let refused = host(&["join", "--plane=http://127.0.0.1:9", &format!("--folder={}", gone.display())]);
-    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(gone.join("status.json")).unwrap()).unwrap();
+    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(gone.join("joining.json")).unwrap()).unwrap();
     assert!(refused.status.code() == Some(1) && s["state"] == "failed" && s["said"].as_str().is_some_and(|e| e.contains("did not answer")), "{refused:?} {s}");
 }
 
@@ -393,6 +430,60 @@ fn a_folder_served_from_is_found_again_and_served_by_one_at_a_time() {
     std::fs::remove_file(folder.join("host.json")).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["service", "create"]).env("SUPERCI_HOME", folder.join("home")).env("HOME", folder.join("home")).output().unwrap();
     assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("Join this computer first"), "{o:?}");
+}
+
+/// Joined beside a serve running (a second CI, from its app or a terminal): the serve running asks that one for jobs
+/// too; leaving one of several is said by its address, and leaves the other.
+#[test]
+fn a_second_ci_joined_beside_a_serve_is_served_by_it_and_left_alone() {
+    let (one, two) = (with_computers(), with_computers());
+    let folder = temp("second");
+    let (mut first, rx) = serving(&one, &folder, &[]);
+    approve(&one, &code_in(&line_with(&rx, "Approve this computer")));
+    line_with(&rx, "This computer is");
+    let (mut second, rx2) = serving(&two, &folder, &[]);
+    approve(&two, &code_in(&line_with(&rx2, "Approve this computer")));
+    assert!(line_with(&rx2, "serves it too").contains(&format!("the superci-host serving from {} serves it too", folder.display())));
+    assert!(second.wait().unwrap().success());
+    // (Each control plane hears from it, as its own computer.)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while two.store.under("host:").first().is_none_or(|(_, h)| h["room"].is_null()) { assert!(std::time::Instant::now() < end, "not served: {:?}", two.store.under("host:")); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let status: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["joins"].as_array().map(Vec::len), Some(2), "{status}");
+    // Several joined, none named: which to leave is asked; one named is left, the other kept.
+    let delete = |more: &[&str]| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", &format!("--folder={}", folder.display())]).args(more).env("HOME", temp("second-home")).output().unwrap();
+    let o = delete(&["--confirm"]);
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("joined several CIs: say which") && String::from_utf8_lossy(&o.stderr).contains(&two.url), "{o:?}");
+    let o = delete(&["--plane=https://nowhere.example", "--confirm"]);
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("did not join the CI at https://nowhere.example"), "{o:?}");
+    let o = delete(&[&format!("--plane={}", two.url)]);
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("Add --confirm."), "{o:?}");
+    let o = delete(&[&format!("--plane={}", two.url), "--confirm"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains(&format!("This computer is out of the CI at {}.", two.url)), "{o:?}");
+    assert!(two.store.under("host:").is_empty() && one.store.under("host:").len() == 1 && folder.join("host.json").is_file());
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::fs::read_to_string(folder.join("status.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_none_or(|s| s["joins"].as_array().map(Vec::len) != Some(1)) { assert!(std::time::Instant::now() < end, "still serving both"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    // (One joined, another named: not left.)
+    let o = delete(&[&format!("--plane={}", two.url), "--confirm"]);
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains(&format!("did not join the CI at {}", two.url)) && folder.join("host.json").is_file(), "{o:?}");
+    let _ = first.kill();
+    let _ = first.wait();
+}
+
+/// A control plane naming this computer by what is no id, or by the id another CI it joined named it: not joined (each
+/// CI's things here are kept under its id).
+#[test]
+fn a_join_named_as_no_id_or_as_another_cis_computer_is_refused() {
+    let folder = joined_folder("https://a.example");
+    for (host, why) in [("../x", r#"named this computer "../x", not an id"#), ("", "not an id"), ("habc", "as another CI it joined named it")] {
+        let joined: &'static str = Box::leak(format!(r#"{{"host":"{host}","runner":"computers","key":"superci_host_y"}}"#).into_boxed_str());
+        let (plane, _) = scripted(vec![Some(JOIN), Some((200, joined))]);
+        let (code, said) = ended(&["join", &format!("--plane={plane}"), &format!("--folder={}", folder.display())], &[]);
+        assert!(code == Some(1) && said.contains(why), "{host}: {said}");
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("joining.json")).unwrap()).unwrap();
+        assert!(j["state"] == "failed" && j["said"].as_str().is_some_and(|s| s.contains(why)), "{j}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(folder.join("host.json")).unwrap()).unwrap()["joins"].as_array().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -425,7 +516,7 @@ fn a_joined_computer_says_once_when_the_control_plane_errs_or_does_not_answer_an
     // again, its key kept.)
     let (plane, asked) = scripted(vec![Some((500, r#"{"error":"busy"}"#)), Some((500, "{}")), None, Some((200, "{}")), None, None, Some((200, "{}")), Some((401, "Key refused (SuperCI 0.21.1)")), Some((200, "{}")), Some((401, REMOVED))]);
     let folder = temp("hello");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
     assert!(code == Some(1) && said.contains("This computer was removed from the CI"), "{said}");
     assert_eq!((said.matches("answered 500: busy; asking again").count(), said.matches("did not answer").count(), said.matches("answered 401; asking again").count()), (1, 1, 1), "{said}");
@@ -440,10 +531,10 @@ fn its_folder_is_superci_homes_or_the_home_folders_and_without_either_it_is_said
     for (envs, kept) in [(vec![("SUPERCI_HOME", home.join("s").display().to_string()), ("HOME", "/nowhere".to_string())], home.join("s/host")),
         (vec![("SUPERCI_HOME", String::new()), ("HOME", home.display().to_string())], home.join(".superci/host"))] {
         std::fs::create_dir_all(&kept).unwrap();
-        std::fs::write(kept.join("host.json"), r#"{"plane":"https://a.example","host":"habc","runner":"r","key":"k"}"#).unwrap();
+        std::fs::write(kept.join("host.json"), r#"{"joins":[{"plane":"https://a.example","host":"habc","runner":"r","key":"k"}]}"#).unwrap();
         let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let (code, said) = ended(&["serve", "--plane=https://b.example"], &envs);
-        assert!(code == Some(1) && said.contains("runs jobs for https://a.example already"), "{said}");
+        let (code, said) = ended(&["join", "--plane=https://a.example"], &envs);
+        assert!(code == Some(0) && said.contains("This computer is habc in r already."), "{said}");
     }
     for args in [&["serve"][..], &["join", "--plane=https://a.example"], &["service", "create"], &["delete", "--confirm"]] {
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env_remove("SUPERCI_HOME").env_remove("HOME").output().unwrap();
@@ -477,7 +568,7 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
 
     let not_joined = run(&["service", "create", &folder_flag]);
     assert!(not_joined.status.code() == Some(2) && String::from_utf8_lossy(&not_joined.stderr).contains("Join this computer first"), "{not_joined:?}");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": "https://plane.example", "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": "https://plane.example", "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let made = run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]);
     assert!(made.status.success() && String::from_utf8_lossy(&made.stdout).contains("Serving with this computer"), "{made:?}");
     // (This program outside its home folder, as a package's: the service runs a copy in SuperCI's folder, which may
@@ -525,12 +616,12 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     // (Asked again and again till the job taken on that ends by itself has ended, some seconds.)
     let (plane, _) = scripted(std::iter::repeat_n(Some((200, "{}")), 400).chain([Some((401, REMOVED))]).collect());
     let folder = temp("kits");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     for v in ["0.0.1", "0.0.2", env!("CARGO_PKG_VERSION")] { std::fs::create_dir_all(folder.join("kit").join(v)).unwrap() }
     // A job an older version started, running still.
     std::fs::create_dir_all(folder.join("jobs/old")).unwrap();
     let mut job = locked_job(&folder.join("jobs/old"));
-    std::fs::write(folder.join("jobs/old/state.json"), serde_json::json!({ "name": "old", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
+    std::fs::write(folder.join("jobs/old/state.json"), serde_json::json!({ "name": "old", "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
     // Others that run no more: one whose process ended, one whose id another process has now (this test's: not ended
     // for it), one with no process, one with nothing kept.
     let mut gone = Command::new("true").spawn().unwrap();
@@ -544,7 +635,7 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     // One taken on that ends by itself while this one serves: forgotten, its folder gone.
     std::fs::create_dir_all(folder.join("jobs/short")).unwrap();
     let mut short = locked_job_for(&folder.join("jobs/short"), "3");
-    std::fs::write(folder.join("jobs/short/state.json"), serde_json::json!({ "name": "short", "pid": short.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
+    std::fs::write(folder.join("jobs/short/state.json"), serde_json::json!({ "name": "short", "host": "habc", "pid": short.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
     let _ = short.wait();
     assert!(code == Some(1) && said.contains("Job old runs still: taken on.") && said.contains("Job short runs still: taken on.") && said.contains("Job short ended.") && !said.contains("Job ended") && !said.contains("Job reused") && !said.contains("Job none"), "{said}");
@@ -564,7 +655,7 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     // A copy of this program, which it puts the new one in place of.
     let run_with = |plane: &str, releases: &str, envs: &[(&str, &str)]| {
         let folder = temp("update");
-        std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+        std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
         let exe = folder.join("superci-host");
         std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
         // (Started again while Linux says the copy is busy: another test's process, forked meanwhile, held it open for
@@ -627,7 +718,7 @@ fn a_computer_does_not_move_to_another_version_while_its_disk_is_made() {
     for f in ["superci-init", "mke2fs", "mke2fs.LICENSES", "vmlinux", "vmlinux.SOURCE"] { std::fs::write(carried.join(f), b"x").unwrap() }
     let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((200, r#"{"version":"9.9.9"}"#)), Some((401, REMOVED))]);
     let folder = temp("not-quiet");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let fetched = format!("cloud-hypervisor http://{at}/ch 00");
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_KIT", ""), ("SUPERCI_HOST_CARRIED", carried.to_str().unwrap()), ("SUPERCI_HOST_FETCHED", &fetched)]);
     assert!(code == Some(1) && said.contains("Getting the VM's programs.") && !said.contains("Updating"), "{said}");
@@ -703,14 +794,14 @@ fn a_computer_deleted_in_a_folder_not_its_users_empties_its_own_and_says_so() {
 fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
     let (plane, asked) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"clear":true}"#)), Some((401, REMOVED))]);
     let folder = temp("clear");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
-    for (d, bytes) in [("cache/c/ns/e1", 10_000), ("registry", 20_000), ("disks", 30_000)] {
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    for (d, bytes) in [("cache/habc/ns/e1", 10_000), ("registry/habc", 20_000), ("disks", 30_000)] {
         std::fs::create_dir_all(folder.join(d)).unwrap();
         std::fs::write(folder.join(d).join("f"), vec![1u8; bytes]).unwrap();
     }
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
-    assert!(code == Some(1) && said.contains("Its caches are cleared, as asked."), "{said}");
-    assert!(!folder.join("cache").exists() && !folder.join("registry").exists() && folder.join("disks/f").exists());
+    assert!(code == Some(1) && said.contains("The caches of computers are cleared, as asked."), "{said}");
+    assert!(!folder.join("cache/habc").exists() && !folder.join("registry/habc").exists() && folder.join("disks/f").exists());
     let asked = asked.join().unwrap();
     let body: serde_json::Value = serde_json::from_str(asked[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     // (What each takes on the disk: at least its bytes.)
@@ -838,7 +929,7 @@ fn sweep(flow: &(dyn Fn(&[(&str, &str)]) -> String + Sync)) {
 /// A computer's folder joined to this control plane.
 fn joined_folder(plane: &str) -> std::path::PathBuf {
     let folder = temp("swept");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     folder
 }
 
