@@ -97,11 +97,11 @@ fn kept(folder: &Path) -> Option<Kept> { std::fs::read_to_string(folder.join("ho
 
 fn keep(folder: &Path, k: &Kept) -> Result<()> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
-    std::fs::create_dir_all(folder).map_err(failed).step()?;
+    std::fs::create_dir_all(folder).step().map_err(failed)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(&mut o.open(folder.join("host.json")).map_err(failed).step()?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
+    std::io::Write::write_all(&mut o.open(folder.join("host.json")).step().map_err(failed)?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
 }
 
 /// How long to wait between two asks (`SUPERCI_HOST_EVERY_MS` in tests), else `default_s`.
@@ -154,7 +154,7 @@ impl Give {
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
         // (Jobs while either image is ready: a Mac whose Linux image's disk cannot be made takes macOS jobs still.)
-        let image = vms.macos.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.is_ok());
+        let image = vms.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|i| i.is_ok());
         let macos = self.macos_jobs > 0 && image == Some(true);
         let jobs = if vms.ready() || macos { self.jobs } else { 0 };
         let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
@@ -249,16 +249,16 @@ impl Vms {
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (not for a stand-in's).
     fn free_gb(&self) -> Option<u64> {
-        if !matches!(*self.disk.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(_))) || stand_in().is_some() { return None }
+        if !matches!(*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) || stand_in().is_some() { return None }
         free_gb(self.jobs.parent()?)
     }
 
     /// Whether jobs can start here now (none while the image's disk is being made, or when it could not be).
-    fn ready(&self) -> bool { stand_in().is_some() || matches!(*self.disk.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(_))) }
+    fn ready(&self) -> bool { stand_in().is_some() || matches!(*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
 
     /// Why it takes no jobs, or no macOS jobs, for good (until it is started again): what its page says.
     fn notes(&self, macos_jobs: u32) -> Vec<String> {
-        let why = |d: &Disk| match &*d.lock().unwrap_or_else(|e| e.into_inner()) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
+        let why = |d: &Disk| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
         let mut notes = vec![];
         // (A Mac that takes macOS jobs takes those still.)
         let jobs = if macos_jobs > 0 { "Linux jobs" } else { "jobs" };
@@ -280,20 +280,20 @@ impl Vms {
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
         let (child, dir) = match stand_in() {
             Some(program) => {
-                let mut child = std::process::Command::new(program).arg(&name).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string()).step()?;
+                let mut child = std::process::Command::new(program).arg(&name).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().step().map_err(|e| e.to_string())?;
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
                 (child, None)
             }
             None if macos => {
-                let image = match &*self.macos.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its macOS image is still being made".into()) };
+                let image = match &*self.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its macOS image is still being made".into()) };
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).map_err(|e| e.to_string()).step()?;
+                job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).step().map_err(|e| e.to_string())?;
                 self.job_process(&dir, &name, cpu, memory_mb, minutes, true, &about).step()?
             }
             None => {
-                let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
+                let disk = match &*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).map_err(|e| e.to_string()).step()?;
+                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).step().map_err(|e| e.to_string())?;
                 self.job_process(&dir, &name, cpu, memory_mb, minutes, false, &about).step()?
             }
         };
@@ -305,13 +305,13 @@ impl Vms {
     #[allow(clippy::too_many_arguments)]
     fn job_process(&self, dir: &Path, name: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
         use std::os::unix::process::CommandExt;
-        let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string()).step()?;
-        let me = std::env::current_exe().map_err(|e| e.to_string()).step()?;
+        let log = std::fs::File::create(dir.join("job.log")).step().map_err(|e| e.to_string())?;
+        let me = std::env::current_exe().step().map_err(|e| e.to_string())?;
         let mut command = std::process::Command::new(me);
         command.arg("job").arg(format!("--dir={}", dir.display()));
         if let Some(k) = self.kit.as_ref().filter(|_| !macos) { command.arg(format!("--kit={k}")); }
         let child = command.process_group(0)
-            .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string()).step()?).stderr(log).spawn().map_err(|e| e.to_string()).step()?;
+            .stdin(std::process::Stdio::null()).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step().map_err(|e| e.to_string())?;
         let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
         Ok((child, Some(dir.to_path_buf())))
@@ -336,7 +336,7 @@ impl Vms {
     }
 
     /// Whether nothing is under way that a restart would cut: the job image's disk is made (or will not be).
-    fn quiet(&self) -> bool { self.disk.lock().unwrap_or_else(|e| e.into_inner()).is_some() && self.macos.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
+    fn quiet(&self) -> bool { self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() && self.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() }
 
     /// Ends a job's VM (its whole process group) and forgets it.
     fn stop(&mut self, name: &str) -> bool {
@@ -397,7 +397,7 @@ fn old_kits(folder: &Path) {
 /// runner's folder from GitHub's runner image over it.
 fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk, Option<String>) {
     let disk: Disk = Default::default();
-    let set = |d: &Disk, v| *d.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    let set = |d: &Disk, v| *d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(v);
     let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty());
     // (A kit given is used as it is; else this version's own is made in the folder, as the disk's first step.)
     let kit = match &given {
@@ -419,12 +419,12 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
     std::thread::spawn(move || {
         let ready = match fetch {
             None => Ok(()),
-            Some(dir) => { println!("  Getting the VM's programs."); *said.lock().unwrap_or_else(|e| e.into_inner()) = "Getting the VM's programs.".into(); vm::Kit::make(&dir).map(|_| ()) }
+            Some(dir) => { println!("  Getting the VM's programs."); *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = "Getting the VM's programs.".into(); vm::Kit::make(&dir).map(|_| ()) }
         }.and_then(|()| if cfg!(target_os = "linux") && std::fs::metadata("/dev/kvm").is_err() { Err("this computer has no KVM (/dev/kvm)".into()) } else { Ok(()) });
         // (What it says as it goes, said here; its last line, why it failed.)
         let got = ready.and_then(|()| command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())).and_then(|mut c| {
             let mut last = String::new();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&line); last = line }
+            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line); last = line }
             let mut out = String::new();
             let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
             match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
@@ -439,10 +439,10 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
 /// VMs need a program's main thread), when this Mac takes macOS jobs; else none, for good.
 fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
     let image: Disk = Default::default();
-    if jobs == 0 { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("this computer takes no macOS jobs".into())); return image }
+    if jobs == 0 { *image.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err("this computer takes no macOS jobs".into())); return image }
     // (One made already serves jobs at once, while a newer one is made beside it; it stays if that cannot be.)
     let ready = macos_ready(folder);
-    if let Some(r) = &ready { *image.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r.clone())) }
+    if let Some(r) = &ready { *image.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ok(r.clone())) }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "superci-host".into()));
     command.args(["macos".to_string(), format!("--folder={}", folder.display()), format!("--save={}x{}", size.0, size.1), format!("--places={jobs}")]);
@@ -451,7 +451,7 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
     std::thread::spawn(move || {
         let got = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string()).and_then(|mut c| {
             let mut last = String::new();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&line); last = line }
+            for line in std::io::BufRead::lines(std::io::BufReader::new(c.stderr.take().expect("piped"))).map_while(std::result::Result::ok) { println!("  {line}"); said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&line); last = line }
             let mut out = String::new();
             let _ = std::io::Read::read_to_string(&mut c.stdout.take().expect("piped"), &mut out);
             match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
@@ -461,7 +461,7 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
             (Err(e), Some(r)) => println!("A newer macOS jobs' image was not made ({}); jobs go on with {}.", e.trim_end_matches('.'), r.display()),
             (Err(e), None) => println!("The macOS jobs' image was not made: {}.", e.trim_end_matches('.')),
         }
-        if got.is_ok() || ready.is_none() { *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(got) }
+        if got.is_ok() || ready.is_none() { *made.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(got) }
     });
     image
 }
@@ -570,14 +570,14 @@ fn ask(plane: &str, path: &str, key: Option<&str>, body: &Value) -> std::result:
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(10))).build().into();
     let mut r = agent.post(&format!("{plane}{path}")).header("content-type", "application/json");
     if let Some(k) = key { r = r.header("authorization", &format!("Bearer {k}")) }
-    let mut r = r.send(body.to_string()).map_err(|e| e.to_string()).step()?;
+    let mut r = r.send(body.to_string()).step().map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
     Ok((status, serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()))
 }
 
 /// Joins: asks for a code, says it, and waits (ten minutes at most) for a person to approve it.
 fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
-    let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}"))).step()?;
+    let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).step().map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
     if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
     let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
     println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
@@ -693,8 +693,8 @@ fn serve(args: &Args) -> Result<()> {
             Ok((status, said)) => { if !down { println!("The control plane answered {status}{}; asking again.", said["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()) } down = true }
             Err(e) => { if !down { println!("The control plane did not answer ({e}); asking again.") } down = true }
         }
-        let making = |d: &Disk, said: &Said| match &*d.lock().unwrap_or_else(|e| e.into_inner()) {
-            None => json!({ "state": "making", "said": *said.lock().unwrap_or_else(|e| e.into_inner()) }),
+        let making = |d: &Disk, said: &Said| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            None => json!({ "state": "making", "said": *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }),
             Some(Ok(_)) => json!({ "state": "made" }),
             Some(Err(e)) => json!({ "state": "failed", "said": e }),
         };
@@ -719,7 +719,7 @@ fn service(args: &Args) -> Result<()> {
             let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
-            let exe = std::env::current_exe().map_err(|e| Fail::Failed(e.to_string())).step()?;
+            let exe = std::env::current_exe().step().map_err(|e| Fail::Failed(e.to_string()))?;
             let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
             println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
             if cfg!(target_os = "linux") { println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.") }
@@ -757,9 +757,9 @@ fn delete(args: &Args) -> Result<()> {
     }
     // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
     if folder.exists() {
-        for e in std::fs::read_dir(&folder).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display()))).step()?.flatten() {
+        for e in std::fs::read_dir(&folder).step().map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?.flatten() {
             let p = e.path();
-            if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(|e| Fail::Failed(format!("{}: {e}", p.display()))).step()?;
+            if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.step().map_err(|e| Fail::Failed(format!("{}: {e}", p.display())))?;
         }
         if let Err(e) = std::fs::remove_dir(&folder) {
             if e.kind() != std::io::ErrorKind::PermissionDenied { return Err(Fail::Failed(format!("{}: {e}", folder.display()))) }
@@ -792,9 +792,9 @@ fn run(args: &Args) -> Result<()> {
         // (A job's cache node alone, for its tests: its address, then serving till ended.)
         #[cfg(debug_assertions)]
         Some("cache-node") => {
-            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).map_err(|e| Fail::Failed(e.to_string())).step()?;
+            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).step().map_err(|e| Fail::Failed(e.to_string()))?;
             println!("{at}");
-            if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).map_err(|e| Fail::Failed(e.to_string())).step()?) }
+            if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).step().map_err(|e| Fail::Failed(e.to_string()))?) }
             loop { std::thread::sleep(Duration::from_secs(3600)) }
         }
         Some("help") | None => { println!("{HELP}"); Ok(()) }

@@ -27,16 +27,16 @@ pub fn fetch(version: &str, exe: &Path) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(120))).build().into();
     let url = format!("{}/v{version}/{}", releases(), file());
     let get = |url: &str, most: u64| -> Result<Vec<u8>, String> {
-        let mut r = agent.get(url).call().map_err(|e| format!("{url}: {e}")).step()?;
+        let mut r = agent.get(url).call().step().map_err(|e| format!("{url}: {e}"))?;
         r.body_mut().with_config().limit(most).read_to_vec().map_err(|e| format!("{url}: {e}"))
     };
     let sum = String::from_utf8_lossy(&get(&format!("{url}.sha256"), 4096).step()?).split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     let body = get(&url, 256 << 20).step()?;
     if format!("{:x}", Sha256::digest(&body)) != sum { return Err(format!("{url} is not the file its checksum names")) }
     let new = exe.with_extension("new");
-    std::fs::write(&new, &body).map_err(|e| format!("{}: {e}", new.display())).step()?;
+    std::fs::write(&new, &body).step().map_err(|e| format!("{}: {e}", new.display()))?;
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string()).step()?;
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).step().map_err(|e| e.to_string())?;
     // (A rename: a job's process running the old file keeps it.)
     std::fs::rename(&new, exe).map_err(|e| format!("{}: {e}", exe.display()))
 }

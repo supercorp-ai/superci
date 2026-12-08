@@ -164,7 +164,7 @@ mod disks {
     /// A system call's outcome: what failed, said, when it did.
     #[track_caller]
     fn sys(r: libc::c_int, what: impl FnOnce() -> String) -> Result<(), String> {
-        match r { 0 => Ok(()), _ => Err(format!("{}: {}", what(), std::io::Error::last_os_error())) }.step()
+        match r { 0 => Ok(()), _ => Err(std::io::Error::last_os_error()) }.step().map_err(|e| format!("{}: {e}", what()))
     }
 
     #[track_caller]
@@ -235,9 +235,10 @@ mod disks {
             writeln!(f, "{line}").step().map_err(|e| format!("{file}: {e}"))
         };
         if !etc.join("passwd").exists() || has("passwd") { return Ok(()) }
-        add("passwd", "runner:x:1001:1001:runner:/home/runner:/bin/bash")?;
-        if !has("group") { add("group", "runner:x:1001:")? }
-        if etc.join("shadow").exists() && !has("shadow") { add("shadow", "runner:*:19000:0:99999:7:::")? }
+        // (Each added as a step of its own too.)
+        add("passwd", "runner:x:1001:1001:runner:/home/runner:/bin/bash").step()?;
+        if !has("group") { add("group", "runner:x:1001:").step()? }
+        if etc.join("shadow").exists() && !has("shadow") { add("shadow", "runner:*:19000:0:99999:7:::").step()? }
         if etc.join("sudoers.d").is_dir() {
             let at = etc.join("sudoers.d/runner");
             std::fs::write(&at, "runner ALL=(ALL) NOPASSWD:ALL\n").step().map_err(|e| format!("sudoers: {e}"))?;
@@ -256,10 +257,11 @@ mod disks {
         write!(s, "GET /{path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n").step().map_err(|e| format!("{url}: {e}"))?;
         let mut r = BufReader::new(s);
         let mut head = vec![];
-        while !head.ends_with(b"\r\n\r\n") {
+        loop {
             let mut b = [0u8];
             r.read_exact(&mut b).step().map_err(|e| format!("{url}: {e}"))?;
             head.push(b[0]);
+            if head.ends_with(b"\r\n\r\n") { break }
         }
         let head = String::from_utf8_lossy(&head);
         if !head.starts_with("HTTP/1.1 200") { return Err(format!("{url}: {}", head.lines().next().unwrap_or_default())) }

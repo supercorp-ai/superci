@@ -11,6 +11,7 @@ pub trait Fault { fn fault(said: String) -> Self; }
 impl Fault for String { fn fault(said: String) -> Self { said } }
 impl Fault for std::io::Error { fn fault(said: String) -> Self { std::io::Error::other(said) } }
 impl Fault for crate::Fail { fn fault(said: String) -> Self { crate::Fail::Failed(said) } }
+impl Fault for ureq::Error { fn fault(said: String) -> Self { ureq::Error::Io(std::io::Error::other(said)) } }
 
 pub trait Step { fn step(self) -> Self; }
 
@@ -33,7 +34,7 @@ impl<T, E: Fault> Step for Result<T, E> {
 fn failing(name: &str) -> bool {
     use std::sync::Mutex;
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if seen.iter().any(|s| s == name) { return false }
     seen.push(name.to_string());
     let fails = std::env::var("SUPERCI_HOST_FAULT").is_ok_and(|f| f == name);

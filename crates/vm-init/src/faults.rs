@@ -32,7 +32,7 @@ impl<T, E: Fault> Step for Result<T, E> {
 fn failing(name: &str) -> bool {
     use std::sync::Mutex;
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if seen.iter().any(|s| s == name) { return false }
     seen.push(name.to_string());
     if std::env::var_os("SUPERCI_INIT_FAULTS").is_some() { println!("superci-init step {name}") }

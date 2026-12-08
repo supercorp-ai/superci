@@ -259,7 +259,9 @@ fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String {
     let dir = temp("job");
     let image = dir.join("image.raw");
     std::fs::File::create(&image).unwrap().set_len(1 << 20).unwrap();
-    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256 }).to_string()).unwrap();
+    // (With its cache node and Docker Hub mirror, as the service gives them.)
+    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256,
+        "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())])
         .envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let end = Instant::now() + Duration::from_secs(30);
@@ -275,6 +277,9 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
     // Its time over as it starts: its VM ended, so said.
     let said = a_job(&kit, &[]);
     assert!(said.contains("The job's VM its longest time passed."), "{said}");
+    // A folder with no job in it: said.
+    let out = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", temp("nojob").display()), &format!("--kit={}", kit.display())]).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no job.json"), "{out:?}");
     // A folder for its network's socket too long for one: said, and that folder gone.
     let long = temp(&"t".repeat(120));
     let said = a_job(&kit, &[("TMPDIR", long.to_str().unwrap())]);

@@ -435,8 +435,8 @@ fn a_runner_account_is_added_where_an_image_has_none_and_only_there() {
     let (lines, image) = make("runner-has", etc(&[("etc/passwd", b"runner:x:1:1::/:/bin/sh\n")]), |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
     assert!(said(&lines, "build: /dev/vda made, 1 files"), "{lines:#?}");
     assert_eq!(debugfs(&image, "cat /etc/passwd"), "runner:x:1:1::/:/bin/sh\n");
-    // No accounts at all, no layers: an empty disk.
-    let (lines, image) = make("runner-none", vec![], |at| build(at, &[]), vec![]).unwrap();
+    // No accounts at all, a layer with nothing in it, and one emptying a folder no layer made: an empty disk.
+    let (lines, image) = make("runner-none", vec![("/1.tar.gz", layer(&[])), ("/2.tar.gz", layer(&[("n/.wh..wh..opq", 'f', b"")]))], |at| build(at, &["/1.tar.gz", "/2.tar.gz"]), vec![]).unwrap();
     assert!(said(&lines, "build: /dev/vda made, 0 files"), "{lines:#?}");
     assert_eq!(names(&image, "/"), ["lost+found/"]);
     // A group file missing where it is to be added to: the disk is not made, and why said.

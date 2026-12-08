@@ -104,13 +104,13 @@ impl Node {
         rewrite(&mut said, &mut named);
         if named.iter().any(|n| !name_ok(n)) { return reply(c, 502, "", b"the control plane named an object this computer does not take") }
         if reads && named.iter().any(|n| !self.dir.join(n).is_file()) { said = serde_json::json!({ "hit": false }) }
-        else { self.allowed.lock().unwrap_or_else(|e| e.into_inner()).extend(named.into_iter().map(|n| (reads, n))) }
+        else { self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(named.into_iter().map(|n| (reads, n))) }
         reply(c, status, "content-type: application/json\r\n", said.to_string().as_bytes())
     }
 
     /// An object the job was given to read, whole or the range it asks for; used now (it goes last).
     fn read(&self, c: &mut TcpStream, name: &str, range: Option<&str>) -> std::io::Result<()> {
-        if !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&(true, name.to_string())) { return reply(c, 403, "", b"") }
+        if !self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&(true, name.to_string())) { return reply(c, 403, "", b"") }
         let Ok(mut f) = std::fs::File::open(self.dir.join(name)) else { return reply(c, 404, "", b"") };
         let size = f.metadata().step()?.len();
         let _ = f.set_modified(SystemTime::now());
@@ -132,14 +132,14 @@ impl Node {
 
     /// An object the job was given to write, once: kept whole or not at all.
     fn write(&self, c: &mut TcpStream, name: &str, body: &mut impl Read, length: u64) -> std::io::Result<()> {
-        if !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&(false, name.to_string())) { return reply(c, 403, "", b"") }
+        if !self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&(false, name.to_string())) { return reply(c, 403, "", b"") }
         let at = self.dir.join(name);
         let part = at.with_extension(format!("part-{}", std::process::id()));
         std::fs::create_dir_all(at.parent().unwrap_or(&self.dir)).step()?;
         let copied = std::fs::File::create(&part).and_then(|mut f| std::io::copy(body, &mut f));
         match copied {
             // (Written once: what is kept is not written over by the job afterwards.)
-            Ok(n) if n == length && self.allowed.lock().unwrap_or_else(|e| e.into_inner()).remove(&(false, name.to_string())) => { std::fs::rename(&part, &at).step()?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
+            Ok(n) if n == length && self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(false, name.to_string())) => { std::fs::rename(&part, &at).step()?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
             _ => { let _ = std::fs::remove_file(&part); reply(c, 400, "", b"not all of it came") }
         }
     }

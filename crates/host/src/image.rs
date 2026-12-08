@@ -59,7 +59,7 @@ impl Registry {
         let params = challenge.strip_prefix("Bearer ").ok_or_else(|| format!("{}: asks for a sign-in", self.repo)).step()?;
         let field = |k: &str| params.split(',').find_map(|p| p.trim().strip_prefix(&format!("{k}=")).map(|v| v.trim_matches('"').to_string())).unwrap_or_default();
         let url = format!("{}?service={}&scope={}", field("realm"), field("service"), field("scope"));
-        let v: serde_json::Value = self.agent.get(&url).call().map_err(|e| e.to_string()).step()?.body_mut().read_json().map_err(|e| e.to_string()).step()?;
+        let v: serde_json::Value = self.agent.get(&url).call().step().map_err(|e| e.to_string())?.body_mut().read_json().step().map_err(|e| e.to_string())?;
         v["token"].as_str().or(v["access_token"].as_str()).map(str::to_string).ok_or_else(|| format!("{}: no token", self.repo))
     }
 
@@ -102,7 +102,7 @@ pub fn disk_name(images: &[(&str, &str)]) -> String {
 /// is not fetched again). The digest of its manifest.
 pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String> {
     let (mut reg, digest, m) = manifest(reference)?;
-    std::fs::create_dir_all(blobs).map_err(|e| e.to_string()).step()?;
+    std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
     let mut layers = vec![];
     for l in m["layers"].as_array().into_iter().flatten() {
         let d = l["digest"].as_str().unwrap_or_default().to_string();
@@ -113,17 +113,17 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
             let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
             if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
             let part = file.with_extension("part");
-            let mut out = std::fs::File::create(&part).map_err(|e| e.to_string()).step()?;
+            let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
             let (mut hash, mut b, mut body) = (Sha256::new(), vec![0; 1 << 20], r.body_mut().with_config().limit(u64::MAX).reader());
             loop {
-                let n = body.read(&mut b).map_err(|e| format!("{reference}: layer {d}: {e}")).step()?;
+                let n = body.read(&mut b).step().map_err(|e| format!("{reference}: layer {d}: {e}"))?;
                 if n == 0 { break }
                 hash.update(&b[..n]);
-                out.write_all(&b[..n]).map_err(|e| e.to_string()).step()?;
+                out.write_all(&b[..n]).step().map_err(|e| e.to_string())?;
             }
             let got = format!("sha256:{:x}", hash.finalize());
             if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{reference}: layer {d} came as {got}")) }
-            std::fs::rename(&part, &file).map_err(|e| e.to_string()).step()?;
+            std::fs::rename(&part, &file).step().map_err(|e| e.to_string())?;
         }
         layers.push(d);
     }
@@ -160,19 +160,19 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path)
     let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>());
     let disk = disks.join(&name);
     if disk.exists() { return Ok(disk) }
-    std::fs::create_dir_all(disks).map_err(|e| e.to_string()).step()?;
+    std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;
     // (Sparse, four times the layers' size and 4 GB at least: what is not written takes no room.)
     let size: u64 = images.iter().flat_map(|i| &i.layers).map(|d| std::fs::metadata(blobs.join(d.replace(':', "-"))).map_or(0, |m| m.len())).sum();
     let part = disk.with_extension("part");
-    std::fs::File::create(&part).and_then(|f| f.set_len((size * 4).max(4 << 30).next_multiple_of(1 << 20))).map_err(|e| e.to_string()).step()?;
-    let at = serve_blobs(blobs.to_path_buf()).map_err(|e| e.to_string()).step()?;
+    std::fs::File::create(&part).and_then(|f| f.set_len((size * 4).max(4 << 30).next_multiple_of(1 << 20))).step().map_err(|e| e.to_string())?;
+    let at = serve_blobs(blobs.to_path_buf()).step().map_err(|e| e.to_string())?;
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only })).collect::<Vec<_>>()).collect();
     let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
     let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
     let _ = std::fs::remove_dir_all(&dir);
     match ended.console.lines().find(|l| l.contains("build: ")) {
-        Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).map_err(|e| e.to_string()).step()?; Ok(disk) }
+        Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }
         said => { let _ = std::fs::remove_file(&part); Err(format!("the image's disk was not made: {}", said.map(str::to_string).unwrap_or_else(|| format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))))) }
     }
 }
