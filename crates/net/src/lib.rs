@@ -337,12 +337,14 @@ impl Net {
                 let _ = f.go.send(());
             }
             // (The far end's end comes after all it sent was given to the VM: its reader reads on only when
-            // nothing is pending.)
+            // nothing is pending. Its socket changed so is polled again before it is let go: its FIN or reset sent.)
+            let before = s.state();
             match f.ended {
                 Some(true) => s.close(),
                 Some(false) => s.abort(),
                 _ => {}
             }
+            moved |= s.state() != before;
             if !f.writing && s.can_recv() {
                 let mut b = vec![0; s.recv_queue()];
                 let n = s.recv_slice(&mut b).unwrap_or(0);
