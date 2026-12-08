@@ -1036,6 +1036,34 @@ fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::
 const REG_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
 const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
+/// `npx @superci/host`: its launcher (npm-host/) fetches this version's program from the release once, only when signed
+/// with the release key, keeps it in SuperCI's folder and runs it with what it was given; from then on it runs that one.
+#[test]
+fn the_npm_launcher_fetches_a_signed_program_once_and_runs_it() {
+    let launcher = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../npm-host/bin/superci-host.js");
+    let new: &'static str = "#!/bin/sh\necho \"ran: $*\"\n";
+    let system = format!("{}-{}", if cfg!(target_os = "macos") { "darwin" } else { "linux" }, if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" });
+    let run = |releases: &str, home: &std::path::Path| Command::new("node").arg(&launcher).args(["serve", "--x"]).env("SUPERCI_HOME", home).env("SUPERCI_HOST_RELEASES", releases).env("SUPERCI_HOST_SIGNED_BY", signer()).output().unwrap();
+    let home = temp("npm-home");
+    let (releases, asked) = scripted(vec![Some((200, signature(new.as_bytes()))), Some((200, new))]);
+    let o = run(&releases, &home);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ran: serve --x") && home.join("bin/superci-host").is_file(), "{o:?}");
+    let asked = asked.join().unwrap();
+    assert!(asked[0].starts_with(&format!("GET /v0.0.0/superci-host-{system}.sig ")) && asked[1].starts_with(&format!("GET /v0.0.0/superci-host-{system} ")), "{asked:?}");
+    // (Kept: run again, nothing asked of the releases.)
+    let o = run("http://127.0.0.1:9", &home);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ran: serve --x"), "{o:?}");
+    // Not signed with the release key, not there, or no release at all: said, and nothing kept.
+    for (script, said) in [(vec![Some((200, "AAAA")), Some((200, new))], "is not signed with SuperCI's release key"), (vec![Some((404, ""))], ": 404")] {
+        let other = temp("npm-other");
+        let (releases, _) = scripted(script);
+        let o = run(&releases, &other);
+        assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains(said) && !other.join("bin").exists(), "{o:?}");
+    }
+    let o = run("http://127.0.0.1:9", &temp("npm-none"));
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("http://127.0.0.1:9/v0.0.0/"), "{o:?}");
+}
+
 /// A test's release key in place of SuperCI's (`SUPERCI_HOST_SIGNED_BY`): its public half, and a file's signature
 /// with it as a release gives it (DER, in base64).
 fn test_key() -> p256::ecdsa::SigningKey { p256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap() }

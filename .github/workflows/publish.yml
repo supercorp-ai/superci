@@ -40,7 +40,7 @@ jobs:
           id=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm:registry.npmjs.org" | jq -r .value)
           echo "$id" | cut -d. -f2 | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }' | base64 -d | jq '{repository, repository_id, repository_owner, repository_owner_id, repository_visibility, workflow_ref, ref, event_name, runner_environment}'
           failed=0
-          for package in $(jq -r '.targets[].package' npm/targets.json) $(jq -r .name npm/package.json); do
+          for package in $(jq -r '.targets[].package' npm/targets.json) $(jq -r .name npm/package.json) $(jq -r .name npm-host/package.json); do
             answer=$(curl -sS -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $id" "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$(echo "$package" | sed 's|/|%2f|')")
             if [ "$answer" = "201" ] || [ "$answer" = "200" ]; then echo "$package: trusted"; else echo "$package: $answer $(jq -c 'del(.token)' "$RUNNER_TEMP/answer.json" 2>/dev/null)"; failed=1; fi
           done
@@ -315,6 +315,7 @@ jobs:
           # (The key superci-host carries is this one's public half.)
           carried=$(sed -n 's/^const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/host/src/update.rs)
           [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key superci-host carries." >&2; exit 1; }
+          grep -q "\"$carried\"" npm-host/bin/superci-host.js || { echo "@superci/host carries another key than superci-host." >&2; exit 1; }
           openssl dgst -sha256 -sign "$k" host/${{ matrix.file }} | base64 | tr -d '\n' > host/${{ matrix.file }}.sig
           rm "$k"
       - uses: actions/upload-artifact@v4
@@ -433,6 +434,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: gh release upload "v$RELEASE_VERSION" host/* --clobber
+      # (After superci-host is on the release: the launcher fetches it from there.)
+      - name: "@superci/host (npx @superci/host)"
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$(npm view "@superci/host@$RELEASE_VERSION" version 2>/dev/null)" ]; then echo "@superci/host@$RELEASE_VERSION is on npm already"; else npm publish target/npm/superci-host-[0-9]*.tgz --access public; fi
 
   crates:
     # `cargo install superci`: the same source, with what the build job built inside it (superci-programs-*).
