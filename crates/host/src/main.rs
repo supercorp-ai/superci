@@ -103,7 +103,7 @@ fn folder(args: &Args) -> Option<PathBuf> {
 
 /// Where this computer serves from, kept for its app and later commands (see `folder`).
 fn served_at(folder: &Path) {
-    if let Some(home) = superci_home() { let _ = std::fs::create_dir_all(&home).and_then(|()| std::fs::write(home.join("host-at"), std::path::absolute(folder).unwrap_or(folder.into()).display().to_string())); }
+    let _ = superci_home().map(|home| std::fs::create_dir_all(&home).and_then(|()| std::fs::write(home.join("host-at"), std::path::absolute(folder).unwrap_or(folder.into()).display().to_string())));
 }
 
 /// Where it stands, for this computer's app (`status.json` in its folder, written whole each time): joining (its
@@ -610,6 +610,8 @@ fn macos_image(_: &Args) -> Result<()> {
     if let Some(made) = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE") {
         // (As a Mac without room for Apple's download says.)
         if let Some(free) = free_gb(Path::new(&made)).filter(|f| *f < 60) { return Err(Fail::Failed(format!("their image needs about 60 GB here while it is made, and {free} GB is free. {SHORT}, or --macos-jobs=0"))) }
+        // (A detail, set in as the real one's are: not kept as what it is doing.)
+        eprintln!("  (made by a stand-in)");
         println!("{}", Path::new(&made).display());
         return Ok(())
     }

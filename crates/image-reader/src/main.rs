@@ -447,7 +447,7 @@ mod linux {
                 "dropped": dropped, "failed": failed, "kept_bytes": s.state.lock().unwrap().kept_bytes, "seconds": started.elapsed().as_secs() });
             // (Whole or not at all, for one reading it meanwhile.)
             let part = format!("{dir}/stats.json.part");
-            if std::fs::write(&part, stats.to_string()).is_ok() { let _ = std::fs::rename(&part, format!("{dir}/stats.json")); }
+            let _ = std::fs::write(&part, stats.to_string()).and_then(|()| std::fs::rename(&part, format!("{dir}/stats.json")));
             if let Some(file) = &record { let used = s.state.lock().unwrap().used.clone(); let _ = std::fs::write(file, serde_json::to_string(&used).unwrap_or_default()); }
           } }); }
 

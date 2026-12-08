@@ -697,7 +697,7 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
 
     // A file not signed with the release key (no signature, one of something else, or by another key): not put in
     // place, said once, and not asked for again soon.
-    for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab"), (sum, "04a")] {
+    for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab"), (sum, "04a"), (sum, "a\u{e9}")] {
         let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
         let (releases, _) = scripted(vec![Some((200, sig)), Some((200, new))]);
         let (code, said, now) = run_with(&plane, &releases, &[("SUPERCI_HOST_SIGNED_BY", signed_by)]);
