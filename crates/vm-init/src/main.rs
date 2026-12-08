@@ -11,6 +11,9 @@
 //!
 //! `mke2fs` is beside it, at `/mke2fs` (a static build of e2fsprogs').
 
+#[cfg(target_os = "linux")]
+mod faults;
+
 fn main() {
     #[cfg(target_os = "linux")]
     linux::run();
@@ -143,6 +146,7 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 mod disks {
+    use crate::faults::Step;
     use serde_json::Value;
     use std::ffi::CString;
     use std::io::{BufReader, Read, Write};
@@ -154,17 +158,22 @@ mod disks {
 
     fn c(s: &str) -> CString { CString::new(s).unwrap_or_default() }
 
+    /// A system call's outcome: what failed, said, when it did.
+    #[track_caller]
+    fn sys(r: libc::c_int, what: impl FnOnce() -> String) -> Result<(), String> {
+        match r { 0 => Ok(()), _ => Err(format!("{}: {}", what(), std::io::Error::last_os_error())) }.step()
+    }
+
+    #[track_caller]
     fn mount(what: &str, at: &str, kind: &str, flags: libc::c_ulong, data: &str) -> Result<(), String> {
         let _ = std::fs::create_dir_all(at);
         // SAFETY: mount(2) with valid strings.
-        match unsafe { libc::mount(c(what).as_ptr(), c(at).as_ptr(), c(kind).as_ptr(), flags, c(data).as_ptr().cast()) } {
-            0 => Ok(()),
-            _ => Err(format!("{what} not mounted at {at}: {}", std::io::Error::last_os_error())),
-        }
+        sys(unsafe { libc::mount(c(what).as_ptr(), c(at).as_ptr(), c(kind).as_ptr(), flags, c(data).as_ptr().cast()) }, || format!("{what} not mounted at {at}"))
     }
 
+    #[track_caller]
     fn format(disk: &str) -> Result<(), String> {
-        let out = std::process::Command::new(MKE2FS).args(["-q", "-F", "-t", "ext4", "-E", "lazy_itable_init=1,lazy_journal_init=1", disk]).output().map_err(|e| format!("{MKE2FS}: {e}"))?;
+        let out = std::process::Command::new(MKE2FS).args(["-q", "-F", "-t", "ext4", "-E", "lazy_itable_init=1,lazy_journal_init=1", disk]).output().step().map_err(|e| format!("{MKE2FS}: {e}"))?;
         out.status.success().then_some(()).ok_or_else(|| format!("{disk} not formatted: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
 
@@ -175,16 +184,16 @@ mod disks {
             mount(base, "/lower", "ext4", libc::MS_RDONLY, "")?;
             format(own)?;
             mount(own, "/upper", "ext4", 0, "")?;
-            for d in ["/upper/data", "/upper/work"] { std::fs::create_dir_all(d).map_err(|e| e.to_string())? }
+            for d in ["/upper/data", "/upper/work"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
             mount("overlay", "/newroot", "overlay", 0, "lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work")?;
             // Docker's files on the job's own disk itself (its overlay2 cannot be on an overlay), as on a machine.
-            for d in ["/upper/docker", "/newroot/var/lib/docker"] { std::fs::create_dir_all(d).map_err(|e| e.to_string())? }
+            for d in ["/upper/docker", "/newroot/var/lib/docker"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
             mount("/upper/docker", "/newroot/var/lib/docker", "", libc::MS_BIND, "")?;
-            std::env::set_current_dir("/newroot").map_err(|e| e.to_string())?;
+            std::env::set_current_dir("/newroot").step().map_err(|e| e.to_string())?;
             mount(".", "/", "", libc::MS_MOVE, "")?;
             // SAFETY: chroot(2) into the folder just moved to /.
-            match unsafe { libc::chroot(c(".").as_ptr()) } { 0 => Ok(()), _ => Err(format!("chroot: {}", std::io::Error::last_os_error())) }?;
-            std::env::set_current_dir("/").map_err(|e| e.to_string())?;
+            sys(unsafe { libc::chroot(c(".").as_ptr()) }, || "chroot".into())?;
+            std::env::set_current_dir("/").step().map_err(|e| e.to_string())?;
             crate::linux::mounts();
             Ok::<(), String>(())
         })();
@@ -218,8 +227,8 @@ mod disks {
         let has = |file: &str| std::fs::read_to_string(etc.join(file)).is_ok_and(|t| t.lines().any(|l| l.starts_with("runner:")));
         let add = |file: &str, line: &str| -> Result<(), String> {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(etc.join(file)).map_err(|e| format!("{file}: {e}"))?;
-            writeln!(f, "{line}").map_err(|e| format!("{file}: {e}"))
+            let mut f = std::fs::OpenOptions::new().append(true).open(etc.join(file)).step().map_err(|e| format!("{file}: {e}"))?;
+            writeln!(f, "{line}").step().map_err(|e| format!("{file}: {e}"))
         };
         if !etc.join("passwd").exists() || has("passwd") { return Ok(()) }
         add("passwd", "runner:x:1001:1001:runner:/home/runner:/bin/bash")?;
@@ -227,8 +236,8 @@ mod disks {
         if etc.join("shadow").exists() && !has("shadow") { add("shadow", "runner:*:19000:0:99999:7:::")? }
         if etc.join("sudoers.d").is_dir() {
             let at = etc.join("sudoers.d/runner");
-            std::fs::write(&at, "runner ALL=(ALL) NOPASSWD:ALL\n").map_err(|e| format!("sudoers: {e}"))?;
-            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o440)).map_err(|e| format!("sudoers: {e}"))?;
+            std::fs::write(&at, "runner ALL=(ALL) NOPASSWD:ALL\n").step().map_err(|e| format!("sudoers: {e}"))?;
+            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o440)).step().map_err(|e| format!("sudoers: {e}"))?;
         }
         Ok(())
     }
@@ -238,14 +247,14 @@ mod disks {
     fn unpack(url: &str, only: &str, to: &Path) -> Result<u64, String> {
         let rest = url.strip_prefix("http://").ok_or_else(|| format!("{url}: not http://"))?;
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let mut s = TcpStream::connect(host).map_err(|e| format!("{url}: {e}"))?;
+        let mut s = TcpStream::connect(host).step().map_err(|e| format!("{url}: {e}"))?;
         let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
-        write!(s, "GET /{path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n").map_err(|e| format!("{url}: {e}"))?;
+        write!(s, "GET /{path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n").step().map_err(|e| format!("{url}: {e}"))?;
         let mut r = BufReader::new(s);
         let mut head = vec![];
         while !head.ends_with(b"\r\n\r\n") {
             let mut b = [0u8];
-            r.read_exact(&mut b).map_err(|e| format!("{url}: {e}"))?;
+            r.read_exact(&mut b).step().map_err(|e| format!("{url}: {e}"))?;
             head.push(b[0]);
         }
         let head = String::from_utf8_lossy(&head);
@@ -256,9 +265,9 @@ mod disks {
         tar.set_unpack_xattrs(true);
         tar.set_overwrite(true);
         let mut n = 0;
-        for entry in tar.entries().map_err(|e| format!("{url}: {e}"))? {
-            let mut entry = entry.map_err(|e| format!("{url}: {e}"))?;
-            let path = entry.path().map_err(|e| format!("{url}: {e}"))?.into_owned();
+        for entry in tar.entries().step().map_err(|e| format!("{url}: {e}"))? {
+            let mut entry = entry.step().map_err(|e| format!("{url}: {e}"))?;
+            let path = entry.path().step().map_err(|e| format!("{url}: {e}"))?.into_owned();
             if !path.starts_with(only) || path.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) { continue }
             let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let parent: PathBuf = to.join(path.parent().unwrap_or(Path::new("")));
@@ -273,13 +282,13 @@ mod disks {
             if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() != entry.header().entry_type().is_dir()) { remove(&at) }
             // (A hard link to a file of the image, made here: the target named from the image's root.)
             if entry.header().entry_type() == tar::EntryType::Link {
-                let target = entry.link_name().map_err(|e| format!("{url}: {e}"))?.unwrap_or_default().into_owned();
+                let target = entry.link_name().step().map_err(|e| format!("{url}: {e}"))?.unwrap_or_default().into_owned();
                 // (Not one to a place outside the image, nor to a file of a part not taken.)
                 if target.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) || !target.starts_with(only) { continue }
                 remove(&at);
-                std::fs::hard_link(to.join(&target), &at).map_err(|e| format!("{url}: {} to {}: {e}", path.display(), target.display()))?;
+                std::fs::hard_link(to.join(&target), &at).step().map_err(|e| format!("{url}: {} to {}: {e}", path.display(), target.display()))?;
             } else {
-                entry.unpack_in(to).map_err(|e| format!("{url}: {}: {}", path.display(), chain(&e)))?;
+                entry.unpack_in(to).step().map_err(|e| format!("{url}: {}: {}", path.display(), chain(&e)))?;
             }
             n += 1;
         }

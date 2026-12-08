@@ -64,9 +64,14 @@ fn carry_evidence(root: &Path) {
     }
 }
 
+/// What a VM is given besides its root: its disks (each writable or not), and values for its init (on the kernel's
+/// command line).
+#[derive(Default, Clone)]
+struct Given { disks: Vec<(PathBuf, bool)>, env: Vec<String> }
+
 /// A VM booted from `root` on the network device at `net` (none: without one), until it ends (a minute at most):
 /// what its console said.
-fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>) -> Vec<String> {
+fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) -> Vec<String> {
     let fs = dir.join("fs.sock");
     let _ = std::fs::remove_file(&fs);
     let virtiofsd = Command::new(kit.join("virtiofsd"))
@@ -76,13 +81,14 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>) -> Vec<String> 
     while !fs.exists() { assert!(t.elapsed() < Duration::from_secs(10), "virtiofsd's socket"); std::thread::sleep(Duration::from_millis(20)) }
     // (The measured run's values, for init: the kernel gives it what it does not know as its environment.)
     let measured: String = evidence().iter().chain(&[("SUPERCOV_CONTAINER".to_string(), "1".to_string())]).filter(|_| !evidence().is_empty())
-        .map(|(k, v)| format!(" {k}={v}")).collect();
+        .map(|(k, v)| format!(" {k}={v}")).chain(given.env.iter().map(|e| format!(" {e}"))).collect();
     let mut ch = Command::new(kit.join("cloud-hypervisor"));
     ch.args(["--kernel", &kit.join("vmlinux").to_string_lossy()])
         .args(["--cmdline", &format!("console=ttyS0 quiet panic=-1 root=superci rootfstype=virtiofs rw init=/init{measured}")])
         .args(["--cpus", "boot=2", "--memory", "size=512M,shared=on", "--fs", &format!("tag=superci,socket={},num_queues=1,queue_size=512", fs.display())])
         .args(["--serial", "tty", "--console", "off"]);
     if let Some(net) = net { ch.args(["--net", &format!("vhost_user=true,socket={},num_queues=2,queue_size=256", net.display())]); }
+    if !given.disks.is_empty() { ch.arg("--disk").args(given.disks.iter().map(|(d, rw)| format!("path={},readonly={}", d.display(), if *rw { "off" } else { "on" }))); }
     let mut ch = ch.stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
     let pid = ch.id() as i32;
     let watch = std::thread::spawn(move || {
@@ -113,9 +119,11 @@ impl Network {
         Network { stack: Stack::start(stack_end, settings), vm_end, socket: dir.join("net.sock") }
     }
 
-    fn boot(&self, kit: &Path, dir: &Path, root: &Path) -> Vec<String> {
+    fn boot(&self, kit: &Path, dir: &Path, root: &Path) -> Vec<String> { self.boot_given(kit, dir, root, &Given::default()) }
+
+    fn boot_given(&self, kit: &Path, dir: &Path, root: &Path, given: &Given) -> Vec<String> {
         let served = vhost::serve(&self.socket, self.vm_end.try_clone().unwrap()).unwrap();
-        let lines = boot(kit, dir, root, Some(&self.socket));
+        let lines = boot(kit, dir, root, Some(&self.socket), given);
         served.join().unwrap();
         lines
     }
@@ -179,7 +187,7 @@ fn a_vm_without_a_network_says_so_and_ends_without_a_job() {
     let Some(kit) = kit() else { return };
     let dir = folder("alone");
     let root = root(&dir);
-    let lines = boot(&kit, &dir, &root, None);
+    let lines = boot(&kit, &dir, &root, None, &Given::default());
     assert!(said(&lines, "network: not set") && said(&lines, "no job: no config") && said(&lines, "power off"), "{lines:#?}");
 }
 
@@ -234,4 +242,250 @@ fn in_the_vm() {
         Ok(n) => println!("check: download {} MB in {secs:.2} s = {:.0} MB/s", n >> 20, (n >> 20) as f64 / secs),
         Err(e) => println!("check: download failed: {e}"),
     }
+}
+
+/// mke2fs as `./build.sh` made it (static): what init formats disks with, at `/mke2fs` in a root that makes them.
+fn mke2fs() -> Option<PathBuf> {
+    // (A coverage tool builds from a copy of the sources: `SUPERCI_BUILT` names the checkout `./build.sh` built in.)
+    let built = std::env::var("SUPERCI_BUILT").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let made = built.join("target/vm/x86_64/mke2fs");
+    if !made.exists() && std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no mke2fs here (target/vm), and this run skips nothing") }
+    made.exists().then_some(made)
+}
+
+/// A disk of `mb` MB (sparse) in `dir`.
+fn disk(dir: &Path, name: &str, mb: u64) -> PathBuf {
+    let d = dir.join(name);
+    std::fs::File::create(&d).unwrap().set_len(mb << 20).unwrap();
+    d
+}
+
+/// A layer as a registry has it (a gzipped tar), its entries as said: `(path, kind, what)`, kind `f` a file holding
+/// `what`, `x` one that runs, `d` a folder, `l` a hard link to `what`. Names are written as they are, `..` too (as a
+/// layer made to escape would have them).
+fn layer(entries: &[(&str, char, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()));
+    for (path, kind, what) in entries {
+        let mut h = tar::Header::new_gnu();
+        let gnu = h.as_gnu_mut().unwrap();
+        gnu.name[..path.len()].copy_from_slice(path.as_bytes());
+        if *kind == 'l' { gnu.linkname[..what.len()].copy_from_slice(what) }
+        h.set_entry_type(match kind { 'd' => tar::EntryType::Directory, 'l' => tar::EntryType::Link, _ => tar::EntryType::Regular });
+        h.set_mode(if matches!(kind, 'd' | 'x') { 0o755 } else { 0o644 });
+        h.set_uid(0);
+        h.set_gid(0);
+        let data: &[u8] = if *kind == 'f' || *kind == 'x' { what } else { b"" };
+        h.set_size(data.len() as u64);
+        h.set_cksum();
+        tar.append(&h, data).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+/// A server on the computer's own address the job's network lets through to: each path's answer, `/closed` closing
+/// before it says anything, any other path not found. Its address.
+fn layers(here: std::net::Ipv4Addr, served: Vec<(&'static str, Vec<u8>)>) -> SocketAddrV4 {
+    let server = TcpListener::bind((IpAddr::V4(here), 0)).unwrap();
+    let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+    std::thread::spawn(move || for mut c in server.incoming().flatten() {
+        let mut line = String::new();
+        let _ = BufReader::new(c.try_clone().unwrap()).read_line(&mut line);
+        let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+        if path == "/closed" { continue }
+        let _ = match served.iter().find(|(p, _)| *p == path) {
+            Some((_, body)) => write!(c, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len()).and_then(|_| c.write_all(body)),
+            None => c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"),
+        };
+    });
+    at
+}
+
+/// What debugfs says of a disk's files (read without mounting it): `debugfs -R COMMAND`.
+fn debugfs(disk: &Path, command: &str) -> String {
+    let out = Command::new("debugfs").env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin").args(["-R", command]).arg(disk).output().expect("debugfs (e2fsprogs)");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A folder's names on a disk, each with `/` after it when a folder.
+fn names(disk: &Path, folder: &str) -> Vec<String> {
+    let mut names: Vec<String> = debugfs(disk, &format!("ls -p {folder}")).lines().filter_map(|l| {
+        let f: Vec<&str> = l.split('/').collect();
+        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if f[2].starts_with("40") { "/" } else { "" }))
+    }).collect();
+    names.sort();
+    names
+}
+
+/// The layers an image is made of in `an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it`: files, folders
+/// and links, a later layer's whiteouts taking out what an earlier put there, a file becoming a folder and the
+/// reverse, what would reach outside the image left out, and a part (`home/runner/`) of the last taken alone.
+fn image_layers(tool: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("/1.tar.gz", layer(&[
+            ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"),
+            ("etc/shadow", 'f', b"root:*:19000:0:99999:7:::\n"), ("etc/sudoers.d/", 'd', b""), ("sbin/", 'd', b""), ("sbin/tool", 'x', tool),
+            ("a/", 'd', b""), ("a/keep", 'f', b"keep"), ("a/gone", 'f', b"gone"), ("a/sub/", 'd', b""), ("a/sub/x", 'f', b"x"),
+            ("o/", 'd', b""), ("o/old", 'f', b"old"), ("f", 'f', b"a file"), ("g/", 'd', b""), ("g/x", 'f', b"x"),
+            ("h", 'l', b"a/keep"), ("../escape", 'f', b"out"), ("l", 'l', b"../outside"),
+        ])),
+        ("/2.tar.gz", layer(&[
+            ("a/", 'd', b""), ("a/.wh.gone", 'f', b""), ("a/.wh.sub", 'f', b""), ("o/.wh..wh..opq", 'f', b""), ("o/new", 'f', b"new"),
+            ("f/", 'd', b""), ("f/in", 'f', b"in"), ("g", 'f', b"now a file"),
+        ])),
+        ("/3.tar.gz", layer(&[
+            ("home/runner/x", 'f', b"x"), ("other/y", 'f', b"y"), ("home/runner/l", 'l', b"other/y"), ("home/runner/k", 'l', b"home/runner/x"),
+        ])),
+    ]
+}
+
+/// The config of a VM that makes an image's disk from `image_layers` (`/dev/vda`) and runs a job on it (its own disk
+/// `/dev/vdb`): the image's tool.
+fn image_config(at: SocketAddrV4) -> String {
+    let url = |n: u32| format!("http://{at}/{n}.tar.gz");
+    serde_json::json!({
+        "build": { "disk": "/dev/vda", "layers": [{ "url": url(1) }, { "url": url(2) }, { "url": url(3), "only": "home/runner/" }] },
+        "root": { "base": "/dev/vda", "own": "/dev/vdb" },
+        "run": ["/sbin/tool", "-V"],
+    }).to_string()
+}
+
+/// A root for VMs that make disks: `root`'s, with mke2fs at `/mke2fs`.
+fn disk_root(dir: &Path, mke2fs: &Path) -> PathBuf {
+    let root = root(dir);
+    std::fs::copy(mke2fs, root.join("mke2fs")).unwrap();
+    root
+}
+
+#[test]
+fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
+    let (Some(kit), Some(mke2fs)) = (kit(), mke2fs()) else { return };
+    let dir = folder("image");
+    let root = disk_root(&dir, &mke2fs);
+    let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
+    let at = layers(here, image_layers(&std::fs::read(&mke2fs).unwrap()));
+    let (image, own) = (disk(&dir, "image.raw", 128), disk(&dir, "own.raw", 128));
+    let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![] });
+    network.stack.stop();
+    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 25 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
+        assert!(said(&lines, s), "{s}: {lines:#?}");
+    }
+
+    // The image: its layers in order, a runner account added (sudo without a password, as GitHub's has it).
+    assert_eq!(names(&image, "/"), ["a/", "etc/", "f/", "g", "h", "home/", "lost+found/", "o/", "sbin/"]);
+    assert_eq!(names(&image, "/a"), ["keep"]);
+    assert_eq!(names(&image, "/o"), ["new"]);
+    assert_eq!(names(&image, "/f"), ["in"]);
+    assert_eq!(debugfs(&image, "cat /g"), "now a file");
+    assert_eq!(debugfs(&image, "cat /h"), "keep");
+    assert!(debugfs(&image, "stat /h").contains("Links: 2"));
+    assert_eq!(names(&image, "/home/runner"), ["k", "x"]);
+    assert_eq!(debugfs(&image, "cat /etc/passwd"), "root:x:0:0:root:/root:/bin/sh\nrunner:x:1001:1001:runner:/home/runner:/bin/bash\n");
+    assert_eq!(debugfs(&image, "cat /etc/group"), "root:x:0:\nrunner:x:1001:\n");
+    assert!(debugfs(&image, "cat /etc/shadow").ends_with("runner:*:19000:0:99999:7:::\n"));
+    assert_eq!(debugfs(&image, "cat /etc/sudoers.d/runner"), "runner ALL=(ALL) NOPASSWD:ALL\n");
+    // The job's own disk: what it wrote (a system's own files, made as the job started), and Docker's folder.
+    assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "work/"]);
+    assert!(names(&own, "/data/etc").contains(&"resolv.conf".to_string()));
+}
+
+/// A VM making a disk from `layers` (served as `/1.tar.gz`, … in order, or at the paths `urls` say), or doing what
+/// `config` says: what its console said, and the disk.
+fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(SocketAddrV4) -> serde_json::Value, env: Vec<String>) -> Option<(Vec<String>, PathBuf)> {
+    let (kit, mke2fs) = (kit()?, mke2fs()?);
+    let dir = folder(name);
+    let root = disk_root(&dir, &mke2fs);
+    let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
+    let at = layers(here, served);
+    let (image, own) = (disk(&dir, "image.raw", 64), disk(&dir, "own.raw", 64));
+    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env });
+    network.stack.stop();
+    assert!(said(&lines, "power off"), "{lines:#?}");
+    Some((lines, image))
+}
+
+fn build(at: SocketAddrV4, paths: &[&str]) -> serde_json::Value {
+    serde_json::json!({ "build": { "disk": "/dev/vda", "layers": paths.iter().map(|p| serde_json::json!({ "url": format!("http://{at}{p}") })).collect::<Vec<_>>() } })
+}
+
+#[test]
+fn a_runner_account_is_added_where_an_image_has_none_and_only_there() {
+    let etc = |files: &[(&'static str, &'static [u8])]| vec![("/1.tar.gz", layer(&files.iter().map(|(p, w)| (*p, 'f', *w)).collect::<Vec<_>>()))];
+    let passwd: &[u8] = b"root:x:0:0:root:/root:/bin/sh\n";
+    // Its group and shadow have one already; no sudo.
+    let Some((lines, image)) = make("runner-some", etc(&[("etc/passwd", passwd), ("etc/group", b"runner:x:1001:\n"), ("etc/shadow", b"runner:*:1:0:99999:7:::\n")]), |at| build(at, &["/1.tar.gz"]), vec![]) else { return };
+    assert!(said(&lines, "build: /dev/vda made, 3 files"), "{lines:#?}");
+    assert!(debugfs(&image, "cat /etc/passwd").ends_with("runner:x:1001:1001:runner:/home/runner:/bin/bash\n"));
+    assert_eq!(debugfs(&image, "cat /etc/group"), "runner:x:1001:\n");
+    assert_eq!(debugfs(&image, "cat /etc/shadow"), "runner:*:1:0:99999:7:::\n");
+    assert_eq!(names(&image, "/etc"), ["group", "passwd", "shadow"]);
+    // No shadow: none made.
+    let (lines, image) = make("runner-noshadow", etc(&[("etc/passwd", passwd), ("etc/group", b"root:x:0:\n")]), |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+    assert!(said(&lines, "build: /dev/vda made, 2 files"), "{lines:#?}");
+    assert_eq!(names(&image, "/etc"), ["group", "passwd"]);
+    // An account already: nothing changed.
+    let (lines, image) = make("runner-has", etc(&[("etc/passwd", b"runner:x:1:1::/:/bin/sh\n")]), |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+    assert!(said(&lines, "build: /dev/vda made, 1 files"), "{lines:#?}");
+    assert_eq!(debugfs(&image, "cat /etc/passwd"), "runner:x:1:1::/:/bin/sh\n");
+    // No accounts at all, no layers: an empty disk.
+    let (lines, image) = make("runner-none", vec![], |at| build(at, &[]), vec![]).unwrap();
+    assert!(said(&lines, "build: /dev/vda made, 0 files"), "{lines:#?}");
+    assert_eq!(names(&image, "/"), ["lost+found/"]);
+    // A group file missing where it is to be added to: the disk is not made, and why said.
+    let (lines, _) = make("runner-nogroup", etc(&[("etc/passwd", passwd)]), |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+    assert!(said(&lines, "build: group: No such file or directory"), "{lines:#?}");
+}
+
+#[test]
+fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
+    let junk = |p: &'static str| vec![(p, b"not gzip".to_vec())];
+    type Config = Box<dyn Fn(SocketAddrV4) -> serde_json::Value + Send>;
+    type Served = Vec<(&'static str, Vec<u8>)>;
+    let cases: Vec<(&str, Served, Config, &str)> = vec![
+        ("no-disk", vec![], Box::new(|_| serde_json::json!({ "build": { "disk": "/dev/vdz", "layers": [] } })), "build: /dev/vdz not formatted"),
+        ("not-http", vec![], Box::new(|_| serde_json::json!({ "build": { "disk": "/dev/vda", "layers": [{ "url": "ftp://x/1" }] } })), "build: ftp://x/1: not http://"),
+        ("refused", vec![], Box::new(|at: SocketAddrV4| serde_json::json!({ "build": { "disk": "/dev/vda", "layers": [{ "url": format!("http://{}:{}/1", at.ip(), at.port() ^ 1) }] } })), "Connection refused"),
+        ("closed", vec![], Box::new(|at| build(at, &["/closed"])), "/closed: failed to fill whole buffer"),
+        ("missing", vec![], Box::new(|at| build(at, &["/missing"])), "/missing: HTTP/1.1 404 Not Found"),
+        ("junk", junk("/1.tar.gz"), Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: invalid gzip header"),
+        ("link", vec![("/1.tar.gz", layer(&[("k", 'l', b"missing")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: k to missing: No such file or directory"),
+        ("under-a-file", vec![("/1.tar.gz", layer(&[("p", 'f', b"p"), ("p/x", 'f', b"x")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: p/x: failed to create"),
+        ("no-base", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vdz", "own": "/dev/vdb" } })), "root: /dev/vdz not mounted at /lower"),
+        ("no-own", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdz" }); c }), "root: /dev/vdz not formatted"),
+        ("half", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vda" } })), r#"no job: {"root""#),
+    ];
+    if kit().is_none() || mke2fs().is_none() { return }
+    by_four(cases, |(name, served, config, says)| {
+        let (lines, _) = make(name, served, config, vec![]).unwrap();
+        assert!(said(&lines, says), "{says}: {lines:#?}");
+    });
+}
+
+/// `each` of `items`, four at a time.
+fn by_four<T: Send + 'static>(items: Vec<T>, each: impl Fn(T) + Send + Sync + 'static) {
+    let (items, each) = (std::sync::Arc::new(std::sync::Mutex::new(items)), std::sync::Arc::new(each));
+    let threads: Vec<_> = (0..4).map(|_| {
+        let (items, each) = (items.clone(), each.clone());
+        std::thread::spawn(move || loop {
+            let next = items.lock().unwrap().pop();
+            match next { Some(item) => each(item), None => break }
+        })
+    }).collect();
+    for t in threads { t.join().unwrap() }
+}
+
+/// Each step making an image's disk and switching to it that can fail, failing in turn: what failed is said, and the
+/// VM ends all the same.
+#[test]
+fn each_step_of_making_a_disk_and_switching_to_it_failing_is_said() {
+    let Some(mke2fs) = mke2fs() else { return };
+    let tool = std::fs::read(&mke2fs).unwrap();
+    let Some((lines, _)) = make("steps", image_layers(&tool), |at| serde_json::from_str(&image_config(at)).unwrap(), vec!["SUPERCI_INIT_FAULTS=1".into()]) else { return };
+    let steps: Vec<String> = lines.iter().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect();
+    assert!(steps.len() > 20 && said(&lines, "ended: exit status: 0"), "{lines:#?}");
+    by_four(steps.into_iter().enumerate().collect(), move |(n, step)| {
+        let (lines, _) = make(&format!("step-{n}"), image_layers(&tool), |at| serde_json::from_str(&image_config(at)).unwrap(), vec![format!("SUPERCI_INIT_FAULT={step}")]).unwrap();
+        assert!(said(&lines, &format!("{step} failed, as the test asked")), "{step}: {lines:#?}");
+    });
 }

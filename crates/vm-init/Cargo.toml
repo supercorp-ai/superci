@@ -17,4 +17,6 @@ serde_json.workspace = true
 tar = "0.4"
 
 [dev-dependencies]
+flate2 = "1"
 superci-net = { path = "../net" }
+tar = "0.4"
