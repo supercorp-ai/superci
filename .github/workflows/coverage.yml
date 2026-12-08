@@ -191,12 +191,23 @@ jobs:
           grep -E 'holds?_with_each_call_and_store_operation_failing' tests.txt > sweeps.txt || true
           awk -F '\t' 'NR == FNR { sweep[$0] = 1; next } !($2 in sweep)' sweeps.txt listed.txt > rest.txt
           python3 .github/test-times.py deal test-times.json rest.txt "$PARTS" > parts.json
+          # (Each part's tests in a file of its own, passed on with the run: in the job's outputs, every part's names and
+          # the sweeps' again for each, 56 parts went over GitHub's limit of a megabyte.)
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json
-          sweeps = " ".join(sorted(open("sweeps.txt").read().split()))
-          parts = [{"part": i + 1, "tests": " ".join(p), "sweeps": sweeps} for i, p in enumerate(json.load(open("parts.json")))]
-          print("parts=" + json.dumps(parts))
+          import json, os
+          os.makedirs("parts", exist_ok=True)
+          open("parts/sweeps.txt", "w").write(" ".join(sorted(open("sweeps.txt").read().split())) + "\n")
+          parts = json.load(open("parts.json"))
+          for i, p in enumerate(parts): open(f"parts/{i + 1}.txt", "w").write(" ".join(p) + "\n")
+          print("parts=" + json.dumps([{"part": i + 1} for i in range(len(parts))]))
           EOF
+      - uses: actions/upload-artifact@v4
+        if: (inputs.tests || 'all') == 'all'
+        with:
+          name: coverage-parts
+          path: parts
+          retention-days: 7
+          if-no-files-found: error
 
   shard:
     needs: prepare
@@ -270,12 +281,14 @@ jobs:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
           save-rust-cache: ${{ matrix.part == 1 }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-parts
+          path: parts
       # (One run: its share of the tests and its slice of every sweep's faults together. The faults change nothing for
       # the other tests, and a run of the sweeps alone would leave out what only some tests build.)
       - name: Part ${{ matrix.part }} of the tests and slice ${{ matrix.part }} of every sweep's faults, measured
         env:
-          TESTS: ${{ matrix.tests }}
-          SWEEPS: ${{ matrix.sweeps }}
           SUPERCI_SWEEP_FAULTS: "1"
           SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/${{ strategy.job-total }}
           SUPERCI_BUILT: ${{ github.workspace }}
@@ -283,8 +296,8 @@ jobs:
           # without running. With 4.29.17 one that overflowed, `now * 31 * 86_400_000` for `now + …`, panicked in the
           # code under test.)
           SUPERCOV_MUTANTS: "1"
-        # shellcheck disable=SC2086
-        run: npx -y supercov@4.31.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $TESTS $SWEEPS
+        # shellcheck disable=SC2046
+        run: npx -y supercov@4.31.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $(cat "parts/${{ matrix.part }}.txt" parts/sweeps.txt)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
