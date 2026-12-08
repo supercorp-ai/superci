@@ -527,6 +527,10 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, "{}"))]);
     let (_, said, _) = run_with(&plane, &bad(2), &[("SUPERCI_HOST_RETRY_MS", "0")]);
     assert_eq!(said.matches("Not updated to 9.9.9: ").count(), 2, "{said}");
+    // A version that is none: nothing asked of the releases.
+    let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, "{}"))]);
+    let (_, said, _) = run(&plane, "http://127.0.0.1:9");
+    assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
     // One its checksum names that is no program: put in place, but not started; said.
     let junk: &'static str = "#!/nowhere/sh\n";
     let junk_sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(junk.as_bytes())).into_boxed_str());
@@ -1128,6 +1132,9 @@ fn hub() -> Vec<Route> {
         (format!("/v2/library/alpine/blobs/{}", sha(b"a layer")), 200, String::new(), Some(b"a layer".to_vec())),
         (format!("/v2/library/alpine/blobs/{}", sha(b"other")), 200, String::new(), Some(b"not other".to_vec())),
         (format!("/v2/library/alpine/blobs/{}", sha(b"long")), 200, String::new(), None),
+        // (One cut off after its head says its length.)
+        (format!("/v2/library/alpine/blobs/{}", sha(b"cut")), 200, "content-length: 100\r\n".into(), None),
+        (format!("/v2/library/alpine/blobs/{}", sha(b"unkept")), 200, String::new(), Some(b"unkept".to_vec())),
     ]
 }
 
@@ -1159,6 +1166,44 @@ fn a_jobs_docker_hub_mirror_keeps_only_what_its_digest_holds_and_says_what_it_co
     // One Docker Hub says no length of, or has not.
     assert_eq!(get(&format!("/v2/library/alpine/blobs/{}", sha(b"long"))).0, 502);
     assert_eq!(get(&format!("/v2/library/alpine/blobs/{}", sha(b"none"))).0, 404);
+    // Cut off by Docker Hub: what came given on, nothing kept.
+    let cut = agent.get(&format!("{base}/v2/library/alpine/blobs/{}", sha(b"cut"))).call().map(|mut r| r.body_mut().read_to_vec());
+    assert!(!matches!(cut, Ok(Ok(_))) && !dir.join("registry").join(sha(b"cut").replace(':', "-")).exists());
+    // Not Docker's question: another path, no name, a name or digest it does not take.
+    for path in ["/nothing", "/v2/library/alpine/tags/list", "/v2//manifests/3", "/v2/library/al~pine/manifests/3", "/v2/library/alpine/manifests/a..b",
+        "/v2/library/alpine/blobs/sha256:abc", &format!("/v2/library/alpine/blobs/sha256:{}", "z".repeat(64))] {
+        assert_eq!(get(path).0, 404, "{path}");
+    }
+    assert_eq!(get("/v2").0, 200);
+    let raw = |ask: &str| {
+        let mut c = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        std::io::Write::write_all(&mut c, ask.as_bytes()).unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut said = String::new();
+        let _ = c.read_to_string(&mut said);
+        said
+    };
+    // A head cut short; what Docker accepts said over two lines, or not at all (then all an image's kinds).
+    assert!(raw("GET /nothing HTTP/1.1\r\nhost: x\r\n").starts_with("HTTP/1.1 404"));
+    assert!(raw("GET /v2/library/alpine/manifests/3 HTTP/1.1\r\nno colon\r\naccept: a\r\naccept: b\r\n\r\n").starts_with("HTTP/1.1 200"));
+    assert!(raw("GET /v2/library/alpine/manifests/3 HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 200"));
+    // Its folder gone meanwhile: given on, not kept.
+    std::fs::remove_dir_all(dir.join("registry")).unwrap();
+    assert_eq!(get(&format!("/v2/library/alpine/blobs/{}", sha(b"unkept"))).2, b"unkept");
+    assert!(!dir.join("registry").exists());
+    let _ = node.kill();
+    let _ = node.wait();
+    // A job that leaves before it has read a layer: nothing kept of it.
+    let big = vec![7u8; 32 << 20];
+    let (mut node, at, dir) = cache_node("http://127.0.0.1:9", &registry(vec![(format!("/v2/library/alpine/blobs/{}", sha(&big)), 200, String::new(), Some(big.clone()))], None, ""), &[]);
+    let base = at.unwrap().1;
+    let mut c = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+    std::io::Write::write_all(&mut c, format!("GET /v2/library/alpine/blobs/{} HTTP/1.1\r\n\r\n", sha(&big)).as_bytes()).unwrap();
+    let mut first = [0u8; 16];
+    c.read_exact(&mut first).unwrap();
+    drop(c);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(std::fs::read_dir(dir.join("registry")).unwrap().count(), 0);
     let _ = node.kill();
     let _ = node.wait();
     // Docker Hub not answering: said as the registry's error.

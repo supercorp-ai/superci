@@ -89,7 +89,8 @@ fn answer(mut c: TcpStream, dir: &Path) -> std::io::Result<()> {
     loop {
         let n = match body.read(&mut buf) { Ok(0) => break, Ok(n) => n, Err(e) => { drop(out); let _ = std::fs::remove_file(&part); return Err(e) } };
         hash.update(&buf[..n]);
-        if let Some(o) = &mut out { if o.write_all(&buf[..n]).is_err() { out = None } }
+        // (Not kept when it cannot be written here: given on all the same.)
+        out = out.take().and_then(|mut o| o.write_all(&buf[..n]).map(|()| o).ok());
         if let Err(e) = c.write_all(&buf[..n]) { drop(out); let _ = std::fs::remove_file(&part); return Err(e) }
     }
     if out.is_some() && format!("{:x}", hash.finalize()) == hex { std::fs::rename(&part, &file) } else { std::fs::remove_file(&part) }

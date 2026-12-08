@@ -8,18 +8,23 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Where the releases' files are (a debug build may be pointed elsewhere, for its tests).
-fn releases() -> String {
-    #[cfg(debug_assertions)]
-    if let Some(r) = std::env::var("SUPERCI_HOST_RELEASES").ok().filter(|r| !r.is_empty()) { return r }
-    "https://github.com/supercorp-ai/superci/releases/download".into()
-}
+const RELEASES: &str = "https://github.com/supercorp-ai/superci/releases/download";
+#[cfg(debug_assertions)]
+fn releases() -> String { std::env::var("SUPERCI_HOST_RELEASES").ok().filter(|r| !r.is_empty()).unwrap_or(RELEASES.into()) }
+#[cfg(not(debug_assertions))]
+fn releases() -> String { RELEASES.into() }
+
+#[cfg(target_os = "macos")]
+const OS: &str = "darwin";
+#[cfg(not(target_os = "macos"))]
+const OS: &str = "linux";
+#[cfg(target_arch = "aarch64")]
+const CPU: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))]
+const CPU: &str = "x64";
 
 /// The release file's name for this computer: `superci-host-<system>-<cpu>`, as npm's packages name them.
-pub fn file() -> String {
-    let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
-    let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
-    format!("superci-host-{os}-{cpu}")
-}
+pub fn file() -> String { format!("superci-host-{OS}-{CPU}") }
 
 /// Puts `version`'s program in `exe`'s place; why not, when it was not.
 pub fn fetch(version: &str, exe: &Path) -> Result<(), String> {
