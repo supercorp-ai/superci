@@ -9570,6 +9570,14 @@ fn convert_manifest_code(api: &str, host: Option<&str>, code: &str) -> Result<gi
 mod tests {
     use super::*;
 
+    /// The jobs an off computer's runner holds, counted in words (one is seen end to end in `hosts_work`).
+    #[test]
+    fn the_jobs_waiting_for_an_off_computer_are_counted_in_words() {
+        assert_eq!(waiting_on(&serde_json::json!({ "jobs_waiting": 1 })).as_deref(), Some("1 job waits for it"));
+        assert_eq!(waiting_on(&serde_json::json!({ "jobs_waiting": 3 })).as_deref(), Some("3 jobs wait for it"));
+        assert_eq!(waiting_on(&serde_json::json!({})), None);
+    }
+
     fn with_cloudflare(accounts: &[(&str, &str)]) -> Dashboard {
         let mut d = Dashboard::new();
         d.cf = Some(cloudflare::Session::from_token("test"));

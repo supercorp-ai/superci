@@ -451,6 +451,17 @@ fn a_second_ci_joined_beside_a_serve_is_served_by_it_and_left_alone() {
     // (Its status, written once each round: both, from the round after.)
     let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
     while status()["joins"].as_array().map(Vec::len) != Some(2) { assert!(std::time::Instant::now() < end, "{}", status()); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    // (A job of each CI running here: leaving one ends its job alone.)
+    let joined: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("host.json")).unwrap()).unwrap();
+    let id_of = |url: &str| joined["joins"].as_array().unwrap().iter().find(|k| k["plane"] == url).unwrap()["host"].as_str().unwrap().to_string();
+    let mut jobs = vec![];
+    for (url, name) in [(&one.url, "kept"), (&two.url, "left")] {
+        let dir = folder.join("jobs").join(format!("{}-{name}", id_of(url)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = locked_job(&dir);
+        std::fs::write(dir.join("state.json"), serde_json::json!({ "name": name, "host": id_of(url), "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0" }).to_string()).unwrap();
+        jobs.push(job);
+    }
     // Several joined, none named: which to leave is asked; one named is left, the other kept.
     let delete = |more: &[&str]| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", &format!("--folder={}", folder.display())]).args(more).env("HOME", temp("second-home")).output().unwrap();
     let o = delete(&["--confirm"]);
@@ -460,7 +471,13 @@ fn a_second_ci_joined_beside_a_serve_is_served_by_it_and_left_alone() {
     let o = delete(&[&format!("--plane={}", two.url)]);
     assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("Add --confirm."), "{o:?}");
     let o = delete(&[&format!("--plane={}", two.url), "--confirm"]);
-    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains(&format!("This computer is out of the CI at {}.", two.url)), "{o:?}");
+    let said = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(o.status.success() && said.contains(&format!("This computer is out of the CI at {}.", two.url)) && said.contains("Job left ended.") && !said.contains("Job kept"), "{o:?}");
+    assert!(jobs[1].wait().is_ok() && jobs[0].try_wait().unwrap().is_none());
+    let _ = jobs[0].kill();
+    let _ = jobs[0].wait();
+    let o = delete(&["--plane=ftp://x", "--confirm"]);
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("--plane is"), "{o:?}");
     assert!(two.store.under("host:").is_empty() && one.store.under("host:").len() == 1 && folder.join("host.json").is_file());
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::fs::read_to_string(folder.join("status.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_none_or(|s| s["joins"].as_array().map(Vec::len) != Some(1)) { assert!(std::time::Instant::now() < end, "still serving both"); std::thread::sleep(std::time::Duration::from_millis(20)) }
@@ -680,7 +697,7 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
 
     // A file not signed with the release key (no signature, one of something else, or by another key): not put in
     // place, said once, and not asked for again soon.
-    for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab")] {
+    for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab"), (sum, "04a")] {
         let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
         let (releases, _) = scripted(vec![Some((200, sig)), Some((200, new))]);
         let (code, said, now) = run_with(&plane, &releases, &[("SUPERCI_HOST_SIGNED_BY", signed_by)]);
@@ -967,6 +984,33 @@ fn every_step_of_a_macs_macos_job_failing_is_said_and_gone_on_from() {
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_OS", "macos"));
         within(&["serve", "--macos-jobs=1", &format!("--folder={}", folder.display())], &envs, std::time::Duration::from_secs(10))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_leaving_one_of_two_cis_failing_is_said() {
+    sweep(&|envs| {
+        let (plane, _) = scripted(vec![Some((200, "{}"))]);
+        let folder = temp("swept-two");
+        std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": "https://a.example", "host": "haaa", "runner": "a", "key": "k" }, { "plane": plane, "host": "hbbb", "runner": "b", "key": "superci_host_x" }] }).to_string()).unwrap();
+        within(&["delete", &format!("--plane={plane}"), "--confirm", &format!("--folder={}", folder.display())], envs, std::time::Duration::from_secs(10))
+    });
+}
+
+/// A serve that waits for another serving from its folder (here the test, holding its lock a moment).
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_serve_waiting_for_another_failing_is_said() {
+    sweep(&|envs| {
+        let (plane, _) = scripted(vec![Some((401, REMOVED))]);
+        let folder = joined_folder(&plane);
+        let held = std::fs::File::create(folder.join("serve.lock")).unwrap();
+        held.lock().unwrap();
+        let release = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(500)); drop(held) });
+        let said = within(&["serve", &format!("--folder={}", folder.display())], envs, std::time::Duration::from_secs(10));
+        release.join().unwrap();
+        said
     });
 }
 
@@ -1326,6 +1370,21 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
 }
 
 /// An image's disk not made for want of room is made by itself once there is more (no restart): jobs only then.
+/// A Linux computer taken for a Mac: the macOS jobs' image, not made for want of room, made once there is room.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_macos_image_not_made_for_want_of_room_is_made_once_there_is_room() {
+    let (plane, _) = scripted(std::iter::repeat_n(Some((200, "{}")), 150).chain([Some((401, REMOVED))]).collect());
+    let folder = joined_folder(&plane);
+    let free = folder.join("free");
+    std::fs::write(&free, "5").unwrap();
+    let made = folder.join("made");
+    let more = { let free = free.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(800)); std::fs::write(&free, "100").unwrap() }) };
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--macos-jobs=1"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_MACOS_IMAGE", made.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+    more.join().unwrap();
+    assert!(code == Some(1) && said.contains("The macOS jobs' image was not made: their image needs about 60 GB here while it is made, and 5 GB is free. Free some room") && said.contains("The macOS jobs' image is made."), "{said}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {

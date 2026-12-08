@@ -112,7 +112,7 @@ fn write_status(folder: &Path, mut v: Value) {
     v["at_ms"] = now_ms().into();
     v["version"] = env!("CARGO_PKG_VERSION").into();
     let part = folder.join("status.json.part");
-    if std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, v.to_string())).is_ok() { let _ = std::fs::rename(&part, folder.join("status.json")); }
+    let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&part, v.to_string())).and_then(|()| std::fs::rename(&part, folder.join("status.json")));
 }
 
 /// The CIs this computer joined (none: not joined).
@@ -132,7 +132,7 @@ fn change_joins(folder: &Path, change: impl FnOnce(&mut Vec<Kept>)) -> Result<Ve
     o.write(true).create(true).truncate(true);
     #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let text = serde_json::to_string(&Joins { joins: joined.clone() }).unwrap_or_default();
-    std::io::Write::write_all(&mut o.open(folder.join("host.json")).step().map_err(failed)?, text.as_bytes()).map_err(failed)?;
+    o.open(folder.join("host.json")).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).step().map_err(failed)?;
     Ok(joined)
 }
 
@@ -607,7 +607,12 @@ fn disk(args: &Args) -> Result<()> {
 fn macos_image(_: &Args) -> Result<()> {
     // (A test's Linux computer taken for a Mac: the image a stand-in says it made, `SUPERCI_HOST_MACOS_IMAGE`.)
     #[cfg(debug_assertions)]
-    if let Some(made) = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE") { println!("{}", Path::new(&made).display()); return Ok(()) }
+    if let Some(made) = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE") {
+        // (As a Mac without room for Apple's download says.)
+        if let Some(free) = free_gb(Path::new(&made)).filter(|f| *f < 60) { return Err(Fail::Failed(format!("their image needs about 60 GB here while it is made, and {free} GB is free. {SHORT}, or --macos-jobs=0"))) }
+        println!("{}", Path::new(&made).display());
+        return Ok(())
+    }
     Err(Fail::Usage("The macOS jobs' image is made on a Mac only.".into()))
 }
 
@@ -708,7 +713,7 @@ fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
     let ended = ended.and_then(|k| {
         if k.host.is_empty() || !k.host.bytes().all(|b| b.is_ascii_alphanumeric()) { return Err(Fail::Failed(format!("The control plane at {plane} named this computer {:?}, not an id.", k.host))) }
         let mut taken = false;
-        change_joins(folder, |j| { taken = j.iter().any(|o| o.host == k.host && o.plane != k.plane); if !taken { j.retain(|o| o.plane != k.plane); j.push(k.clone()) } })?;
+        change_joins(folder, |j| { j.retain(|o| o.plane != k.plane); taken = j.iter().any(|o| o.host == k.host); if !taken { j.push(k.clone()) } })?;
         if taken { return Err(Fail::Failed(format!("The control plane at {plane} named this computer {}, as another CI it joined named it: not joined.", k.host))) }
         Ok(k)
     });
@@ -727,7 +732,7 @@ fn plane_of(args: &Args) -> Result<Option<String>> {
 /// those of the CIs it joined before, and ends: a serve running takes it on, else `service create` serves.
 fn join_only(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
-    let plane = plane_of(args)?.ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into())).step()?;
+    let Some(plane) = plane_of(args)? else { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) };
     // (Joined to it already, as from its command line before its app: that one is this computer, its images kept.)
     if let Some(k) = joins(&folder).into_iter().find(|k| k.plane == plane) { println!("This computer is {} in {} already.", k.host, k.runner); return Ok(()) }
     let k = join(&plane, args.get("name"), &folder)?;
@@ -746,7 +751,8 @@ fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let given = plane_of(args)?;
     let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb()).step()?;
-    let lock = || std::fs::File::create(folder.join("serve.lock")).step().map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())));
+    let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
+    let lock = || std::fs::File::create(folder.join("serve.lock")).step().map_err(failed);
     if let Some(plane) = given.filter(|p| !joins(&folder).iter().any(|k| k.plane == *p)) {
         let k = join(&plane, args.get("name"), &folder)?;
         // (Another serve from this folder, as its service: that one asks it for jobs too, from its next round.)
@@ -758,10 +764,10 @@ fn serve(args: &Args) -> Result<()> {
     let lock = lock()?;
     if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         println!("Another superci-host serves from {}: this one waits for it to end.", folder.display());
-        lock.lock().step().map_err(|e| Fail::Failed(e.to_string()))?;
+        lock.lock().step().map_err(failed)?;
     }
     served_at(&folder);
-    for k in joins(&folder) { println!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane) }
+    println!("{}", joins(&folder).iter().map(|k| format!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane)).collect::<Vec<_>>().join("\n"));
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
@@ -780,12 +786,8 @@ fn serve(args: &Args) -> Result<()> {
     let mut round = 0usize;
     let ended = loop {
         // (Joined beside it, or left, by another command: as it is now. What a CI left goes with it.)
+        // (None left: what they left goes, and it ends, below.)
         let joined = joins(&folder);
-        if joined.is_empty() {
-            tidy(&folder, &joined, &mut vms);
-            write_status(&folder, json!({ "state": "removed" }));
-            break Fail::Failed("This computer was removed from its CIs: no key is kept here. `superci-host serve --plane=…` joins one again.".into())
-        }
         tidy(&folder, &joined, &mut vms);
         // (An image not made for want of room: made again by itself once there is more; jobs of the other kind
         // meanwhile.)
@@ -830,7 +832,7 @@ fn serve(args: &Args) -> Result<()> {
         // jobs, its caches; its stops and clears reach only its own.
         let mut versions = Vec::new();
         round = round.wrapping_add(1);
-        for k in joined.iter().cycle().skip(round % joined.len()).take(joined.len()) {
+        for k in joined.iter().cycle().skip(round % joined.len().max(1)).take(joined.len()) {
             let running: Vec<&String> = vms.running.values().filter(|v| v.host == k.host).map(|v| &v.name).collect();
             let hello = json!({ "room": room_now(&vms), "running": running, "stored": stored.get(&k.host).cloned().unwrap_or_else(|| json!({})), "making": steps });
             let was_down = down.get(&k.host).copied().unwrap_or(false);
@@ -859,6 +861,10 @@ fn serve(args: &Args) -> Result<()> {
                 Err(e) => { if !was_down { println!("The control plane at {} did not answer ({e}); asking again.", k.plane) } down.insert(k.host.clone(), true); }
             }
         }
+        if joined.is_empty() {
+            write_status(&folder, json!({ "state": "removed" }));
+            break Fail::Failed("This computer was removed from its CIs: no key is kept here. `superci-host serve --plane=…` joins one again.".into())
+        }
         // The newest version its CIs' control plane run, at a quiet moment (no disk being made): none older for one CI
         // when another runs a newer. A version that failed is tried again after an hour, the others meanwhile.
         tried.retain(|_, at| at.elapsed() <= retry());
@@ -884,8 +890,7 @@ fn serve(args: &Args) -> Result<()> {
             "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
     };
-    // (Its jobs' VMs end with it.)
-    for key in vms.running.keys().cloned().collect::<Vec<_>>() { vms.stop(&key); }
+    // (Its jobs' VMs ended with the last CI it served.)
     Err(ended)
 }
 
