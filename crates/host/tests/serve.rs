@@ -448,8 +448,9 @@ fn a_second_ci_joined_beside_a_serve_is_served_by_it_and_left_alone() {
     // (Each control plane hears from it, as its own computer.)
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while two.store.under("host:").first().is_none_or(|(_, h)| h["room"].is_null()) { assert!(std::time::Instant::now() < end, "not served: {:?}", two.store.under("host:")); std::thread::sleep(std::time::Duration::from_millis(20)) }
-    let status: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("status.json")).unwrap()).unwrap();
-    assert_eq!(status["joins"].as_array().map(Vec::len), Some(2), "{status}");
+    // (Its status, written once each round: both, from the round after.)
+    let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
+    while status()["joins"].as_array().map(Vec::len) != Some(2) { assert!(std::time::Instant::now() < end, "{}", status()); std::thread::sleep(std::time::Duration::from_millis(20)) }
     // Several joined, none named: which to leave is asked; one named is left, the other kept.
     let delete = |more: &[&str]| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", &format!("--folder={}", folder.display())]).args(more).env("HOME", temp("second-home")).output().unwrap();
     let o = delete(&["--confirm"]);
@@ -855,7 +856,7 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));
     // What its process said is kept, once its folder is gone (the oldest of those kept gone).
-    assert!(std::fs::read_to_string(folder.join("logs").join(format!("{name}.log"))).is_ok_and(|l| !l.is_empty()));
+    assert!(std::fs::read_to_string(kept_log(&folder, &name)).is_ok_and(|l| !l.is_empty()));
     assert!(std::fs::read_dir(folder.join("logs")).unwrap().count() == 20 && !folder.join("logs/old-00.log").exists());
     let _ = child.kill();
     let _ = child.wait();
@@ -1578,4 +1579,9 @@ fn a_job_without_a_vm_kit_says_so() {
     std::fs::write(dir.join("job.json"), "{}").unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display())]).env_remove("SUPERCI_HOST_KIT").output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no VM kit: set --kit or SUPERCI_HOST_KIT"), "{o:?}");
+}
+
+/// A job's console kept once it ended: `logs/<its computer's id in its CI>-<its name>.log`.
+fn kept_log(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    std::fs::read_dir(folder.join("logs")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&format!("-{name}.log")))).unwrap_or_default()
 }

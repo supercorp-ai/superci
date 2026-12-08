@@ -105,9 +105,14 @@ fn a_macs_job_runs_its_machines_script_as_root_in_a_linux_vm_of_its_own_and_ends
     until(Duration::from_secs(10), "its folder is kept", || !dir.exists(), String::new);
     // Its console kept once its VM and folder are gone: its runner started as the runner's user, the VM's name known
     // (GitHub's runner image gives root no sudo).
-    let kept = std::fs::read_to_string(folder.join("logs").join(format!("{name}.log"))).unwrap_or_default();
+    let kept = std::fs::read_to_string(kept_log(&folder, &name)).unwrap_or_default();
     assert!(kept.contains("] ended: ") && !kept.contains("sudoers") && !kept.contains("unable to resolve host"), "{kept}");
     let _ = service.kill();
     let _ = service.wait();
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A job's console kept once it ended: `logs/<its computer's id in its CI>-<its name>.log`.
+fn kept_log(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    std::fs::read_dir(folder.join("logs")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&format!("-{name}.log")))).unwrap_or_default()
 }
