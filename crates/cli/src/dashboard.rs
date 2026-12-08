@@ -5468,6 +5468,8 @@ impl Dashboard {
                 (if word == "aws" { "AWS".to_string() } else { format!("AWS · {word}") }, format!("Account {} · {}", id.unwrap_or_default(), regions_text(&v.pool_regions(&Pool::of(word))).replace(", then", ",")))
             }
             "cloudflare" => ("Cloudflare".to_string(), "Containers, through a small launcher in your Cloudflare".to_string()),
+            // (Its runners, by name, in the chips under it.)
+            superci_core::hosts::PROVIDER => ("Your own computers".to_string(), "Your own Mac or Linux machines, a clean VM per job".to_string()),
             _ => (if word == "modal" { "Modal".to_string() } else { format!("Modal · {word}") }, "Sandboxes, through a small launcher in your Modal workspace".to_string()),
         }
     }
@@ -5504,7 +5506,8 @@ impl Dashboard {
     fn provider_page(&self, v: Option<&PlaneView>) -> String {
         let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
         let word = self.provider_shown.clone();
-        if let Some(v) = v.filter(|_| word == superci_core::hosts::PROVIDER) { return computers_page(v, &self.status_key) }
+        // (Your own computers' page, by the provider's word or a runner of computers' own: its card opens it.)
+        if let Some(v) = v.filter(|v| v.records().provider_of(&word) == superci_core::hosts::PROVIDER) { return computers_page(v, &self.status_key) }
         // A runner service connected (in the order): a page of its own.
         if let Some((v, x)) = v.zip(superci_core::vendors::vendor(&word)) {
             if let Some((i, p)) = v.order().into_iter().enumerate().find(|(_, p)| p.cloud == word) { return service_page(v, x, i, &p, &self.quotas, self.aws_look()) }
@@ -6889,7 +6892,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         _ => String::new(),
     };
     let waiting: String = got["waiting"].as_array().into_iter().flatten().map(|j| {
-        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong> <span class="mono">{}</span></span><small>{}</small></span><form method="post" action="/hosts/approve" class="row-form"><input type="hidden" name="code" value="{2}">{pick}<button class="button primary sm">Approve</button></form></div></li>"#,
+        format!(r#"<li class="pool step still"><div class="step-top ends">{}<span class="step-main"><span><strong>{}</strong> <span class="mono">{}</span></span><small>{}</small></span><form method="post" action="/hosts/approve" class="step-do"><input type="hidden" name="code" value="{2}">{pick}<button class="button primary sm">Approve</button></form></div></li>"#,
             logo("machine", 28), esc(j["name"].as_str().unwrap_or_default()), esc(j["code"].as_str().unwrap_or_default()), esc(&size(j)))
     }).collect();
     // (On: how many jobs it runs; off: when it was last heard from.)
@@ -6916,15 +6919,15 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         h["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(|n| format!(r#"<p class="note">{}</p>"#, esc(n))).collect()
     };
     let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
-        format!(r#"<li class="step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span>{}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></div>{}</li>"#,
+        format!(r#"<li class="pool step still"><div class="step-top ends">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span><span class="step-do">{}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></span></div>{}</li>"#,
             logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), esc(&state(h)),
             if kept(h) == 0 || h["clearing"] == true { String::new() } else { format!(r#"<form method="post" action="/hosts/clear"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Clear caches</button></form>"#, esc(h["id"].as_str().unwrap_or_default())) },
             esc(h["id"].as_str().unwrap_or_default()), said(h) + &stores(h))
     }).collect();
     let command = format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", v.plane.url());
-    let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="steps">{waiting}</ul></section>"#) };
-    let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="steps">{joined}</ul>"#) };
-    format!(r#"<div class="bar"><h1 class="page-title">Your own computer</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
+    let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="pools">{waiting}</ul></section>"#) };
+    let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="pools">{joined}</ul>"#) };
+    format!(r#"<div class="bar"><h1 class="page-title">Your own computers</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
         esc(&command), esc(&format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>())))
 }
 

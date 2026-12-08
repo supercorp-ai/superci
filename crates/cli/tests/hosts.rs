@@ -128,6 +128,9 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     // Providers lists it, no longer "Soon".
     let providers = words(&part(&link, "/?p=providers&fragment=1").1);
     assert!(providers.contains("Your own computer Your own Mac or Linux machine, a clean VM per job Set up") && !providers.contains("Your own computer, Google Cloud"), "{providers}");
+    // A card for each runner of computers, opening their page (not taken for a Modal workspace's).
+    assert!(providers.contains("Your own computers Your own Mac or Linux machines, a clean VM per job Connected") && !providers.contains("Modal · office") && !providers.contains("Modal · lab"), "{providers}");
+    assert!(words(&part(&link, "/?p=provider&id=office&fragment=1").1).contains("Add a computer"));
     // Its runners are rows of Routing, put in order as any other.
     let routing = words(&part(&link, "/?p=routing&fragment=1").1);
     assert!(routing.contains("office Your own computers, a clean VM per job") && routing.contains("lab Your own computers"), "{routing}");
