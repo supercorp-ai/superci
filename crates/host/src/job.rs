@@ -1,6 +1,6 @@
 //! One job's VM, in a process of its own (`superci-host job --dir=…`): started by the service in a process group
 //! of its own, it outlives the service, so a service updated or started again finds it running and adopts it (see
-//! `Vms::adopt`). Its folder holds what it was given (`job.json`), what the service knows of it (`state.json`), the
+//! `Vms::adopt`). Its folder holds what it was given (`job.json`), what the service knows of it (`state.json`), its `lock` (held while it runs), the
 //! job's own disk while it runs, and its VM's console.
 use crate::faults::Step;
 use serde_json::Value;

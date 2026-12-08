@@ -204,19 +204,28 @@ fn macos_jobs(args: &Args) -> Result<u32> {
 }
 
 /// A job's process: started by this service, or by one before it (adopted: see `Vms::adopt`).
-enum Proc { Started(std::process::Child), Adopted(i32) }
+enum Proc { Started(std::process::Child), Adopted(i32, PathBuf) }
+
+/// Whether a job's process runs still, by its folder: it holds its folder's `lock` while it runs (given it as its
+/// input: see `Vms::job_process`), so an id the system has since given another process is never taken for it.
+fn held(dir: &Path) -> bool {
+    std::fs::File::open(dir.join("lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// Whether a child of this process has ended (not waited for: it stays a zombie, its id kept).
+fn exited(pid: i32) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // (Nothing said of it, while it runs: its id stays 0.)
+    unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT); info.si_pid() != 0 }
+}
 
 impl Proc {
-    fn pid(&self) -> i32 { match self { Proc::Started(c) => c.id() as i32, Proc::Adopted(p) => *p } }
-    fn running(&mut self) -> bool {
+    /// Whether it runs still. (An ended one this program started is left unwaited for till `stop` has ended its
+    /// group: its id is not given to another process meanwhile, whose group `stop` would end.)
+    fn running(&self) -> bool {
         match self {
-            Proc::Started(c) => matches!(c.try_wait(), Ok(None)),
-            // (Not this service's child: the system's init waits for it. Or one this process started before it was
-            // updated in place: ended, it is waited for here first, so that it is gone.)
-            Proc::Adopted(p) => unsafe {
-                libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
-                libc::kill(*p, 0) == 0
-            },
+            Proc::Started(c) => !exited(c.id() as i32),
+            Proc::Adopted(_, dir) => held(dir),
         }
     }
 }
@@ -309,8 +318,11 @@ impl Vms {
         let mut command = std::process::Command::new(me);
         command.arg("job").arg(format!("--dir={}", dir.display()));
         if let Some(k) = self.kit.as_ref().filter(|_| !macos) { command.arg(format!("--kit={k}")); }
+        // (Its lock, held as long as it or a process it started runs.)
+        let lock = std::fs::File::create(dir.join("lock")).step().map_err(|e| e.to_string())?;
+        lock.lock().step().map_err(|e| e.to_string())?;
         let child = command.process_group(0)
-            .stdin(std::process::Stdio::null()).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step().map_err(|e| e.to_string())?;
+            .stdin(lock).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step().map_err(|e| e.to_string())?;
         let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
         Ok((child, Some(dir.to_path_buf())))
@@ -324,10 +336,10 @@ impl Vms {
             let state: Option<State> = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
             match state {
                 // (Before any job is started here: none of them is running yet.)
-                Some(s) if s.pid > 0 && unsafe { libc::kill(s.pid, 0) } == 0 => {
+                Some(s) if s.pid > 0 && held(&dir) => {
                     let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
                     taken.push(s.name.clone());
-                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about });
+                    self.running.insert(s.name, Vm { proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about });
                 }
                 _ => { let _ = std::fs::remove_dir_all(&dir); }
             }
@@ -341,8 +353,16 @@ impl Vms {
     /// Ends a job's VM (its whole process group) and forgets it.
     fn stop(&mut self, name: &str) -> bool {
         let Some(mut vm) = self.running.remove(name) else { return false };
-        unsafe { libc::kill(-vm.proc.pid(), libc::SIGKILL); }
-        if let Proc::Started(c) = &mut vm.proc { let _ = c.wait(); }
+        match &mut vm.proc {
+            // (Not waited for till now: its id is its still.)
+            Proc::Started(c) => { unsafe { libc::kill(-(c.id() as i32), libc::SIGKILL); } let _ = c.wait(); }
+            // (Its id its still while it holds its lock. Not this service's child: the system's init waits for it; or
+            // one this process started before it was updated in place: waited for here, when it has ended.)
+            Proc::Adopted(p, dir) => unsafe {
+                if held(dir) { libc::kill(-*p, libc::SIGKILL); }
+                libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
+            },
+        }
         if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), name, d); let _ = std::fs::remove_dir_all(d); }
         true
     }
@@ -350,7 +370,7 @@ impl Vms {
     /// The VMs that ended by themselves, or are past their job's longest time (ended now): forgotten, by name.
     fn ended(&mut self) -> Vec<String> {
         let now = std::time::Instant::now();
-        let over: Vec<String> = self.running.iter_mut().filter_map(|(n, vm)| (now >= vm.until || !vm.proc.running()).then(|| n.clone())).collect();
+        let over: Vec<String> = self.running.iter().filter(|(_, vm)| now >= vm.until || !vm.proc.running()).map(|(n, _)| n.clone()).collect();
         for n in &over { self.stop(n); }
         over
     }
@@ -770,7 +790,7 @@ fn delete(args: &Args) -> Result<()> {
         if service::delete(Path::new(&home)).map_err(Fail::Failed).step()? { println!("Its service is stopped and removed.") }
     }
     for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
-        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0) {
+        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && held(&e.path())) {
             unsafe { libc::kill(-s.pid, libc::SIGKILL); }
             println!("Job {} ended.", s.name);
         }

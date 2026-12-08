@@ -177,7 +177,8 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     // (What it says, in a file: a pipe read only at its end could fill and stop it.)
     let said = boot.dir.join("cloud-hypervisor.log");
     let log = std::fs::File::create(&said).step().map_err(|e| e.to_string())?;
-    let mut child = ch.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().step().map_err(|e| format!("cloud-hypervisor: {e}"))?;
+    // (Its input the job's process's: a job's lock, held while its VM runs too; see `Vms::job_process`.)
+    let mut child = ch.stdin(Stdio::inherit()).stdout(Stdio::null()).stderr(log).spawn().step().map_err(|e| format!("cloud-hypervisor: {e}"))?;
     let started = Instant::now();
     let over = loop {
         if child.try_wait().map_or(true, |s| s.is_some()) { break false }

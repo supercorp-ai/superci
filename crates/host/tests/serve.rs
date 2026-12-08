@@ -453,6 +453,14 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     assert_eq!(wrong.status.code(), Some(2));
 }
 
+/// A job's process as `superci-host` starts one: in a group of its own, holding its folder's lock while it runs.
+fn locked_job(dir: &std::path::Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let lock = std::fs::File::create(dir.join("lock")).unwrap();
+    lock.lock().unwrap();
+    Command::new("sleep").arg("30").process_group(0).stdin(lock).spawn().unwrap()
+}
+
 #[test]
 fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     let (plane, _) = scripted(vec![Some((401, "{}"))]);
@@ -460,21 +468,23 @@ fn the_kits_of_other_versions_go_once_no_job_running_uses_them() {
     std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
     for v in ["0.0.1", "0.0.2", env!("CARGO_PKG_VERSION")] { std::fs::create_dir_all(folder.join("kit").join(v)).unwrap() }
     // A job an older version started, running still.
-    let mut job = { use std::os::unix::process::CommandExt; Command::new("sleep").arg("30").process_group(0).spawn().unwrap() };
     std::fs::create_dir_all(folder.join("jobs/old")).unwrap();
+    let mut job = locked_job(&folder.join("jobs/old"));
     std::fs::write(folder.join("jobs/old/state.json"), serde_json::json!({ "name": "old", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000, "version": "0.0.2" }).to_string()).unwrap();
-    // Others that run no more: one whose process ended, one with no process, one with nothing kept.
+    // Others that run no more: one whose process ended, one whose id another process has now (this test's: not ended
+    // for it), one with no process, one with nothing kept.
     let mut gone = Command::new("true").spawn().unwrap();
     let _ = gone.wait();
-    for (name, pid) in [("ended", gone.id()), ("none", 0)] {
+    for (name, pid) in [("ended", gone.id()), ("reused", std::process::id()), ("none", 0)] {
         std::fs::create_dir_all(folder.join("jobs").join(name)).unwrap();
+        if name == "reused" { std::fs::write(folder.join("jobs/reused/lock"), "").unwrap() }
         std::fs::write(folder.join("jobs").join(name).join("state.json"), serde_json::json!({ "name": name, "pid": pid, "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
     }
     std::fs::create_dir_all(folder.join("jobs/nothing")).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
     let _ = job.kill();
     let _ = job.wait();
-    assert!(code == Some(1) && said.contains("Job old runs still: taken on.") && !said.contains("Job ended") && !said.contains("Job none"), "{said}");
+    assert!(code == Some(1) && said.contains("Job old runs still: taken on.") && !said.contains("Job ended") && !said.contains("Job reused") && !said.contains("Job none"), "{said}");
     let left: Vec<String> = std::fs::read_dir(folder.join("jobs")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert_eq!(left, ["old"]);
     let kits: std::collections::BTreeSet<String> = std::fs::read_dir(folder.join("kit")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
@@ -830,8 +840,8 @@ fn every_step_of_a_computer_deleted_on_itself_failing_is_said() {
         let (plane, _) = scripted(vec![Some((200, "{}"))]);
         let folder = joined_folder(&plane);
         // A job's process, its folder, and a service.
-        let mut job = { use std::os::unix::process::CommandExt; Command::new("sleep").arg("30").process_group(0).spawn().unwrap() };
         std::fs::create_dir_all(folder.join("jobs/j")).unwrap();
+        let mut job = locked_job(&folder.join("jobs/j"));
         std::fs::write(folder.join("jobs/j/state.json"), serde_json::json!({ "name": "j", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0" }).to_string()).unwrap();
         let home = temp("swept-home");
         let (bin, unit) = (home.join("bin"), home.join(".config/systemd/user/superci-host.service"));
