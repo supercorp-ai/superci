@@ -4,6 +4,7 @@
 //! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_HOST_KIT`): the kernel
 //! `vmlinux` (on a Mac, SuperCI's own arm64 `Image`, from scripts/kernel), `superci-init` and `mke2fs` (static Linux programs), and on Linux
 //! `cloud-hypervisor`.
+use crate::faults::Step;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -53,13 +54,13 @@ impl Kit {
     pub fn make(dir: &Path) -> Result<Kit, String> {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display())).step()?;
         let executable = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string());
         for &(name, bytes) in CARRIED {
             if bytes.is_empty() && name == "vmlinux" { return Err("this build of superci-host carries no kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)".into()) }
             if bytes.is_empty() { return Err("this build of superci-host carries no VM programs (./build.sh makes them)".into()) }
             let at = dir.join(name);
-            if std::fs::read(&at).ok().as_deref() != Some(bytes) { std::fs::write(&at, bytes).map_err(|e| e.to_string())?; executable(&at)?; }
+            if std::fs::read(&at).ok().as_deref() != Some(bytes) { std::fs::write(&at, bytes).map_err(|e| e.to_string()).step()?; executable(&at).step()?; }
         }
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
         for (name, url, sha) in FETCHED {
@@ -67,12 +68,12 @@ impl Kit {
             let sum = |p: &Path| std::fs::read(p).map(|b| format!("{:x}", Sha256::digest(&b))).unwrap_or_default();
             if sum(&at) == *sha { continue }
             let part = at.with_extension("part");
-            let mut body = agent.get(*url).call().map_err(|e| format!("{url}: {e}"))?;
-            let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            std::io::copy(&mut body.body_mut().with_config().limit(1 << 30).reader(), &mut out).map_err(|e| format!("{url}: {e}"))?;
+            let mut body = agent.get(*url).call().map_err(|e| format!("{url}: {e}")).step()?;
+            let mut out = std::fs::File::create(&part).map_err(|e| e.to_string()).step()?;
+            std::io::copy(&mut body.body_mut().with_config().limit(1 << 30).reader(), &mut out).map_err(|e| format!("{url}: {e}")).step()?;
             if sum(&part) != *sha { let _ = std::fs::remove_file(&part); return Err(format!("{url} is not the one pinned")) }
-            std::fs::rename(&part, &at).map_err(|e| e.to_string())?;
-            executable(&at)?;
+            std::fs::rename(&part, &at).map_err(|e| e.to_string()).step()?;
+            executable(&at).step()?;
         }
         Kit::find(Some(&dir.to_string_lossy()))
     }
@@ -101,14 +102,14 @@ impl Kit {
             b.resize(b.len().next_multiple_of(4), 0);
             b
         };
-        let (init, mke2fs) = (std::fs::read(self.0.join("superci-init"))?, std::fs::read(self.0.join("mke2fs"))?);
+        let (init, mke2fs) = (std::fs::read(self.0.join("superci-init")).step()?, std::fs::read(self.0.join("mke2fs")).step()?);
         let none = (0, 0);
         let mut out = [
             entry("dev", 0o40755, b"", none), entry("dev/console", 0o20600, b"", (5, 1)), entry("proc", 0o40755, b"", none), entry("sys", 0o40755, b"", none),
             entry("init", 0o100755, &init, none), entry("mke2fs", 0o100755, &mke2fs, none), entry("TRAILER!!!", 0, b"", none),
         ].concat();
         out.resize(out.len().next_multiple_of(512), 0);
-        std::fs::File::create(&at)?.write_all(&out)?;
+        std::fs::File::create(&at).step()?.write_all(&out).step()?;
         Ok(at)
     }
 }
@@ -127,14 +128,14 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
     use superci_net::{pair, vhost, Settings, Stack};
-    std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
-    let initrd = kit.initrd(&boot.dir).map_err(|e| format!("its initramfs: {e}"))?;
+    std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string()).step()?;
+    let initrd = kit.initrd(&boot.dir).map_err(|e| format!("its initramfs: {e}")).step()?;
     let console = boot.dir.join("console.log");
-    let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
+    let (vm_end, stack_end) = pair().map_err(|e| e.to_string()).step()?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.config.clone()) });
     // (A socket's path is 107 bytes at most: in a folder of its own under /tmp, only this user's.)
     let private = std::env::temp_dir().join(format!("superci-vm-{}", random_hex()));
-    std::fs::DirBuilder::new().mode(0o700).create(&private).map_err(|e| format!("{}: {e}", private.display()))?;
+    std::fs::DirBuilder::new().mode(0o700).create(&private).map_err(|e| format!("{}: {e}", private.display())).step()?;
     let socket = private.join("net.sock");
     let served = vhost::serve(&socket, vm_end).map_err(|e| format!("its network: {e}"));
     let served = match served { Ok(s) => s, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
@@ -147,15 +148,15 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     if !disks.is_empty() { ch.arg("--disk").args(&disks); }
     // (What it says, in a file: a pipe read only at its end could fill and stop it.)
     let said = boot.dir.join("cloud-hypervisor.log");
-    let log = std::fs::File::create(&said).map_err(|e| e.to_string())?;
-    let mut child = ch.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().map_err(|e| format!("cloud-hypervisor: {e}"))?;
+    let log = std::fs::File::create(&said).map_err(|e| e.to_string()).step()?;
+    let mut child = ch.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().map_err(|e| format!("cloud-hypervisor: {e}")).step()?;
     let started = Instant::now();
     let over = loop {
         if child.try_wait().map_or(true, |s| s.is_some()) { break false }
         if started.elapsed() >= boot.most { let _ = child.kill(); break true }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let out = child.wait().map_err(|e| e.to_string())?;
+    let out = child.wait().map_err(|e| e.to_string()).step()?;
     // (Its network's thread ends once the VM let go of it; a VM that never took it leaves it waiting, for this
     // process's end.)
     if served.is_finished() { let _ = served.join(); }
@@ -176,11 +177,11 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::os::fd::AsRawFd;
     use std::time::Instant;
     use superci_net::{pair, Settings, Stack};
-    std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
-    let initrd = kit.initrd(&boot.dir).map_err(|e| format!("its initramfs: {e}"))?;
+    std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string()).step()?;
+    let initrd = kit.initrd(&boot.dir).map_err(|e| format!("its initramfs: {e}")).step()?;
     let console = boot.dir.join("console.log");
-    let out = std::fs::File::create(&console).map_err(|e| e.to_string())?;
-    let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
+    let out = std::fs::File::create(&console).map_err(|e| e.to_string()).step()?;
+    let (vm_end, stack_end) = pair().map_err(|e| e.to_string()).step()?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.config.clone()) });
     let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
     let failed: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
@@ -204,12 +205,12 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
         let mut disks = vec![];
         for (path, read_only) in &boot.disks {
-            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only).map_err(|e| format!("{}: {}", path.display(), e.localizedDescription()))?;
+            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only).map_err(|e| format!("{}: {}", path.display(), e.localizedDescription())).step()?;
             disks.push(VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &a));
         }
         let disks: Vec<&VZStorageDeviceConfiguration> = disks.iter().map(|d| &***d).collect();
         config.setStorageDevices(&NSArray::from_slice(&disks));
-        config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription()))?;
+        config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription())).step()?;
         let vm: Retained<VZVirtualMachine> = VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config);
         // (Stopped until its start completes: only then is a stop its end.)
         let (said, begun) = (failed.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));

@@ -594,3 +594,399 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// `superci-host` with these arguments and environment, ended after `most` if it has not ended: all it said.
+fn within(args: &[&str], envs: &[(&str, &str)], most: std::time::Duration) -> String { within_of(env!("CARGO_BIN_EXE_superci-host").as_ref(), args, envs, most) }
+
+/// The same with a copy of the program.
+fn within_of(program: &std::path::Path, args: &[&str], envs: &[(&str, &str)], most: std::time::Duration) -> String {
+    let started = Command::new(program).args(args).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").envs(envs.iter().copied())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    // (Nothing said: a copy Linux says is busy, to start again.)
+    let mut c = match started { Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => return String::new(), c => c.unwrap() };
+    let outs: Vec<_> = [Box::new(c.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(c.stderr.take().unwrap())].into_iter()
+        .map(|mut o| std::thread::spawn(move || { let mut s = String::new(); let _ = o.read_to_string(&mut s); s })).collect();
+    let end = std::time::Instant::now() + most;
+    while c.try_wait().unwrap().is_none() && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let _ = c.kill();
+    let _ = c.wait();
+    // (Its own processes, a job's or a stand-in's, in groups of their own: ended with it.)
+    outs.into_iter().map(|o| o.join().unwrap()).collect::<Vec<_>>().join("\n")
+}
+use std::io::Read as _;
+
+/// Every step a flow passes (`SUPERCI_HOST_FAULTS`: see the program's `faults`), failing in turn, each in a run of the
+/// flow of its own (four at once): the step fails there, and the program says so and goes on or ends, never panics.
+fn sweep(flow: &(dyn Fn(&[(&str, &str)]) -> String + Sync)) {
+    let dir = temp("sweep");
+    let list = dir.join("steps");
+    let said = flow(&[("SUPERCI_HOST_FAULTS", list.to_str().unwrap())]);
+    let mut steps: Vec<String> = std::fs::read_to_string(&list).unwrap_or_default().lines().map(str::to_string).collect();
+    steps.sort();
+    steps.dedup();
+    assert!(!steps.is_empty(), "no steps: {said}");
+    std::thread::scope(|s| for chunk in steps.chunks(steps.len().div_ceil(4)) {
+        let dir = &dir;
+        s.spawn(move || for (i, step) in chunk.iter().enumerate() {
+            let file = dir.join(format!("{}-{i}", superci_core::crypto::random_id(8)));
+            let said = flow(&[("SUPERCI_HOST_FAULTS", file.to_str().unwrap()), ("SUPERCI_HOST_FAULT", step)]);
+            let listed = std::fs::read_to_string(&file).unwrap_or_default();
+            assert!(listed.lines().any(|l| l == format!("failed {step}")), "{step} did not fail; said: {said}");
+            assert!(!said.contains("panicked"), "{step}: {said}");
+        });
+    });
+}
+
+/// A computer's folder joined to this control plane.
+fn joined_folder(plane: &str) -> std::path::PathBuf {
+    let folder = temp("swept");
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }).to_string()).unwrap();
+    folder
+}
+
+const JOIN: (u16, &str) = (200, r#"{"code":"BCDF-GHJK","device":"d1","poll_s":0}"#);
+const JOINED: (u16, &str) = (200, r#"{"host":"habc","runner":"computers","key":"superci_host_x"}"#);
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_computers_life_failing_is_said_and_gone_on_from() {
+    sweep(&|envs| {
+        // Joins, takes a job (a stand-in's VM) and is told of one not here, stops it, clears its caches, is taken out.
+        let (plane, _) = scripted(vec![Some(JOIN), Some(JOINED), Some((200, r#"{"work":[{"name":"a","work":{"jit":"x"},"cpu":1,"ram_gb":1}],"stop":["nothere"]}"#)),
+            Some((200, r#"{"stop":["a"]}"#)), Some((200, r#"{"clear":true}"#)), Some((401, "{}"))]);
+        let folder = temp("swept");
+        // (A stand-in for the job's VM that ends by itself, so that none outlives a run ended.)
+        let stand_in = folder.join("vm");
+        std::fs::write(&stand_in, "#!/bin/sh\ncat > /dev/null\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut envs = envs.to_vec();
+        envs.push(("SUPERCI_HOST_VM", stand_in.to_str().unwrap()));
+        within(&["serve", &format!("--plane={plane}"), &format!("--folder={}", folder.display())], &envs, std::time::Duration::from_secs(10))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_macs_macos_job_failing_is_said_and_gone_on_from() {
+    sweep(&|envs| {
+        // (A Linux computer taken for a Mac, with a macOS image made: its job's process started, which ends here.)
+        let (plane, _) = scripted(vec![Some((200, r#"{"work":[{"name":"m","work":{"os":"macos","script":"true"},"cpu":1,"ram_gb":1}]}"#)), Some((200, "{}")), Some((200, "{}")), Some((401, "{}"))]);
+        let folder = joined_folder(&plane);
+        std::fs::create_dir_all(folder.join("macos/25A1-2")).unwrap();
+        std::fs::write(folder.join("macos/25A1-2/ready"), "").unwrap();
+        let mut envs = envs.to_vec();
+        envs.push(("SUPERCI_HOST_OS", "macos"));
+        within(&["serve", "--macos-jobs=1", &format!("--folder={}", folder.display())], &envs, std::time::Duration::from_secs(10))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_join_alone_failing_is_said() {
+    sweep(&|envs| {
+        let (plane, _) = scripted(vec![Some(JOIN), Some(JOINED)]);
+        within(&["join", &format!("--plane={plane}"), &format!("--folder={}", temp("swept").display())], envs, std::time::Duration::from_secs(10))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_service_made_and_removed_failing_is_said() {
+    sweep(&|envs| {
+        let dir = temp("swept-service");
+        let (home, bin) = (dir.join("home"), dir.join("bin"));
+        for d in [&home, &bin] { std::fs::create_dir_all(d).unwrap() }
+        std::fs::write(bin.join("systemctl"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let folder = joined_folder("https://plane.example");
+        let mut envs = envs.to_vec();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        envs.extend([("HOME", home.to_str().unwrap()), ("PATH", path.as_str()), ("XDG_CONFIG_HOME", "")]);
+        let folder = format!("--folder={}", folder.display());
+        within(&["service", "create", &folder], &envs, std::time::Duration::from_secs(10)) + &within(&["service", "delete", &folder], &envs, std::time::Duration::from_secs(10))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_computer_deleted_on_itself_failing_is_said() {
+    sweep(&|envs| {
+        let (plane, _) = scripted(vec![Some((200, "{}"))]);
+        let folder = joined_folder(&plane);
+        // A job's process, its folder, and a service.
+        let mut job = { use std::os::unix::process::CommandExt; Command::new("sleep").arg("30").process_group(0).spawn().unwrap() };
+        std::fs::create_dir_all(folder.join("jobs/j")).unwrap();
+        std::fs::write(folder.join("jobs/j/state.json"), serde_json::json!({ "name": "j", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0" }).to_string()).unwrap();
+        let home = temp("swept-home");
+        let (bin, unit) = (home.join("bin"), home.join(".config/systemd/user/superci-host.service"));
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(&unit, "").unwrap();
+        std::fs::write(bin.join("systemctl"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let mut envs = envs.to_vec();
+        envs.extend([("HOME", home.to_str().unwrap()), ("PATH", path.as_str()), ("XDG_CONFIG_HOME", "")]);
+        let said = within(&["delete", "--confirm", &format!("--folder={}", folder.display())], &envs, std::time::Duration::from_secs(10));
+        let _ = job.kill();
+        let _ = job.wait();
+        said
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_computer_moving_to_its_control_planes_version_failing_is_said() {
+    use sha2::Digest;
+    let new: &'static str = "#!/bin/sh\necho \"the new one ran: $*\"\n";
+    let sum: &'static str = Box::leak(format!("{:x}  superci-host\n", sha2::Sha256::digest(new.as_bytes())).into_boxed_str());
+    sweep(&|envs| {
+        let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((401, "{}"))]);
+        let (releases, _) = scripted(vec![Some((200, sum)), Some((200, new))]);
+        let folder = joined_folder(&plane);
+        let exe = folder.join("superci-host");
+        std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
+        let mut envs = envs.to_vec();
+        envs.push(("SUPERCI_HOST_RELEASES", &releases));
+        // (A copy of this program, which puts the new one in its place; started again while Linux says the copy is
+        // busy, as in the test of its update.)
+        let folder_flag = format!("--folder={}", folder.display());
+        for _ in 0..100 {
+            let said = within_of(&exe, &["serve", &folder_flag], &envs, std::time::Duration::from_secs(10));
+            if !said.is_empty() { return said }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the copy stayed busy")
+    });
+}
+
+/// A registry's answer to a path: its status, headers and body (`None`: no length said, the connection closed after).
+type Route = (String, u16, String, Option<Vec<u8>>);
+
+/// A registry of a test's own (`SUPERCI_HOST_REGISTRY`): each path's answer, others 404. With `token`, a path is
+/// answered only with that bearer token, else with `challenge` (401); `/token` gives the token, `/wrong` another, `/empty` none.
+fn registry(routes: Vec<Route>, token: Option<&'static str>, challenge: &'static str) -> String {
+    use std::io::{BufRead, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let challenge = challenge.replace("{url}", &url);
+    std::thread::spawn(move || for c in l.incoming().flatten() {
+        let (routes, challenge) = (routes.clone(), challenge.clone());
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut head = vec![];
+            loop { let mut h = String::new(); if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() { break } head.push(h) }
+            let path = head.first().and_then(|l| l.split_whitespace().nth(1)).unwrap_or_default().to_string();
+            let path = path.split('?').next().unwrap_or_default().to_string();
+            let authorized = head.iter().any(|h| token.is_some_and(|t| h.trim().eq_ignore_ascii_case(&format!("authorization: Bearer {t}"))));
+            let mut c = c;
+            let (status, headers, body) = if path == "/token" { (200, String::new(), Some(format!(r#"{{"token":"{}"}}"#, token.unwrap_or("none")).into_bytes())) }
+                else if path == "/wrong" { (200, String::new(), Some(br#"{"access_token":"wrong"}"#.to_vec())) }
+                else if path == "/empty" { (200, String::new(), Some(b"{}".to_vec())) }
+                else if token.is_some() && !authorized { (401, format!("www-authenticate: {challenge}\r\n"), Some(vec![])) }
+                else { routes.iter().find(|r| r.0 == path).map_or((404, String::new(), Some(vec![])), |r| (r.1, r.2.clone(), r.3.clone())) };
+            let _ = match &body {
+                Some(b) => c.write_all(&[format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", b.len()).into_bytes(), b.clone()].concat()),
+                None => c.write_all(format!("HTTP/1.1 {status} X\r\nconnection: close\r\n{headers}\r\n").as_bytes()),
+            };
+        });
+    });
+    url
+}
+
+/// This computer's architecture, as registries say it.
+const REG_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+fn sha(b: &[u8]) -> String { use sha2::Digest; format!("sha256:{:x}", sha2::Sha256::digest(b)) }
+
+/// An image's answers in a registry: its manifest at its tag (or an index there, and its manifest by digest), and its
+/// layers.
+fn image_routes(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool) -> Vec<Route> {
+    let manifest = serde_json::json!({ "layers": layers.iter().map(|(b, kind)| serde_json::json!({ "digest": sha(b), "mediaType": kind, "size": b.len() })).collect::<Vec<_>>() }).to_string().into_bytes();
+    let digest = sha(&manifest);
+    let mut routes: Vec<Route> = layers.iter().map(|(b, _)| (format!("/v2/{repo}/blobs/{}", sha(b)), 200, String::new(), Some(b.to_vec()))).collect();
+    let json = "content-type: application/vnd.oci.image.manifest.v1+json\r\n".to_string();
+    if index {
+        let index = serde_json::json!({ "manifests": [{ "digest": digest, "platform": { "os": "linux", "architecture": REG_ARCH } }] }).to_string().into_bytes();
+        routes.push((format!("/v2/{repo}/manifests/{tag}"), 200, json.clone(), Some(index)));
+        routes.push((format!("/v2/{repo}/manifests/{digest}"), 200, json, Some(manifest)));
+    } else {
+        routes.push((format!("/v2/{repo}/manifests/{tag}"), 200, json, Some(manifest)));
+    }
+    routes
+}
+
+/// A VM kit whose VM never starts (its Cloud Hypervisor fails at once).
+fn failing_kit() -> std::path::PathBuf {
+    let kit = temp("kit");
+    for f in ["vmlinux", "superci-init", "mke2fs"] { std::fs::write(kit.join(f), b"x").unwrap() }
+    std::fs::write(kit.join("cloud-hypervisor"), "#!/bin/sh\necho no VM here >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(kit.join("cloud-hypervisor"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    kit
+}
+
+/// The images a disk test's registry has: `reg.example/acme/app:1` (an index), GitHub's runner image, and the slim
+/// and full ones.
+fn images() -> Vec<Route> {
+    [image_routes("acme/app", "1", &[(b"layer one", GZIP)], true), image_routes("actions/actions-runner", "latest", &[(b"the runner", GZIP)], false),
+        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[1u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[2u8; 3000], GZIP)], false)].concat()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_said() {
+    let kit = failing_kit();
+    let disk = |reg: &str, folder: &std::path::Path, args: &[&str]| {
+        let (folder, kit) = (format!("--folder={}", folder.display()), format!("--kit={}", kit.display()));
+        let args = [&["disk", folder.as_str(), kit.as_str()][..], args].concat();
+        ended(&args, &[("SUPERCI_HOST_REGISTRY", reg)])
+    };
+    let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
+    // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
+    let reg = registry(images(), None, "");
+    let folder = temp("pull");
+    let (code, said) = disk(&reg, &folder, &app);
+    assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
+        && said.contains("Unpacking 2 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
+    assert!(folder.join("blobs").join(sha(b"layer one").replace(':', "-")).is_file() && std::fs::read_dir(folder.join("disks")).unwrap().count() == 0);
+    // Again: what is kept is not fetched (a registry with no layers serves it as well).
+    let manifests: Vec<Route> = images().into_iter().filter(|r| !r.0.contains("/blobs/")).collect();
+    let (_, said) = disk(&registry(manifests, None, ""), &folder, &app);
+    assert!(said.contains("Unpacking 2 layers in a VM."), "{said}");
+    // Behind a registry's token, as GitHub's and Docker Hub's are (anonymous, for public images).
+    let (_, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#), &temp("token"), &app);
+    assert!(said.contains("Unpacking 2 layers in a VM."), "{said}");
+
+    // A job's disk beside it beyond the room: refused before a layer is pulled, saying the slim image's size.
+    let (code, said) = disk(&reg, &temp("room"), &["--image=reg.example/acme/app:1", "--job-disk-gb=16000"]);
+    assert!(code == Some(1) && said.contains("reg.example/acme/app:1 needs about 1 GB and a job 16000 GB, with 10 GB kept free;") && said.ends_with("lower --disk-gb, or use --image=slim (fewer tools, about 1 GB)\n") && !said.contains("Pulling"), "{said}");
+    let (_, said) = disk(&reg, &temp("room"), &["--image=full", "--job-disk-gb=16000"]);
+    assert!(said.contains("GitHub's full image needs about 1 GB"), "{said}");
+    let (_, said) = disk(&reg, &temp("room"), &["--image=slim", "--job-disk-gb=16000"]);
+    assert!(said.trim_end().ends_with("lower --disk-gb"), "{said}");
+
+    // What a registry answers that is no image this computer takes, each said.
+    let changed = |f: &dyn Fn(&mut Route)| { let mut r = images(); r.iter_mut().for_each(f); r };
+    let index_of = |arch: &str| changed(&|r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" { r.3 = Some(String::from_utf8(r.3.clone().unwrap()).unwrap().replace(REG_ARCH, arch).into_bytes()) });
+    for (routes, token, challenge, why) in [
+        (index_of("s390x"), None, "", format!("reg.example/acme/app:1 has no linux/{REG_ARCH} image")),
+        (changed(&|r: &mut Route| if r.0.starts_with("/v2/acme/app/manifests/sha256") { r.3 = Some(String::from_utf8(r.3.clone().unwrap()).unwrap().replace("tar+gzip", "tar+zstd").into_bytes()) }), None, "", "a layer of application/vnd.oci.image.layer.v1.tar+zstd, not gzip".into()),
+        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.3 = Some(b"another layer".to_vec()) }), None, "", format!("layer {} came as {}", sha(b"layer one"), sha(b"another layer"))),
+        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.1 = 500 }), None, "", format!("layer {}: 500", sha(b"layer one"))),
+        (changed(&|r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" { r.1 = 404 }), None, "", "acme/app:1: 404".into()),
+        (images(), Some("t1"), r#"Bearer realm="{url}/empty",service="reg",scope="pull""#, "acme/app: no token".into()),
+        (images(), Some("t1"), r#"Basic realm="reg""#, "acme/app: asks for a sign-in".into()),
+    ] {
+        let (code, said) = disk(&registry(routes, token, challenge), &temp("refused"), &app);
+        assert!(code == Some(1) && said.contains(&why), "{why}: {said}");
+    }
+    // A token the registry does not take after all; and a registry that does not answer.
+    let (code, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/wrong",service="reg",scope="pull""#), &temp("refused"), &app);
+    assert!(code == Some(1) && said.contains("acme/app: refused"), "{said}");
+    let (code, said) = disk("http://127.0.0.1:9", &temp("down"), &app);
+    assert!(code == Some(1) && said.contains("acme/app: "), "{said}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_an_images_disk_made_failing_is_said() {
+    let kit = failing_kit();
+    let reg = registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#);
+    sweep(&|envs| {
+        let mut envs = envs.to_vec();
+        envs.push(("SUPERCI_HOST_REGISTRY", &reg));
+        within(&["disk", &format!("--folder={}", temp("swept-disk").display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
+    });
+}
+
+/// A job's cache node with its Docker Hub mirror (`superci-host cache-node`), Docker Hub being this registry: it, its
+/// two addresses (the cache's, the mirror's) and its folder.
+fn cache_node(plane: &str, reg: &str, envs: &[(&str, &str)]) -> (Child, Option<(String, String)>, std::path::PathBuf) {
+    let dir = temp("node");
+    let mut node = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={plane}"), &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())])
+        .env("SUPERCI_HOST_REGISTRY", reg).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut out = BufReader::new(node.stdout.take().unwrap());
+    let (mut cache, mut mirror) = (String::new(), String::new());
+    let at = (out.read_line(&mut cache).unwrap_or(0) > 0 && out.read_line(&mut mirror).unwrap_or(0) > 0).then(|| (format!("http://{}", cache.trim()), format!("http://{}", mirror.trim())));
+    (node, at, dir)
+}
+
+/// What Docker Hub has, for the mirror's tests.
+fn hub() -> Vec<Route> {
+    vec![
+        ("/v2/library/alpine/manifests/3".into(), 200, "content-type: application/vnd.oci.image.index.v1+json\r\ndocker-content-digest: sha256:abc\r\n".into(), Some(br#"{"manifests":[]}"#.to_vec())),
+        (format!("/v2/library/alpine/blobs/{}", sha(b"a layer")), 200, String::new(), Some(b"a layer".to_vec())),
+        (format!("/v2/library/alpine/blobs/{}", sha(b"other")), 200, String::new(), Some(b"not other".to_vec())),
+        (format!("/v2/library/alpine/blobs/{}", sha(b"long")), 200, String::new(), None),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_jobs_docker_hub_mirror_keeps_only_what_its_digest_holds_and_says_what_it_could_not_get() {
+    let (mut node, at, dir) = cache_node("http://127.0.0.1:9", &registry(hub(), None, ""), &[]);
+    let (_, base) = at.unwrap();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let get = |path: &str| { let mut r = agent.get(&format!("{base}{path}")).call().unwrap(); (r.status().as_u16(), r.headers().clone(), r.body_mut().read_to_vec().unwrap()) };
+    let head = |path: &str| { let r = agent.head(&format!("{base}{path}")).call().unwrap(); (r.status().as_u16(), r.headers().get("content-length").map(|v| v.to_str().unwrap().to_string())) };
+    // A tag's manifest, from Docker Hub with what it says of it, whole or its head alone.
+    let (status, headers, body) = get("/v2/library/alpine/manifests/3");
+    assert!(status == 200 && body == br#"{"manifests":[]}"# && headers["docker-content-digest"] == "sha256:abc" && headers["content-type"] == "application/vnd.oci.image.index.v1+json", "{headers:?}");
+    assert_eq!(head("/v2/library/alpine/manifests/3"), (200, Some("16".into())));
+    // A layer: given on as it comes, and kept when its digest holds; then given from the computer.
+    let layer = format!("/v2/library/alpine/blobs/{}", sha(b"a layer"));
+    assert_eq!(get(&layer).2, b"a layer");
+    let kept = dir.join("registry").join(sha(b"a layer").replace(':', "-"));
+    assert!(kept.is_file());
+    assert_eq!(head(&layer), (200, Some("7".into())));
+    std::fs::write(&kept, b"kept here").unwrap();
+    assert_eq!(get(&layer).2, b"kept here");
+    // One whose bytes are not its digest's: given on (Docker checks it too), not kept; a head alone keeps nothing.
+    let other = format!("/v2/library/alpine/blobs/{}", sha(b"other"));
+    assert_eq!(head(&other).0, 200);
+    assert_eq!(get(&other).2, b"not other");
+    assert!(!dir.join("registry").join(sha(b"other").replace(':', "-")).exists());
+    // One Docker Hub says no length of, or has not.
+    assert_eq!(get(&format!("/v2/library/alpine/blobs/{}", sha(b"long"))).0, 502);
+    assert_eq!(get(&format!("/v2/library/alpine/blobs/{}", sha(b"none"))).0, 404);
+    let _ = node.kill();
+    let _ = node.wait();
+    // Docker Hub not answering: said as the registry's error.
+    let (mut node, at, _) = cache_node("http://127.0.0.1:9", "http://127.0.0.1:9", &[]);
+    let base = at.unwrap().1;
+    for path in ["/v2/library/alpine/manifests/3", &layer] { assert_eq!(agent.get(&format!("{base}{path}")).call().unwrap().status(), 502) }
+    let _ = node.kill();
+    let _ = node.wait();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
+    let served = serve(|_| {});
+    served.connect_github();
+    let link = "host-cache-link-000000000002";
+    served.store.0.lock().unwrap().insert(format!("cachem:{link}"), serde_json::json!({ "region": "host-hsweep", "arch": "x86_64", "until": u64::MAX / 4, "runner": "a-runner" }).to_string());
+    let token = superci_testkit::GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "ac": serde_json::json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
+    let reg = registry(hub(), None, "");
+    sweep(&|envs| {
+        let (mut node, at, _) = cache_node(&served.url, &reg, envs);
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(10))).build().into();
+        if let Some((cache, mirror)) = at {
+            // (Each run its own entry: the runs share the control plane.)
+            let (key, version) = (superci_core::crypto::random_id(8), "c".repeat(64));
+            let post = |what: &str, body: serde_json::Value| agent.post(&format!("{cache}/cache/{link}/{what}")).send(body.to_string()).ok().and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok()).unwrap_or_default();
+            post("begin", serde_json::json!({ "token": token, "key": key, "version": version }));
+            let signed = post("sign", serde_json::json!({ "token": token, "key": key, "version": version, "names": ["p00000"] }));
+            if let Some(url) = signed["urls"][0].as_str() { let _ = agent.put(&url.replace("http://169.254.169.254:82", &cache)).send(&b"hello"[..]); }
+            post("finish", serde_json::json!({ "token": token, "key": key, "version": version, "pieces": [["p00000", 5]] }));
+            let hit = post("lookup", serde_json::json!({ "token": token, "key": key, "version": version }));
+            if let Some(url) = hit["pieces"][0]["url"].as_str() { let _ = agent.get(&url.replace("http://169.254.169.254:82", &cache)).header("range", "bytes=1-2").call(); }
+            let _ = agent.get(&format!("{cache}/cache/{link}/cache")).call();
+            for path in ["/v2/library/alpine/manifests/3".to_string(), format!("/v2/library/alpine/blobs/{}", sha(b"a layer")), format!("/v2/library/alpine/blobs/{}", sha(b"a layer"))] { let _ = agent.get(&format!("{mirror}{path}")).call(); }
+        }
+        let _ = node.kill();
+        let _ = node.wait();
+        String::new()
+    });
+}

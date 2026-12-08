@@ -1,6 +1,7 @@
 //! `superci-host service create|delete`: `serve` started with this computer and kept running (a systemd user unit on
 //! Linux, a LaunchAgent on a Mac), or no longer. Either leaves the jobs' VMs running when it stops or starts `serve`
 //! again (their processes are their own: see `job`), so an update or a restart disrupts no job.
+use crate::faults::Step;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,7 +16,7 @@ fn file(home: &Path) -> PathBuf {
 
 /// Runs a system tool; why not, when it failed.
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}")).step()?;
     if out.status.success() { Ok(()) } else { Err(format!("`{program} {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
@@ -25,7 +26,7 @@ fn uid() -> u32 { unsafe { libc::getuid() } }
 /// Writes the service for `serve` with these arguments and starts it (again, when it ran: with them now).
 pub fn create(home: &Path, exe: &Path, serve: &[String], log: &Path) -> Result<PathBuf, String> {
     let at = file(home);
-    std::fs::create_dir_all(at.parent().unwrap_or(home)).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(at.parent().unwrap_or(home)).map_err(|e| e.to_string()).step()?;
     let program: Vec<String> = std::iter::once(exe.display().to_string()).chain(std::iter::once("serve".to_string())).chain(serve.iter().cloned()).collect();
     if cfg!(target_os = "macos") {
         let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -37,15 +38,15 @@ pub fn create(home: &Path, exe: &Path, serve: &[String], log: &Path) -> Result<P
 "#, log = esc(&log.display().to_string()))).map_err(|e| e.to_string())?;
         let domain = format!("gui/{}", uid());
         let _ = run("launchctl", &["bootout", &format!("{domain}/{AGENT}")]);
-        run("launchctl", &["bootstrap", &domain, &at.to_string_lossy()])?;
+        run("launchctl", &["bootstrap", &domain, &at.to_string_lossy()]).step()?;
     } else {
         let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
         let exec: Vec<String> = program.iter().map(|a| quote(a)).collect();
         // (KillMode=process: its jobs' VMs outlive it.)
-        std::fs::write(&at, format!("[Unit]\nDescription=SuperCI: this computer's jobs\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=5\nKillMode=process\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n", exec.join(" "), log = log.display())).map_err(|e| e.to_string())?;
-        run("systemctl", &["--user", "daemon-reload"])?;
-        run("systemctl", &["--user", "enable", UNIT])?;
-        run("systemctl", &["--user", "restart", UNIT])?;
+        std::fs::write(&at, format!("[Unit]\nDescription=SuperCI: this computer's jobs\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=5\nKillMode=process\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n", exec.join(" "), log = log.display())).map_err(|e| e.to_string()).step()?;
+        run("systemctl", &["--user", "daemon-reload"]).step()?;
+        run("systemctl", &["--user", "enable", UNIT]).step()?;
+        run("systemctl", &["--user", "restart", UNIT]).step()?;
     }
     Ok(at)
 }
@@ -57,9 +58,9 @@ pub fn delete(home: &Path) -> Result<bool, String> {
     if cfg!(target_os = "macos") {
         let _ = run("launchctl", &["bootout", &format!("gui/{}/{AGENT}", uid())]);
     } else {
-        run("systemctl", &["--user", "disable", "--now", UNIT])?;
+        run("systemctl", &["--user", "disable", "--now", UNIT]).step()?;
     }
-    std::fs::remove_file(&at).map_err(|e| e.to_string())?;
-    if !cfg!(target_os = "macos") { run("systemctl", &["--user", "daemon-reload"])? }
+    std::fs::remove_file(&at).map_err(|e| e.to_string()).step()?;
+    if !cfg!(target_os = "macos") { run("systemctl", &["--user", "daemon-reload"]).step()? }
     Ok(true)
 }

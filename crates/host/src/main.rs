@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use faults::Step;
 
+mod faults;
 mod image;
 mod cache;
 mod job;
@@ -95,11 +97,11 @@ fn kept(folder: &Path) -> Option<Kept> { std::fs::read_to_string(folder.join("ho
 
 fn keep(folder: &Path, k: &Kept) -> Result<()> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
-    std::fs::create_dir_all(folder).map_err(failed)?;
+    std::fs::create_dir_all(folder).map_err(failed).step()?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(&mut o.open(folder.join("host.json")).map_err(failed)?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
+    std::io::Write::write_all(&mut o.open(folder.join("host.json")).map_err(failed).step()?, serde_json::to_string(k).unwrap_or_default().as_bytes()).map_err(failed)
 }
 
 /// How long to wait between two asks (`SUPERCI_HOST_EVERY_MS` in tests), else `default_s`.
@@ -146,8 +148,8 @@ impl Give {
             Some(v) => v.parse::<u64>().ok().filter(|n| (1..=most).contains(n)).ok_or_else(|| Fail::Usage(format!("--{flag} is a number from 1 to {most}."))),
         };
         let (cpus, memory_mb) = ((cpus / 2).max(1), memory_mb / 2);
-        Ok(Give { jobs: number("jobs", 2, 64)? as u32, job_cpus: number("cpus", 4, 1024)?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384)?.saturating_mul(1024).min(memory_mb),
-            job_disk_gb: number("disk-gb", 60, 16_000)? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args)? })
+        Ok(Give { jobs: number("jobs", 2, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
+            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()? })
     }
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
@@ -278,21 +280,21 @@ impl Vms {
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
         let (child, dir) = match stand_in() {
             Some(program) => {
-                let mut child = std::process::Command::new(program).arg(&name).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+                let mut child = std::process::Command::new(program).arg(&name).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string()).step()?;
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
                 (child, None)
             }
             None if macos => {
                 let image = match &*self.macos.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its macOS image is still being made".into()) };
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, true, &about)?
+                job::write(&dir, &json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"] })).map_err(|e| e.to_string()).step()?;
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, true, &about).step()?
             }
             None => {
                 let disk = match &*self.disk.lock().unwrap_or_else(|e| e.into_inner()) { Some(Ok(d)) => d.clone(), Some(Err(e)) => return Err(e.clone()), None => return Err("its image is still being made".into()) };
                 let dir = self.jobs.join(&name);
-                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, cpu, memory_mb, minutes, false, &about)?
+                job::write(&dir, &json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": disk, "script": job["work"]["script"], "plane": self.plane, "cache": self.jobs.with_file_name("cache"), "cache_gb": CACHE_GB, "registry": self.jobs.with_file_name("registry") })).map_err(|e| e.to_string()).step()?;
+                self.job_process(&dir, &name, cpu, memory_mb, minutes, false, &about).step()?
             }
         };
         self.running.insert(name.clone(), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos, about });
@@ -303,13 +305,13 @@ impl Vms {
     #[allow(clippy::too_many_arguments)]
     fn job_process(&self, dir: &Path, name: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
         use std::os::unix::process::CommandExt;
-        let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string())?;
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let log = std::fs::File::create(dir.join("job.log")).map_err(|e| e.to_string()).step()?;
+        let me = std::env::current_exe().map_err(|e| e.to_string()).step()?;
         let mut command = std::process::Command::new(me);
         command.arg("job").arg(format!("--dir={}", dir.display()));
         if let Some(k) = self.kit.as_ref().filter(|_| !macos) { command.arg(format!("--kit={k}")); }
         let child = command.process_group(0)
-            .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log).spawn().map_err(|e| e.to_string())?;
+            .stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string()).step()?).stderr(log).spawn().map_err(|e| e.to_string()).step()?;
         let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
         Ok((child, Some(dir.to_path_buf())))
@@ -467,11 +469,11 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
 /// `disk --folder=DIR --image=REF [--job-disk-gb=N]`: the image's disk, made (or found made) in the folder; its path.
 /// The first one is made only with room for it and a job's disk besides (never a smaller image in its place).
 fn disk(args: &Args) -> Result<()> {
-    let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?), image_of(args));
+    let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?), image_of(args));
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
-    let (digest, size) = image::size(image).map_err(Fail::Failed)?;
-    let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed)?) };
+    let (digest, size) = image::size(image).map_err(Fail::Failed).step()?;
+    let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
     let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _)| (d.as_str(), "home/runner/"))).collect();
     if !folder.join("disks").join(image::disk_name(&parts)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
@@ -487,13 +489,13 @@ fn disk(args: &Args) -> Result<()> {
     let kit = match args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty()) {
         Some(k) => vm::Kit::find(Some(&k)),
         None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&folder)) }
-    }.map_err(Fail::Failed)?;
+    }.map_err(Fail::Failed).step()?;
     let blobs = folder.join("blobs");
     let pull = |r: &str, only: &str| { eprintln!("Pulling {r}."); image::pull(r, only, &blobs).map_err(Fail::Failed) };
     let mut images = vec![pull(image, "")?];
-    if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/")?) }
+    if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
-    let made = image::disk(&kit, &images, &blobs, &folder.join("disks")).map_err(Fail::Failed)?;
+    let made = image::disk(&kit, &images, &blobs, &folder.join("disks")).map_err(Fail::Failed).step()?;
     image::tidy(&made, &images, &blobs, &folder.join("jobs"));
     println!("{}", made.display());
     Ok(())
@@ -508,8 +510,8 @@ fn macos_image(_: &Args) -> Result<()> { Err(Fail::Usage("The macOS jobs' image 
 /// saved states for jobs of that size, one for each of N jobs at once; its folder.
 #[cfg(target_os = "macos")]
 fn macos_image(args: &Args) -> Result<()> {
-    let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into()))?);
-    let image = macos::image(&folder).map_err(Fail::Failed)?;
+    let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?);
+    let image = macos::image(&folder).map_err(Fail::Failed).step()?;
     // A saved state for jobs of the standard size (`--save=CPUSxMB`), so they resume rather than boot.
     if let Some((cpus, memory_mb)) = args.get("save").and_then(|s| s.split_once('x')).and_then(|(c, m)| Some((c.parse().ok()?, m.parse().ok()?))) {
         eprintln!("Saving a booted macOS for jobs of {cpus} CPUs and {} GB.", memory_mb >> 10);
@@ -568,14 +570,14 @@ fn ask(plane: &str, path: &str, key: Option<&str>, body: &Value) -> std::result:
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(10))).build().into();
     let mut r = agent.post(&format!("{plane}{path}")).header("content-type", "application/json");
     if let Some(k) = key { r = r.header("authorization", &format!("Bearer {k}")) }
-    let mut r = r.send(body.to_string()).map_err(|e| e.to_string())?;
+    let mut r = r.send(body.to_string()).map_err(|e| e.to_string()).step()?;
     let status = r.status().as_u16();
     Ok((status, serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()))
 }
 
 /// Joins: asks for a code, says it, and waits (ten minutes at most) for a person to approve it.
 fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
-    let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
+    let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}"))).step()?;
     if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
     let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
     println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
@@ -596,9 +598,9 @@ fn join_only(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     if let Some(k) = kept(&folder) { return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))) }
     let plane = args.get("plane").map(|p| p.trim_end_matches('/').to_string()).filter(|p| p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))
-        .ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into()))?;
-    let k = join(&plane, args.get("name"), &folder).inspect_err(|e| if let Fail::Failed(e) = e { write_status(&folder, json!({ "state": "failed", "plane": plane, "said": e })) })?;
-    keep(&folder, &k)?;
+        .ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into())).step()?;
+    let k = join(&plane, args.get("name"), &folder).inspect_err(|e| if let Fail::Failed(e) = e { write_status(&folder, json!({ "state": "failed", "plane": plane, "said": e })) }).step()?;
+    keep(&folder, &k).step()?;
     write_status(&folder, json!({ "state": "joined", "plane": k.plane, "host": k.host, "runner": k.runner }));
     println!("This computer is {} in {}.", k.host, k.runner);
     Ok(())
@@ -609,14 +611,14 @@ fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let given = args.get("plane").map(|p| p.trim_end_matches('/').to_string());
     if given.as_deref().is_some_and(|p| !(p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))) { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) }
-    let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb())?;
+    let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb()).step()?;
     let k = match kept(&folder) {
         Some(k) if given.as_ref().is_none_or(|g| *g == k.plane) => k,
         Some(k) => return Err(Fail::Failed(format!("This computer runs jobs for {} already. `superci hosts delete {} --confirm` there first, or another --folder.", k.plane, k.host))),
         None => {
             let Some(plane) = given else { return Err(Fail::Usage("Say which control plane: `superci-host serve --plane=https://…` (the command on its dashboard page, Providers → Your own computer).".into())) };
-            let k = join(&plane, args.get("name"), &folder)?;
-            keep(&folder, &k)?;
+            let k = join(&plane, args.get("name"), &folder).step()?;
+            keep(&folder, &k).step()?;
             k
         }
     };
@@ -710,21 +712,21 @@ fn serve(args: &Args) -> Result<()> {
 fn service(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let folder = std::path::absolute(&folder).unwrap_or(folder);
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into()))?;
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into())).step()?;
     match args.words.get(1).map(String::as_str) {
         Some("create") => {
             if kept(&folder).is_none() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
             let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
-            let exe = std::env::current_exe().map_err(|e| Fail::Failed(e.to_string()))?;
-            let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed)?;
+            let exe = std::env::current_exe().map_err(|e| Fail::Failed(e.to_string())).step()?;
+            let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
             println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
             if cfg!(target_os = "linux") { println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.") }
             Ok(())
         }
         Some("delete") => {
-            let had = service::delete(&home).map_err(Fail::Failed)?;
+            let had = service::delete(&home).map_err(Fail::Failed).step()?;
             println!("{}", if had { "Stopped: no longer started with this computer. Jobs running go on to their end." } else { "No service here." });
             Ok(())
         }
@@ -738,7 +740,7 @@ fn delete(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder: set --folder or SUPERCI_HOME.".into())) };
     if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        if service::delete(Path::new(&home)).map_err(Fail::Failed)? { println!("Its service is stopped and removed.") }
+        if service::delete(Path::new(&home)).map_err(Fail::Failed).step()? { println!("Its service is stopped and removed.") }
     }
     for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
         if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0) {
@@ -755,9 +757,9 @@ fn delete(args: &Args) -> Result<()> {
     }
     // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
     if folder.exists() {
-        for e in std::fs::read_dir(&folder).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?.flatten() {
+        for e in std::fs::read_dir(&folder).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display()))).step()?.flatten() {
             let p = e.path();
-            if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(|e| Fail::Failed(format!("{}: {e}", p.display())))?;
+            if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(|e| Fail::Failed(format!("{}: {e}", p.display()))).step()?;
         }
         if let Err(e) = std::fs::remove_dir(&folder) {
             if e.kind() != std::io::ErrorKind::PermissionDenied { return Err(Fail::Failed(format!("{}: {e}", folder.display()))) }
@@ -771,8 +773,8 @@ fn delete(args: &Args) -> Result<()> {
 
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
-    let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into()))?);
-    let ended = job::run(&dir, args.get("kit")).map_err(Fail::Failed)?;
+    let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into())).step()?);
+    let ended = job::run(&dir, args.get("kit")).map_err(Fail::Failed).step()?;
     println!("The job's VM {ended}.");
     Ok(())
 }
@@ -790,9 +792,9 @@ fn run(args: &Args) -> Result<()> {
         // (A job's cache node alone, for its tests: its address, then serving till ended.)
         #[cfg(debug_assertions)]
         Some("cache-node") => {
-            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).map_err(|e| Fail::Failed(e.to_string()))?;
+            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB)).map_err(|e| Fail::Failed(e.to_string())).step()?;
             println!("{at}");
-            if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).map_err(|e| Fail::Failed(e.to_string()))?) }
+            if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).map_err(|e| Fail::Failed(e.to_string())).step()?) }
             loop { std::thread::sleep(Duration::from_secs(3600)) }
         }
         Some("help") | None => { println!("{HELP}"); Ok(()) }

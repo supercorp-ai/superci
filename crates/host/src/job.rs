@@ -2,12 +2,13 @@
 //! of its own, it outlives the service, so a service updated or started again finds it running and adopts it (see
 //! `Vms::adopt`). Its folder holds what it was given (`job.json`), what the service knows of it (`state.json`), the
 //! job's own disk while it runs, and its VM's console.
+use crate::faults::Step;
 use serde_json::Value;
 use std::path::Path;
 
 /// What a job's VM is given, kept in its folder by the service.
 pub fn write(dir: &Path, job: &Value) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).step()?;
     std::fs::write(dir.join("job.json"), job.to_string())
 }
 
@@ -23,12 +24,12 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
         let ended = crate::macos::run(crate::macos::Boot {
             image: job["image"].as_str().unwrap_or_default().into(), dir: dir.to_path_buf(), cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
             script: job["script"].as_str().unwrap_or_default().as_bytes().to_vec(), forward: vec![], most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
-        })?;
+        }).step()?;
         return Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
     }
-    let kit = &crate::vm::Kit::find(kit)?;
+    let kit = &crate::vm::Kit::find(kit).step()?;
     let own = dir.join("own.raw");
-    std::fs::File::create(&own).and_then(|f| f.set_len(job["disk_gb"].as_u64().unwrap_or(60) << 30)).map_err(|e| format!("its disk: {e}"))?;
+    std::fs::File::create(&own).and_then(|f| f.set_len(job["disk_gb"].as_u64().unwrap_or(60) << 30)).map_err(|e| format!("its disk: {e}")).step()?;
     let config = json!({
         "root": { "base": "/dev/vda", "own": "/dev/vdb" },
         "run": ["/bin/bash", "-c", job["script"].as_str().unwrap_or_default()],
@@ -36,12 +37,12 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     });
     // Its cache node, at the metadata address (none without its control plane: the job's cache is GitHub's then).
     let forward = match (job["plane"].as_str().filter(|p| !p.is_empty()), job["cache"].as_str()) {
-        (Some(plane), Some(cache)) => vec![(crate::cache::PORT, crate::cache::serve(plane, Path::new(cache), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its cache: {e}"))?)],
+        (Some(plane), Some(cache)) => vec![(crate::cache::PORT, crate::cache::serve(plane, Path::new(cache), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its cache: {e}")).step()?)],
         _ => vec![],
     };
     // Its Docker Hub mirror (the layers its jobs pulled, kept by digest).
     let forward = match job["registry"].as_str() {
-        Some(r) => forward.into_iter().chain([(crate::mirror::PORT, crate::mirror::serve(Path::new(r), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its registry mirror: {e}"))?)]).collect(),
+        Some(r) => forward.into_iter().chain([(crate::mirror::PORT, crate::mirror::serve(Path::new(r), job["cache_gb"].as_u64().unwrap_or(20)).map_err(|e| format!("its registry mirror: {e}")).step()?)]).collect(),
         None => forward,
     };
     let boot = crate::vm::Boot {
@@ -52,6 +53,6 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     };
     let ended = crate::vm::run(kit, boot);
     let _ = std::fs::remove_file(&own);
-    let ended = ended?;
+    let ended = ended.step()?;
     Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
 }

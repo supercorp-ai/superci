@@ -4,6 +4,7 @@
 //! which decides what the job may read and write, scoped as on every machine. The control plane answers with objects'
 //! names (`superci-host:<name>`) in place of links to a bucket: those, and only those, this node then serves to the
 //! job and takes from it, kept in the computer's folder (`cache/`). Old objects go by age and by the folder's size.
+use crate::faults::Step;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -27,10 +28,10 @@ struct Node { plane: String, dir: PathBuf, agent: ureq::Agent, allowed: Mutex<Ha
 /// Serves the node on 127.0.0.1 (forwarded to the job's metadata address by its network stack), after the folder's
 /// objects past their age, or beyond `most_gb` (the least recently used first), are removed.
 pub fn serve(plane: &str, dir: &Path, most_gb: u64) -> std::io::Result<SocketAddr> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).step()?;
     tidy(dir, most_gb << 30);
-    let l = TcpListener::bind("127.0.0.1:0")?;
-    let at = l.local_addr()?;
+    let l = TcpListener::bind("127.0.0.1:0").step()?;
+    let at = l.local_addr().step()?;
     let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
     let node = Arc::new(Node { plane: plane.trim_end_matches('/').to_string(), dir: dir.to_path_buf(), agent, allowed: Default::default() });
     std::thread::spawn(move || for c in l.incoming().flatten() {
@@ -46,21 +47,21 @@ fn name_ok(name: &str) -> bool {
 }
 
 fn reply(c: &mut TcpStream, status: u16, headers: &str, body: &[u8]) -> std::io::Result<()> {
-    write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", body.len())?;
+    write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", body.len()).step()?;
     c.write_all(body)
 }
 
 impl Node {
     fn answer(&self, mut c: TcpStream) -> std::io::Result<()> {
-        c.set_read_timeout(Some(Duration::from_secs(60)))?;
-        let mut r = BufReader::new(c.try_clone()?);
+        c.set_read_timeout(Some(Duration::from_secs(60))).step()?;
+        let mut r = BufReader::new(c.try_clone().step()?);
         let mut line = String::new();
-        r.read_line(&mut line)?;
+        r.read_line(&mut line).step()?;
         let (method, path) = { let mut w = line.split_whitespace(); (w.next().unwrap_or_default().to_string(), w.next().unwrap_or_default().to_string()) };
         let (mut length, mut range) = (0u64, None);
         loop {
             let mut h = String::new();
-            if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break }
+            if r.read_line(&mut h).step()? == 0 || h.trim().is_empty() { break }
             let (k, v) = h.split_once(':').unwrap_or_default();
             match k.trim().to_ascii_lowercase().as_str() { "content-length" => length = v.trim().parse().unwrap_or(0), "range" => range = Some(v.trim().to_string()), _ => {} }
         }
@@ -75,7 +76,7 @@ impl Node {
             (m, p) if p.starts_with("/cache/") && p[7..].split('/').count() == 2 && (m == "GET" || m == "POST") => {
                 let mut sent = vec![];
                 if length > 1 << 20 { return reply(&mut c, 413, "", b"") }
-                body.read_to_end(&mut sent)?;
+                body.read_to_end(&mut sent).step()?;
                 self.ask(&mut c, m, p, sent)
             }
             _ => reply(&mut c, 404, "", b""),
@@ -111,7 +112,7 @@ impl Node {
     fn read(&self, c: &mut TcpStream, name: &str, range: Option<&str>) -> std::io::Result<()> {
         if !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&(true, name.to_string())) { return reply(c, 403, "", b"") }
         let Ok(mut f) = std::fs::File::open(self.dir.join(name)) else { return reply(c, 404, "", b"") };
-        let size = f.metadata()?.len();
+        let size = f.metadata().step()?.len();
         let _ = f.set_modified(SystemTime::now());
         let (status, first, last) = match range.and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-')) {
             Some((a, b)) => {
@@ -124,8 +125,8 @@ impl Node {
         };
         let len = if size == 0 { 0 } else { last - first + 1 };
         let extra = if status == 206 { format!("content-range: bytes {first}-{last}/{size}\r\n") } else { String::new() };
-        write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {len}\r\nconnection: close\r\n{extra}\r\n")?;
-        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(first))?;
+        write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {len}\r\nconnection: close\r\n{extra}\r\n").step()?;
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(first)).step()?;
         std::io::copy(&mut f.take(len), c).map(|_| ())
     }
 
@@ -134,11 +135,11 @@ impl Node {
         if !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&(false, name.to_string())) { return reply(c, 403, "", b"") }
         let at = self.dir.join(name);
         let part = at.with_extension(format!("part-{}", std::process::id()));
-        std::fs::create_dir_all(at.parent().unwrap_or(&self.dir))?;
+        std::fs::create_dir_all(at.parent().unwrap_or(&self.dir)).step()?;
         let copied = std::fs::File::create(&part).and_then(|mut f| std::io::copy(body, &mut f));
         match copied {
             // (Written once: what is kept is not written over by the job afterwards.)
-            Ok(n) if n == length && self.allowed.lock().unwrap_or_else(|e| e.into_inner()).remove(&(false, name.to_string())) => { std::fs::rename(&part, &at)?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
+            Ok(n) if n == length && self.allowed.lock().unwrap_or_else(|e| e.into_inner()).remove(&(false, name.to_string())) => { std::fs::rename(&part, &at).step()?; reply(c, 200, "etag: \"superci\"\r\n", b"") }
             _ => { let _ = std::fs::remove_file(&part); reply(c, 400, "", b"not all of it came") }
         }
     }

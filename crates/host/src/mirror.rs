@@ -2,6 +2,7 @@
 //! one repository's job never gets what another's put there: a layer is the same bytes for all). Docker in the job's
 //! VM is pointed here (`registry-mirrors`, at the metadata address); what Docker Hub answers for a name or tag always
 //! comes from Docker Hub (anonymously: public images; a private one fails here and Docker asks Docker Hub itself).
+use crate::faults::Step;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -14,10 +15,10 @@ const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.d
 
 /// Serves the mirror on 127.0.0.1, its layers kept in `dir` (past their age, or beyond `most_gb`, removed first).
 pub fn serve(dir: &Path, most_gb: u64) -> std::io::Result<SocketAddr> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).step()?;
     crate::cache::tidy(dir, most_gb << 30);
-    let l = TcpListener::bind("127.0.0.1:0")?;
-    let at = l.local_addr()?;
+    let l = TcpListener::bind("127.0.0.1:0").step()?;
+    let at = l.local_addr().step()?;
     let dir = dir.to_path_buf();
     std::thread::spawn(move || for c in l.incoming().flatten() {
         let dir = dir.clone();
@@ -27,7 +28,7 @@ pub fn serve(dir: &Path, most_gb: u64) -> std::io::Result<SocketAddr> {
 }
 
 fn reply(c: &mut TcpStream, status: u16, headers: &str, body: &[u8]) -> std::io::Result<()> {
-    write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", body.len())?;
+    write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", body.len()).step()?;
     c.write_all(body)
 }
 
@@ -40,15 +41,15 @@ fn parse(path: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn answer(mut c: TcpStream, dir: &Path) -> std::io::Result<()> {
-    c.set_read_timeout(Some(Duration::from_secs(60)))?;
-    let mut r = BufReader::new(c.try_clone()?);
+    c.set_read_timeout(Some(Duration::from_secs(60))).step()?;
+    let mut r = BufReader::new(c.try_clone().step()?);
     let mut line = String::new();
-    r.read_line(&mut line)?;
+    r.read_line(&mut line).step()?;
     let (method, path) = { let mut w = line.split_whitespace(); (w.next().unwrap_or_default().to_string(), w.next().unwrap_or_default().to_string()) };
     let mut accept = String::new();
     loop {
         let mut h = String::new();
-        if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break }
+        if r.read_line(&mut h).step()? == 0 || h.trim().is_empty() { break }
         if let Some((k, v)) = h.split_once(':') { if k.trim().eq_ignore_ascii_case("accept") { accept = if accept.is_empty() { v.trim().to_string() } else { format!("{accept}, {}", v.trim()) } } }
     }
     let head = method == "HEAD";
@@ -72,15 +73,15 @@ fn answer(mut c: TcpStream, dir: &Path) -> std::io::Result<()> {
     let file = dir.join(format!("sha256-{hex}"));
     if let Ok(mut f) = std::fs::File::open(&file) {
         let _ = f.set_modified(SystemTime::now());
-        let size = f.metadata()?.len();
-        write!(c, "HTTP/1.1 200 X\r\ncontent-length: {size}\r\ncontent-type: application/octet-stream\r\ndocker-content-digest: {at}\r\nconnection: close\r\n\r\n")?;
+        let size = f.metadata().step()?.len();
+        write!(c, "HTTP/1.1 200 X\r\ncontent-length: {size}\r\ncontent-type: application/octet-stream\r\ndocker-content-digest: {at}\r\nconnection: close\r\n\r\n").step()?;
         return if head { Ok(()) } else { std::io::copy(&mut f, &mut c).map(|_| ()) }
     }
     let mut got = match reg.get(&format!("blobs/{at}"), "*/*") { Ok(g) => g, Err(e) => return reply(&mut c, 502, "", e.as_bytes()) };
     if got.status() != 200 { return reply(&mut c, got.status().as_u16(), "", b"") }
     let size = got.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     let Some(size) = size else { return reply(&mut c, 502, "", b"no length") };
-    write!(c, "HTTP/1.1 200 X\r\ncontent-length: {size}\r\ncontent-type: application/octet-stream\r\ndocker-content-digest: {at}\r\nconnection: close\r\n\r\n")?;
+    write!(c, "HTTP/1.1 200 X\r\ncontent-length: {size}\r\ncontent-type: application/octet-stream\r\ndocker-content-digest: {at}\r\nconnection: close\r\n\r\n").step()?;
     if head { return Ok(()) }
     let part: PathBuf = file.with_extension(format!("part-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
     let mut out = std::fs::File::create(&part).ok();
