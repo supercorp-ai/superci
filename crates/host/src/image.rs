@@ -101,10 +101,9 @@ pub fn disk_name(images: &[(&str, &str)]) -> String {
 /// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already
 /// is not fetched again). The digest of its manifest.
 pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String> {
-    let (mut reg, digest, m) = manifest(reference)?;
+    let (mut reg, digest, m) = manifest(reference).step()?;
     std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
-    let mut layers = vec![];
-    for l in m["layers"].as_array().into_iter().flatten() {
+    let layers = m["layers"].as_array().into_iter().flatten().map(|l| {
         let d = l["digest"].as_str().unwrap_or_default().to_string();
         let kind = l["mediaType"].as_str().unwrap_or_default();
         if !kind.contains("gzip") { return Err(format!("{reference}: a layer of {kind}, not gzip")) }
@@ -125,8 +124,8 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
             if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{reference}: layer {d} came as {got}")) }
             std::fs::rename(&part, &file).step().map_err(|e| e.to_string())?;
         }
-        layers.push(d);
-    }
+        Ok(d)
+    }).collect::<Result<Vec<_>, String>>()?;
     Ok(Layers { digest, layers, only: only.to_string() })
 }
 
@@ -134,7 +133,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
 fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
     let l = TcpListener::bind("127.0.0.1:0").step()?;
     let at = l.local_addr().step()?;
-    std::thread::spawn(move || for c in l.incoming().flatten() {
+    std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let blobs = blobs.clone();
         std::thread::spawn(move || {
             let mut r = BufReader::new(&c);
@@ -142,15 +141,13 @@ fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
             let _ = r.read_line(&mut line);
             let name = line.split_whitespace().nth(1).unwrap_or_default().trim_start_matches('/').replace(':', "-");
             let mut c = &c;
-            match (!name.contains('/')).then(|| std::fs::File::open(blobs.join(&name))).and_then(Result::ok) {
-                Some(mut f) => {
-                    let _ = write!(c, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", f.metadata().map_or(0, |m| m.len()));
-                    let _ = std::io::copy(&mut f, &mut c);
-                }
-                None => { let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"); }
-            }
+            // (Only the layers it was given are asked for: anything else, not found.)
+            let f = (!name.contains('/')).then(|| std::fs::File::open(blobs.join(&name))).and_then(Result::ok);
+            let len = f.as_ref().map_or(0, |f| f.metadata().map_or(0, |m| m.len()));
+            let _ = write!(c, "HTTP/1.1 {}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n", ["404 Not Found", "200 OK"][usize::from(f.is_some())]);
+            f.into_iter().for_each(|mut f| { let _ = std::io::copy(&mut f, &mut c); });
         });
-    });
+    }));
     Ok(at)
 }
 
@@ -182,13 +179,12 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path)
 pub fn tidy(disk: &Path, images: &[Layers], blobs: &Path, jobs: &Path) {
     let used: Vec<String> = std::fs::read_dir(jobs).into_iter().flatten().flatten()
         .filter_map(|e| std::fs::read_to_string(e.path().join("job.json")).ok())
-        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok()?["disk"].as_str().map(str::to_string)).collect();
-    let Some(disks) = disk.parent() else { return };
-    for p in std::fs::read_dir(disks).into_iter().flatten().flatten().map(|e| e.path()) {
+        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["disk"].as_str().map(str::to_string))).collect();
+    std::fs::read_dir(disk.parent().unwrap_or(disk)).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
         if p != disk && !used.iter().any(|u| Path::new(u) == p) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
-    }
+    });
     let keep: Vec<String> = images.iter().flat_map(|i| &i.layers).map(|d| d.replace(':', "-")).collect();
-    for p in std::fs::read_dir(blobs).into_iter().flatten().flatten().map(|e| e.path()) {
+    std::fs::read_dir(blobs).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
         if !p.file_name().is_some_and(|n| keep.iter().any(|k| n.to_string_lossy() == *k)) { let _ = std::fs::remove_file(&p); }
-    }
+    });
 }

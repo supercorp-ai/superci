@@ -987,6 +987,9 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
         (changed(&|r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" { r.1 = 404 }), None, "", "acme/app:1: 404".into()),
         (images(), Some("t1"), r#"Bearer realm="{url}/empty",service="reg",scope="pull""#, "acme/app: no token".into()),
         (images(), Some("t1"), r#"Basic realm="reg""#, "acme/app: asks for a sign-in".into()),
+        (changed(&|r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" { r.3 = Some(b"not a manifest".to_vec()) }), None, "", "expected".into()),
+        // (Its token taken for its manifests, refused for a layer.)
+        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.1 = 401 }), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#, format!("layer {}: 401", sha(b"layer one"))),
     ] {
         let (code, said) = disk(&registry(routes, token, challenge), &temp("refused"), &app);
         assert!(code == Some(1) && said.contains(&why), "{why}: {said}");
@@ -996,6 +999,57 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     assert!(code == Some(1) && said.contains("acme/app:1: 401"), "{said}");
     let (code, said) = disk("http://127.0.0.1:9", &temp("down"), &app);
     assert!(code == Some(1) && said.contains("acme/app: "), "{said}");
+    // Images named as Docker names them: Docker Hub's short names, a digest, and a registry's address with its port;
+    // an index whose first image is another system's.
+    let windows_first = |r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" {
+        let mut index: serde_json::Value = serde_json::from_slice(r.3.as_ref().unwrap()).unwrap();
+        index["manifests"].as_array_mut().unwrap().insert(0, serde_json::json!({ "digest": "sha256:0", "platform": { "os": "windows", "architecture": REG_ARCH } }));
+        r.3 = Some(index.to_string().into_bytes());
+    };
+    let named = [image_routes("library/alpine", "3", &[(b"alpine", GZIP)], false), image_routes("acme/app", "latest", &[(b"app", GZIP)], false), changed(&windows_first)].concat();
+    let reg = registry(named, None, "");
+    let digest = images().into_iter().find(|r| r.0.starts_with("/v2/acme/app/manifests/sha256")).unwrap().0.rsplit('/').next().unwrap().to_string();
+    for image in ["alpine:3", "acme/app", &format!("reg.example/acme/app@{digest}"), "localhost:5000/acme/app:1"] {
+        let (_, said) = disk(&reg, &temp("named"), &[&format!("--image={image}"), "--job-disk-gb=1"]);
+        assert!(said.contains(&format!("Pulling {image}.")) && said.contains("Unpacking 2 layers in a VM."), "{image}: {said}");
+    }
+}
+
+/// A VM kit whose builder VM says this of the disk it made (its Cloud Hypervisor writes it to the VM's console).
+#[cfg(target_os = "linux")]
+fn saying_kit(said: &str) -> std::path::PathBuf {
+    let kit = failing_kit();
+    std::fs::write(kit.join("cloud-hypervisor"), format!("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in file=*) echo '{said}' > \"${{a#file=}}\";; esac; done\n")).unwrap();
+    kit
+}
+
+/// An image's disk said made by its builder VM: kept, and what the disks and layers before it left removed (but the
+/// disk a running job boots from); one said not made, said.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
+    let reg = registry(images(), None, "");
+    let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg)]);
+    let folder = temp("made");
+    for d in ["disks/other.ext4", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
+    std::fs::create_dir_all(folder.join("disks/other.build")).unwrap();
+    for (job, kept) in [("a", Some(serde_json::json!({ "disk": folder.join("disks/running.ext4") }).to_string())), ("b", Some("not json".to_string())), ("c", None)] {
+        std::fs::create_dir_all(folder.join("jobs").join(job)).unwrap();
+        if let Some(k) = kept { std::fs::write(folder.join("jobs").join(job).join("job.json"), k).unwrap() }
+    }
+    let (code, said) = disk(&saying_kit("build: /dev/vda made, 2 files"), &folder);
+    assert_eq!(code, Some(0), "{said}");
+    let made = said.lines().last().unwrap_or_default().to_string();
+    assert!(made.ends_with(".ext4") && std::path::Path::new(&made).is_file(), "{said}");
+    let mut disks: Vec<String> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    disks.sort();
+    let mut want = vec!["running.ext4".to_string(), std::path::Path::new(&made).file_name().unwrap().to_string_lossy().to_string()];
+    want.sort();
+    assert_eq!(disks, want);
+    assert!(!folder.join("blobs/sha256-old").exists() && folder.join("blobs").join(sha(b"layer one").replace(':', "-")).exists());
+    // Said not made by its VM: why.
+    let (code, said) = disk(&saying_kit("build: /dev/vda: no room"), &temp("not-made"));
+    assert!(code == Some(1) && said.contains("the image's disk was not made: build: /dev/vda: no room"), "{said}");
 }
 
 #[cfg(target_os = "linux")]
