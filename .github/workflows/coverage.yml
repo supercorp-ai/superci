@@ -284,7 +284,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: coverage-parts
-          path: parts
+          # (Outside the checkout: supercov counts what is in it as the source a run measured, and each part's would
+          # differ.)
+          path: ${{ runner.temp }}/parts
       # (One run: its share of the tests and its slice of every sweep's faults together. The faults change nothing for
       # the other tests, and a run of the sweeps alone would leave out what only some tests build.)
       - name: Part ${{ matrix.part }} of the tests and slice ${{ matrix.part }} of every sweep's faults, measured
@@ -297,7 +299,7 @@ jobs:
           # code under test.)
           SUPERCOV_MUTANTS: "1"
         # shellcheck disable=SC2046
-        run: npx -y supercov@4.31.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $(cat "parts/${{ matrix.part }}.txt" parts/sweeps.txt)
+        run: npx -y supercov@4.31.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $(cat "$RUNNER_TEMP/parts/${{ matrix.part }}.txt" "$RUNNER_TEMP/parts/sweeps.txt")
       - uses: actions/upload-artifact@v4
         if: always()
         with:
