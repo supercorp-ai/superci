@@ -89,6 +89,7 @@ fn answer(mut c: TcpStream, dir: &Path) -> std::io::Result<()> {
     loop {
         // (Read from the registry and given on to the job a piece behind: either failing, nothing is kept.)
         let given = body.read(&mut buf).and_then(|n| {
+            if n == 0 { return Ok(0) }
             hash.update(&buf[..n]);
             // (Not kept when it cannot be written here: given on all the same.)
             out = out.take().and_then(|mut o| o.write_all(&buf[..n]).map(|()| o).ok());
