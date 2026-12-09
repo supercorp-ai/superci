@@ -95,7 +95,10 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     assert_eq!(hello(&served, &key, room(1), &[&name])["work"], json!([]));
     // Listed with its room.
     let (_, list) = common_list(&served);
-    assert!(list["hosts"][0]["room"]["jobs"] == 1, "{list}");
+    assert!(list["hosts"][0]["room"]["jobs"] == 1 && list["hosts"][0]["running"] == json!([name]), "{list}");
+    // (What it runs said again at once, its room the same: kept all the same.)
+    hello(&served, &key, room(1), &[]);
+    assert_eq!(common_list(&served).1["hosts"][0]["running"], json!([]));
 
     // It ran and ended: the computer is told to stop its VM, until it has; then it is forgotten.
     served.webhook(served.github.start(id));
@@ -304,7 +307,11 @@ fn a_job_not_taken_in_time_goes_to_the_next_runner_and_one_on_a_computer_lost_ru
     served.webhook(served.github.start(id));
     served.upkeep();
     assert!(job(&served, id)["interrupted"].is_null());
-    served.later(181_000);
+    // (Silent two and a half minutes: not lost yet, its job left to it.)
+    served.later(150_000);
+    served.upkeep();
+    assert!(job(&served, id)["interrupted"].is_null());
+    served.later(31_000);
     served.upkeep();
     assert_eq!(job(&served, id)["interrupted"], true);
     served.upkeep();
@@ -463,4 +470,27 @@ fn a_waiting_code_is_kept_ten_minutes_and_an_offer_the_longest_a_job_runs_and_a_
     let kept = superci_core::plane::MAX_JOB_MINUTES as u64 * 60_000 + 86_400_000;
     let offer = served.store.under("~e:hwork:").into_iter().find(|(k, _)| k.contains(&host) && k.ends_with(&name)).and_then(|(_, v)| v.as_u64()).unwrap_or_default();
     assert!((before + kept..=after + kept).contains(&offer), "{offer}: {:?}", served.store.under("~e:hwork:"));
+    let offered = |served: &Served| served.store.under("~e:hwork:").into_iter().find(|(k, _)| k.contains(&host) && k.ends_with(&name)).and_then(|(_, v)| v.as_u64()).unwrap_or_default();
+    // Taken: kept as long again from then; and again from when it is told to stop (its job ended).
+    served.later(5_000);
+    let before = served.now_ms();
+    assert_eq!(hello(&served, &key, room(2), &[])["work"].as_array().map(Vec::len), Some(1));
+    assert!((before + kept..=served.now_ms() + kept).contains(&offered(&served)), "{:?}", served.store.under("~e:hwork:"));
+    served.later(5_000);
+    let before = served.now_ms();
+    served.webhook(served.github.start(id));
+    served.webhook(served.github.finish(id, "success", "done", served.now_ms()));
+    assert!((before + kept..=served.now_ms() + kept).contains(&offered(&served)), "{:?}", served.store.under("~e:hwork:"));
+}
+
+/// Each computer its own key, and each code drawn from all its letters: two computers joined have keys of 64 hex
+/// digits that differ, and ten codes use letters from the whole alphabet (not only its first ones).
+#[test]
+fn each_computer_has_a_key_of_its_own_and_codes_use_every_letter() {
+    let served = with_order(&["computers"]);
+    let (a, b) = (joined(&served, "x64").0, joined(&served, "x64").0);
+    let hex = |k: &str| k.strip_prefix(superci_core::hosts::KEY_PREFIX).is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert!(a != b && hex(&a) && hex(&b), "{a} {b}");
+    let codes: String = (0..10).map(|_| superci_core::hosts::new_code()).collect();
+    assert!(codes.bytes().any(|c| b"QRSTVWXZ".contains(&c)), "{codes}");
 }
