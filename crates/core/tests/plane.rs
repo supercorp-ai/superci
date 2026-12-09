@@ -9324,9 +9324,9 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         ("GET", "https://api.github.com/app/installations") if none_installed.get() => Some(Response::new(200, "application/json", "[]")),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") && public_only.get() => answer(200, serde_json::json!({ "total_count": 1, "repositories": [{ "full_name": "acme/site", "id": 1002, "private": false }] })),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "id": 1001, "private": true }, { "full_name": "acme/site", "id": 1002, "private": false }] })),
-        ("GET", u) if u.starts_with("https://api.github.com/organizations/acme/settings/billing/usage/summary?year=") => answer(200, serde_json::json!({ "usageItems": [
+        ("GET", u) if u == "https://api.github.com/organizations/acme/settings/billing/usage/summary?year=2026&month=9" => answer(200, serde_json::json!({ "usageItems": [
             { "product": "Actions", "sku": "actions_linux", "grossQuantity": billed.get() }, { "product": "Actions", "sku": "actions_macos", "grossQuantity": 1.0 },
-            { "product": "Actions", "sku": "actions_windows", "grossQuantity": 0.0 }, { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
+            { "product": "Actions", "sku": "actions_windows", "grossQuantity": 5.0 }, { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
         (_, u) if u.contains("/actions/variables") && refuse.get() => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI") if !made.get() => answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })),
         ("PATCH", _) => Some(Response::new(204, "application/json", "")),
@@ -9376,6 +9376,9 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         // (Held against it from GitHub's word that it is queued, before it begins.)
         assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| l.contains(r#""started_ms":null"#) || !l.contains("started_ms")), "{:?}", store.0.borrow().get("vendor-live:acme:blacksmith:501"));
         run(vendor_job("in_progress", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
+        // (Begun: said so, and kept two days at most, should GitHub never say it ended.)
+        assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|l| l["started_ms"].is_u64())));
+        assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
         let _ = block_on(plane.alarm());
         assert_eq!(value(&clouds.0).as_deref(), Some(r#"{"superci/cpu=4":"groundbox-4vcpu-ubuntu-2404"}"#));
         // (GitHub's public repositories are free: not counted. Another vendor's label, a job with none: not either.)
@@ -9433,6 +9436,12 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     store.0.borrow_mut().remove("vendor-live:acme:blacksmith:900");
     alarm(&config);
     assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
+    // A job waiting five minutes (not stalled yet) that could cost $0.06 in the hour held for it: $0.40 of $0.50.
+    store.0.borrow_mut().insert("vendor-live:acme:blacksmith:901".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 5 * 60_000, "factor": 1.0, "usd_min": 0.001 }).to_string());
+    config.routing.order[0].monthly_usd = Some(0.5);
+    alarm(&config);
+    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
+    store.0.borrow_mut().remove("vendor-live:acme:blacksmith:901");
     config.routing.order[0].monthly_usd = Some(0.3);
     alarm(&config);
     assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
@@ -9451,8 +9460,10 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 511, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
     assert_eq!(variables(&clouds.0).len(), n);
     assert!(!store.0.borrow().keys().any(|k| k.ends_with(":511")), "off, with no map naming it: not counted");
-    // GitHub's own row on a paid plan: the organization's variable; its minutes as its billing says (Linux 2,990 and
-    // a macOS minute, ten: all of Team's 3,000) when more than counted here.
+    // GitHub's own row on a paid plan: the organization's variable; its minutes as its billing says (Linux 2,980,
+    // Windows 5 (ten) and a macOS minute (ten): all of Team's 3,000, asked for this month) when more than counted here.
+    // (No GitHub row in any order so far: its billing never read.)
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.contains("/settings/billing/")));
     *plan.borrow_mut() = "team";
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     config.routing.order = vec![Pool::of("github"), Pool::of("cloudflare")];
@@ -9466,7 +9477,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     // GitHub's own row has no App of its own to install.
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
-    billed.set(2990.0);
+    billed.set(2980.0);
     // (Read once an hour: the next hour's sweep reads it.)
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed-read:"));
     {
@@ -9475,10 +9486,11 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     }
     assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
-    // (Within the hour: GitHub's billing is not read again.)
-    let asked = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/settings/billing/")).count();
+    // (Within the hour: GitHub's billing is not read again, nor the organization's Apps.)
+    let asked = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
+    let (billing, apps) = (asked("/settings/billing/"), asked("/orgs/acme/installations"));
     run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 19, "acme/app", None, "superci/os=windows"));
-    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/settings/billing/")).count(), asked);
+    assert_eq!((asked("/settings/billing/"), asked("/orgs/acme/installations")), (billing, apps));
     // Refused: noted for the dashboard.
     refuse.set(true);
     billed.set(0.0);
