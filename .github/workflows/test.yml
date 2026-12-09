@@ -204,7 +204,7 @@ jobs:
           sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
       # (The layer store's tests make EROFS files as the converter does, and serve them as root.)
       - name: mkfs.erofs
-        run: sudo sh crates/layers/e2e/apt-mirrors.sh && for i in 1 2 3; do sudo apt-get update -qq && break; [ $i = 3 ] && exit 1; sleep 15; done && sudo apt-get install -y -qq erofs-utils >/dev/null
+        run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
       # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
       - uses: ./.github/actions/vm-kit
       - name: Part ${{ matrix.part }} of the tests

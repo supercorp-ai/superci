@@ -1,0 +1,16 @@
+#!/bin/sh
+# Packages installed from Ubuntu's mirrors (apt-mirrors.sh), asked for again when apt cannot have them: an update that
+# passed can still leave out a package's index (one of GitHub's ubuntu-26.04 images, 20261207.23, found no
+# erofs-utils after a clean update on 2026-12-09), so the update and the install are tried together, three times.
+# What apt knows of the first package is said when one is missing, for the next look.
+#   sudo sh apt-install.sh PACKAGE…
+set -e
+sh "$(dirname "$0")/apt-mirrors.sh"
+for i in 1 2 3; do
+  if apt-get update -qq && apt-get install -y -qq "$@" >/dev/null; then exit 0; fi
+  echo "apt could not install $* (try $i of 3); what it knows:"
+  cat /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+  apt-cache policy "$1" || true
+  [ "$i" = 3 ] && exit 1
+  sleep 15
+done
