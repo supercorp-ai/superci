@@ -365,6 +365,25 @@ impl<'a> ControlPlane<'a> {
         written
     }
 
+    /// Leaving: each repository's variable written by this control plane, of those the installation sees, deleted;
+    /// how many. (Left, they would send its jobs on to a runner service after the control plane is gone.)
+    pub(super) async fn forget_label_maps(&self, app: &App, installation_id: u64) -> Result<usize> {
+        let kept = self.store.list(LABEL_MAP).await?;
+        if kept.is_empty() { return Ok(0) }
+        let token = self.installation_token(app, installation_id).await?;
+        let api = app.api();
+        let seen = github::installation_repos(self.http, &api, &token).await?;
+        let mut deleted = 0;
+        for (key, _) in kept {
+            let repo = &key[LABEL_MAP.len()..];
+            if !seen.iter().any(|(name, ..)| name.eq_ignore_ascii_case(repo)) { continue }
+            github::delete_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE).await?;
+            self.store.delete(&key).await?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
     /// The repositories of an owner that read `SUPERCI`: seen running SuperCI's labels, set to (`route_repos`) or with
     /// jobs routed (`route_jobs`), less those taken out (`route_repos_out`); lowercase, sorted.
     pub(super) async fn used_repos(&self, owner: &str) -> Result<Vec<String>> {

@@ -3614,8 +3614,10 @@ impl Dashboard {
                 let another_ci = others.iter().any(|o| o.serves_its_own());
                 let status = cloudflare::status(used.url(), &key).unwrap_or_default();
                 let app = status["app"].clone();
-                cloudflare::plane_post(used.url(), &key, "/leave", &serde_json::json!({})).map_err(|e| format!("GitHub and GitLab could not be let go of yet ({e}); nothing was deleted."))?;
-                let mut left = vec![];
+                let let_go = cloudflare::plane_post(used.url(), &key, "/leave", &serde_json::json!({})).map_err(|e| format!("GitHub and GitLab could not be let go of yet ({e}); nothing was deleted."))?;
+                // (A repository's SUPERCI variable it could not delete: said, to delete by hand.)
+                let mut left: Vec<String> = let_go["github_failed"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).filter(|f| f.contains("SUPERCI variables"))
+                    .map(|f| format!("{f} (delete them in each repository's Settings → Variables)")).collect();
                 match self.delete_plane(&used, &status) { Ok(l) => left.extend(l), Err(e) => left.push(format!("{}: {e}", used.place())) }
                 for o in others {
                     match o.goes_with(&used, another_ci) {

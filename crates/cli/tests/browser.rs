@@ -16286,10 +16286,13 @@ mod commands_dashboard_in_browser {
         assert!(!served.github.uninstalled());
         // Stopped: GitLab's webhook and GitHub's App let go of, then the control plane deleted (AWS answering as a real
         // account answered a control plane's deletion, this one's id in it).
+        // (A repository's SUPERCI variable it wrote, which GitHub would not list the repositories to delete: said.)
+        served.store.0.lock().unwrap().insert("label-map:acme/app".into(), r#"{"ci.yml/test":"superci"}"#.into());
         served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", superci_testkit::PLANE), ("http://new-plane.test", &served.url)]);
         let (status, _, said) = common::post(&link, "/plane/leave", &[("confirm", "superci")]);
         let said = common::words(&said);
         assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("Delete the GitHub App superci-acme on GitHub") && said.contains("Change runs-on: superci back"), "{status} {said}");
+        assert!(said.contains("SUPERCI variables") && said.contains("Settings → Variables"), "{said}");
         assert!(served.github.uninstalled(), "its App uninstalled");
         assert!(served.gitlab.asked.lock().unwrap().iter().any(|a| a.starts_with(&format!("DELETE https://gitlab.com/api/v4/projects/{project}/hooks/"))), "{:?}", served.gitlab.asked.lock().unwrap());
         assert!(served.aws.settings(superci_testkit::PLANE).is_empty(), "{:?}", served.aws.settings(superci_testkit::PLANE));
