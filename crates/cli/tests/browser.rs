@@ -4200,8 +4200,6 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     b.click(".side a", "Settings");
     b.wait(&shows("Limits"));
     // Refused, saying what it takes.
-    let long = format!(r#"["{}"]"#, "x".repeat(201));
-    let many = serde_json::to_string(&(0..1001).map(|i| format!("superci/disk={i}")).collect::<Vec<_>>()).unwrap();
     for (fields, said) in [
         (&[("action", "account_usd"), ("account", "gcp"), ("usd", "10")][..], "Which account?"),
         (&[("action", "account_usd"), ("account", "aws"), ("usd", "10"), ("budget", "sometimes")], "What AWS does at the limit is none, emails or stops"),
@@ -4227,12 +4225,10 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "account"), ("cloud", "aws"), ("networks", "us-east-1 subnet-0000000g sg-00000000000000001")], "is not a subnet id"),
         (&[("action", "pool"), ("cloud", "cloudflare"), ("image", "ftp://example.com/image")], "https://"),
         (&[("action", "nothing-of-the-kind")], "Unknown change"),
-        // Label rows: a vendor SuperCI knows, labels as a list each of a sensible length, a repository's carrier by owner/name.
+        // Label rows: a vendor SuperCI knows, a repository's jobs as each a key and a label, a repository's carrier by
+        // owner/name. (Their limits: the dashboard's own test.)
         (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown runner service"),
-        (&[("action", "route_labels"), ("labels", "superci")], "Labels are a list"),
-        (&[("action", "route_labels"), ("labels", r#"[""]"#)], "Too many labels, or one too long"),
-        (&[("action", "route_labels"), ("labels", long.as_str())], "Too many labels, or one too long"),
-        (&[("action", "route_labels"), ("labels", many.as_str())], "Too many labels, or one too long"),
+        (&[("action", "route_jobs"), ("repo", "acme/app"), ("jobs", "superci")], "Jobs are each a key and a label"),
         (&[("action", "carrier_add"), ("repo", "acme")], "A repository is owner/name"),
         (&[("action", "carrier_add"), ("repo", "acme/a b")], "A repository is owner/name"),
         // What a runner or an account may spend: an amount needs one; nothing is free on AWS.
@@ -4240,9 +4236,9 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
         (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
         (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
-        // A repository routed or kept out, or told with its labels: owner/name.
+        // A repository routed or kept out, or told with its jobs: owner/name.
         (&[("action", "route_repo"), ("repo", "acme")], "A repository is owner/name"),
-        (&[("action", "route_labels"), ("labels", "[\"superci\"]"), ("repo", "acme/a b")], "A repository is owner/name"),
+        (&[("action", "route_jobs"), ("jobs", "{}"), ("repo", "acme/a b")], "A repository is owner/name"),
     ] {
         let before = routing();
         let (status, text) = post(&mut b, "/routing", fields);

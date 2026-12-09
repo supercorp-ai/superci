@@ -201,11 +201,9 @@ pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Resu
     }
 }
 
-/// An Actions variable set (`scope`: `orgs/NAME` or `repos/OWNER/NAME`): changed when there, else made. An
-/// organization's is visible to the repositories listed alone (`ids`, GitHub's ids).
-pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str, ids: &[u64]) -> Result<()> {
-    let mut body = serde_json::json!({ "name": name, "value": value });
-    if scope.starts_with("orgs/") { body["visibility"] = "selected".into(); body["selected_repository_ids"] = ids.into() }
+/// A repository's Actions variable set (`scope`: `repos/OWNER/NAME`): changed when there, else made.
+pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {
+    let body = serde_json::json!({ "name": name, "value": value });
     match gh(http, api, "PATCH", &format!("/{scope}/actions/variables/{name}"), token, Some(body.clone())).await {
         Err(e) if e.contains(": 404 ") => gh(http, api, "POST", &format!("/{scope}/actions/variables"), token, Some(body)).await.map(|_| ()),
         r => r.map(|_| ()),

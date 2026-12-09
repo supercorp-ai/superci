@@ -1,6 +1,7 @@
-//! Label rows at the control plane: the labels of this CI's that jobs use, noticed as their jobs come, and the
-//! `SUPERCI` variable each job's `runs-on` line reads, written when what it should say changes. A job whose label has
-//! a key there runs on the vendor's machine GitHub gives it; one without keeps its `superci/…` label and is SuperCI's.
+//! Label rows at the control plane: the `SUPERCI` variable of each repository whose jobs' `runs-on` lines read it,
+//! keyed by job (`ci.yml/test`, as `superci workflows update` told them with their machines), written when what it
+//! should say changes. A job with a key there runs on the vendor's machine GitHub gives it; one without keeps its
+//! line's fallback (its `superci/…` label) and is SuperCI's.
 //! Each vendor's free minutes are counted from GitHub's own job events, per organization (each has its own free
 //! amount), and a vendor is given jobs only while what is left covers the jobs it runs now.
 //! (A submodule of `plane`: it uses the control plane's own.)
@@ -10,15 +11,10 @@ use std::collections::{BTreeMap, HashMap};
 use super::*;
 use crate::vendors::{self, Machine, Vendor};
 
-/// A label noticed on a job (`label-seen:<label>`: when first).
-pub(super) const LABEL_SEEN: &str = "label-seen:";
-/// The map last written for an owner (`label-map:<owner>`), so it is written only when it changes.
+/// The map last written to a repository (`label-map:<owner/name>`, lowercase), so it is written only when it changes.
 pub(super) const LABEL_MAP: &str = "label-map:";
 /// A repository seen running one of SuperCI's labels (`label-repo:<owner>:<owner/name>`, lowercase): it reads `SUPERCI`.
 const LABEL_REPO: &str = "label-repo:";
-/// Where an owner's map was last written (`label-scope:<owner>`): the repositories the organization's variable lists,
-/// and those with a variable of their own (GitHub Free's private ones; a person's).
-const LABEL_SCOPE: &str = "label-scope:";
 /// The variable's name.
 pub const VARIABLE: &str = "SUPERCI";
 /// A vendor's job that ended, in the month it ended (`vendor-used:<owner>:<vendor>:<YYYY-MM>:<job id>`): the vendor's
@@ -168,15 +164,14 @@ struct Live { queued_ms: u64, #[serde(default)] started_ms: Option<u64>, factor:
 pub struct Usage { pub used: f64, pub running: f64, pub stalled: bool, pub usd: f64, pub running_usd: f64 }
 
 impl<'a> ControlPlane<'a> {
-    /// A job of this CI's queued: its label kept, and the map written again when the label is new. Never holds the
-    /// job up: what fails is noted (a permission refused shows on the dashboard) and tried again with the next label.
+    /// A job of this CI's queued: its repository kept as one that reads `SUPERCI`, and the maps written again when it
+    /// is new. Never holds the job up: what fails is noted (a permission refused shows on the dashboard) and tried
+    /// again with the next new repository, or the sweep.
     pub(super) async fn notice_label(&self, ev: &github::JobEvent, app: &App) {
         if !self.label_rows_on() { return }
-        // (A new label, or a repository not seen before: written again.)
         let now = crate::io::json(&self.clock.now_ms());
-        let label = self.store.put_if_absent(&format!("{LABEL_SEEN}{}", ev.label), now.clone()).await;
         let repo = self.store.put_if_absent(&format!("{LABEL_REPO}{}:{}", app.owner.to_ascii_lowercase(), ev.repo.to_ascii_lowercase()), now).await;
-        if !(label.unwrap_or(false) || repo.unwrap_or(false)) { return }
+        if !repo.unwrap_or(false) { return }
         let _ = self.write_label_map(app, ev.installation_id).await;
     }
 
@@ -330,9 +325,8 @@ impl<'a> ControlPlane<'a> {
         Ok(())
     }
 
-    /// The labels' map, decided anew, and written where the owner's private repositories read it when it changed: as
-    /// the organization's variable, or (GitHub Free, a personal account: organization variables never reach private
-    /// repositories there) as each private repository's.
+    /// Each repository's map, decided anew, written as its own variable where it changed: the repositories of the
+    /// owner that read `SUPERCI` and the installation sees; one that no longer does has its variable deleted.
     pub(super) async fn write_label_map(&self, app: &App, installation_id: u64) -> Result<()> {
         let token = self.installation_token(app, installation_id).await?;
         let api = app.api();
@@ -343,53 +337,42 @@ impl<'a> ControlPlane<'a> {
         } else { None };
         if app.owner_is_org { let _ = self.read_github_billing(&api, &token, &app.owner).await; let _ = self.read_vendor_apps(&api, &token, &app.owner).await; }
         if let Some(p) = &plan { let _ = self.store.put(&format!("{VENDOR_PLAN}{}", app.owner.to_ascii_lowercase()), p.clone()).await; }
-        let value = vendors::map_value(&self.label_map(&app.owner, plan.as_deref().unwrap_or("free")).await?);
-        let key = format!("{LABEL_MAP}{}", app.owner);
-        // Where: the repositories that use SuperCI and the installation sees. One organization variable lists them
-        // where GitHub lets it reach them (paid plans: all; GitHub Free: the public ones); the others (GitHub Free's
-        // private repositories, a person's) each have their own.
+        let room = self.vendor_room(&app.owner, plan.as_deref().unwrap_or("free")).await?;
         let used = self.used_repos(&app.owner).await?;
         let seen = github::installation_repos(self.http, &api, &token).await?;
-        let here: Vec<&(String, u64, bool)> = seen.iter().filter(|(name, ..)| used.iter().any(|u| u.eq_ignore_ascii_case(name))).collect();
-        let paid = plan.as_deref().is_some_and(|p| p != "free");
-        let listed: Vec<&(String, u64, bool)> = here.iter().copied().filter(|(_, _, private)| app.owner_is_org && (paid || !private)).collect();
-        let own: Vec<String> = here.iter().filter(|r| !listed.contains(r)).map(|(name, ..)| name.clone()).collect();
-        let scope = serde_json::json!({ "listed": listed.iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), "own": own });
-        let was_scope: Option<serde_json::Value> = get_json(self.store, &format!("{LABEL_SCOPE}{}", app.owner)).await?;
-        // (Nothing changed, or nothing to say and nothing said before: nothing written.)
-        let was = self.store.get(&key).await?;
-        if was.as_deref() == Some(value.as_str()) && was_scope.as_ref() == Some(&scope) { return Ok(()) }
-        if was.is_none() && value == "{}" { return Ok(()) }
+        let here: Vec<String> = seen.iter().filter(|(name, ..)| used.iter().any(|u| u.eq_ignore_ascii_case(name))).map(|(name, ..)| name.clone()).collect();
         let mut written = Ok(());
-        if app.owner_is_org && (!listed.is_empty() || was_scope.as_ref().is_some_and(|s| s["listed"].as_array().is_some_and(|l| !l.is_empty()))) {
-            written = github::set_variable(self.http, &api, &token, &format!("orgs/{}", app.owner), VARIABLE, &value, &listed.iter().map(|(_, id, _)| *id).collect::<Vec<_>>()).await;
-        }
-        for repo in &own {
+        for repo in &here {
+            let key = format!("{LABEL_MAP}{}", repo.to_ascii_lowercase());
+            let value = vendors::map_value(&self.repo_map(repo, &room));
+            // (Nothing changed, or nothing to say and nothing said before: nothing written.)
+            let was = self.store.get(&key).await?;
+            if was.as_deref() == Some(value.as_str()) || (was.is_none() && value == "{}") { continue }
+            written = github::set_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE, &value).await;
             if written.is_err() { break }
-            written = github::set_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE, &value, &[]).await;
+            self.store.put(&key, value).await?;
         }
-        // (A repository no longer using SuperCI, or now on the organization's list: its own variable deleted.)
-        // (One the installation no longer sees but still in use: left, it cannot be reached.)
-        let gone: Vec<String> = was_scope.as_ref().and_then(|s| s["own"].as_array().cloned()).unwrap_or_default().iter().filter_map(|r| r.as_str().map(str::to_string))
-            .filter(|r| !own.contains(r) && (!used.iter().any(|u| u.eq_ignore_ascii_case(r)) || listed.iter().any(|(n, ..)| n == r))).collect();
-        for repo in &gone {
-            if written.is_err() { break }
+        // (A repository the installation sees that no longer reads it: its variable deleted. One it no longer sees
+        // cannot be reached: left.)
+        let prefix = format!("{LABEL_MAP}{}/", app.owner.to_ascii_lowercase());
+        for (key, _) in self.store.list(&prefix).await? {
+            let repo = &key[LABEL_MAP.len()..];
+            if written.is_err() || here.iter().any(|h| h.eq_ignore_ascii_case(repo)) || !seen.iter().any(|(name, ..)| name.eq_ignore_ascii_case(repo)) { continue }
             written = github::delete_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE).await;
+            if written.is_ok() { self.store.delete(&key).await? }
         }
         self.note_permission("github", "actions_variables", &written).await;
-        written?;
-        put_json(self.store, &format!("{LABEL_SCOPE}{}", app.owner), &scope).await?;
-        self.store.put(&key, value).await
+        written
     }
 
-    /// The repositories of an owner that read `SUPERCI`: seen running SuperCI's labels, or set to (`route_repos`),
-    /// less those taken out (`route_repos_out`); lowercase, sorted.
+    /// The repositories of an owner that read `SUPERCI`: seen running SuperCI's labels, set to (`route_repos`) or with
+    /// jobs routed (`route_jobs`), less those taken out (`route_repos_out`); lowercase, sorted.
     pub(super) async fn used_repos(&self, owner: &str) -> Result<Vec<String>> {
         let owner = owner.to_ascii_lowercase();
         let prefix = format!("{LABEL_REPO}{owner}:");
         let routing = &self.config.routing;
         let mut repos: Vec<String> = self.store.list(&prefix).await?.into_iter().map(|(k, _)| k[prefix.len()..].to_string())
-            .chain(routing.route_repos.iter().map(|r| r.to_ascii_lowercase()).filter(|r| r.split('/').next() == Some(owner.as_str())))
+            .chain(routing.route_repos.iter().chain(routing.route_jobs.keys()).map(|r| r.to_ascii_lowercase()).filter(|r| r.split('/').next() == Some(owner.as_str())))
             .filter(|r| !routing.route_repos_out.iter().any(|o| o.eq_ignore_ascii_case(r))).collect();
         repos.sort();
         repos.dedup();
@@ -439,36 +422,40 @@ impl<'a> ControlPlane<'a> {
                     "usd": u.usd, "past_usd": vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd),
                     "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words() })
             })).await;
-            owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "variable": if plan.as_deref().is_some_and(|p| p != "free") { "organization" } else { "repositories" },
-                "map": self.store.get(&format!("{LABEL_MAP}{}", app.owner)).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()), "vendors": each, "month": month_of(self.clock.now_ms()),
-                // (The repositories that read it, each said as seen running SuperCI's labels or added.)
-                "repos": self.used_repos(&app.owner).await.unwrap_or_default().iter().map(|r| serde_json::json!({ "repo": r, "added": self.config.routing.route_repos.iter().any(|x| x.eq_ignore_ascii_case(r)) })).collect::<Vec<_>>() }));
+            // (The repositories that read it, each said as seen running SuperCI's labels or added, with its jobs
+            // routed and its map as last written.)
+            let mut repos = vec![];
+            for r in self.used_repos(&app.owner).await.unwrap_or_default() {
+                let map = self.store.get(&format!("{LABEL_MAP}{r}")).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok());
+                repos.push(serde_json::json!({ "repo": r, "added": self.config.routing.route_repos.iter().any(|x| x.eq_ignore_ascii_case(&r)),
+                    "jobs": self.config.routing.route_jobs.get(&r).map_or(0, |j| j.len()), "map": map }));
+            }
+            owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "vendors": each, "month": month_of(self.clock.now_ms()), "repos": repos }));
         }
         serde_json::json!({ "owners": owners })
     }
 
-    /// Each label noticed to the vendor label it stands for now for an owner (see `vendors::decide`): its queue's
-    /// rows, in order, each vendor while it has room. A queue with rules (who may use it, pinned repositories) keeps
-    /// its jobs: a vendor's machine would run any job with the label.
-    async fn label_map(&self, owner: &str, plan: &str) -> Result<BTreeMap<String, String>> {
-        let mut seen: Vec<String> = self.store.list(LABEL_SEEN).await?.into_iter().map(|(k, _)| k.trim_start_matches(LABEL_SEEN).to_string()).collect();
-        seen.extend(self.config.routing.route_labels.iter().cloned());
-        seen.sort();
-        seen.dedup();
+    /// Whether each vendor in an order has room now for an owner. (Blacksmith and GitHub bill past their free amount
+    /// and are kept to it by the count; the others stop by themselves, or once their jobs stall.)
+    async fn vendor_room(&self, owner: &str, plan: &str) -> Result<HashMap<&'static str, bool>> {
         let rows = vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)));
-        let room: HashMap<&str, bool> = in_turn(rows.map(|v| async move { self.has_room(owner, plan, v).await.map(|r| (v.word, r)) })).await.into_iter().collect::<Result<_>>()?;
-        // (Blacksmith and GitHub bill past their free amount and are kept to it by the count above; the others stop
-        // by themselves, or once their jobs stall.)
+        in_turn(rows.map(|v| async move { self.has_room(owner, plan, v).await.map(|r| (v.word, r)) })).await.into_iter().collect()
+    }
+
+    /// A repository's jobs routed (`route_jobs`), each to the vendor label its machine stands for now (see
+    /// `vendors::decide`): its queue's rows, in order, each vendor while it has room. A queue with rules (who may use
+    /// it, pinned repositories) keeps its jobs: a vendor's machine would run any job with the label.
+    fn repo_map(&self, repo: &str, room: &HashMap<&'static str, bool>) -> BTreeMap<String, String> {
         let has = |v: &Vendor| room.get(v.word).copied().unwrap_or(false);
         let mut map = BTreeMap::new();
-        for label in seen {
-            let Some(Ok(spec)) = self.config.parse(&label) else { continue };
+        for (key, label) in self.config.routing.route_jobs.get(&repo.to_ascii_lowercase()).into_iter().flatten() {
+            let Some(Ok(spec)) = self.config.parse(label) else { continue };
             let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { continue };
             if queue.allow.has_rules() || !queue.pins.is_empty() { continue }
             let order: Vec<&str> = queue.order.iter().map(String::as_str).collect();
-            map.extend(vendors::decide(&order, &[(label, self.config.machine_for(&spec))], false, &has));
+            map.extend(vendors::decide(&order, &[(key.clone(), self.config.machine_for(&spec))], false, &has));
         }
-        Ok(map)
+        map
     }
 }
 

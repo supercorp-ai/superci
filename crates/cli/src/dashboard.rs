@@ -4410,20 +4410,9 @@ impl Dashboard {
                         for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
                         routing.order = order;
                     }
-                    // Labels routed through the SUPERCI variable from a computer: in the map before their first job.
-                    "route_labels" => {
-                        let Ok(labels) = serde_json::from_str::<Vec<String>>(&field("labels")) else { return Ok(message(400, "Labels are a list", "")) };
-                        if labels.iter().any(|l| l.is_empty() || l.len() > 200) || routing.route_labels.len() + labels.len() > 1000 { return Ok(message(400, "Too many labels, or one too long", "")) }
-                        routing.route_labels.extend(labels);
-                        routing.route_labels.sort();
-                        routing.route_labels.dedup();
-                        // (And its repository, from `superci workflows update` in its checkout: it reads the variable.)
-                        let repo = field("repo");
-                        if !repo.is_empty() {
-                            if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
-                            route_repo(&mut routing, &repo, true);
-                        }
-                    }
+                    // A repository's jobs routed through its SUPERCI variable, from `superci workflows update` in its
+                    // checkout: each job's key and machine, all of them (a job no longer routed is gone from them).
+                    "route_jobs" => if let Err((said, more)) = route_jobs(&mut routing, &field("repo"), &field("jobs")) { return Ok(message(400, said, more)) },
                     // A repository set to read the SUPERCI variable, or kept from it.
                     "route_repo" => {
                         let repo = field("repo").trim().to_string();
@@ -6365,7 +6354,7 @@ impl Dashboard {
                 // Where each is in the App's settings.
                 let place = asks.iter().map(|n| match n.id { "actions" => "Repository permissions → Actions → Read and write", "administration" => "Repository permissions → Administration → Read and write",
                     "organization_self_hosted_runners" => "Organization permissions → Self-hosted runners → Read and write", "actions_variables" => "Repository permissions → Variables → Read and write",
-                    "organization_actions_variables" => "Organization permissions → Variables → Read and write", "organization_administration" => "Organization permissions → Administration → Read-only", _ => n.what }).collect::<Vec<_>>().join("; ");
+"organization_administration" => "Organization permissions → Administration → Read-only", _ => n.what }).collect::<Vec<_>>().join("; ");
                 let accept = installs.iter().map(|i| open(&install_link(i), &format!("Open {}", i["account"].as_str().unwrap_or("the installation")), true)).collect::<String>();
                 dialogs.push_str(&perm_modal(&id, "Add in GitHub", &[
                     ("What to add", needs_card(&asks)),
@@ -7513,7 +7502,8 @@ fn routed_card(v: &PlaneView) -> String {
     let form = |repo: &str, routed: &str, label: &str, class: &str| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="repo" value="{}"><input type="hidden" name="routed" value="{routed}"><button class="button {class} sm">{label}</button></form>"#, esc(repo));
     let rows: String = owners.iter().flat_map(|o| o["repos"].as_array().cloned().unwrap_or_default()).filter_map(|r| {
         let repo = r["repo"].as_str()?.to_string();
-        Some(format!(r#"<div class="pick">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(&repo), if r["added"] == true { "Added" } else { "Seen running SuperCI's labels" }, form(&repo, "no", "Remove", "secondary")))
+        let jobs = match r["jobs"].as_u64().unwrap_or(0) { 0 => String::new(), 1 => " · 1 job routed".into(), n => format!(" · {n} jobs routed") };
+        Some(format!(r#"<div class="pick">{}<span><strong>{}</strong><small>{}{jobs}</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(&repo), if r["added"] == true { "Added" } else { "Seen running SuperCI's labels" }, form(&repo, "no", "Remove", "secondary")))
     }).chain(routing.route_repos_out.iter().map(|repo| format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>Kept out</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "yes", "Add back", "secondary")))).collect();
     let rows = if rows.is_empty() { r#"<p class="note">None yet: a repository is added once SuperCI sees one of its jobs, or `superci workflows update` runs in its checkout.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
     format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services: they read the SUPERCI variable.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="routed" value="yes"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add</button></form></section>"#)
@@ -7526,6 +7516,19 @@ fn account_provider<'a>(records: &'a Records, account: &'a str) -> &'a str { rec
 fn valid_repo(repo: &str) -> bool {
     let mut p = repo.split('/');
     matches!((p.next(), p.next(), p.next()), (Some(o), Some(r), None) if github::valid_login(o) && !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+}
+
+/// A repository's jobs routed through its SUPERCI variable (`jobs`: each key to its machine's label, as JSON), all of
+/// them: an empty list takes the repository's out. It reads the variable from then on. What is wrong, said.
+fn route_jobs(routing: &mut Routing, repo: &str, jobs: &str) -> std::result::Result<(), (&'static str, &'static str)> {
+    let repo = repo.trim().to_ascii_lowercase();
+    if !valid_repo(&repo) { return Err(("A repository is owner/name", "")) }
+    let Ok(jobs) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(jobs) else { return Err(("Jobs are each a key and a label", "")) };
+    if jobs.len() > 1000 || jobs.iter().any(|(k, l)| k.is_empty() || l.is_empty() || k.len() > 200 || l.len() > 200 || k.contains('\'') || l.contains('\'')) { return Err(("Too many jobs, or one too long", "")) }
+    if !routing.route_jobs.contains_key(&repo) && routing.route_jobs.len() >= 500 { return Err(("Too many repositories", "500 at most.")) }
+    if jobs.is_empty() { routing.route_jobs.remove(&repo); } else { routing.route_jobs.insert(repo.clone(), jobs); }
+    route_repo(routing, &repo, true);
+    Ok(())
 }
 
 /// A repository set to read the SUPERCI variable (`on`), or kept from it whether seen or not.
@@ -10634,9 +10637,9 @@ mod tests {
         // Repositories: those reading SUPERCI, said seen or added, with Remove; one kept out, Add back; none without
         // label rows.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "route_repos": ["acme/web"], "route_repos_out": ["acme/old"] },
-            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false }, { "repo": "acme/web", "added": true }, { "added": true }] }] } })), ..view.clone() };
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false, "jobs": 3 }, { "repo": "acme/web", "added": true, "jobs": 1 }, { "repo": "acme/docs", "added": true, "jobs": 0 }, { "added": true }] }] } })), ..view.clone() };
         let card = routed_card(&repos);
-        for said in ["acme/app", "Seen running SuperCI", "acme/web", "Added", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        for said in ["acme/app", "Seen running SuperCI's labels · 3 jobs routed", "acme/web", "Added · 1 job routed", "Added</small>", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [] }] } })), ..view.clone() };
         assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
         // Kept out, then back: in one list only.
@@ -10645,7 +10648,29 @@ mod tests {
         route_repo(&mut r, "Acme/App", true);
         route_repo(&mut r, "acme/web", true);
         route_repo(&mut r, "acme/web", true);
-        assert_eq!((r.route_repos, r.route_repos_out), (vec!["Acme/App".to_string(), "acme/web".to_string()], vec![]));
+        assert_eq!((r.route_repos.clone(), r.route_repos_out.clone()), (vec!["Acme/App".to_string(), "acme/web".to_string()], vec![]));
+        // A repository's jobs told: all of them at once (lowercase, it reads the variable, kept out no more); none takes
+        // it out; what is wrong refused, nothing changed.
+        route_repo(&mut r, "acme/ci", false);
+        assert_eq!(route_jobs(&mut r, " Acme/CI ", r#"{"ci.yml/a":"superci/cpu=8","ci.yml/b":"superci"}"#), Ok(()));
+        assert_eq!((r.route_jobs["acme/ci"].len(), r.route_repos.contains(&"acme/ci".to_string()), r.route_repos_out.is_empty()), (2, true, true));
+        assert_eq!(route_jobs(&mut r, "acme/ci", r#"{"ci.yml/a":"superci"}"#), Ok(()));
+        assert_eq!(r.route_jobs["acme/ci"].keys().collect::<Vec<_>>(), ["ci.yml/a"]);
+        assert_eq!(route_jobs(&mut r, "acme/ci", "{}"), Ok(()));
+        assert!(!r.route_jobs.contains_key("acme/ci"));
+        let long = format!(r#"{{"{}":"superci"}}"#, "x".repeat(201));
+        let many = serde_json::to_string(&(0..1001).map(|i| (format!("ci.yml/j{i}"), "superci".to_string())).collect::<std::collections::BTreeMap<_, _>>()).unwrap();
+        let before = r.clone();
+        for (repo, jobs, said) in [("acme", "{}", "A repository is owner/name"), ("acme/a b", "{}", "A repository is owner/name"), ("acme/ci", "[]", "Jobs are each a key and a label"),
+            ("acme/ci", r#"{"":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":""}"#, "Too many jobs"), ("acme/ci", long.as_str(), "Too many jobs"), ("acme/ci", many.as_str(), "Too many jobs"),
+            ("acme/ci", r#"{"a'b":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":"super'ci"}"#, "Too many jobs")] {
+            assert!(route_jobs(&mut r, repo, jobs).is_err_and(|e| e.0.starts_with(said)), "{repo} {jobs}");
+        }
+        assert_eq!(r, before);
+        // 500 repositories at most; one already there is told again.
+        for i in 0..500 { r.route_jobs.insert(format!("acme/r{i}"), [("a".to_string(), "superci".to_string())].into()); }
+        assert_eq!(route_jobs(&mut r, "acme/more", r#"{"a":"superci"}"#), Err(("Too many repositories", "500 at most.")));
+        assert_eq!(route_jobs(&mut r, "acme/r1", r#"{"b":"superci"}"#), Ok(()));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None);
