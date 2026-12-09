@@ -5,15 +5,12 @@ name: Coverage
 # the end-to-end suites (the browser's and the CLI's own, each driving the `superci` program), without unit tests.
 # The browser suite and the end-to-end suites are measured in eight shards side by side (GitHub's runners are free for
 # a public repository), their runs merged into one.
-# On a pull request to main, every test is measured, and it merges only at 100% (the merge job's last step).
-# In main's merge queue, every test is measured on what main would become; that code (its git tree) tested already,
-# with main's own workflows, passes at once (the `tested` job): a pull request that was up to date with main costs
-# no second run, and only pull requests merged together are tested together. So does a change to the top's Markdown
-# files alone (text no test measures).
+# On main, after each push: every test measured, at 100% (the merge job's last step). Pull requests take only Test's
+# quick checks; what Coverage finds on main is fixed by the next pull request. Code (its git tree) measured already
+# passes at once (the `tested` job); so does a push that changes only the top's Markdown files (text no test measures).
 on:
-  pull_request:
+  push:
     branches: [main]
-  merge_group:
   workflow_dispatch:
     inputs:
       tests:
@@ -34,10 +31,10 @@ on:
 permissions:
   contents: read
 
-# (A pull request's newer push stops its run before; a run by hand goes on.)
+# (Each push to main measured; one pushed meanwhile waits for it, the newest of those waiting run next.)
 concurrency:
   group: coverage-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   # (Nothing a test needs, Chrome, Node or the built Worker, may be missing here: such a test fails, not skipped.)
@@ -60,8 +57,8 @@ env:
   PARTS: "32"
 
 jobs:
-  # Whether this very code (its git tree) already passed every test here, measured: a merge queue's group that is one
-  # pull request on main as it was tested, or a pull request pushed again with nothing changed. Then nothing runs
+  # Whether this very code (its git tree) already passed every test here, measured: main as a run by hand on a branch
+  # measured it, or pushed again with nothing changed. Then nothing runs
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   tested:
@@ -81,7 +78,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.before }}
           TREE: ${{ steps.tree.outputs.tree }}
         run: |
           git fetch -q --depth=1 origin "$BASE"
