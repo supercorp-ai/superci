@@ -11773,7 +11773,7 @@ mod tests {
 
     #[test]
     fn a_deploy_shows_its_steps_and_how_it_stopped() {
-        let d = with_cloudflare(&[("a1", "Acme Inc.")]);
+        let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         *lock(&d.deploying) = Some(Deploy { cloud: "cloudflare", place: "Acme Inc.".into(), steps: &cloudflare::DEPLOY_STEPS, at: 1, form: vec![("account", "a1".into())], result: None });
         // A deploy has its own page; Overview says it in a line, with a link there.
         let html = d.render("plane", &[], None);
@@ -11783,6 +11783,10 @@ mod tests {
         let overview = d.render("overview", &[], None);
         preview("deploying-overview", &overview);
         assert!(overview.contains("Deploying to Cloudflare · Acme Inc.") && overview.contains(r#"href="/?p=plane">See its progress</a>"#) && !overview.contains(r#"<ol class="progress">"#));
+        // Another asked for while it runs (a second tab, a click again): back to its page, nothing started.
+        let r = d.handle(&Req { method: "POST".into(), path: "/plane/aws".into(), query: vec![], cookie: None, last: None, body: b"region=us-east-1".to_vec(), host: String::new(), origin: None, fetch_site: None }).unwrap();
+        assert!(r.status == 303 && r.headers.iter().any(|(k, v)| k == "location" && v == "/?p=plane"), "{:?}", r.headers);
+        assert!(lock(&d.deploying).as_ref().is_some_and(|x| x.cloud == "cloudflare" && x.at == 1));
 
         let d = with_cloudflare(&[("a1", "Acme Inc.")]);
         *lock(&d.deploying) = Some(Deploy { cloud: "aws", place: "account 123456789012 · us-east-1".into(), steps: &aws_plane::DEPLOY_STEPS, at: 2, form: vec![("region", "us-east-1".into()), ("plane", "abcdef123456".into())],
