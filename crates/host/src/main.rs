@@ -974,7 +974,8 @@ fn delete(args: &Args) -> Result<()> {
     if joined.len() > 1 { return Err(Fail::Usage(format!("This computer joined several CIs: say which to leave with --plane=URL.\n{}", list()))) }
     if let Some(plane) = plane.filter(|p| joined.first().is_some_and(|k| k.plane != *p)) { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) }
     if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+    // (Only the service of this folder: one serving another folder of this user goes on.)
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).filter(|h| service::serves(Path::new(h), &std::path::absolute(&folder).unwrap_or(folder.clone()))) {
         if service::delete(Path::new(&home)).map_err(Fail::Failed).step()? { println!("Its service is stopped and removed.") }
     }
     end_jobs(None);
