@@ -2421,15 +2421,19 @@ impl<'a> ControlPlane<'a> {
                 self.store.delete(&k).await?;
             }
         }
-        // Each App by itself (one deleted on GitHub already does not keep the others installed).
-        let mut failed = vec![];
+        // Each App by itself (one deleted on GitHub already does not keep the others installed); the SUPERCI variables
+        // it wrote first, while it can (one it could not delete said, and the App let go of all the same).
+        let (mut failed, mut variables) = (vec![], 0);
         for app in self.config.apps() {
             match github::installations(self.http, app, now).await {
-                Ok(list) => for i in list { match github::delete_installation(self.http, app, i.id, now).await { Ok(()) => installations += 1, Err(e) => failed.push(format!("{}: {e}", app.owner)) } },
+                Ok(list) => for i in list {
+                    match self.forget_label_maps(app, i.id).await { Ok(n) => variables += n, Err(e) => failed.push(format!("{}'s SUPERCI variables: {e}", app.owner)) }
+                    match github::delete_installation(self.http, app, i.id, now).await { Ok(()) => installations += 1, Err(e) => failed.push(format!("{}: {e}", app.owner)) }
+                },
                 Err(e) => failed.push(format!("{}: {e}", app.owner)),
             }
         }
-        Ok(Response::json(&serde_json::json!({ "gitlab_projects": projects, "gitlab_runners": runners, "github_installations": installations, "github_failed": failed })))
+        Ok(Response::json(&serde_json::json!({ "gitlab_projects": projects, "gitlab_runners": runners, "github_installations": installations, "github_variables": variables, "github_failed": failed })))
     }
 
     /// Whether a request carries this control plane's one-time move token (set through the cloud's API), unused.

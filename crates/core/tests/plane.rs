@@ -9604,6 +9604,23 @@ fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_supe
     refuse.set(false);
     sweep(&config);
     assert!(!store.0.borrow().keys().any(|k| k.starts_with("label-map:")), "{:?}", store.0.borrow().keys().collect::<Vec<_>>());
+    // Leaving: the variables it wrote deleted before the App is let go of (one in a repository the App no longer sees
+    // left); refused, said, and the App let go of all the same.
+    let leave = || json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }
+        .handle(Request::new("POST", &format!("{PLANE_URL}/leave")).with_header("authorization", "Bearer dashboard-session-key-1").with_body("{}".to_string()))));
+    for repo in ["acme/app", "acme/site", "acme/gone"] { store.0.borrow_mut().insert(format!("label-map:{repo}"), r#"{"a":"superci"}"#.into()); }
+    refuse.set(true);
+    let left = leave();
+    assert!(left["github_variables"] == 0 && left["github_failed"].to_string().contains("acme's SUPERCI variables"), "{left}");
+    refuse.set(false);
+    let from = clouds.0.calls.borrow().len();
+    let left = leave();
+    assert_eq!(left["github_variables"], 2, "{left}");
+    assert_eq!(calls(&clouds.0, from).iter().filter(|c| c.0 == "DELETE" && c.1.ends_with("/actions/variables/SUPERCI")).count(), 2);
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("label-map:")).collect::<Vec<_>>(), ["label-map:acme/gone"]);
+    // (Nothing written: no token asked for.)
+    store.0.borrow_mut().remove("label-map:acme/gone");
+    assert_eq!(leave()["github_variables"], 0);
 }
 
 /// A queue may list a connected runner service (one in the order, taken out of it or not) beside SuperCI's own
