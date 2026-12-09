@@ -20,16 +20,21 @@ fn with_order(order: &[&str]) -> Served { with_order_and(order, |_| {}) }
 
 /// The same, with more set.
 fn with_order_and(order: &[&str], more: impl Fn(&mut superci_core::plane::Config) + Send + 'static) -> Served {
+    let served = serve(ordered(order, more));
+    served.connect_github();
+    served
+}
+
+/// Its settings: the runner of computers, and the order.
+fn ordered(order: &[&str], more: impl Fn(&mut superci_core::plane::Config) + Send + 'static) -> impl Fn(&mut superci_core::plane::Config) + Send + 'static {
     let order: Vec<String> = order.iter().map(|o| o.to_string()).collect();
-    let served = serve(move |c| {
+    move |c| {
         more(c);
         c.records = serde_json::from_value(json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap();
         // (Cloudflare, its own containers, turned off unless in the order: the default queue would take it after.)
         c.routing.order = order.iter().map(|o| superci_core::plane::Pool::of(o)).collect();
         if !order.iter().any(|o| o == "cloudflare") { c.routing.order.push(superci_core::plane::Pool { off: true, ..superci_core::plane::Pool::of("cloudflare") }) }
-    });
-    served.connect_github();
-    served
+    }
 }
 
 /// A computer of `arch` joined to `computers`: its key and id.
@@ -436,7 +441,9 @@ fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fi
 /// it says until when), a job offered to it the longest a job may run and a day more; the store ends each then.
 #[test]
 fn a_waiting_code_is_kept_ten_minutes_and_an_offer_the_longest_a_job_runs_and_a_day() {
-    let served = with_order(&["computers"]);
+    // (A store that keeps each record's end beside it, as a Durable Object's does.)
+    let served = superci_testkit::serve_with_ends(ordered(&["computers"], |_| {}));
+    served.connect_github();
     let ended = |key: &str| served.store.under(&format!("~e:{key}")).into_iter().find(|(k, _)| *k == format!("~e:{key}")).and_then(|(_, v)| v.as_u64()).unwrap_or_default();
     let before = served.now_ms();
     let (_, j) = ask(&served, "/hosts/join", None, json!({ "name": "build-box", "os": "linux", "arch": "x64", "cpus": 16, "memory_mb": 65536, "version": "0.23.0" }));

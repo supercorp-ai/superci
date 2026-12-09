@@ -373,8 +373,6 @@ pub fn amz_iso(ms: u64) -> String {
 }
 
 
-/// A job machine's disk (gp3) of this size, per hour.
-
 /// An on-demand machine's price per hour, estimated from its size (fitted to us-east-1 list prices of the c7a, m7a and
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
 pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { cpu as f64 * 0.0423 + ram_gb as f64 * 0.0045 }
