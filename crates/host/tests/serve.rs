@@ -636,10 +636,13 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     assert!(!home.join(".config/systemd/user/superci-host.service").exists());
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("host.json"), &refused).unwrap();
-    // A tool that fails is said.
+    assert!(run(&["service", "create", &folder_flag]).status.success());
+    // A tool that fails is said: making a service, and stopping this folder's as it is taken out.
     std::fs::write(bin.join("systemctl"), "#!/bin/sh\necho no user bus >&2\nexit 1\n").unwrap();
     let failed = run(&["service", "create", &folder_flag]);
     assert!(failed.status.code() == Some(1) && String::from_utf8_lossy(&failed.stderr).contains("`systemctl --user daemon-reload` failed: no user bus"), "{failed:?}");
+    let failed = run(&["delete", &folder_flag, "--confirm"]);
+    assert!(failed.status.code() == Some(1) && String::from_utf8_lossy(&failed.stderr).contains("failed: no user bus"), "{failed:?}");
     let wrong = run(&["service"]);
     assert_eq!(wrong.status.code(), Some(2));
 }
@@ -1511,6 +1514,11 @@ fn cache_node(plane: &str, reg: &str, envs: &[(&str, &str)]) -> (Child, Option<(
     (node, at, dir)
 }
 
+/// Whether a file so named is anywhere under `dir`.
+fn found(dir: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.file_name() == name || (e.path().is_dir() && found(&e.path(), name)))
+}
+
 /// What Docker Hub has, for the mirror's tests.
 fn hub() -> Vec<Route> {
     vec![
@@ -1613,7 +1621,7 @@ fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
     let token = superci_testkit::GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "ac": serde_json::json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
     let reg = registry(hub(), None, "");
     sweep(&|envs| {
-        let (mut node, at, _) = cache_node(&served.url, &reg, envs);
+        let (mut node, at, node_dir) = cache_node(&served.url, &reg, envs);
         let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(10))).build().into();
         if let Some((cache, mirror)) = at {
             // (Each run its own entry: the runs share the control plane.)
@@ -1626,7 +1634,13 @@ fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
             let hit = post("lookup", serde_json::json!({ "token": token, "key": key, "version": version }));
             if let Some(url) = hit["pieces"][0]["url"].as_str() { let _ = agent.get(&url.replace("http://169.254.169.254:82", &cache)).header("range", "bytes=1-2").call(); }
             let _ = agent.get(&format!("{cache}/cache/{link}/cache")).call();
-            for path in ["/v2/library/alpine/manifests/3".to_string(), format!("/v2/library/alpine/blobs/{}", sha(b"a layer")), format!("/v2/library/alpine/blobs/{}", sha(b"a layer"))] { let _ = agent.get(&format!("{mirror}{path}")).call(); }
+            let layer = format!("/v2/library/alpine/blobs/{}", sha(b"a layer"));
+            for path in ["/v2/library/alpine/manifests/3", &layer] { let _ = agent.get(&format!("{mirror}{path}")).call(); }
+            // (Asked again once it is kept, to be given from the computer: it is kept just after it is given on.)
+            let kept = format!("sha256-{}", sha(b"a layer").trim_start_matches("sha256:"));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while !found(&node_dir, &kept) && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)) }
+            let _ = agent.get(&format!("{mirror}{layer}")).call();
         }
         let _ = node.kill();
         let _ = node.wait();
