@@ -1,9 +1,8 @@
 name: Test
 
 # Builds everything the program carries inside it and the program, and runs the tests and sweeps, on main once a
-# week (each test's time, kept for Coverage's parts) and by hand. Main itself takes only what passed Coverage in its
-# merge queue, which measures every test and sweep on what main becomes: run again on every push to main, they were
-# run twice. On a pull request: what Coverage does not do. By hand (Actions → Test), `only` runs just the tests a
+# week (each test's time, kept for Coverage's parts) and by hand. Coverage measures every test and sweep after each
+# push to main. On a pull request: the quick checks (the build and the release's checks), which main requires. By hand (Actions → Test), `only` runs just the tests a
 # nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run; `mac` runs
 # only superci-host's Mac tests, on a Mac (see the mac job).
 on:
