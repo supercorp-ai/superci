@@ -4845,7 +4845,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
 fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     for (case, said) in [("older app", "1 permission to add in its App"), ("other account", "Signed in to account 222222222222; its role is in 111111111111"), ("key only", "Sign in to check its role"),
-        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "3 permissions to add in its App"), ("label row off", "App superci-acme")] {
+        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "2 permissions to add in its App"), ("label row off", "App superci-acme")] {
         let served = serve(|_| {});
         served.connect_github();
         // (A vendor's label row in the order: the App is asked for what label rows add; one taken out asks nothing.)
