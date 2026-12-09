@@ -141,6 +141,9 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert!(routing.contains("office Your own computers, a clean VM per job") && routing.contains("lab Your own computers"), "{routing}");
     let (code, order) = json(&home, &["runners", "order", "office", "cloudflare"]);
     assert!(code == 0 && order["order"] == serde_json::json!(["office", "cloudflare"]), "{order}");
+    // Listed with what they take at once: their computers' room, not an account's.
+    let listed = String::from_utf8_lossy(&common::superci(&home, &["runners", "list"]).stdout).to_string();
+    assert!(listed.contains("1. office         jobs at once: as many as its computers have room for") && listed.contains("2. cloudflare"), "{listed}");
 
     // Joined once each asks again; their key is given once.
     let (status, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": first["code"], "device": first["device"] }));

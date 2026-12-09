@@ -2306,14 +2306,14 @@ fn runners_of(d: &mut Dashboard) -> Result<Done> { Ok(runners_said(&view(d)?)) }
 /// A runner in a line, as `runners list` says it: where it starts machines, its jobs at once, its monthly limit.
 fn pool_line(p: &Value) -> String {
     [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
-        p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| "jobs at once: as many as its account allows".into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
+        p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| if p["provider"] == superci_core::hosts::PROVIDER { "jobs at once: as many as its computers have room for" } else { "jobs at once: as many as its account allows" }.into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
         .into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("  ")
 }
 
 fn runners_said(view: &PlaneView) -> Done {
     let st = view.status.clone().unwrap_or_default();
     let pools = view.order();
-    let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| view.default_jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
+    let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "provider": view.records().provider_of(&p.cloud), "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| view.default_jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
         "regions": if view.records().provider_of(&p.cloud) == "aws" { json!(view.pool_regions(p)) } else { Value::Null },
         "running": st["active"][&p.cloud].as_u64().unwrap_or(0), "spent_usd": st["spend"][&p.cloud].as_f64().unwrap_or(0.0) })).collect();
     let mut said: Vec<String> = order.iter().filter(|p| p["taken_out"] != true).enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
