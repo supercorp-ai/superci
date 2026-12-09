@@ -573,7 +573,8 @@ fn its_folder_is_superci_homes_or_the_home_folders_and_without_either_it_is_said
 }
 
 /// `service create` writes a systemd user unit for `serve` with the flags given (its jobs' VMs outliving it) and
-/// starts it; `delete` stops and removes it; a computer not joined is told to join first. (systemd itself is a
+/// starts it; `delete` stops and removes it, as does taking its folder out of its last CI (another folder's, not); a
+/// computer not joined is told to join first. (systemd itself is a
 /// stand-in here that keeps what it was asked.)
 #[cfg(target_os = "linux")]
 #[test]
@@ -613,6 +614,13 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     assert!(unit.contains("KillMode=process") && unit.contains("Restart=always") && unit.contains(&format!("append:{}", folder.join("serve.log").display())), "{unit}");
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--user daemon-reload\n--user enable superci-host.service\n--user restart superci-host.service\n");
 
+    // Another folder of this user taken out of its last CI: this folder's service is not its own, and goes on.
+    let (other, refused) = (dir.join("other"), serde_json::json!({ "joins": [{ "plane": "http://127.0.0.1:9", "host": "hdef", "runner": "computers", "key": "superci_host_y" }] }).to_string());
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("host.json"), &refused).unwrap();
+    let left = run(&["delete", &format!("--folder={}", other.display()), "--confirm"]);
+    assert!(left.status.success() && !String::from_utf8_lossy(&left.stdout).contains("service"), "{left:?}");
+    assert!(home.join(".config/systemd/user/superci-host.service").is_file());
     std::fs::remove_file(&asked).unwrap();
     let gone = run(&["service", "delete", &folder_flag]);
     assert!(gone.status.success() && String::from_utf8_lossy(&gone.stdout).contains("Stopped"), "{gone:?}");
@@ -620,6 +628,14 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--user disable --now superci-host.service\n--user daemon-reload\n");
     let none = run(&["service", "delete", &folder_flag]);
     assert!(none.status.success() && String::from_utf8_lossy(&none.stdout).contains("No service here."));
+    // This folder taken out of its last CI: its own service goes with it.
+    assert!(run(&["service", "create", &folder_flag]).status.success());
+    std::fs::write(folder.join("host.json"), &refused).unwrap();
+    let out = run(&["delete", &folder_flag, "--confirm"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Its service is stopped and removed."), "{out:?}");
+    assert!(!home.join(".config/systemd/user/superci-host.service").exists());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("host.json"), &refused).unwrap();
     // A tool that fails is said.
     std::fs::write(bin.join("systemctl"), "#!/bin/sh\necho no user bus >&2\nexit 1\n").unwrap();
     let failed = run(&["service", "create", &folder_flag]);
