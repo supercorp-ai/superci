@@ -76,7 +76,7 @@ runs:
     # are run against it with Go.)
     - name: mkfs.erofs
       shell: bash
-      run: sudo sh crates/layers/e2e/apt-mirrors.sh && for i in 1 2 3; do sudo apt-get update -qq && break; [ $i = 3 ] && exit 1; sleep 15; done && sudo apt-get install -y -qq erofs-utils >/dev/null
+      run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
     - uses: actions/setup-go@v6
       with:
         go-version-file: crates/layers/conformance/go.mod
