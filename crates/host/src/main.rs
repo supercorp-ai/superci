@@ -119,7 +119,8 @@ fn write_status(folder: &Path, mut v: Value) {
 fn joins(folder: &Path) -> Vec<Kept> { std::fs::read_to_string(folder.join("host.json")).ok().and_then(|t| serde_json::from_str::<Joins>(&t).ok()).map(|j| j.joins).unwrap_or_default() }
 
 /// The CIs this computer joined, changed by `change` under a lock (a join made beside a serve), and kept; as they are
-/// now. None left: `host.json` goes.
+/// now. None left: `host.json` goes. (Written beside it and renamed over it: a serve reading it, without the lock,
+/// never sees it half written, which it would take as no CI joined.)
 fn change_joins(folder: &Path, change: impl FnOnce(&mut Vec<Kept>)) -> Result<Vec<Kept>> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
     std::fs::create_dir_all(folder).step().map_err(failed)?;
@@ -132,7 +133,9 @@ fn change_joins(folder: &Path, change: impl FnOnce(&mut Vec<Kept>)) -> Result<Ve
     o.write(true).create(true).truncate(true);
     #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let text = serde_json::to_string(&Joins { joins: joined.clone() }).unwrap_or_default();
-    o.open(folder.join("host.json")).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).step().map_err(failed)?;
+    let part = folder.join("host.json.part");
+    o.open(&part).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).step().map_err(failed)?;
+    std::fs::rename(&part, folder.join("host.json")).step().map_err(failed)?;
     Ok(joined)
 }
 
@@ -1034,5 +1037,29 @@ fn main() {
         Ok(()) => {}
         Err(Fail::Usage(e)) => { eprintln!("{e}"); std::process::exit(2) }
         Err(Fail::Failed(e)) => { eprintln!("{e}"); std::process::exit(1) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A serve reads `host.json` without the lock while a join or a delete beside it rewrites it: it never reads it
+    /// half written (empty, it would take the computer as removed from every CI and stop).
+    #[test]
+    fn host_json_rewritten_beside_a_reader_is_never_seen_half_written() {
+        let folder = std::env::temp_dir().join(format!("superci-host-joins-{}", std::process::id()));
+        let kept = |plane: &str| Kept { plane: plane.into(), host: "h".into(), runner: "r".into(), key: "k".repeat(4000) };
+        change_joins(&folder, |j| *j = vec![kept("a"), kept("b")]).unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = { let (folder, done) = (folder.clone(), done.clone()); std::thread::spawn(move || {
+            let mut reads = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) { assert!(!joins(&folder).is_empty(), "read empty after {reads} reads"); reads += 1 }
+            reads
+        }) };
+        for _ in 0..2000 { change_joins(&folder, |j| if j.len() == 2 { j.pop(); } else { j.push(kept("b")) }).unwrap(); }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(reader.join().unwrap() > 0);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
