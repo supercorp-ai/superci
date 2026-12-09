@@ -9310,7 +9310,7 @@ fn the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it() {
 /// A test of this file run under the sweep: its name, and itself.
 type Swept = (&'static str, fn());
 #[test]
-fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_variable() {
+fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_superci_variable() {
     use std::cell::{Cell, RefCell as Cel};
     // GitHub as it answered (2026-12-03): an organization's plan, the installation's repositories, a variable not
     // there yet (404, then made), one the App may not write (403), and the month's billing summary.
@@ -9350,19 +9350,23 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("groundbox"), Pool::of("cloudflare")];
+    // (Its jobs as `superci workflows update` told them: one no vendor in the order runs, 6 CPUs.)
+    let jobs = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+    config.routing.route_jobs = [("acme/app".to_string(), jobs(&[("ci.yml/build", "superci/cpu=4"), ("ci.yml/big", "superci/cpu=6")]))].into();
     let variables = |clouds: &FakeClouds| clouds.calls.borrow().iter().filter(|c| c.1.contains("/actions/variables")).map(|c| (c.0.clone(), c.1.clone(), c.2.clone())).collect::<Vec<_>>();
     let value = |clouds: &FakeClouds| variables(clouds).last().and_then(|w| serde_json::from_str::<serde_json::Value>(&w.2).ok()).map(|v| v["value"].as_str().unwrap_or_default().to_string());
     {
         let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
         let run = |r: Request| block_on(plane.handle(r));
-        // A label's first job: written for the next, and run by SuperCI (on Cloudflare: GitHub already gave it its label).
+        // The repository's first job: its variable written for the next (made, as it was not there), each job keyed
+        // by itself; this one run by SuperCI (on Cloudflare: GitHub already gave it its label).
         assert_eq!(run(labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
         let written = variables(&clouds.0);
-        assert_eq!(written.iter().map(|w| (w.0.as_str(), w.1.as_str())).collect::<Vec<_>>(), [("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), ("POST", "https://api.github.com/repos/acme/app/actions/variables")], "the private repository alone, on GitHub Free");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&written[1].2).unwrap(), serde_json::json!({ "name": "SUPERCI", "value": r#"{"superci/cpu=4":"blacksmith-4vcpu-ubuntu-2404"}"# }));
+        assert_eq!(written.iter().map(|w| (w.0.as_str(), w.1.as_str())).collect::<Vec<_>>(), [("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), ("POST", "https://api.github.com/repos/acme/app/actions/variables")], "the repository's own variable");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&written[1].2).unwrap(), serde_json::json!({ "name": "SUPERCI", "value": r#"{"ci.yml/build":"blacksmith-4vcpu-ubuntu-2404"}"# }));
         let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:8"]).unwrap();
         assert_eq!(job["cloud"], "cloudflare");
-        // The same label again, and one no vendor in the order runs (6 CPUs): nothing written.
+        // Its jobs again: nothing written.
         run(labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
         run(labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
         assert_eq!(variables(&clouds.0).len(), 2);
@@ -9380,7 +9384,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|l| l["started_ms"].is_u64())));
         assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
         let _ = block_on(plane.alarm());
-        assert_eq!(value(&clouds.0).as_deref(), Some(r#"{"superci/cpu=4":"groundbox-4vcpu-ubuntu-2404"}"#));
+        assert_eq!(value(&clouds.0).as_deref(), Some(r#"{"ci.yml/build":"groundbox-4vcpu-ubuntu-2404"}"#));
         // (GitHub's public repositories are free: not counted. Another vendor's label, a job with none: not either.)
         run(vendor_job("completed", 502, "acme/site-public", "ubuntu-24.04", 30));
         run(vendor_job("completed", 503, "acme/app", "windows-latest", 30));
@@ -9400,7 +9404,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         // As the dashboard and `superci runners list` read it: each vendor's minutes, its App, its stall.
         let status = json(&run(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
         let owner = &status["label_rows"]["owners"][0];
-        assert_eq!((owner["owner"].as_str(), owner["plan"].as_str(), owner["variable"].as_str(), owner["map"].clone()), (Some("acme"), Some("free"), Some("repositories"), serde_json::json!({})), "{owner}");
+        assert_eq!((owner["owner"].as_str(), owner["plan"].as_str(), owner["repos"].clone()), (Some("acme"), Some("free"), serde_json::json!([{ "repo": "acme/app", "added": false, "jobs": 2, "map": {} }])), "{owner}");
         let vendors: Vec<(&str, Option<f64>, f64, bool, Option<bool>)> = owner["vendors"].as_array().unwrap().iter().map(|v| (v["vendor"].as_str().unwrap(), v["left"].as_f64(), v["running"].as_f64().unwrap(), v["stalled"] == true, v["installed"].as_bool())).collect();
         assert_eq!(vendors, [("blacksmith", Some(20.0), 60.0, false, Some(true)), ("groundbox", Some(3000.0), 60.0, true, Some(false))]);
         assert_eq!(owner["vendors"][1]["app"], "https://github.com/apps/groundbox-dev");
@@ -9419,7 +9423,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 509, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 100));
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     let alarm = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
-    let to_blacksmith = Some(r#"{"superci/cpu=4":"blacksmith-4vcpu-ubuntu-2404"}"#);
+    let to_blacksmith = Some(r#"{"ci.yml/build":"blacksmith-4vcpu-ubuntu-2404"}"#);
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
     alarm(&config);
     assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
@@ -9460,20 +9464,20 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 511, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
     assert_eq!(variables(&clouds.0).len(), n);
     assert!(!store.0.borrow().keys().any(|k| k.ends_with(":511")), "off, with no map naming it: not counted");
-    // GitHub's own row on a paid plan: the organization's variable; its minutes as its billing says (Linux 2,980,
-    // Windows 5 (ten) and a macOS minute (ten): all of Team's 3,000, asked for this month) when more than counted here.
-    // (No GitHub row in any order so far: its billing never read.)
+    // GitHub's own row on a paid plan, for a job of 2 CPUs (none of GitHub's own runs 4 or 6): the repository's
+    // variable still; GitHub's minutes as its billing says (Linux 2,980, Windows 5 (ten) and a macOS minute (ten): all
+    // of Team's 3,000, asked for this month) when more than counted here. (No GitHub row in any order so far: its
+    // billing never read.)
     assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.contains("/settings/billing/")));
     *plan.borrow_mut() = "team";
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     config.routing.order = vec![Pool::of("github"), Pool::of("cloudflare")];
-    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 11, "acme/app", None, "superci"));
-    // (The organization's variable, listing acme/app by its id; acme/app's own, from GitHub Free, deleted after.)
+    config.routing.route_jobs.get_mut("acme/app").unwrap().insert("ci.yml/lint".into(), "superci".into());
+    alarm(&config);
     let calls = variables(&clouds.0);
-    let org = calls.iter().rev().find(|c| c.1 == "https://api.github.com/orgs/acme/actions/variables/SUPERCI").unwrap();
-    let sent: serde_json::Value = serde_json::from_str(&org.2).unwrap();
-    assert_eq!((org.0.as_str(), sent["visibility"].as_str(), sent["selected_repository_ids"].clone(), sent["value"].as_str()), ("PATCH", Some("selected"), serde_json::json!([1001]), Some(r#"{"superci":"ubuntu-24.04"}"#)));
-    assert_eq!(calls.last().map(|c| (c.0.as_str(), c.1.as_str())), Some(("DELETE", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI")));
+    let last = calls.last().unwrap();
+    assert_eq!((last.0.as_str(), last.1.as_str(), value(&clouds.0).as_deref()), ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI", Some(r#"{"ci.yml/lint":"ubuntu-24.04"}"#)));
+    assert!(!calls.iter().any(|c| c.1.contains("/orgs/")), "no organization variable");
     // GitHub's own row has no App of its own to install.
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
@@ -9489,35 +9493,36 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     // (Within the hour: GitHub's billing is not read again, nor the organization's Apps.)
     let asked = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
     let (billing, apps) = (asked("/settings/billing/"), asked("/orgs/acme/installations"));
-    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 19, "acme/app", None, "superci/os=windows"));
+    alarm(&config);
     assert_eq!((asked("/settings/billing/"), asked("/orgs/acme/installations")), (billing, apps));
-    // Refused: noted for the dashboard.
+    // Refused: noted for the dashboard (GitHub's minutes back, so the map would change).
     refuse.set(true);
     billed.set(0.0);
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed") && !k.starts_with("vendor-apps-read:"));
-    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 12, "acme/app", None, "superci/cpu=2"));
+    alarm(&config);
     assert!(store.0.borrow().contains_key("denied:github:actions_variables") && store.0.borrow().contains_key("denied:github:organization_administration"));
     refuse.set(false);
-    // A personal account's App: no plan read, no organization variable; each private repository's. A first label no
-    // vendor runs writes nothing.
+    // A personal account's App: no plan read; each repository's own variable. Jobs no vendor runs write nothing.
     let store = Mem::default();
     let mut personal = config.clone();
     personal.app = Some(App { owner_is_org: false, ..app() });
     personal.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
-    // (Nothing noticed yet: nothing to write. Labels told from a computer that are not this CI's, or name no queue it has: left out.)
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
-    personal.routing.route_labels = vec!["other".into(), "superci/cpu=lots".into(), "superci/queue=nosuch".into()];
+    // (Jobs told from a computer whose labels are not this CI's, or name no queue it has, or a machine no vendor
+    // runs: left out.)
+    personal.routing.route_jobs = [("acme/app".to_string(), jobs(&[("x.yml/a", "other"), ("x.yml/b", "superci/cpu=lots"), ("x.yml/c", "superci/queue=nosuch"), ("x.yml/d", "superci/cpu=6")]))].into();
     let (before, plans) = (variables(&clouds.0).len(), clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count());
     run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 14, "acme/app", None, "superci/cpu=6"));
     assert_eq!(variables(&clouds.0).len(), before);
-    run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 15, "acme/app", None, "superci/cpu=2"));
+    personal.routing.route_jobs.get_mut("acme/app").unwrap().insert("x.yml/e".into(), "superci/cpu=2".into());
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
     let written = variables(&clouds.0);
-    assert_eq!((written.len(), written.last().map(|w| w.1.as_str())), (before + 1, Some("https://api.github.com/repos/acme/app/actions/variables/SUPERCI")));
+    assert_eq!((written.len(), written.last().map(|w| w.1.as_str()), value(&clouds.0).as_deref()), (before + 1, Some("https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), Some(r#"{"x.yml/e":"groundbox-2vcpu-ubuntu-2404"}"#)));
     assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count(), plans);
-    // An installation with no private repositories: nowhere to write it. One with no installations, a CI with no
-    // App: nothing asked.
+    // A repository the installation no longer sees: not reached (its variable neither written nor deleted). One
+    // with no installations, a CI with no App: nothing asked.
     public_only.set(true);
-    run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 20, "acme/app", None, "superci/cpu=8"));
+    personal.routing.route_jobs.get_mut("acme/app").unwrap().insert("x.yml/f".into(), "superci/cpu=4".into());
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
     assert_eq!(variables(&clouds.0).len(), before + 1);
     public_only.set(false);
     none_installed.set(true);
@@ -9528,7 +9533,7 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &bare, cache: &cache, containers: None }.alarm());
     assert_eq!(variables(&clouds.0).len(), before + 1);
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &personal, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!((status["label_rows"]["owners"][0]["variable"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].clone()), (Some("repositories"), serde_json::Value::Null));
+    assert_eq!(status["label_rows"]["owners"][0]["vendors"][0]["installed"], serde_json::Value::Null);
     // Queues with rules or pinned repositories keep their jobs from vendors; a queue with only vendors' rows fails a
     // job that still came with SuperCI's label.
     {
@@ -9542,9 +9547,10 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
             Queue { name: "release".into(), order: vec!["groundbox".into(), "cloudflare".into()], allow: Allow { branches: vec!["main".into()], ..forks.clone() }, ..Default::default() },
             Queue { name: "eu".into(), order: vec!["groundbox".into(), "cloudflare".into()], pins: vec!["acme/eu".into()], allow: forks.clone(), ..Default::default() },
             Queue { name: "vendors".into(), order: vec!["groundbox".into()], allow: forks, ..Default::default() }];
+        queued.routing.route_jobs = [("acme/app".to_string(), jobs(&[("q.yml/r", "superci/queue=release"), ("q.yml/e", "superci/queue=eu"), ("q.yml/v", "superci/queue=vendors")]))].into();
         let before = variables(&clouds.0).len();
         for (job, label) in [(16, "superci/queue=release"), (17, "superci/queue=eu"), (18, "superci/queue=vendors")] { run_label(&store, &clouds, &wakes, &cache, &queued, labelled("queued", job, "acme/app", None, label)); }
-        assert_eq!((variables(&clouds.0).len(), value(&clouds.0).as_deref()), (before + 1, Some(r#"{"superci/queue=vendors":"groundbox-2vcpu-ubuntu-2404"}"#)));
+        assert_eq!((variables(&clouds.0).len(), value(&clouds.0).as_deref()), (before + 1, Some(r#"{"q.yml/v":"groundbox-2vcpu-ubuntu-2404"}"#)));
         let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:18"]).unwrap();
         assert!(job["error"].as_str().unwrap_or_default().contains("the queue vendors has only runner services in it"), "{job}");
     }
@@ -9557,40 +9563,47 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
     let _ = block_on(plane.alarm());
     assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
     assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
-    // Only where SuperCI is used (GitHub Free): a public repository seen running its label, on the organization's
-    // variable (listed, by GitHub's id); a private one, a variable of its own; one taken out, its own deleted and the
-    // list without it. A paid plan lists them all in the one variable.
+    // Only where SuperCI is used: each repository with jobs routed has its own variable (a public one too); a
+    // repository seen running SuperCI's labels with none routed has nothing to say; one taken out has its variable
+    // deleted (gone already by hand: no error).
     let store = Mem::default();
     *plan.borrow_mut() = "free";
     config.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
+    config.routing.route_jobs = [("acme/app".to_string(), jobs(&[("ci.yml/a", "superci/cpu=2")])), ("acme/site".to_string(), jobs(&[("site.yml/a", "superci/cpu=4")]))].into();
     let calls = |c: &FakeClouds, from: usize| c.calls.borrow()[from..].iter().filter(|c| c.1.contains("/actions/variables")).map(|c| (c.0.clone(), c.1.clone(), c.2.clone())).collect::<Vec<_>>();
     let from = clouds.0.calls.borrow().len();
-    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 30, "acme/site", None, "superci/cpu=2"));
-    let org = calls(&clouds.0, from);
-    assert_eq!(org.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["https://api.github.com/orgs/acme/actions/variables/SUPERCI"], "{org:?}");
-    let body: serde_json::Value = serde_json::from_str(&org[0].2).unwrap();
-    assert_eq!((body["visibility"].as_str(), body["selected_repository_ids"].clone()), (Some("selected"), serde_json::json!([1002])));
-    let from = clouds.0.calls.borrow().len();
-    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 31, "acme/app", None, "superci/cpu=2"));
-    assert!(calls(&clouds.0, from).iter().any(|c| c.1 == "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"));
+    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 30, "acme/site", None, "superci/cpu=4"));
+    let each = calls(&clouds.0, from);
+    assert_eq!(each.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["https://api.github.com/repos/acme/app/actions/variables/SUPERCI", "https://api.github.com/repos/acme/site/actions/variables/SUPERCI"], "{each:?}");
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([{ "repo": "acme/app", "added": false }, { "repo": "acme/site", "added": false }]));
+    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([
+        { "repo": "acme/app", "added": false, "jobs": 1, "map": { "ci.yml/a": "groundbox-2vcpu-ubuntu-2404" } },
+        { "repo": "acme/site", "added": false, "jobs": 1, "map": { "site.yml/a": "groundbox-4vcpu-ubuntu-2404" } }]));
     config.routing.route_repos_out = vec!["acme/app".into()];
     config.routing.route_repos = vec!["acme/other".into()];
     let from = clouds.0.calls.borrow().len();
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    assert!(calls(&clouds.0, from).iter().any(|c| c.0 == "DELETE" && c.1 == "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), "{:?}", calls(&clouds.0, from));
+    assert_eq!(calls(&clouds.0, from).iter().map(|c| (c.0.as_str(), c.1.as_str())).collect::<Vec<_>>(), [("DELETE", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI")]);
+    assert!(!store.0.borrow().contains_key("label-map:acme/app"));
     let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([{ "repo": "acme/other", "added": true }, { "repo": "acme/site", "added": false }]));
-    // A paid plan: both on the one variable's list (acme/other is none of the installation's: left out).
-    *plan.borrow_mut() = "team";
-    config.routing.route_repos_out.clear();
+    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([
+        { "repo": "acme/other", "added": true, "jobs": 0, "map": null },
+        { "repo": "acme/site", "added": false, "jobs": 1, "map": { "site.yml/a": "groundbox-4vcpu-ubuntu-2404" } }]));
+    // A write refused stops there (acme/app back, refused: acme/site's deletion not tried); a deletion refused
+    // keeps what it was; both tried again at the next sweep.
+    let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
+    config.routing.route_repos_out = vec!["acme/site".into()];
+    refuse.set(true);
     let from = clouds.0.calls.borrow().len();
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    let paid = calls(&clouds.0, from);
-    let org = paid.iter().find(|c| c.1 == "https://api.github.com/orgs/acme/actions/variables/SUPERCI").expect("the organization's variable");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&org.2).unwrap()["selected_repository_ids"], serde_json::json!([1001, 1002]));
-    assert!(!paid.iter().any(|c| c.1.contains("/repos/")), "no repository's own on a paid plan: {paid:?}");
+    sweep(&config);
+    assert!(store.0.borrow().contains_key("label-map:acme/site") && !calls(&clouds.0, from).iter().any(|c| c.0 == "DELETE"));
+    config.routing.route_repos_out = vec!["acme/app".into(), "acme/site".into()];
+    let from = clouds.0.calls.borrow().len();
+    sweep(&config);
+    assert!(store.0.borrow().contains_key("label-map:acme/site") && calls(&clouds.0, from).iter().any(|c| c.0 == "DELETE"));
+    refuse.set(false);
+    sweep(&config);
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("label-map:")), "{:?}", store.0.borrow().keys().collect::<Vec<_>>());
 }
 
 /// A queue may list a connected runner service (one in the order, taken out of it or not) beside SuperCI's own
@@ -9747,7 +9760,7 @@ macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())
 fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let tests: &[Swept] = tests![
         online_only_public_documents_and_a_yes_no_health,
-        a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_variable,
+        a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_superci_variable,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,

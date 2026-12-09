@@ -1242,10 +1242,10 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
-    /// Labels routed through the `SUPERCI` variable from a computer (`superci workflows update`): in the map before
-    /// their first job comes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub route_labels: Vec<String>,
+    /// The jobs routed through each repository's `SUPERCI` variable (`superci workflows update` in its checkout):
+    /// repository (`owner/name`, lowercase) to each job's key (`ci.yml/test`) and its machine's label.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub route_jobs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// Repositories set to read `SUPERCI` (`superci workflows update` in their checkout, or added on the Repositories
     /// page), beside those seen running SuperCI's labels; and those taken out (never written, seen or not).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
