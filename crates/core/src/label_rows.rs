@@ -381,9 +381,9 @@ impl<'a> ControlPlane<'a> {
         let api = app.api();
         let seen = github::installation_repos(self.http, &api, &token).await?;
         let mut deleted = 0;
-        for (key, _) in kept {
+        let reached: Vec<String> = kept.into_iter().map(|(key, _)| key).filter(|key| seen.iter().any(|(name, ..)| name.eq_ignore_ascii_case(&key[LABEL_MAP.len()..]))).collect();
+        for key in reached {
             let repo = &key[LABEL_MAP.len()..];
-            if !seen.iter().any(|(name, ..)| name.eq_ignore_ascii_case(repo)) { continue }
             github::delete_variable(self.http, &api, &token, &format!("repos/{repo}"), VARIABLE).await?;
             self.store.delete(&key).await?;
             deleted += 1;

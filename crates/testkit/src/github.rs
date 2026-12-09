@@ -527,7 +527,7 @@ impl GitHub {
             ("POST", ["repos", o, n, "actions", "jobs", _, "rerun"]) | ("POST", ["repos", o, n, "actions", "runs", _, "rerun-failed-jobs"]) if format!("{o}/{n}") == REPO => ok(201, json!({})),
             // Its repository's variable deleted, which this App was not given (as an App installed before it asked for
             // Variables answers).
-            ("DELETE", ["repos", o, n, "actions", "variables", ..]) if format!("{o}/{n}") == REPO => ok(403, json!({ "message": "Resource not accessible by integration", "status": "403" })),
+            ("DELETE", ["repos", _, _, "actions", "variables", ..]) => ok(403, json!({ "message": "Resource not accessible by integration", "status": "403" })),
             _ => None,
         }
     }

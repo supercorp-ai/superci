@@ -10663,10 +10663,11 @@ mod tests {
         assert_eq!(route_jobs(&mut r, "acme/ci", "{}"), Ok(()));
         assert!(!r.route_jobs.contains_key("acme/ci"));
         let long = format!(r#"{{"{}":"superci"}}"#, "x".repeat(201));
+        let long_label = format!(r#"{{"a":"{}"}}"#, "x".repeat(201));
         let many = serde_json::to_string(&(0..1001).map(|i| (format!("ci.yml/jobs/j{i}"), "superci".to_string())).collect::<std::collections::BTreeMap<_, _>>()).unwrap();
         let before = r.clone();
         for (repo, jobs, said) in [("acme", "{}", "A repository is owner/name"), ("acme/a b", "{}", "A repository is owner/name"), ("acme/ci", "[]", "Jobs are each a key and a label"),
-            ("acme/ci", r#"{"":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":""}"#, "Too many jobs"), ("acme/ci", long.as_str(), "Too many jobs"), ("acme/ci", many.as_str(), "Too many jobs"),
+            ("acme/ci", r#"{"":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":""}"#, "Too many jobs"), ("acme/ci", long.as_str(), "Too many jobs"), ("acme/ci", long_label.as_str(), "Too many jobs"), ("acme/ci", many.as_str(), "Too many jobs"),
             ("acme/ci", r#"{"a'b":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":"super'ci"}"#, "Too many jobs")] {
             assert!(route_jobs(&mut r, repo, jobs).is_err_and(|e| e.0.starts_with(said)), "{repo} {jobs}");
         }
