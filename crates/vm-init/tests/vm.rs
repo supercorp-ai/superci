@@ -309,13 +309,18 @@ fn layer(entries: &[(&str, char, &[u8])]) -> Vec<u8> {
 fn layers(here: std::net::Ipv4Addr, served: Vec<(&'static str, Vec<u8>)>) -> SocketAddrV4 {
     let server = TcpListener::bind((IpAddr::V4(here), 0)).unwrap();
     let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+    // (`/cut-once…` is cut halfway the first time it is asked for, `/cut-always…` every time, `/cut-404…` cut and then
+    // not found: a connection that drops.)
+    let mut asked: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     std::thread::spawn(move || for mut c in server.incoming().flatten() {
         let mut line = String::new();
         let _ = BufReader::new(c.try_clone().unwrap()).read_line(&mut line);
         let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
         if path == "/closed" { continue }
-        let _ = match served.iter().find(|(p, _)| *p == path) {
-            Some((_, body)) => write!(c, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len()).and_then(|_| c.write_all(body)),
+        let n = { let n = asked.entry(path.clone()).or_default(); *n += 1; *n };
+        let cut = path.starts_with("/cut-always") || (n == 1 && (path.starts_with("/cut-once") || path.starts_with("/cut-404")));
+        let _ = match served.iter().find(|(p, _)| *p == path).filter(|_| !(n > 1 && path.starts_with("/cut-404"))) {
+            Some((_, body)) => write!(c, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len()).and_then(|_| c.write_all(if cut { &body[..body.len() / 2] } else { body })),
             None => c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"),
         };
     });
@@ -429,6 +434,21 @@ fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(Socket
 
 fn build(at: SocketAddrV4, paths: &[&str]) -> serde_json::Value {
     serde_json::json!({ "build": { "disk": "/dev/vda", "layers": paths.iter().map(|p| serde_json::json!({ "url": format!("http://{at}{p}") })).collect::<Vec<_>>() } })
+}
+
+/// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it
+/// was; one that keeps dropping, or is gone when asked again, is said.
+#[test]
+fn a_layer_whose_connection_drops_is_asked_for_again() {
+    let body = layer(&[("etc/hostname", 'f', b"asked again\n")]);
+    let served = || vec![("/cut-once.tar.gz", body.clone()), ("/cut-always.tar.gz", body.clone()), ("/cut-404.tar.gz", body.clone())];
+    let Some((lines, image)) = make("cut-once", served(), |at| build(at, &["/cut-once.tar.gz"]), vec![]) else { return };
+    assert!(said(&lines, "/cut-once.tar.gz: it ended short: asked again, from byte") && said(&lines, "build: /dev/vda made, 1 files"), "{lines:#?}");
+    assert_eq!(debugfs(&image, "cat /etc/hostname"), "asked again\n");
+    for (path, says) in [("/cut-always.tar.gz", "it ended short (asked 4 times)"), ("/cut-404.tar.gz", "/cut-404.tar.gz: HTTP/1.1 404 Not Found")] {
+        let (lines, _) = make(&path[1..9], served(), |at| build(at, &[path]), vec![]).unwrap();
+        assert!(said(&lines, says) && !said(&lines, "build: /dev/vda made"), "{path}: {lines:#?}");
+    }
 }
 
 #[test]
