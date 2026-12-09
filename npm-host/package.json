@@ -1,0 +1,29 @@
+{
+  "name": "@superci/host",
+  "version": "0.0.0",
+  "description": "SuperCI's program for your own computer: runs your CI's jobs, each in a clean VM",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/supercorp-ai/superci.git"
+  },
+  "homepage": "https://superci.dev",
+  "bugs": {
+    "url": "https://github.com/supercorp-ai/superci/issues"
+  },
+  "type": "module",
+  "os": ["darwin", "linux"],
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "superci-host": "bin/superci-host.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

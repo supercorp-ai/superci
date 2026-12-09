@@ -1,0 +1,205 @@
+// What the app knows of superci-host: its folder, its status file, its settings, and running it.
+import Foundation
+
+/// Where superci-host keeps its key and status, as superci-host finds it: the folder it last served from (`host-at`
+/// in SuperCI's folder, as from its command line before this app), where it joined; else `host` in SuperCI's folder
+/// (SUPERCI_HOME, else ~/.superci).
+let hostFolder: URL = {
+    if let at = try? String(contentsOf: superciHome.appendingPathComponent("host-at"), encoding: .utf8) {
+        let folder = URL(fileURLWithPath: at.trimmingCharacters(in: .newlines))
+        if FileManager.default.fileExists(atPath: folder.appendingPathComponent("host.json").path) { return folder }
+    }
+    return superciHome.appendingPathComponent("host")
+}()
+
+/// SuperCI's folder: SUPERCI_HOME, else ~/.superci.
+let superciHome: URL = {
+    if let h = ProcessInfo.processInfo.environment["SUPERCI_HOME"], !h.isEmpty { return URL(fileURLWithPath: h) }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".superci")
+}()
+
+/// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app in SuperCI's
+/// folder (it updates itself to its control plane's version, which it could not inside the signed app), copied again
+/// when the app's is newer.
+let hostProgram: URL? = {
+    if let p = ProcessInfo.processInfo.environment["SUPERCI_HOST_PROGRAM"], !p.isEmpty { return URL(fileURLWithPath: p) }
+    guard let inside = Bundle.main.url(forResource: "superci-host", withExtension: nil) else { return nil }
+    let copy = superciHome.appendingPathComponent("bin/superci-host")
+    if version(of: copy).lexicographicallyPrecedes(version(of: inside)) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let part = copy.appendingPathExtension("part")
+        try? fm.removeItem(at: part)
+        guard (try? fm.copyItem(at: inside, to: part)) != nil, rename(part.path, copy.path) == 0 else { return inside }
+    }
+    return copy
+}()
+
+/// A program's version (`--version`) as numbers, none when it does not run: a release's, then 1 for a release and 0
+/// for one of its candidates (`0.22.0-rc.1` before `0.22.0`), then the candidate's (`-rc.1` before `-rc.2`).
+func version(of program: URL) -> [Int] {
+    let p = Process()
+    p.executableURL = program
+    p.arguments = ["--version"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    let v = (said.split(separator: " ").last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = v.split(separator: "-", maxSplits: 1)
+    let numbers = { (s: Substring) in s.split(separator: ".").map { Int($0.drop { !$0.isNumber }.prefix { $0.isNumber }) ?? 0 } }
+    // (Never run: none, before any.)
+    if parts.isEmpty { return [] }
+    return numbers(parts[0]) + [parts.count == 1 ? 1 : 0] + (parts.count > 1 ? numbers(parts[1]) : [])
+}
+
+/// A job running here, as its status says it.
+struct Job: Decodable {
+    let name: String
+    /// Its CI's runner of computers.
+    let runner: String?
+    let os: String
+    let cpu: Int
+    let memory_mb: Int
+    let repo: String?
+    let title: String?
+    let started_ms: Int?
+}
+
+/// An image being made, made, or not made (why).
+struct Making: Decodable { let state: String; let said: String? }
+
+struct Room: Decodable {
+    let jobs: Int
+    let linux_jobs: Int?
+    let macos_jobs: Int?
+    let free_disk_gb: Int?
+    let notes: [String]?
+}
+
+/// A CI this Mac joined: its control plane, this Mac's id and runner there, and whether it answers (on, off).
+struct CI: Decodable {
+    let plane: String
+    let host: String
+    let runner: String
+    let state: String
+}
+
+/// `status.json`: where superci-host stands (it writes it every few seconds while it serves): on, paused, off (no
+/// control plane answers) or removed, for the CIs it joined.
+struct Status: Decodable {
+    let state: String
+    let at_ms: Int?
+    let joins: [CI]?
+    let room: Room?
+    let running: [Job]?
+    let image: Making?
+    let macos_image: Making?
+}
+
+/// `joining.json`: a join under way (its code) or refused (why), as superci-host writes it.
+struct Joining: Decodable {
+    let state: String
+    let plane: String?
+    let code: String?
+    let said: String?
+    let at_ms: Int?
+}
+
+enum HostProgram {
+    /// A join waiting for its approval (its code lasts ten minutes), if one is.
+    static func joining() -> Joining? {
+        guard let data = try? Data(contentsOf: hostFolder.appendingPathComponent("joining.json")),
+              let j = try? JSONDecoder().decode(Joining.self, from: data), j.state == "joining" else { return nil }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        return now - (j.at_ms ?? 0) < 600_000 ? j : nil
+    }
+
+    /// Its status, and whether it is fresh (written in the last 20 s: serve runs).
+    static func status() -> (Status?, Bool) {
+        guard let data = try? Data(contentsOf: hostFolder.appendingPathComponent("status.json")),
+              let s = try? JSONDecoder().decode(Status.self, from: data) else { return (nil, false) }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        return (s, now - (s.at_ms ?? 0) < 20_000)
+    }
+
+    /// Whether this Mac has joined a CI (its keys kept).
+    static var joined: Bool { FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("host.json").path) }
+
+    static var paused: Bool {
+        get { FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("paused").path) }
+        set {
+            let f = hostFolder.appendingPathComponent("paused")
+            if newValue { try? FileManager.default.createDirectory(at: hostFolder, withIntermediateDirectories: true); FileManager.default.createFile(atPath: f.path, contents: Data()) }
+            else { try? FileManager.default.removeItem(at: f) }
+        }
+    }
+
+    /// Runs superci-host with these words; what it said, and whether it succeeded.
+    @discardableResult
+    static func run(_ args: [String]) -> (Bool, String) {
+        guard let program = hostProgram else { return (false, "superci-host is missing from this app.") }
+        let p = Process()
+        p.executableURL = program
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        do { try p.run() } catch { return (false, error.localizedDescription) }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus == 0, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Starts superci-host joining in the background (its code then in `joining.json`); ends with it. A serve running
+    /// serves that CI too.
+    static func join(plane: String, name: String, done: @escaping (Bool, String) -> Void) -> Process? {
+        guard let program = hostProgram else { done(false, "superci-host is missing from this app."); return nil }
+        let p = Process()
+        p.executableURL = program
+        p.arguments = ["join", "--plane=\(plane)"] + (name.isEmpty ? [] : ["--name=\(name)"])
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        p.terminationHandler = { p in
+            let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { done(p.terminationStatus == 0, said.components(separatedBy: "\n").last ?? said) }
+        }
+        do { try p.run() } catch { done(false, error.localizedDescription); return nil }
+        return p
+    }
+
+    /// Serves with this Mac (a LaunchAgent, started at once and when it starts), with these settings.
+    static func serve(_ s: Settings) -> (Bool, String) { run(["service", "create"] + s.flags) }
+}
+
+/// What this Mac gives jobs: superci-host serve's flags, kept in the app's defaults.
+struct Settings: Equatable {
+    var jobs: Int
+    var cpus: Int
+    var memoryGB: Int
+    var diskGB: Int
+    var macosJobs: Int
+    var slim: Bool
+
+    /// Half this Mac's CPUs and memory: what all jobs together use at most.
+    static let halfCPUs = max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
+    static let halfMemoryGB = max(2, Int(ProcessInfo.processInfo.physicalMemory >> 30) / 2)
+
+    static var saved: Settings {
+        let d = UserDefaults.standard
+        func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
+        return Settings(jobs: int("jobs", 2), cpus: int("cpus", min(4, halfCPUs)), memoryGB: int("memoryGB", min(16, halfMemoryGB)), diskGB: int("diskGB", 60), macosJobs: int("macosJobs", 1), slim: d.bool(forKey: "slim"))
+    }
+
+    func save() {
+        let d = UserDefaults.standard
+        d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim")
+    }
+
+    var flags: [String] {
+        ["--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(diskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
+    }
+}

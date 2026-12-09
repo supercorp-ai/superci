@@ -4200,6 +4200,8 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     b.click(".side a", "Settings");
     b.wait(&shows("Limits"));
     // Refused, saying what it takes.
+    let long = format!(r#"["{}"]"#, "x".repeat(201));
+    let many = serde_json::to_string(&(0..1001).map(|i| format!("superci/disk={i}")).collect::<Vec<_>>()).unwrap();
     for (fields, said) in [
         (&[("action", "account_usd"), ("account", "gcp"), ("usd", "10")][..], "Which account?"),
         (&[("action", "account_usd"), ("account", "aws"), ("usd", "10"), ("budget", "sometimes")], "What AWS does at the limit is none, emails or stops"),
@@ -4225,6 +4227,22 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "account"), ("cloud", "aws"), ("networks", "us-east-1 subnet-0000000g sg-00000000000000001")], "is not a subnet id"),
         (&[("action", "pool"), ("cloud", "cloudflare"), ("image", "ftp://example.com/image")], "https://"),
         (&[("action", "nothing-of-the-kind")], "Unknown change"),
+        // Label rows: a vendor SuperCI knows, labels as a list each of a sensible length, a repository's carrier by owner/name.
+        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown runner service"),
+        (&[("action", "route_labels"), ("labels", "superci")], "Labels are a list"),
+        (&[("action", "route_labels"), ("labels", r#"[""]"#)], "Too many labels, or one too long"),
+        (&[("action", "route_labels"), ("labels", long.as_str())], "Too many labels, or one too long"),
+        (&[("action", "route_labels"), ("labels", many.as_str())], "Too many labels, or one too long"),
+        (&[("action", "carrier_add"), ("repo", "acme")], "A repository is owner/name"),
+        (&[("action", "carrier_add"), ("repo", "acme/a b")], "A repository is owner/name"),
+        // What a runner or an account may spend: an amount needs one; nothing is free on AWS.
+        (&[("action", "pool"), ("cloud", "aws"), ("spend", "cap")], "How much a month?"),
+        (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
+        (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
+        (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
+        // A repository routed or kept out, or told with its labels: owner/name.
+        (&[("action", "route_repo"), ("repo", "acme")], "A repository is owner/name"),
+        (&[("action", "route_labels"), ("labels", "[\"superci\"]"), ("repo", "acme/a b")], "A repository is owner/name"),
     ] {
         let before = routing();
         let (status, text) = post(&mut b, "/routing", fields);
@@ -4629,6 +4647,16 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
             assert!(std::time::Instant::now() < end, "{row} deleted: {planes}\n{}", b.text("body"));
             std::thread::sleep(std::time::Duration::from_millis(500))
         }
+        // Looked for in Cloudflare again (its sign-in changed by another process) while its list still has the one
+        // deleted, as one read a moment after the delete may: not taken back.
+        if step.ends_with("-cf") {
+            served.aws.replaying(&fixture(step), &[]);
+            let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            kept["cloudflare"]["refresh"] = "cloudflare-refresh-for-tests-again".into();
+            std::fs::write(&file, kept.to_string()).unwrap();
+            let planes = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+            assert!(!planes.contains(row) && planes.contains("modal.run Move here"), "{planes}");
+        }
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -4767,13 +4795,66 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
 }
 
 
+/// A runner service is connected where clouds are (Providers), with its own logo and its free amount last; it is then
+/// a runner in the default queue and a card beside the clouds, and removing it there takes it out of the CI.
+#[test]
+fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"cloudflare"}]}"#);
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&page_shows("runners come from"));
+    // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
+    b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
+    b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
+    // Back on Providers: a card of its own; in Routing, a runner of the default queue.
+    b.wait(&format!("location.search.includes('p=providers') && {}", reads("Through its GitHub App")));
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Blacksmith")));
+    b.wait(&reads("2–32 CPU · Linux, Arm"));
+    assert_eq!(b.eval("/Blacksmith[^\\n]*not added to this control plane/i.test(document.querySelector('main').innerText)"), serde_json::json!(false), "a runner service is no cloud to add");
+    // A cloud kept to its free usage from its row's settings: its menu says so.
+    b.eval("var d = [...document.querySelectorAll('dialog')].find(d => d.id.startsWith('pool-') && d.innerText.includes('Workers Paid')); d.showModal(); d.querySelector('input[name=spend][value=free]').checked = true; d.querySelector('form').requestSubmit(); true");
+    b.wait("location.search.includes('p=routing') && document.querySelector('main') && document.querySelector('main').textContent.includes('this month · free only')");
+    // And its account, from its page: back there, its spending limit says so.
+    b.goto(&format!("{link}&p=provider&id=cloudflare"));
+    b.wait(&reads("Spending limit"));
+    b.eval("var f = [...document.querySelectorAll('main form')].find(f => f.querySelector('input[name=action][value=account_usd]')); f.querySelector('input[name=spend][value=free]').checked = true; f.requestSubmit(); true");
+    b.wait(&format!("location.search.includes('id=cloudflare') && {}", reads("Spending limit")));
+    b.wait(&reads("this month · free only"));
+    // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&reads("Through its GitHub App"));
+    b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
+    b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
+    // Up to $20 a month past its free minutes, set there: back on its page, said so.
+    b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
+    // Removed from its page: out of the CI.
+    b.eval("window.confirm = () => true; [...document.querySelectorAll('main form')].find(f => f.querySelector('input[value=vendor_remove]')).querySelector('button').click(); true");
+    b.wait("!location.search.includes('id=blacksmith')");
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&format!("{} && !({})", reads("runners come from"), reads("Through its GitHub App · ")));
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Add a runner"), reads("Blacksmith")));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+
 #[test]
 fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     for (case, said) in [("older app", "1 permission to add in its App"), ("other account", "Signed in to account 222222222222; its role is in 111111111111"), ("key only", "Sign in to check its role"),
-        ("two apps", "acme: 1 permission to add in its App")] {
+        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "3 permissions to add in its App"), ("label row off", "App superci-acme")] {
         let served = serve(|_| {});
         served.connect_github();
+        // (A vendor's label row in the order: the App is asked for what label rows add; one taken out asks nothing.)
+        if case == "label rows" { served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"blacksmith"}]}"#) }
+        if case == "label row off" { served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"blacksmith","off":true}]}"#) }
         // (An App made before it asked for Actions; a sign-in to another account than its role's; no sign-in; and
         // two such Apps, the second a person's own.)
         if case == "older app" || case == "two apps" { served.github.set_older_app(true) }
@@ -4797,6 +4878,11 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
             // Its review: what to add, and why.
             b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
             b.wait("document.querySelector('dialog[open]') && document.querySelector('dialog[open]').innerText.includes('Actions (write)')");
+        }
+        if case == "label rows" {
+            // Where each is in the App's settings.
+            b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
+            b.wait("document.querySelector('dialog[open]') && ['Variables (write)', 'Repository permissions → Variables → Read and write', 'Organization permissions → Variables → Read and write', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t))");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -15511,7 +15597,7 @@ mod dashboard_suite_in_browser {
         has(run_link.trim_start_matches("/?p="), &["Run from a computer: it has no page at GitHub.", "Passed", "tests"]);
         let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Status Passed", "Its start", "Its log", "Raw log"]);
         assert!(shown.contains("from queued to running"), "{shown}");
-        has("routing", &["Add a runner", "Jobs at once", "Monthly budget"]);
+        has("routing", &["Add a runner", "Jobs at once", "Monthly spend"]);
         has("providers", &["Providers", "runners come from", "AWS", "Modal", "Cloudflare"]);
         has("workflows", &["Default machine", "Connect GitHub or GitLab first"]);
         has("repos", &["Repositories", "GitHub", "Create its App"]);

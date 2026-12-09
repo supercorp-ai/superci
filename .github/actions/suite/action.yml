@@ -39,6 +39,7 @@ runs:
           target/aarch64-unknown-linux-musl/release/superci-cache
           target/aarch64-unknown-linux-musl/release/superci-layers
           target/x86_64-pc-windows-gnu/release/superci-cache.exe
+          target/vm
         key: ${{ inputs.programs }}
         fail-on-cache-miss: true
     # (The Cloudflare Workers' tests, measured: each Worker built again from supercov's copy of its source, with
@@ -48,6 +49,11 @@ runs:
     - name: worker-build
       shell: bash
       run: cargo install --locked worker-build@0.8.7
+    - name: worker-build's programs, fetched with this run's token
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: ./scripts/worker-tools.sh
     - name: wrangler
       shell: bash
       run: npm install -g wrangler@4.149.0
@@ -75,3 +81,5 @@ runs:
       with:
         go-version-file: crates/layers/conformance/go.mod
         cache-dependency-path: crates/layers/conformance/go.sum
+    # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
+    - uses: ./.github/actions/vm-kit

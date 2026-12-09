@@ -4,7 +4,8 @@ name: Test
 # week (each test's time, kept for Coverage's parts) and by hand. Main itself takes only what passed Coverage in its
 # merge queue, which measures every test and sweep on what main becomes: run again on every push to main, they were
 # run twice. On a pull request: what Coverage does not do. By hand (Actions → Test), `only` runs just the tests a
-# nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run.
+# nextest filter names (`test(=name) | test(=other)`), for a quick look at a few before the whole run; `mac` runs
+# only superci-host's Mac tests, on a Mac (see the mac job).
 on:
   schedule:
     - cron: "41 5 * * 1"
@@ -17,6 +18,10 @@ on:
         description: A nextest filter (test(=name) | test(=other)); empty, every test and sweep
         type: string
         default: ""
+      mac:
+        description: Only superci-host's Mac tests, on the Mac runner (with `only`, those it names)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +30,8 @@ permissions:
   actions: write
 
 concurrency:
-  group: test-${{ github.ref }}
+  # (A Mac run is its own: it cancels no other, nor is cancelled by one.)
+  group: test-${{ github.ref }}${{ inputs.mac && '-mac' || '' }}
   cancel-in-progress: true
 
 env:
@@ -41,11 +47,13 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-cache
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
+    target/vm
 
 jobs:
   # Everything built once: the programs the binary carries (kept between runs while their sources stay) and the tests,
   # compiled into one archive the test jobs run from without compiling again.
   build:
+    if: ${{ !inputs.mac }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # What the program carries, built for the tests with quicker settings (a release ships with LTO and one codegen
@@ -56,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - id: key
-        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: programs
         with:
@@ -66,6 +74,12 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # (Again after the Rust cache: one restored from an older key first empties target/ of what it did not keep.)
+      - uses: actions/cache/restore@v4
+        if: steps.programs.outputs.cache-hit == 'true'
+        with:
+          path: ${{ env.PROGRAMS }}
+          key: ${{ steps.key.outputs.programs }}
       # (No cache of Zig's own: one of 250 MB a run filled the repository's cache, and the Rust cache was evicted.)
       - uses: mlugg/setup-zig@v2
         with:
@@ -79,6 +93,11 @@ jobs:
       - name: worker-build
         if: steps.programs.outputs.cache-hit != 'true'
         run: cargo install --locked worker-build@0.8.7
+      - name: worker-build's programs, fetched with this run's token
+        if: steps.programs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/worker-tools.sh
       - name: Build
         if: steps.programs.outputs.cache-hit != 'true'
         run: ./build.sh
@@ -164,6 +183,8 @@ jobs:
       # (The layer store's tests make EROFS files as the converter does, and serve them as root.)
       - name: mkfs.erofs
         run: sudo sh crates/layers/e2e/apt-mirrors.sh && for i in 1 2 3; do sudo apt-get update -qq && break; [ $i = 3 ] && exit 1; sleep 15; done && sudo apt-get install -y -qq erofs-utils >/dev/null
+      # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
+      - uses: ./.github/actions/vm-kit
       - name: Part ${{ matrix.part }} of the tests
         env:
           ONLY: ${{ inputs.only }}
@@ -243,6 +264,7 @@ jobs:
   # superci-layers against containerd's own conformance suites for snapshotters and content stores (as root: the
   # snapshotter suite mounts overlays), directly and through containerd's metadata layer.
   layers:
+    if: ${{ !inputs.mac }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -270,6 +292,7 @@ jobs:
   # Docker with superci-layers against Docker as it comes, on the machines' versions and the newest: the same work
   # both ways, the same results (crates/layers/e2e/docker.sh).
   layers-docker:
+    if: ${{ !inputs.mac }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -305,3 +328,28 @@ jobs:
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Your own computer when it is a Mac: Apple's Virtualization framework needs a Mac with Apple silicon that runs
+  # nested VMs, which GitHub's Mac runners do not. That Mac is a self-hosted runner labeled superci-mac, started for one
+  # job (ephemeral) when this is dispatched with `mac`; no pull request, from a fork or not, runs this job.
+  mac:
+    if: github.event_name == 'workflow_dispatch' && inputs.mac
+    runs-on: [self-hosted, macOS, ARM64, superci-mac]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      # What superci-host carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs, and the kernel
+      # (built in Docker once per version and config, kept on that Mac).
+      - name: The VM's programs
+        run: |
+          cargo zigbuild --release --target aarch64-unknown-linux-musl -p superci-init -p superci-cache
+          scripts/mke2fs/build.sh aarch64 target/vm/aarch64
+          cp target/aarch64-unknown-linux-musl/release/superci-init target/aarch64-unknown-linux-musl/release/superci-cache target/vm/aarch64/
+          kept="$HOME/.cache/superci-mac/kernel-$(cat scripts/kernel/build.sh scripts/kernel/config-arm64 | shasum -a 256 | cut -c1-16)"
+          [ -f "$kept/vmlinux" ] || scripts/kernel/build.sh "$kept"
+          cp "$kept/vmlinux" target/vm/aarch64/vmlinux
+      - name: The tests
+        env:
+          SUPERCI_NO_SKIPS: "1"
+          ONLY: ${{ inputs.only }}
+        run: cargo nextest run -p superci-host -E "${ONLY:-binary(mac)}" --no-fail-fast

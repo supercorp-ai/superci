@@ -1,0 +1,210 @@
+//! A job's image: pulled from its registry (plain registry HTTP, each layer checked by its digest), then made into
+//! one ext4 disk inside a builder VM (its layers unpacked as root there: owners, devices and setuid as the image has
+//! them, nothing done as root here), kept once per image and the runner it carries, read-only under each job's own.
+use crate::faults::Step;
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+/// A layer read over the job's network, from the computer: the metadata address's port for it.
+const LAYERS_PORT: u16 = 81;
+
+/// GitHub's architecture names for this computer's, as registries say them.
+#[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "amd64";
+
+/// An image's layers to unpack: each one's digest, and the folder taken from it alone (empty: all of it).
+#[derive(Clone, Debug)]
+pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String }
+
+/// Where a registry is asked: `https://HOST`, or in a debug build `SUPERCI_HOST_REGISTRY` (a test's own registry, for
+/// every name).
+#[cfg(debug_assertions)]
+fn registry(host: &str) -> String { std::env::var("SUPERCI_HOST_REGISTRY").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| format!("https://{host}")) }
+#[cfg(not(debug_assertions))]
+fn registry(host: &str) -> String { format!("https://{host}") }
+
+pub(crate) struct Registry { agent: ureq::Agent, base: String, repo: String, bearer: Option<String> }
+
+impl Registry {
+    /// `host/repo[:tag|@digest]` (Docker Hub's short names as `docker.io/library/…`).
+    pub(crate) fn of(reference: &str) -> (Registry, String) {
+        let (name, at) = match reference.rsplit_once('@') { Some((n, d)) => (n, d.to_string()), None => match reference.rsplit_once(':').filter(|(_, t)| !t.contains('/')) { Some((n, t)) => (n, t.to_string()), None => (reference, "latest".to_string()) } };
+        let (host, repo) = name.split_once('/').filter(|(h, _)| h.contains('.') || h.contains(':')).unwrap_or(("docker.io", name));
+        let repo = if host == "docker.io" && !repo.contains('/') { format!("library/{repo}") } else { repo.to_string() };
+        let host = if host == "docker.io" { "registry-1.docker.io" } else { host };
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
+        (Registry { agent, base: format!("{}/v2/{repo}", registry(host)), repo, bearer: None }, at)
+    }
+
+    pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let call = |me: &Self| {
+            let once = || {
+                let mut req = me.agent.get(&format!("{}/{path}", me.base)).header("accept", accept);
+                if let Some(t) = &me.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
+                req.call()
+            };
+            // (A connection the registry drops or resets, asked again twice, a second apart: it answers by its status.)
+            let mut r = once();
+            for _ in 0..2 {
+                if r.is_ok() { break }
+                std::thread::sleep(Duration::from_secs(1));
+                r = once();
+            }
+            r.map_err(|e| format!("{}: {e}", me.repo))
+        };
+        let r = call(self).step()?;
+        // (Asked for a token first: one taken, then asked again with it; what it answers then, given on.)
+        if r.status() != 401 || self.bearer.is_some() { return Ok(r) }
+        let challenge = r.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        self.bearer = Some(self.token(&challenge).step()?);
+        call(self).step()
+    }
+
+    /// A token from the realm the registry's challenge names (anonymous: public images).
+    fn token(&self, challenge: &str) -> Result<String, String> {
+        let params = challenge.strip_prefix("Bearer ").ok_or_else(|| format!("{}: asks for a sign-in", self.repo)).step()?;
+        let field = |k: &str| params.split(',').find_map(|p| p.trim().strip_prefix(&format!("{k}=")).map(|v| v.trim_matches('"').to_string())).unwrap_or_default();
+        let url = format!("{}?service={}&scope={}", field("realm"), field("service"), field("scope"));
+        let v: serde_json::Value = self.agent.get(&url).call().step().map_err(|e| e.to_string())?.body_mut().read_json().step().map_err(|e| e.to_string())?;
+        v["token"].as_str().or(v["access_token"].as_str()).map(str::to_string).ok_or_else(|| format!("{}: no token", self.repo))
+    }
+
+    fn manifest(&mut self, at: &str) -> Result<serde_json::Value, String> {
+        let mut r = self.get(&format!("manifests/{at}"), MANIFESTS).step()?;
+        if r.status() != 200 { return Err(format!("{}:{at}: {}", self.repo, r.status())) }
+        r.body_mut().read_json().map_err(|e| e.to_string())
+    }
+}
+
+/// An image's manifest for this computer's architecture (an index's one for it, where its registry has an index), and
+/// its digest.
+fn manifest(reference: &str) -> Result<(Registry, String, serde_json::Value), String> {
+    let (mut reg, at) = Registry::of(reference);
+    let m = reg.manifest(&at).step()?;
+    let Some(list) = m["manifests"].as_array() else { return Ok((reg, at, m)) };
+    let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == ARCH).ok_or_else(|| format!("{reference} has no linux/{ARCH} image"))?;
+    let digest = one["digest"].as_str().unwrap_or_default().to_string();
+    let m = reg.manifest(&digest).step()?;
+    Ok((reg, digest, m))
+}
+
+/// An image's digest (as `pull` keeps it) and its layers' size (this computer's architecture), as its registry says
+/// them: what pulling it fetches.
+pub fn size(reference: &str) -> Result<(String, u64), String> {
+    let (_, digest, m) = manifest(reference)?;
+    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum()))
+}
+
+/// How a disk is made (GitHub's runner account added where an image has none, since 2): a disk made otherwise is made
+/// again.
+const DISK_SETUP: u32 = 2;
+
+/// The name of the disk of these images (each one's digest and the folder taken from it), as `disk` keeps it.
+pub fn disk_name(images: &[(&str, &str)]) -> String {
+    format!("{:x}.ext4", Sha256::digest(format!("{DISK_SETUP} {}", images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" "))))
+}
+
+/// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already
+/// is not fetched again). The digest of its manifest.
+pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String> {
+    let (mut reg, digest, m) = manifest(reference).step()?;
+    std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
+    let all = m["layers"].as_array().map_or(0, Vec::len);
+    let layers = m["layers"].as_array().into_iter().flatten().enumerate().map(|(i, l)| {
+        let d = l["digest"].as_str().unwrap_or_default().to_string();
+        let kind = l["mediaType"].as_str().unwrap_or_default();
+        if !kind.contains("gzip") { return Err(format!("{reference}: a layer of {kind}, not gzip")) }
+        let file = blobs.join(d.replace(':', "-"));
+        if !file.exists() {
+            eprintln!("Pulling {reference}: layer {} of {all} ({} MB).", i + 1, l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
+            // (A download cut off midway, as a registry's CDN may: asked again twice, a second apart.)
+            let mut got = fetch(&mut reg, reference, &d, &file);
+            for _ in 0..2 { if got.is_ok() { break } std::thread::sleep(std::time::Duration::from_secs(1)); got = fetch(&mut reg, reference, &d, &file); }
+            got?;
+        }
+        Ok(d)
+    }).collect::<Result<Vec<_>, String>>()?;
+    Ok(Layers { digest, layers, only: only.to_string() })
+}
+
+/// A layer fetched into `file`, checked by its digest `d`.
+fn fetch(reg: &mut Registry, reference: &str, d: &str, file: &Path) -> Result<(), String> {
+    let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
+    if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
+    let part = file.with_extension("part");
+    let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
+    let (mut hash, mut b, mut body) = (Sha256::new(), vec![0; 1 << 20], r.body_mut().with_config().limit(u64::MAX).reader());
+    loop {
+        let n = body.read(&mut b).step().map_err(|e| format!("{reference}: layer {d}: {e}"))?;
+        if n == 0 { break }
+        hash.update(&b[..n]);
+        out.write_all(&b[..n]).step().map_err(|e| e.to_string())?;
+    }
+    let got = format!("sha256:{:x}", hash.finalize());
+    if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{reference}: layer {d} came as {got}")) }
+    std::fs::rename(&part, file).step().map_err(|e| e.to_string())
+}
+
+/// The layers in `blobs` served on this computer (127.0.0.1, a port of its own) to a builder VM: `GET /<digest>`.
+fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
+    let l = TcpListener::bind("127.0.0.1:0").step()?;
+    let at = l.local_addr().step()?;
+    std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
+        let blobs = blobs.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(&c);
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let name = line.split_whitespace().nth(1).unwrap_or_default().trim_start_matches('/').replace(':', "-");
+            let mut c = &c;
+            // (Only the layers it was given are asked for: anything else, not found.)
+            let f = (!name.contains('/')).then(|| std::fs::File::open(blobs.join(&name))).and_then(Result::ok);
+            let len = f.as_ref().map_or(0, |f| f.metadata().map_or(0, |m| m.len()));
+            let _ = write!(c, "HTTP/1.1 {}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n", ["404 Not Found", "200 OK"][usize::from(f.is_some())]);
+            f.into_iter().for_each(|mut f| { let _ = std::io::copy(&mut f, &mut c); });
+        });
+    }));
+    Ok(at)
+}
+
+/// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image), kept
+/// in `disks` by their digests; one made already is reused. Its path.
+pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path) -> Result<PathBuf, String> {
+    let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>());
+    let disk = disks.join(&name);
+    if disk.exists() { return Ok(disk) }
+    std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;
+    // (Sparse, four times the layers' size and 4 GB at least: what is not written takes no room.)
+    let size: u64 = images.iter().flat_map(|i| &i.layers).map(|d| std::fs::metadata(blobs.join(d.replace(':', "-"))).map_or(0, |m| m.len())).sum();
+    let part = disk.with_extension("part");
+    std::fs::File::create(&part).and_then(|f| f.set_len((size * 4).max(4 << 30).next_multiple_of(1 << 20))).step().map_err(|e| e.to_string())?;
+    let at = serve_blobs(blobs.to_path_buf()).step().map_err(|e| e.to_string())?;
+    let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only })).collect::<Vec<_>>()).collect();
+    let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers } }).to_string().into_bytes();
+    let dir = disks.join(format!("{name}.build"));
+    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
+    let _ = std::fs::remove_dir_all(&dir);
+    match ended.console.lines().find(|l| l.contains("build: ")) {
+        Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }
+        said => { let _ = std::fs::remove_file(&part); Err(format!("the image's disk was not made: {}", said.map(str::to_string).unwrap_or_else(|| format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))))) }
+    }
+}
+
+/// What an image's disk leaves behind once a newer one is made: the other disks (but those a running job boots from,
+/// named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and the layers of no image in use.
+pub fn tidy(disk: &Path, images: &[Layers], blobs: &Path, jobs: &Path) {
+    let used: Vec<String> = std::fs::read_dir(jobs).into_iter().flatten().flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("job.json")).ok())
+        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["disk"].as_str().map(str::to_string))).collect();
+    std::fs::read_dir(disk.parent().unwrap_or(disk)).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
+        if p != disk && !used.iter().any(|u| Path::new(u) == p) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
+    });
+    let keep: Vec<String> = images.iter().flat_map(|i| &i.layers).map(|d| d.replace(':', "-")).collect();
+    std::fs::read_dir(blobs).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
+        if !p.file_name().is_some_and(|n| keep.iter().any(|k| n.to_string_lossy() == *k)) { let _ = std::fs::remove_file(&p); }
+    });
+}

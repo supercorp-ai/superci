@@ -175,6 +175,8 @@ async fn scenario(socket: &std::path::Path, dir: &std::path::Path, at: &str, sto
     // A layer from the store, then one pulled; `keep` offers what was pulled.
     let layer = |key: &str, d: &str| sapi::PrepareSnapshotRequest { key: key.into(), labels: [("containerd.io/snapshot.ref".to_string(), format!("chain-{key}")), ("containerd.io/snapshot/cri.layer-digest".to_string(), d.to_string()), ("containerd.io/snapshot/cri.image-layers".to_string(), d.to_string())].into_iter().collect(), ..Default::default() };
     let _ = step("stored layer", s.prepare(layer("moby/1/extract-1", stored))).await?;
+    // Its blob read: not kept here, fetched from the store (one reader, so each of its steps the same in every run).
+    let _ = step("stored blob", async { let mut r = c.read(capi::ReadContentRequest { digest: stored.into(), offset: 0, size: 0 }).await?.into_inner(); while r.message().await?.is_some() {} Ok::<_, tonic::Status>(()) }).await?;
     let pulled = b"a pulled layer".repeat(50);
     let _ = step("pull", async { let mut a = c.write(tokio_stream::iter(vec![msg(Commit, "pull-1", pulled.len() as i64, &digest(&pulled), 0, &pulled)])).await?.into_inner(); while a.message().await?.is_some() {} Ok::<_, tonic::Status>(()) }).await?;
     let _ = step("pulled layer", s.prepare(layer("moby/2/extract-2", &digest(&pulled)))).await?;
@@ -192,7 +194,7 @@ async fn scenario(socket: &std::path::Path, dir: &std::path::Path, at: &str, sto
 #[tokio::test(flavor = "multi_thread")]
 async fn the_service_holds_with_each_call_and_store_operation_failing() {
     let stored = digest(b"a stored layer's blob");
-    let at = plane([(format!("{stored}.erofs"), vec![7u8; 300_000])].into_iter().collect());
+    let at = plane([(format!("{stored}.erofs"), vec![7u8; 300_000]), (format!("{stored}.blob"), b"a stored layer's blob".to_vec())].into_iter().collect());
     let count = std::env::temp_dir().join(format!("superci-layers-sweep-count-{}", std::process::id()));
     let (run, socket) = start(None, &count, &at, &stored).expect("the clean run starts");
     let dir = run.dir.clone();
