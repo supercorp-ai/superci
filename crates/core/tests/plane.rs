@@ -9315,9 +9315,10 @@ fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_supe
     // GitHub as it answered (2026-12-03): an organization's plan, the installation's repositories, a variable not
     // there yet (404, then made), one the App may not write (403), and the month's billing summary.
     let (plan, made, refuse, billed) = (Cel::new("free"), Cell::new(false), Cell::new(false), Cell::new(0.0));
-    let (none_installed, public_only, deleted) = (Cell::new(false), Cell::new(false), Cell::new(false));
+    let (none_installed, public_only, deleted, no_token) = (Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(false));
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
+        ("POST", u) if no_token.get() && u.ends_with("/access_tokens") => answer(500, serde_json::json!({ "message": "Server Error" })),
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
@@ -9586,6 +9587,10 @@ fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_supe
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     let left_out = |config: &Config| json(&run_label(&store, &clouds, &wakes, &cache, config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["label_rows"]["owners"][0]["repos"][1]["left_out"].as_u64();
     assert!(left_out(&config).is_some_and(|n| n > 0 && n < 1000), "{:?}", left_out(&config));
+    // (One with no jobs routed, still read: its map written empty.)
+    config.routing.route_jobs.remove("acme/site");
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert_eq!(store.0.borrow().get("label-map:acme/site").map(String::as_str), Some("{}"));
     config.routing.route_jobs = one;
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!((left_out(&config), store.0.borrow().contains_key("label-full:acme/site")), (Some(0), false));
@@ -9630,6 +9635,14 @@ fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_supe
     assert_eq!(left["github_variables"], 2, "{left}");
     assert_eq!(calls(&clouds.0, from).iter().filter(|c| c.0 == "DELETE" && c.1.ends_with("/actions/variables/SUPERCI")).count(), 2);
     assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("label-map:")).collect::<Vec<_>>(), ["label-map:acme/gone"]);
+    // (Only in a repository it no longer sees: nothing to delete.)
+    assert_eq!(leave()["github_variables"], 0);
+    // (No token from GitHub: said, nothing deleted.)
+    no_token.set(true);
+    let left = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &Cache::default(), containers: None }
+        .handle(Request::new("POST", &format!("{PLANE_URL}/leave")).with_header("authorization", "Bearer dashboard-session-key-1").with_body("{}".to_string()))));
+    assert!(left["github_variables"] == 0 && left["github_failed"].to_string().contains("acme's SUPERCI variables"), "{left}");
+    no_token.set(false);
     // (Nothing written: no token asked for.)
     store.0.borrow_mut().remove("label-map:acme/gone");
     assert_eq!(leave()["github_variables"], 0);
