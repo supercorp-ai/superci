@@ -16287,7 +16287,7 @@ mod commands_dashboard_in_browser {
         // Stopped: GitLab's webhook and GitHub's App let go of, then the control plane deleted (AWS answering as a real
         // account answered a control plane's deletion, this one's id in it).
         // (A repository's SUPERCI variable it wrote, which GitHub would not list the repositories to delete: said.)
-        served.store.0.lock().unwrap().insert("label-map:acme/app".into(), r#"{"ci.yml/test":"superci"}"#.into());
+        served.store.0.lock().unwrap().insert("label-map:acme/app".into(), r#"{"ci.yml/jobs/test":"superci"}"#.into());
         served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", superci_testkit::PLANE), ("http://new-plane.test", &served.url)]);
         let (status, _, said) = common::post(&link, "/plane/leave", &[("confirm", "superci")]);
         let said = common::words(&said);

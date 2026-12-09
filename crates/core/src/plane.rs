@@ -1243,7 +1243,7 @@ pub struct Routing {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
     /// The jobs routed through each repository's `SUPERCI` variable (`superci workflows update` in its checkout):
-    /// repository (`owner/name`, lowercase) to each job's key (`ci.yml/test`) and its machine's label.
+    /// repository (`owner/name`, lowercase) to each job's key (`ci.yml/jobs/test`) and its machine's label.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub route_jobs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// Repositories set to read `SUPERCI` (`superci workflows update` in their checkout, or added on the Repositories

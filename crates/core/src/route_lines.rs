@@ -2,7 +2,7 @@
 //! workflow file and id): the label it runs on is the variable's for the job when there is one (a vendor's, or
 //! GitHub's own), else the line's own (SuperCI's label, or a GitHub label when the CI has no runners of its own):
 //!
-//! `runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/test'] || 'superci/cpu=8' }}`
+//! `runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/test'] || 'superci/cpu=8' }}`
 //!
 //! (GitHub leaves `github.job` empty in `runs-on`: the key is written in. The job's machine, its SuperCI label, is
 //! told to the control plane by `superci workflows update`, which writes the line.)
@@ -22,8 +22,9 @@ pub fn routed(value: &str) -> Option<(String, String)> {
     (!key.contains('\'') && !fallback.contains('\'')).then(|| (key.to_string(), fallback.to_string()))
 }
 
-/// A job's key in the variable: its workflow file's name and its id (`ci.yml/test`). None for one a line cannot say.
-pub fn key_of(file: &str, id: &str) -> Option<String> { (!file.contains(['\'', '/']) && !id.contains('\'')).then(|| format!("{file}/{id}")) }
+/// A job's key in the variable: its workflow file's name and its id under `jobs`, as the file has it (`ci.yml/jobs/test`;
+/// a matrix job's legs, later, under it: `ci.yml/jobs/test/matrix/…`). None for one a line cannot say.
+pub fn key_of(file: &str, id: &str) -> Option<String> { (!file.contains(['\'', '/']) && !id.contains('\'')).then(|| format!("{file}/jobs/{id}")) }
 
 /// GitHub's own label closest to a machine: what a job falls back to when the CI has no runners of its own.
 pub fn github_label(s: &Spec) -> &'static str {
@@ -184,19 +185,19 @@ mod tests {
 
     #[test]
     fn a_line_says_its_key_and_fallback_and_is_read_back() {
-        let l = line("ci.yml/test", "superci/cpu=8");
-        assert_eq!(l, "${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/test'] || 'superci/cpu=8' }}");
-        assert_eq!(routed(&l), Some(("ci.yml/test".into(), "superci/cpu=8".into())));
+        let l = line("ci.yml/jobs/test", "superci/cpu=8");
+        assert_eq!(l, "${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/test'] || 'superci/cpu=8' }}");
+        assert_eq!(routed(&l), Some(("ci.yml/jobs/test".into(), "superci/cpu=8".into())));
         assert_eq!(routed("${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c'd' }}"), None);
         for not in ["superci", "${{ vars.X }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'] }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'b'] || 'c' }}", "${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c' }} x"] { assert_eq!(routed(not), None, "{not}") }
         // A key is the file's name and the job's id; one a line cannot hold is none.
-        assert_eq!([key_of("ci.yml", "test"), key_of("c'i.yml", "test"), key_of("a/b.yml", "test"), key_of("ci.yml", "te'st")], [Some("ci.yml/test".into()), None, None, None]);
+        assert_eq!([key_of("ci.yml", "test"), key_of("c'i.yml", "test"), key_of("a/b.yml", "test"), key_of("ci.yml", "te'st")], [Some("ci.yml/jobs/test".into()), None, None, None]);
     }
 
     #[test]
     fn a_runs_on_that_is_an_expression_a_list_or_nothing_is_left_as_it_is() {
         for v in ["${{ matrix.os }}", "[self-hosted, linux]", "\"\"", "self-hosted"] {
-            assert!(matches!(route(v, Some("ci.yml/a".into()), &ci()), Route::Other { .. }), "{v}: {:?}", route(v, Some("ci.yml/a".into()), &ci()));
+            assert!(matches!(route(v, Some("ci.yml/jobs/a".into()), &ci()), Route::Other { .. }), "{v}: {:?}", route(v, Some("ci.yml/jobs/a".into()), &ci()));
         }
         // A job no line can key: left, routed or not.
         assert_eq!(route("superci/cpu=8", None, &ci()), Route::Other { runs_on: "superci/cpu=8".into() });
@@ -212,7 +213,7 @@ mod tests {
             [Some("superci/cpu=2".into()), Some("superci/cpu=2".into()), Some("superci/cpu=2".into()), Some("superci/cpu=2/arch=arm64".into()), Some("superci/cpu=2/arch=arm64".into()), Some("superci/cpu=2/os=windows".into()), Some("superci/os=macos".into()), None]);
     }
 
-    const FILE: &str = "name: CI\non: push\njobs:\n  test:\n    runs-on: superci/cpu=8 # fast\n    steps:\n      - run: echo runs-on: x\n  # a comment\n  lint:\n    name: lint\n    runs-on: \"ubuntu-latest\"\n    steps: []\n  gpu:\n    runs-on: superci/gpu=any\n  deploy:\n    environment: prod\n    runs-on: superci\n  many:\n    runs-on: [self-hosted, linux]\n  call:\n    uses: ./.github/workflows/x.yml\n  done:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/done'] || 'ubuntu-latest' }}\n  old:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=4'] || 'ubuntu-latest' }}\nenv:\n  A: b\n";
+    const FILE: &str = "name: CI\non: push\njobs:\n  test:\n    runs-on: superci/cpu=8 # fast\n    steps:\n      - run: echo runs-on: x\n  # a comment\n  lint:\n    name: lint\n    runs-on: \"ubuntu-latest\"\n    steps: []\n  gpu:\n    runs-on: superci/gpu=any\n  deploy:\n    environment: prod\n    runs-on: superci\n  many:\n    runs-on: [self-hosted, linux]\n  call:\n    uses: ./.github/workflows/x.yml\n  done:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/done'] || 'ubuntu-latest' }}\n  old:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=4'] || 'ubuntu-latest' }}\nenv:\n  A: b\n";
 
     #[test]
     fn each_jobs_runs_on_is_found_and_said_as_routing_reads_it() {
@@ -225,21 +226,21 @@ mod tests {
             ("deploy", 16, &Route::Routable { label: "superci".into(), fallback: "superci".into() }),
             ("many", 18, &Route::Other { runs_on: "[self-hosted, linux]".into() }),
             // (Its fallback GitHub's and the control plane not knowing it: GitHub's label read back as SuperCI's.)
-            ("done", 22, &Route::Routed { key: "ci.yml/done".into(), label: "superci/cpu=2".into(), fallback: "ubuntu-latest".into() }),
+            ("done", 22, &Route::Routed { key: "ci.yml/jobs/done".into(), label: "superci/cpu=2".into(), fallback: "ubuntu-latest".into() }),
             // (An older line, keyed by its label: routable again, as that label.)
             ("old", 24, &Route::Routable { label: "superci/cpu=4".into(), fallback: "superci/cpu=4".into() }),
         ]);
         // What the control plane knows of a key is its machine.
-        let known = BTreeMap::from([("ci.yml/done".to_string(), "superci/cpu=16".to_string())]);
+        let known = BTreeMap::from([("ci.yml/jobs/done".to_string(), "superci/cpu=16".to_string())]);
         let with = Ci { known: &known, ..ci() };
-        assert_eq!(jobs(FILE, "ci.yml", &with)[5].route, Route::Routed { key: "ci.yml/done".into(), label: "superci/cpu=16".into(), fallback: "ubuntu-latest".into() });
+        assert_eq!(jobs(FILE, "ci.yml", &with)[5].route, Route::Routed { key: "ci.yml/jobs/done".into(), label: "superci/cpu=16".into(), fallback: "ubuntu-latest".into() });
         // A routed line whose fallback is SuperCI's says its machine; one that is neither SuperCI's nor GitHub's
         // standard label is taken as it is.
-        // (And keyed by something else, with such a fallback: routable again as it.)
-        let own = "jobs:\n  a:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/a'] || 'superci/cpu=4' }}\n  b:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/b'] || 'blacksmith-4vcpu-ubuntu-2404' }}\n  c:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['x'] || 'blacksmith-4vcpu-ubuntu-2404' }}\n";
+        // (And keyed by something else, as rc.3 keyed jobs without `jobs`, with such a fallback: routable again as it.)
+        let own = "jobs:\n  a:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/jobs/a'] || 'superci/cpu=4' }}\n  b:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/jobs/b'] || 'blacksmith-4vcpu-ubuntu-2404' }}\n  c:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/c'] || 'blacksmith-4vcpu-ubuntu-2404' }}\n";
         assert_eq!(jobs(own, "w.yml", &ci()).into_iter().map(|j| j.route).collect::<Vec<_>>(), [
-            Route::Routed { key: "w.yml/a".into(), label: "superci/cpu=4".into(), fallback: "superci/cpu=4".into() },
-            Route::Routed { key: "w.yml/b".into(), label: "blacksmith-4vcpu-ubuntu-2404".into(), fallback: "blacksmith-4vcpu-ubuntu-2404".into() },
+            Route::Routed { key: "w.yml/jobs/a".into(), label: "superci/cpu=4".into(), fallback: "superci/cpu=4".into() },
+            Route::Routed { key: "w.yml/jobs/b".into(), label: "blacksmith-4vcpu-ubuntu-2404".into(), fallback: "blacksmith-4vcpu-ubuntu-2404".into() },
             Route::Routable { label: "blacksmith-4vcpu-ubuntu-2404".into(), fallback: "blacksmith-4vcpu-ubuntu-2404".into() }]);
         assert!(jobs(FILE.replace("jobs:", "steps:").as_str(), "ci.yml", &ci()).is_empty());
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ''\n", "ci.yml", &ci())[0].route, Route::Other { runs_on: String::new() });
@@ -259,28 +260,28 @@ mod tests {
         let (out, routed) = update(FILE, "ci.yml", &ci());
         let changed: Vec<(&str, &str)> = FILE.split('\n').zip(out.split('\n')).filter(|(a, b)| a != b).collect();
         assert_eq!(changed, [
-            ("    runs-on: superci/cpu=8 # fast", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/test'] || 'superci/cpu=8' }} # fast"),
-            ("    runs-on: \"ubuntu-latest\"", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/lint'] || 'superci/cpu=2' }}"),
-            ("    runs-on: superci", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/deploy'] || 'superci' }}"),
-            ("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/done'] || 'ubuntu-latest' }}", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/done'] || 'superci/cpu=2' }}"),
-            ("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=4'] || 'ubuntu-latest' }}", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/old'] || 'superci/cpu=4' }}"),
+            ("    runs-on: superci/cpu=8 # fast", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/test'] || 'superci/cpu=8' }} # fast"),
+            ("    runs-on: \"ubuntu-latest\"", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/lint'] || 'superci/cpu=2' }}"),
+            ("    runs-on: superci", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/deploy'] || 'superci' }}"),
+            ("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/done'] || 'ubuntu-latest' }}", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/done'] || 'superci/cpu=2' }}"),
+            ("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=4'] || 'ubuntu-latest' }}", "    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/old'] || 'superci/cpu=4' }}"),
         ]);
         let pairs = |r: &[(String, String)]| r.iter().map(|(k, l)| format!("{k} {l}")).collect::<Vec<_>>();
-        assert_eq!(pairs(&routed), ["ci.yml/test superci/cpu=8", "ci.yml/lint superci/cpu=2", "ci.yml/deploy superci", "ci.yml/done superci/cpu=2", "ci.yml/old superci/cpu=4"]);
+        assert_eq!(pairs(&routed), ["ci.yml/jobs/test superci/cpu=8", "ci.yml/jobs/lint superci/cpu=2", "ci.yml/jobs/deploy superci", "ci.yml/jobs/done superci/cpu=2", "ci.yml/jobs/old superci/cpu=4"]);
         // Again: nothing more changes. Another file's jobs have its name in their keys.
         assert_eq!(update(&out, "ci.yml", &ci()).0, out);
-        assert!(update(FILE, "release.yaml", &ci()).0.contains("['release.yaml/test']"));
+        assert!(update(FILE, "release.yaml", &ci()).0.contains("['release.yaml/jobs/test']"));
         // A file no key can name: nothing changes in it.
         assert_eq!(update(FILE, "c'i.yml", &ci()), (FILE.to_string(), vec![]));
         // No runners of its own: GitHub's labels to fall back to (a GitHub label its own; a routed line's back to GitHub's).
         let none = Ci { own_runners: false, ..ci() };
         let bare = update(&out, "ci.yml", &none).0;
-        assert!(bare.contains("['ci.yml/test'] || 'ubuntu-latest'") && bare.contains("['ci.yml/deploy'] || 'ubuntu-latest'") && bare.contains("['ci.yml/lint'] || 'ubuntu-latest'"), "{bare}");
-        assert_eq!(update(FILE, "ci.yml", &none).0.lines().nth(10), Some("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/lint'] || 'ubuntu-latest' }}"));
+        assert!(bare.contains("['ci.yml/jobs/test'] || 'ubuntu-latest'") && bare.contains("['ci.yml/jobs/deploy'] || 'ubuntu-latest'") && bare.contains("['ci.yml/jobs/lint'] || 'ubuntu-latest'"), "{bare}");
+        assert_eq!(update(FILE, "ci.yml", &none).0.lines().nth(10), Some("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/lint'] || 'ubuntu-latest' }}"));
         // A job with an `environment:` is routed as any other.
-        assert!(pairs(&routed).contains(&"ci.yml/deploy superci".to_string()) && bare.lines().nth(16).is_some_and(|l| l.contains("['ci.yml/deploy']")));
+        assert!(pairs(&routed).contains(&"ci.yml/jobs/deploy superci".to_string()) && bare.lines().nth(16).is_some_and(|l| l.contains("['ci.yml/jobs/deploy']")));
         // A routed line whose fallback is GitHub's stays so without runners of its own.
-        let kept = "jobs:\n  a:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/a'] || 'macos-15' }}\n";
+        let kept = "jobs:\n  a:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/jobs/a'] || 'macos-15' }}\n";
         assert_eq!(update(kept, "w.yml", &none).0, kept);
     }
 }

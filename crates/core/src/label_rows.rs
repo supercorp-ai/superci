@@ -1,5 +1,5 @@
 //! Label rows at the control plane: the `SUPERCI` variable of each repository whose jobs' `runs-on` lines read it,
-//! keyed by job (`ci.yml/test`, as `superci workflows update` told them with their machines), written when what it
+//! keyed by job (`ci.yml/jobs/test`, as `superci workflows update` told them with their machines), written when what it
 //! should say changes. A job with a key there runs on the vendor's machine GitHub gives it; one without keeps its
 //! line's fallback (its `superci/…` label) and is SuperCI's.
 //! Each vendor's free minutes are counted from GitHub's own job events, per organization (each has its own free
@@ -13,6 +13,8 @@ use crate::vendors::{self, Machine, Vendor};
 
 /// The map last written to a repository (`label-map:<owner/name>`, lowercase), so it is written only when it changes.
 pub(super) const LABEL_MAP: &str = "label-map:";
+/// How many of a repository's jobs its variable could not hold (past GitHub's 48 KB): they run on their lines' fallback.
+pub(super) const LABEL_FULL: &str = "label-full:";
 /// A repository seen running one of SuperCI's labels (`label-repo:<owner>:<owner/name>`, lowercase): it reads `SUPERCI`.
 const LABEL_REPO: &str = "label-repo:";
 /// The variable's name.
@@ -344,7 +346,12 @@ impl<'a> ControlPlane<'a> {
         let mut written = Ok(());
         for repo in &here {
             let key = format!("{LABEL_MAP}{}", repo.to_ascii_lowercase());
-            let value = vendors::map_value(&self.repo_map(repo, &room));
+            let map = self.repo_map(repo, &room);
+            let value = vendors::map_value(&map);
+            // (Jobs its variable could not hold, counted for its card; none, forgotten.)
+            let full = format!("{LABEL_FULL}{}", repo.to_ascii_lowercase());
+            let left_out = map.len() - serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&value).map_or(0, |m| m.len());
+            if left_out > 0 { self.store.put(&full, left_out.to_string()).await? } else if self.store.get(&full).await?.is_some() { self.store.delete(&full).await? }
             // (Nothing changed, or nothing to say and nothing said before: nothing written.)
             let was = self.store.get(&key).await?;
             if was.as_deref() == Some(value.as_str()) || (was.is_none() && value == "{}") { continue }
@@ -447,7 +454,8 @@ impl<'a> ControlPlane<'a> {
             for r in self.used_repos(&app.owner).await.unwrap_or_default() {
                 let map = self.store.get(&format!("{LABEL_MAP}{r}")).await.ok().flatten().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok());
                 repos.push(serde_json::json!({ "repo": r, "added": self.config.routing.route_repos.iter().any(|x| x.eq_ignore_ascii_case(&r)),
-                    "jobs": self.config.routing.route_jobs.get(&r).map_or(0, |j| j.len()), "map": map }));
+                    "jobs": self.config.routing.route_jobs.get(&r).map_or(0, |j| j.len()), "map": map,
+                    "left_out": self.store.get(&format!("{LABEL_FULL}{r}")).await.ok().flatten().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) }));
             }
             owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "vendors": each, "month": month_of(self.clock.now_ms()), "repos": repos }));
         }
