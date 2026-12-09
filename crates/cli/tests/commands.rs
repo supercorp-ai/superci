@@ -581,7 +581,7 @@ fn an_update_from_an_older_superci_than_the_control_plane_is_refused() {
     for args in [&["planes", "update"][..], &["planes", "update", "--dry-run"]] {
         let o = superci(&home, args);
         let said = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
-        assert!(!o.status.success() && said.contains(&format!("runs SuperCI 99.0.0, newer than this one ({})", env!("CARGO_PKG_VERSION"))) && said.contains("Update SuperCI first"), "{said}");
+        assert!(!o.status.success() && said.contains(&format!("runs SuperCI 99.0.0, newer than this one ({})", env!("CARGO_PKG_VERSION"))) && said.contains("Update SuperCI first (npx @superci/cli@99.0.0)"), "{said}");
     }
     assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["url"].as_str().is_some_and(|u| u.contains("/functions/"))), "nothing deployed");
     let _ = std::fs::remove_dir_all(&home);
@@ -1106,7 +1106,7 @@ fn a_control_plane_that_does_not_take_this_computers_key_says_why() {
     // Newer than this SuperCI: update it.
     *served.aws.old_version.lock().unwrap() = Some("99.0.0".into());
     let e = said(&["runs", "list"]);
-    assert!(e.contains("newer than this SuperCI") && e.contains("npx @superci/cli@latest"), "{e}");
+    assert!(e.contains("newer than this SuperCI") && e.contains("npx @superci/cli@99.0.0"), "{e}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
