@@ -85,16 +85,18 @@ fn answer(mut c: TcpStream, dir: &Path) -> std::io::Result<()> {
     if head { return Ok(()) }
     let part: PathBuf = file.with_extension(format!("part-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
     let mut out = std::fs::File::create(&part).ok();
-    let (mut hash, mut buf, mut body) = (Sha256::new(), vec![0; 1 << 20], got.body_mut().with_config().limit(u64::MAX).reader());
+    let (mut hash, mut buf, mut body, mut held) = (Sha256::new(), vec![0; 1 << 20], got.body_mut().with_config().limit(u64::MAX).reader(), vec![]);
     loop {
-        // (Read from the registry and given on to the job: either failing, nothing is kept.)
+        // (Read from the registry and given on to the job a piece behind: either failing, nothing is kept.)
         let given = body.read(&mut buf).and_then(|n| {
             hash.update(&buf[..n]);
             // (Not kept when it cannot be written here: given on all the same.)
             out = out.take().and_then(|mut o| o.write_all(&buf[..n]).map(|()| o).ok());
-            c.write_all(&buf[..n]).map(|()| n)
+            c.write_all(&std::mem::replace(&mut held, buf[..n].to_vec())).map(|()| n)
         });
         match given { Ok(0) => break, Ok(_) => {}, Err(e) => { drop(out); let _ = std::fs::remove_file(&part); return Err(e) } }
     }
-    if out.is_some() && format!("{:x}", hash.finalize()) == hex { std::fs::rename(&part, &file) } else { std::fs::remove_file(&part) }
+    // (Its last piece given only once it is kept: a job that has it all and asks again finds it here.)
+    let kept = if out.is_some() && format!("{:x}", hash.finalize()) == hex { std::fs::rename(&part, &file) } else { std::fs::remove_file(&part) };
+    c.write_all(&held).and(kept)
 }
