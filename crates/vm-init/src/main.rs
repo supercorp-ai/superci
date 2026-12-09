@@ -252,22 +252,7 @@ mod disks {
     /// A layer read from `url` (plain HTTP, through the job's network) onto `to`: its files, those under `only`
     /// when said, its whiteouts applied. How many files.
     fn unpack(url: &str, only: &str, to: &Path) -> Result<u64, String> {
-        let rest = url.strip_prefix("http://").ok_or_else(|| format!("{url}: not http://"))?;
-        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let mut s = TcpStream::connect(host).step().map_err(|e| format!("{url}: {e}"))?;
-        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
-        write!(s, "GET /{path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n").step().map_err(|e| format!("{url}: {e}"))?;
-        let mut r = BufReader::new(s);
-        let mut head = vec![];
-        loop {
-            let mut b = [0u8];
-            r.read_exact(&mut b).step().map_err(|e| format!("{url}: {e}"))?;
-            head.push(b[0]);
-            if head.ends_with(b"\r\n\r\n") { break }
-        }
-        let head = String::from_utf8_lossy(&head);
-        if !head.starts_with("HTTP/1.1 200") { return Err(format!("{url}: {}", head.lines().next().unwrap_or_default())) }
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(r));
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(Layer::open(url)?));
         tar.set_preserve_permissions(true);
         tar.set_preserve_ownerships(true);
         tar.set_unpack_xattrs(true);
@@ -302,6 +287,59 @@ mod disks {
             n += 1;
         }
         Ok(n)
+    }
+
+    /// A layer's bytes from `url` (plain HTTP), asked for again when its connection drops or ends short (a job VM's
+    /// network can reset one under load): read again from the start, what was read already passed over.
+    struct Layer { url: String, r: BufReader<TcpStream>, len: u64, got: u64, asked: u32 }
+
+    impl Layer {
+        const MOST: u32 = 4;
+
+        fn open(url: &str) -> Result<Self, String> {
+            let (r, len) = Self::ask(url)?;
+            Ok(Layer { url: url.to_string(), r, len, got: 0, asked: 1 })
+        }
+
+        /// Its answer read up to the body, and the body's length.
+        fn ask(url: &str) -> Result<(BufReader<TcpStream>, u64), String> {
+            let rest = url.strip_prefix("http://").ok_or_else(|| format!("{url}: not http://"))?;
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let mut s = TcpStream::connect(host).step().map_err(|e| format!("{url}: {e}"))?;
+            let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+            write!(s, "GET /{path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n").step().map_err(|e| format!("{url}: {e}"))?;
+            let mut r = BufReader::new(s);
+            let mut head = vec![];
+            loop {
+                let mut b = [0u8];
+                r.read_exact(&mut b).step().map_err(|e| format!("{url}: {e}"))?;
+                head.push(b[0]);
+                if head.ends_with(b"\r\n\r\n") { break }
+            }
+            let head = String::from_utf8_lossy(&head);
+            if !head.starts_with("HTTP/1.1 200") { return Err(format!("{url}: {}", head.lines().next().unwrap_or_default())) }
+            // (One that does not say its length is read to its end, as it is.)
+            let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0);
+            Ok((r, len))
+        }
+    }
+
+    impl Read for Layer {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let cut = match self.r.read(buf).step() {
+                    Ok(0) if self.got < self.len => "it ended short".to_string(),
+                    Ok(n) => { self.got += n as u64; return Ok(n) }
+                    Err(e) => e.to_string(),
+                };
+                if self.asked == Self::MOST { return Err(std::io::Error::other(format!("{cut} (asked {} times)", Self::MOST))) }
+                println!("{}: {cut}: asked again, from byte {}", self.url, self.got);
+                let (mut r, len) = Self::ask(&self.url).map_err(std::io::Error::other)?;
+                // (What was read already passed over: a short pass leaves the rest wrong, which the gzip check says.)
+                let _ = std::io::copy(&mut (&mut r).take(self.got), &mut std::io::sink());
+                (self.r, self.len, self.asked) = (r, len, self.asked + 1);
+            }
+        }
     }
 
     /// An error and what caused it.
