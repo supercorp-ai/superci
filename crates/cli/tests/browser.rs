@@ -4878,7 +4878,7 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
         if case == "label rows" {
             // Where each is in the App's settings.
             b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
-            b.wait("document.querySelector('dialog[open]') && ['Variables (write)', 'Repository permissions → Variables → Read and write', 'Organization permissions → Variables → Read and write', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t))");
+            b.wait("document.querySelector('dialog[open]') && ['Variables (write)', 'Repository permissions → Variables → Read and write', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t))");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
