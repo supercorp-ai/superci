@@ -99,6 +99,12 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     // (What it runs said again at once, its room the same: kept all the same.)
     hello(&served, &key, room(1), &[]);
     assert_eq!(common_list(&served).1["hosts"][0]["running"], json!([]));
+    // Its version as it says it now (superci-host updated itself since it joined as 0.23.0); one not a version, or
+    // none, leaves it as it was.
+    let version = |body: Value| { assert_eq!(ask(&served, "/hosts/hello", Some(&key), body).0, 200); common_list(&served).1["hosts"][0]["version"].clone() };
+    assert_eq!(version(json!({ "room": room(1), "running": [], "version": "0.24.0-rc.1" })), "0.24.0-rc.1");
+    assert_eq!(version(json!({ "room": room(1), "running": [], "version": "0.24.0; rm" })), "0.24.0-rc.1");
+    assert_eq!(version(json!({ "room": room(1), "running": [] })), "0.24.0-rc.1");
 
     // It ran and ended: the computer is told to stop its VM, until it has; then it is forgotten.
     served.webhook(served.github.start(id));

@@ -838,7 +838,7 @@ fn serve(args: &Args) -> Result<()> {
         round = round.wrapping_add(1);
         for k in joined.iter().cycle().skip(round % joined.len().max(1)).take(joined.len()) {
             let running: Vec<&String> = vms.running.values().filter(|v| v.host == k.host).map(|v| &v.name).collect();
-            let hello = json!({ "room": room_now(&vms), "running": running, "stored": stored.get(&k.host).cloned().unwrap_or_else(|| json!({})), "making": steps });
+            let hello = json!({ "version": env!("CARGO_PKG_VERSION"), "room": room_now(&vms), "running": running, "stored": stored.get(&k.host).cloned().unwrap_or_else(|| json!({})), "making": steps });
             let was_down = down.get(&k.host).copied().unwrap_or(false);
             match ask(&k.plane, "/hosts/hello", Some(&k.key), &hello) {
                 Ok((200, said)) => {

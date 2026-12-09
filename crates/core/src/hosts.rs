@@ -98,7 +98,7 @@ impl Machine {
         let ok = (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control)
             && matches!(m.os.as_str(), "macos" | "linux") && matches!(m.arch.as_str(), "arm64" | "x64")
             && (1..=1024).contains(&m.cpus) && (256..=16 << 20).contains(&m.memory_mb)
-            && (1..=32).contains(&m.version.len()) && m.version.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            && version_ok(&m.version);
         ok.then(|| Machine { name: name.to_string(), ..m })
     }
 }
@@ -299,6 +299,9 @@ pub async fn clear(store: &dyn Store, now: u64, id: &str, by: &str) -> Result<Re
     Ok(Response::json(&json!({ "ok": true, "host": id })))
 }
 
+/// A version as a computer says its SuperCI's (`0.22.0`, `0.22.0-rc.1`).
+fn version_ok(v: &str) -> bool { (1..=32).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') }
+
 /// A computer takes itself out (`superci-host delete`), by its own key: as `delete`, in the record by its name.
 pub async fn leave(store: &dyn Store, now: u64, key: &str) -> Result<Response> {
     let Some(host) = of_key(store, key).await? else { return Ok(error(401, "This key is not one of this CI's computers")) };
@@ -351,9 +354,11 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     let making: std::collections::BTreeMap<String, String> = v["making"].as_object().map(|o| o.iter().filter(|(k, _)| ["image", "macos_image"].contains(&k.as_str()))
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.chars().take(200).collect()))).collect()).unwrap_or_default();
     let clear = std::mem::take(&mut host.clear);
+    // (Its version as it runs now, once superci-host has updated itself; one from before it said so keeps its join's.)
+    let version = v["version"].as_str().filter(|v| version_ok(v)).map_or_else(|| host.machine.version.clone(), str::to_string);
     // (Within half of `ON_MS`: it stays on while it asks.)
-    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running || stored != host.stored || making != host.making || clear {
-        (host.last_ms, host.room, host.running, host.stored, host.making) = (now, room, said, stored, making);
+    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running || stored != host.stored || making != host.making || clear || version != host.machine.version {
+        (host.last_ms, host.room, host.running, host.stored, host.making, host.machine.version) = (now, room, said, stored, making, version);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
     Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION"), "clear": clear })))

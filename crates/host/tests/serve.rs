@@ -159,7 +159,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
     let asked = asked.join().unwrap();
     // What it says it has and runs, each time.
     let body = |n: usize| -> serde_json::Value { serde_json::from_str(asked[n].split("\r\n\r\n").nth(1).unwrap()).unwrap() };
-    assert!(body(0)["running"] == serde_json::json!([]) && body(0)["room"]["jobs"] == 2 && body(2)["running"] == serde_json::json!(["b"]) && body(2)["room"]["jobs"] == 1, "{asked:?}");
+    assert!(body(0)["version"] == env!("CARGO_PKG_VERSION") && body(0)["running"] == serde_json::json!([]) && body(0)["room"]["jobs"] == 2 && body(2)["running"] == serde_json::json!(["b"]) && body(2)["room"]["jobs"] == 1, "{asked:?}");
 
     // No VM to run it in (none yet in this build without a stand-in), or one that cannot start: said, not run.
     for (envs, why) in [(vec![], "Job a not started: this computer has no VM to run it in yet."), (vec![("SUPERCI_HOST_VM", "/nowhere/vm")], "Job a not started: ")] {
