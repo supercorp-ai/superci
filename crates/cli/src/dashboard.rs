@@ -7504,7 +7504,9 @@ fn routed_card(v: &PlaneView) -> String {
     let form = |repo: &str, routed: &str, label: &str, class: &str| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="repo" value="{}"><input type="hidden" name="routed" value="{routed}"><button class="button {class} sm">{label}</button></form>"#, esc(repo));
     let rows: String = owners.iter().flat_map(|o| o["repos"].as_array().cloned().unwrap_or_default()).filter_map(|r| {
         let repo = r["repo"].as_str()?.to_string();
-        let jobs = match r["jobs"].as_u64().unwrap_or(0) { 0 => String::new(), 1 => " · 1 job routed".into(), n => format!(" · {n} jobs routed") };
+        let mut jobs = match r["jobs"].as_u64().unwrap_or(0) { 0 => String::new(), 1 => " · 1 job routed".into(), n => format!(" · {n} jobs routed") };
+        // (Past what one variable holds at GitHub: those left run on their lines' fallback.)
+        if let Some(n) = r["left_out"].as_u64().filter(|n| *n > 0) { jobs.push_str(&format!(" · {n} too many for its variable (48 KB): they run on their fallback")) }
         Some(format!(r#"<div class="pick">{}<span><strong>{}</strong><small>{}{jobs}</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(&repo), if r["added"] == true { "Added" } else { "Seen running SuperCI's labels" }, form(&repo, "no", "Remove", "secondary")))
     }).chain(routing.route_repos_out.iter().map(|repo| format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>Kept out</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "yes", "Add back", "secondary")))).collect();
     let rows = if rows.is_empty() { r#"<p class="note">None yet: a repository is added once SuperCI sees one of its jobs, or `superci workflows update` runs in its checkout.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
@@ -10639,9 +10641,9 @@ mod tests {
         // Repositories: those reading SUPERCI, said seen or added, with Remove; one kept out, Add back; none without
         // label rows.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "route_repos": ["acme/web"], "route_repos_out": ["acme/old"] },
-            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false, "jobs": 3 }, { "repo": "acme/web", "added": true, "jobs": 1 }, { "repo": "acme/docs", "added": true, "jobs": 0 }, { "added": true }] }] } })), ..view.clone() };
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false, "jobs": 3, "left_out": 2 }, { "repo": "acme/web", "added": true, "jobs": 1 }, { "repo": "acme/docs", "added": true, "jobs": 0 }, { "added": true }] }] } })), ..view.clone() };
         let card = routed_card(&repos);
-        for said in ["acme/app", "Seen running SuperCI's labels · 3 jobs routed", "acme/web", "Added · 1 job routed", "Added</small>", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        for said in ["acme/app", "Seen running SuperCI's labels · 3 jobs routed · 2 too many for its variable (48 KB)", "acme/web", "Added · 1 job routed", "Added</small>", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [] }] } })), ..view.clone() };
         assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
         // Kept out, then back: in one list only.
@@ -10654,14 +10656,14 @@ mod tests {
         // A repository's jobs told: all of them at once (lowercase, it reads the variable, kept out no more); none takes
         // it out; what is wrong refused, nothing changed.
         route_repo(&mut r, "acme/ci", false);
-        assert_eq!(route_jobs(&mut r, " Acme/CI ", r#"{"ci.yml/a":"superci/cpu=8","ci.yml/b":"superci"}"#), Ok(()));
+        assert_eq!(route_jobs(&mut r, " Acme/CI ", r#"{"ci.yml/jobs/a":"superci/cpu=8","ci.yml/jobs/b":"superci"}"#), Ok(()));
         assert_eq!((r.route_jobs["acme/ci"].len(), r.route_repos.contains(&"acme/ci".to_string()), r.route_repos_out.is_empty()), (2, true, true));
-        assert_eq!(route_jobs(&mut r, "acme/ci", r#"{"ci.yml/a":"superci"}"#), Ok(()));
-        assert_eq!(r.route_jobs["acme/ci"].keys().collect::<Vec<_>>(), ["ci.yml/a"]);
+        assert_eq!(route_jobs(&mut r, "acme/ci", r#"{"ci.yml/jobs/a":"superci"}"#), Ok(()));
+        assert_eq!(r.route_jobs["acme/ci"].keys().collect::<Vec<_>>(), ["ci.yml/jobs/a"]);
         assert_eq!(route_jobs(&mut r, "acme/ci", "{}"), Ok(()));
         assert!(!r.route_jobs.contains_key("acme/ci"));
         let long = format!(r#"{{"{}":"superci"}}"#, "x".repeat(201));
-        let many = serde_json::to_string(&(0..1001).map(|i| (format!("ci.yml/j{i}"), "superci".to_string())).collect::<std::collections::BTreeMap<_, _>>()).unwrap();
+        let many = serde_json::to_string(&(0..1001).map(|i| (format!("ci.yml/jobs/j{i}"), "superci".to_string())).collect::<std::collections::BTreeMap<_, _>>()).unwrap();
         let before = r.clone();
         for (repo, jobs, said) in [("acme", "{}", "A repository is owner/name"), ("acme/a b", "{}", "A repository is owner/name"), ("acme/ci", "[]", "Jobs are each a key and a label"),
             ("acme/ci", r#"{"":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":""}"#, "Too many jobs"), ("acme/ci", long.as_str(), "Too many jobs"), ("acme/ci", many.as_str(), "Too many jobs"),

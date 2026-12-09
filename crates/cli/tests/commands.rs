@@ -327,14 +327,14 @@ fn a_checkouts_workflows_are_read_and_routed_through_their_repositorys_superci_v
     // id, with its machine), then rewrites the lines.
     let o = in_dir(&["workflows", "update", "--repo=Acme/App", "--dry-run", "--json"]);
     let would: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!((would["form"]["fields"]["action"].as_str(), would["form"]["fields"]["repo"].as_str(), would["form"]["fields"]["jobs"].as_str()), (Some("route_jobs"), Some("acme/app"), Some(r#"{"ci.yml/deploy":"superci/cpu=2","ci.yml/tests":"superci/cpu=8"}"#)), "{would}");
+    assert_eq!((would["form"]["fields"]["action"].as_str(), would["form"]["fields"]["repo"].as_str(), would["form"]["fields"]["jobs"].as_str()), (Some("route_jobs"), Some("acme/app"), Some(r#"{"ci.yml/jobs/deploy":"superci/cpu=2","ci.yml/jobs/tests":"superci/cpu=8"}"#)), "{would}");
     assert_eq!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap(), ci);
     let o = in_dir(&["workflows", "update", "--repo=acme/app"]);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them: acme/app's SUPERCI variable"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
-    assert!(now.contains("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/tests'] || 'superci/cpu=8' }} # fast") && now.contains("['ci.yml/deploy'] || 'superci/cpu=2'") && now.contains("runs-on: superci/gpu=any"), "{now}");
+    assert!(now.contains("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/tests'] || 'superci/cpu=8' }} # fast") && now.contains("['ci.yml/jobs/deploy'] || 'superci/cpu=2'") && now.contains("runs-on: superci/gpu=any"), "{now}");
     let routing = json(&home, &["status"]).1["status"]["routing"].clone();
-    let told = serde_json::json!({ "acme/app": { "ci.yml/deploy": "superci/cpu=2", "ci.yml/tests": "superci/cpu=8" } });
+    let told = serde_json::json!({ "acme/app": { "ci.yml/jobs/deploy": "superci/cpu=2", "ci.yml/jobs/tests": "superci/cpu=8" } });
     assert_eq!((routing["route_jobs"].clone(), routing["route_repos"].clone()), (told.clone(), serde_json::json!(["acme/app"])), "{routing}");
     // Again, from a checkout whose origin is GitHub's: nothing left to route.
     assert!(std::process::Command::new("git").current_dir(&dir).args(["remote", "add", "origin", "https://github.com/acme/app.git"]).status().unwrap().success());
@@ -347,7 +347,7 @@ fn a_checkouts_workflows_are_read_and_routed_through_their_repositorys_superci_v
     // its machine still the one the control plane was told.)
     assert!(in_dir(&["workflows", "update"]).status.success());
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
-    assert!(now.contains("['ci.yml/tests'] || 'ubuntu-latest'"), "{now}");
+    assert!(now.contains("['ci.yml/jobs/tests'] || 'ubuntu-latest'"), "{now}");
     assert_eq!(json(&home, &["status"]).1["status"]["routing"]["route_jobs"], told);
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains("routed (superci/cpu=8)"));
     // No workflows: said.
