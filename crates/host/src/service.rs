@@ -39,7 +39,7 @@ pub fn create(home: &Path, exe: &Path, serve: &[String], log: &Path) -> Result<P
 #[cfg(target_os = "macos")]
 fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let args: String = program.iter().map(|a| format!("<string>{}</string>", esc(a))).collect();
+    let args: String = program.iter().map(|a| arg(a)).collect();
     // (AbandonProcessGroup: its jobs' VMs outlive it.)
     std::fs::write(at, format!(r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,13 +51,24 @@ fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "macos"))]
 fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
-    let exec: Vec<String> = program.iter().map(|a| quote(a)).collect();
+    let exec: Vec<String> = program.iter().map(|a| arg(a)).collect();
     // (KillMode=process: its jobs' VMs outlive it.)
     std::fs::write(at, format!("[Unit]\nDescription=SuperCI: this computer's jobs\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=5\nKillMode=process\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n", exec.join(" "), log = log.display())).step().map_err(|e| e.to_string())?;
     run("systemctl", &["--user", "daemon-reload"]).step()?;
     run("systemctl", &["--user", "enable", UNIT]).step()?;
     run("systemctl", &["--user", "restart", UNIT]).step()
+}
+
+/// The one argument as the service's file has it.
+#[cfg(target_os = "macos")]
+fn arg(a: &str) -> String { format!("<string>{}</string>", a.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")) }
+#[cfg(not(target_os = "macos"))]
+fn arg(a: &str) -> String { format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")) }
+
+/// Whether the service there serves this folder (an absolute path, as `create` writes it): another folder's is not
+/// this one's to stop.
+pub fn serves(home: &Path, folder: &Path) -> bool {
+    std::fs::read_to_string(file(home)).is_ok_and(|t| t.contains(&arg(&format!("--folder={}", folder.display()))))
 }
 
 /// Stops the service and removes it; whether there was one.
