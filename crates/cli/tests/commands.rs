@@ -340,6 +340,10 @@ fn a_checkouts_workflows_are_read_and_routed_through_the_superci_variable() {
     assert!(common::command(&home).args(["runners", "create", "groundbox"]).output().unwrap().status.success());
     assert!(common::command(&home).args(["runners", "order", "groundbox"]).output().unwrap().status.success());
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains("routed (superci/cpu=8)"));
+    // (Updated so: its line falls back to GitHub's own machine, not SuperCI's label, as no runner of its own is on.)
+    assert!(in_dir(&["workflows", "update"]).status.success());
+    let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(now.contains("['superci/cpu=8'] || '") && !now.contains("['superci/cpu=8'] || 'superci/cpu=8'"), "{now}");
     // No workflows: said.
     std::fs::remove_file(dir.join(".github/workflows/ci.yml")).unwrap();
     std::fs::remove_file(dir.join(".github/workflows/release.yaml")).unwrap();
@@ -462,6 +466,11 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     text(&["runners", "update", "cloudflare", "--monthly-usd=none"]);
     // A repository kept from the SUPERCI variable, and back; said how when asked wrong.
     let routing = || json(&home, &["status"]).1["status"]["routing"].clone();
+    // (Asked first with --dry-run: what each would do, nothing done.)
+    let would = |args: &[&str]| json(&home, args).1["would"].as_str().unwrap_or_default().to_string();
+    assert_eq!(would(&["repositories", "update", "--repo=acme/app", "--routed=false", "--dry-run"]), "keep acme/app from reading the SUPERCI variable");
+    assert_eq!(would(&["repositories", "update", "--repo=acme/app", "--routed=true", "--dry-run"]), "let acme/app read the SUPERCI variable");
+    assert!(routing()["route_repos_out"].is_null());
     text(&["repositories", "update", "--repo=acme/app", "--routed=false"]);
     assert_eq!(routing()["route_repos_out"], serde_json::json!(["acme/app"]));
     assert!(text(&["repositories", "update", "--repo=acme/app", "--routed=true"]).contains("acme/app reads the SUPERCI variable"));

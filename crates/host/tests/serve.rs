@@ -183,12 +183,12 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
 
 /// A computer joined to two CIs (two companies, say, each taken as hostile to the other): each told only of its own
 /// jobs and caches, its stops and clears reaching only its own (a job of the same name included); the newest version
-/// of theirs moved to; what a CI left goes with it.
+/// of theirs moved to (by its numbers: 9.9.10-rc.1 after 9.9.9); what a CI left goes with it.
 #[test]
 fn a_computer_in_two_cis_keeps_each_ones_jobs_and_caches_apart() {
     let dir = temp("two");
     let forever = vm(&dir, false);
-    let (a, asked_a) = scripted(vec![Some((200, r#"{"work":[{"name":"x","work":{},"cpu":1,"ram_gb":1}]}"#)), Some((200, "{}")), Some((200, r#"{"clear":true,"version":"9.9.8"}"#)), Some((401, REMOVED))]);
+    let (a, asked_a) = scripted(vec![Some((200, r#"{"work":[{"name":"x","work":{},"cpu":1,"ram_gb":1}]}"#)), Some((200, "{}")), Some((200, r#"{"clear":true,"version":"9.9.10-rc.1"}"#)), Some((401, REMOVED))]);
     let (b, asked_b) = scripted(vec![Some((200, r#"{"work":[{"name":"x","work":{},"cpu":1,"ram_gb":1}]}"#)), Some((200, r#"{"stop":["x"]}"#)), Some((200, r#"{"version":"9.9.9"}"#)), Some((200, "{}")), Some((401, REMOVED))]);
     let folder = temp("two-folder");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": a, "host": "haaa", "runner": "a-ci", "key": "superci_host_a" }, { "plane": b, "host": "hbbb", "runner": "b-ci", "key": "superci_host_b" }] }).to_string()).unwrap();
@@ -199,7 +199,9 @@ fn a_computer_in_two_cis_keeps_each_ones_jobs_and_caches_apart() {
     std::fs::write(folder.join("cache/stray"), "x").unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2"], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_RELEASES", "http://127.0.0.1:9")]);
     assert!(code == Some(1) && said.matches("Job x started.").count() == 2 && said.matches("Job x stopped.").count() == 1 && said.contains("The caches of a-ci are cleared, as asked."), "{said}");
-    assert!(said.contains("Updating to 9.9.9, as the newest of its control planes.") && !said.contains("Updating to 9.9.8") && said.contains("removed from its CIs"), "{said}");
+    // (A release candidate of a later version is newer than the release before it, by its numbers.)
+    let first = |v: &str| said.find(&format!("Updating to {v}, as the newest of its control planes."));
+    assert!(first("9.9.10-rc.1").is_some_and(|rc| first("9.9.9").is_none_or(|r| rc < r)) && said.contains("removed from its CIs"), "{said}");
     let bodies = |asked: Vec<String>, key: &str| -> Vec<serde_json::Value> {
         assert!(asked.iter().all(|a| a.contains(&format!("authorization: Bearer {key}"))), "{asked:?}");
         asked.iter().map(|a| serde_json::from_str(a.split("\r\n\r\n").nth(1).unwrap()).unwrap()).collect()

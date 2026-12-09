@@ -9373,6 +9373,8 @@ fn a_label_noticed_with_a_vendor_first_in_its_order_is_written_to_the_superci_va
         assert_eq!(variables(&clouds.0).len(), 2, "20 minutes left, nothing running: still Blacksmith");
         // One more running could use more than is left: the next jobs go to Groundbox.
         run(vendor_job("queued", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
+        // (Held against it from GitHub's word that it is queued, before it begins.)
+        assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| l.contains(r#""started_ms":null"#) || !l.contains("started_ms")), "{:?}", store.0.borrow().get("vendor-live:acme:blacksmith:501"));
         run(vendor_job("in_progress", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
         let _ = block_on(plane.alarm());
         assert_eq!(value(&clouds.0).as_deref(), Some(r#"{"superci/cpu=4":"groundbox-4vcpu-ubuntu-2404"}"#));
@@ -9616,11 +9618,12 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let key = KEY.get_or_init(|| rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap());
     let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
     let jwks = serde_json::json!({ "keys": [{ "kty": "RSA", "kid": "gh1", "n": b64(&key.to_public_key().n().to_bytes_be()), "e": b64(&key.to_public_key().e().to_bytes_be()) }] });
-    let token = |workflow_ref: &str| {
-        let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "aud": "superci", "repository": "acme/app", "ref": "refs/heads/superci", "workflow_ref": workflow_ref, "exp": 1_790_000_600u64 });
+    let token_until = |workflow_ref: &str, exp: u64| {
+        let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "aud": "superci", "repository": "acme/app", "ref": "refs/heads/superci", "workflow_ref": workflow_ref, "exp": exp });
         let unsigned = format!("{}.{}", b64(serde_json::json!({ "alg": "RS256", "kid": "gh1" }).to_string().as_bytes()), b64(claims.to_string().as_bytes()));
         format!("{unsigned}.{}", b64(&rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone()).sign(unsigned.as_bytes()).to_vec()))
     };
+    let token = |workflow_ref: &str| token_until(workflow_ref, 1_790_000_600);
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         ("GET", "https://token.actions.githubusercontent.com/.well-known/jwks") => Some(Response::new(200, "application/json", jwks.to_string())),
         ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => Some(Response::new(204, "application/json", "")),
@@ -9655,12 +9658,16 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert_eq!((dispatch["ref"].as_str(), dispatch["inputs"]["runner"].as_str(), dispatch["inputs"]["plane"].as_str(), dispatch["inputs"]["workflow"].as_str(), dispatch["inputs"]["job"].as_str()),
         (Some("superci"), Some("groundbox-4vcpu-ubuntu-2404"), Some(PLANE_URL), Some(".github/workflows/ci.yml"), Some("test")));
     let nonce = dispatch["inputs"]["nonce"].as_str().unwrap().to_string();
+    // (What it is handed kept half an hour: the store ends it then, taken or not.)
+    assert_eq!(store.3.borrow().get(&format!("carrier:{nonce}")), Some(&(1_790_000_000_000 + 30 * 60_000)));
     // The carrier asks for it with GitHub's token for itself: another workflow's is refused; its own gets it, once.
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let ask = |t: &str, n: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body(serde_json::json!({ "token": t, "nonce": n }).to_string())));
     assert_eq!(ask(&token("acme/app/.github/workflows/ci.yml@refs/heads/superci"), &nonce).status, 401);
     assert_eq!(ask("not.a.token", &nonce).status, 401);
     assert_eq!(ask("x", "no-such-nonce").status, 404);
+    // (Its own workflow's token, ended a moment ago: refused all the same.)
+    assert_eq!(ask(&token_until("acme/app/.github/workflows/superci.yml@refs/heads/superci", 1_789_999_990), &nonce).status, 401);
     assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body("{}"))).status, 400);
     let given = ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/superci"), &nonce);
     assert_eq!(given.status, 200, "{}", given.body_text());

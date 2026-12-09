@@ -306,6 +306,10 @@ mod tests {
         assert!(room(bs, "free", 3100.0, 60.0, false, false, Some(10.0), 2.0, 0.24));
         assert!(!room(bs, "free", 3100.0, 60.0, false, false, Some(10.0), 9.9, 0.24));
         assert!(room(ns, "free", 0.0, 0.0, false, false, None, 500.0, 1.0));
+        // One that stops by itself, given an amount: held to it as any other (not free only), at it as past it.
+        assert!(room(ns, "free", 0.0, 0.0, false, false, Some(10.0), 2.0, 1.0));
+        assert!(!room(ns, "free", 0.0, 0.0, false, false, Some(10.0), 9.5, 1.0));
+        assert!(!room(ns, "free", 0.0, 0.0, false, false, Some(10.0), 9.0, 1.0));
     }
 
     #[test]

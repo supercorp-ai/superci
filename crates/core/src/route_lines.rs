@@ -161,6 +161,13 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_on_that_is_an_expression_a_list_or_nothing_is_left_as_it_is() {
+        for v in ["${{ matrix.os }}", "[self-hosted, linux]", "\"\""] {
+            assert!(matches!(route(v, &CI), Route::Other { .. }), "{v}: {:?}", route(v, &CI));
+        }
+    }
+
+    #[test]
     fn githubs_labels_and_superci_ones_map_both_ways() {
         let s = |l: &str| Spec::parse(l, "superci").unwrap().unwrap();
         assert_eq!([github_label(&s("superci/os=windows")), github_label(&s("superci/os=macos")), github_label(&s("superci/arch=arm64")), github_label(&s("superci/cpu=8"))], ["windows-latest", "macos-latest", "ubuntu-24.04-arm", "ubuntu-latest"]);

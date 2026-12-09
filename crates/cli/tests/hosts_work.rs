@@ -414,3 +414,46 @@ fn a_mac_without_room_for_linux_jobs_takes_macos_jobs_still() {
     let (status, said) = ask(&served, "/hosts/hello", Some(&mac), json!({ "room": r, "running": [] }));
     assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
 }
+
+/// A computer's room, as jobs are placed on it between its asks: each takes its CPUs and memory, and a job the rest
+/// does not fit waits (here two 4-CPU, 16 GB jobs fit in 8 CPUs, or in 32 GB; the third does not).
+#[test]
+fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fit() {
+    for short_of in [json!({ "jobs": 3, "cpus": 8, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }),
+        json!({ "jobs": 3, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 })] {
+        let served = with_order(&["computers"]);
+        let (key, _) = joined(&served, "x64");
+        hello(&served, &key, short_of.clone(), &[]);
+        let ids: Vec<u64> = (0..3).map(|_| queued(&served, "superci")).collect();
+        assert!(job(&served, ids[0])["cloud"] == "computers" && job(&served, ids[1])["cloud"] == "computers", "{short_of}");
+        assert_eq!(job(&served, ids[2])["error"], "waiting: computers has no computer with room for it now", "{short_of}");
+        // (Its next ask says its room again: the two taken, and nothing for a third.)
+        assert_eq!(hello(&served, &key, short_of.clone(), &[])["work"].as_array().map(Vec::len), Some(2), "{short_of}");
+    }
+}
+
+/// How long the control plane keeps what a computer has not taken yet: a code waiting to be approved ten minutes (and
+/// it says until when), a job offered to it the longest a job may run and a day more; the store ends each then.
+#[test]
+fn a_waiting_code_is_kept_ten_minutes_and_an_offer_the_longest_a_job_runs_and_a_day() {
+    let served = with_order(&["computers"]);
+    let ended = |key: &str| served.store.under(&format!("~e:{key}")).into_iter().find(|(k, _)| *k == format!("~e:{key}")).and_then(|(_, v)| v.as_u64()).unwrap_or_default();
+    let before = served.now_ms();
+    let (_, j) = ask(&served, "/hosts/join", None, json!({ "name": "build-box", "os": "linux", "arch": "x64", "cpus": 16, "memory_mb": 65536, "version": "0.23.0" }));
+    let after = served.now_ms();
+    let ten = superci_core::hosts::JOIN_MS;
+    let until = j["until_ms"].as_u64().unwrap();
+    assert!((before + ten..=after + ten).contains(&until), "{j}");
+    let code = j["code"].as_str().unwrap();
+    assert!((before + ten..=after + ten).contains(&ended(&format!("hjoin:{code}"))), "{:?}", served.store.under("~e:"));
+
+    let (key, host) = joined(&served, "x64");
+    hello(&served, &key, room(2), &[]);
+    let before = served.now_ms();
+    let id = queued(&served, "superci");
+    let after = served.now_ms();
+    let name = job(&served, id)["runner"].as_str().unwrap().to_string();
+    let kept = superci_core::plane::MAX_JOB_MINUTES as u64 * 60_000 + 86_400_000;
+    let offer = served.store.under("~e:hwork:").into_iter().find(|(k, _)| k.contains(&host) && k.ends_with(&name)).and_then(|(_, v)| v.as_u64()).unwrap_or_default();
+    assert!((before + kept..=after + kept).contains(&offer), "{offer}: {:?}", served.store.under("~e:hwork:"));
+}
