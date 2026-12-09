@@ -485,7 +485,11 @@ fn a_second_ci_joined_beside_a_serve_is_served_by_it_and_left_alone() {
     assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("--plane is"), "{o:?}");
     assert!(two.store.under("host:").is_empty() && one.store.under("host:").len() == 1 && folder.join("host.json").is_file());
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while std::fs::read_to_string(folder.join("status.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_none_or(|s| s["joins"].as_array().map(Vec::len) != Some(1)) { assert!(std::time::Instant::now() < end, "still serving both"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    while std::fs::read_to_string(folder.join("status.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_none_or(|s| s["joins"].as_array().map(Vec::len) != Some(1)) {
+        assert!(std::time::Instant::now() < end, "still serving both: {} (written {:?} ago), host.json {}, serve {:?}, it said {:?}", status(), std::fs::metadata(folder.join("status.json")).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()),
+            std::fs::read_to_string(folder.join("host.json")).unwrap_or_default(), first.try_wait(), rx.try_iter().collect::<Vec<_>>());
+        std::thread::sleep(std::time::Duration::from_millis(20))
+    }
     // (One joined, another named: not left.)
     let o = delete(&[&format!("--plane={}", two.url), "--confirm"]);
     assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains(&format!("did not join the CI at {}", two.url)) && folder.join("host.json").is_file(), "{o:?}");
