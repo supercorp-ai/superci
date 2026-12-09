@@ -204,7 +204,7 @@ impl Done {
 /// The command a person runs first, when that is what an error asks for.
 /// A control plane on a newer version than this SuperCI: an update from here would put the older one back.
 pub fn newer_plane(version: &str) -> String {
-    format!("The control plane runs SuperCI {version}, newer than this one ({DASHBOARD_VERSION}): updating it from here would put the older version back. Update SuperCI first (npx @superci/cli@latest), then update the control plane if it asks.")
+    format!("The control plane runs SuperCI {version}, newer than this one ({DASHBOARD_VERSION}): updating it from here would put the older version back. Update SuperCI first (npx @superci/cli@{version}), then update the control plane if it asks.")
 }
 
 pub fn needs(error: &str) -> Option<&'static str> {

@@ -1559,7 +1559,7 @@ impl Dashboard {
             return Some(format!("The control plane runs SuperCI {}, which reads this computer's key under its old name. Sign in again where it runs (`{}`) so it is handed that way, or update the control plane (`superci planes update`).", v.version.as_deref().unwrap_or("of an older version"), self.login_command()))
         }
         if said.starts_with(superci_core::plane::KEY_REFUSED) && view::older(Some(DASHBOARD_VERSION), v.version.as_deref().unwrap_or_default()) {
-            return Some(format!("The control plane runs SuperCI {}, newer than this SuperCI ({DASHBOARD_VERSION}), and does not take its key: update SuperCI (npx @superci/cli@latest).", v.version.as_deref().unwrap_or_default()))
+            return Some(format!("The control plane runs SuperCI {0}, newer than this SuperCI ({DASHBOARD_VERSION}), and does not take its key: update SuperCI (npx @superci/cli@{0}).", v.version.as_deref().unwrap_or_default()))
         }
         Some(format!("The control plane does not take this computer's key (it expired or was replaced). Sign in again where it runs (`{}`) to hand it a new one.", self.login_command()))
     }
