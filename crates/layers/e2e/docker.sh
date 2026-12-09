@@ -88,6 +88,7 @@ DF
   docker save e2e/built:1 -o /root/built.tar && docker rmi e2e/built:1 > /dev/null && docker load -q -i /root/built.tar > /dev/null
   docker run --rm e2e/built:1 cat /result >> "$o.built"
   T "$1: push to a registry and pull it back"
+  pull $REGISTRY # (asked again as the others: Google's mirror at times answers 429)
   docker run -d --name reg -p 127.0.0.1:5000:5000 $REGISTRY > /dev/null
   for i in $(seq 50); do curl -q -sf http://127.0.0.1:5000/v2/ > /dev/null && break; sleep 0.2; done
   docker tag e2e/built:1 127.0.0.1:5000/built:1
