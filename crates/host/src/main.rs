@@ -976,7 +976,9 @@ fn delete(args: &Args) -> Result<()> {
     if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
     // (Only the service of this folder: one serving another folder of this user goes on.)
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).filter(|h| service::serves(Path::new(h), &std::path::absolute(&folder).unwrap_or(folder.clone()))) {
-        if service::delete(Path::new(&home)).map_err(Fail::Failed).step()? { println!("Its service is stopped and removed.") }
+        // (Its service's file was just read: there is one to take out.)
+        service::delete(Path::new(&home)).map_err(Fail::Failed).step()?;
+        println!("Its service is stopped and removed.")
     }
     end_jobs(None);
     for k in &joined { leave(k) }

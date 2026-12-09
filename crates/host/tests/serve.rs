@@ -805,6 +805,10 @@ fn a_computer_deleted_on_itself_leaves_its_ci_by_its_own_key_and_its_folder_goes
         let o = c.output().unwrap();
         assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Nothing of superci-host is left here"), "{o:?}");
     }
+    // An empty HOME: no service looked for (its file would be read from wherever this runs), the rest as usual.
+    let (plane, _) = scripted(vec![Some((200, "{}"))]);
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", joined_folder(&plane).display())]).env("HOME", "").output().unwrap();
+    assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("service"), "{o:?}");
     // Its control plane erring as it leaves: said, with how to take it out there.
     let (plane, _) = scripted(vec![Some((500, r#"{"error":"busy"}"#))]);
     let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["delete", "--confirm", &format!("--folder={}", joined_folder(&plane).display())]).env("HOME", &home).output().unwrap();
