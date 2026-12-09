@@ -63,6 +63,33 @@ jobs:
           echo "Pinned: linux-$pinned. RunsOn keeps: $(echo $kept)"
           echo "$kept" | grep -qx "linux-$pinned" || { echo "RunsOn no longer has the pinned Linux build (linux-$pinned). Move the pins (IMAGE_BUILDS, IMAGE_RELEASE) after scripts/image-check.sh passed on its newest builds." >&2; exit 1; }
 
+  # Whether this commit's tests passed already. Only a run that ran every test counts: the Test workflow's on a push to
+  # main, or Coverage's of every test. Test on a pull request leaves the tests to Coverage, and passing there says
+  # nothing of them.
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      passed: ${{ steps.tested.outputs.passed }}
+    steps:
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test_push=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=test.yml --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq length 2>/dev/null || echo 0)
+          coverage=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=coverage.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length 2>/dev/null || echo 0)
+          echo "passed=$([ "${test_push:-0}" -gt 0 ] || [ "${coverage:-0}" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  # Otherwise every test and sweep, as the Test workflow runs them (across machines, beside the builds below: one
+  # after another on the build's machine, they took 26 of a dry run's 40 minutes).
+  tests:
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/test.yml
+
   # What the program carries inside it (the control planes, the runner agent, the cache and layer store programs), built
   # once; then the program for each system on a machine of its own, side by side; then packed and tried.
   programs:
@@ -96,19 +123,6 @@ jobs:
         run: cargo install --locked worker-build@0.8.7
       - name: What the program carries
         run: SUPERCI_PROGRAMS_ONLY=1 ./build.sh
-      # (Only a run that ran every test counts: the Test workflow's on a push to main, or Coverage's of every test. Test
-      # on a pull request leaves the tests to Coverage, and passing there says nothing of them.)
-      - name: Whether this commit's tests passed already
-        id: tested
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test_push=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=test.yml --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq length 2>/dev/null || echo 0)
-          coverage=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=coverage.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length 2>/dev/null || echo 0)
-          echo "passed=$([ "${test_push:-0}" -gt 0 ] || [ "${coverage:-0}" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - name: The tests
-        if: steps.tested.outputs.passed != 'true'
-        run: cargo test --workspace
       - name: The crates pack and build as crates.io would get them
         run: ./scripts/crates-publish.sh --dry-run
       - uses: actions/upload-artifact@v4
@@ -248,8 +262,9 @@ jobs:
           grep -q 'SuperCI' page.html
 
   publish:
-    needs: [pack, windows]
-    if: ${{ !inputs.dry_run }}
+    # (The tests too, when they ran: passed, or skipped as passed already.)
+    needs: [pack, windows, tests]
+    if: ${{ !inputs.dry_run && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
