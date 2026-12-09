@@ -94,7 +94,8 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     let (status, first) = blob(&config);
     assert_eq!(status, 200);
     let kept = dir.join("registry").join(config.replace(':', "-"));
-    assert!(kept.is_file(), "kept by its digest");
+    let there = || std::fs::read_dir(dir.join("registry")).map(|d| d.flatten().map(|e| (e.file_name(), e.metadata().map(|m| m.len()).ok())).collect::<Vec<_>>());
+    assert!(kept.is_file(), "kept by its digest: {} bytes given, {:?} kept", first.len(), there());
     // Again: from the computer (Docker Hub not asked: what is kept is given as it is).
     std::fs::write(&kept, b"what the computer keeps").unwrap();
     assert_eq!(blob(&config), (200, b"what the computer keeps".to_vec()));
