@@ -9,8 +9,6 @@ on:
   schedule:
     - cron: "41 5 * * 1"
   pull_request:
-    # (Text alone, the Markdown files at the top, runs no tests.)
-    paths-ignore: ["*.md"]
   workflow_dispatch:
     inputs:
       only:
@@ -49,10 +47,35 @@ env:
     target/vm
 
 jobs:
+  # Whether a pull request changes code: text alone (the Markdown files at the top) builds nothing, and its skipped
+  # build counts as passed for main's protection.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --name-only "$BASE" HEAD)
+          if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
+            echo "Text alone ($(echo $changed)): nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # Everything built once: the programs the binary carries (kept between runs while their sources stay) and the tests,
   # compiled into one archive the test jobs run from without compiling again.
   build:
-    if: ${{ !inputs.mac }}
+    needs: changes
+    if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # What the program carries, built for the tests with quicker settings (a release ships with LTO and one codegen
@@ -263,7 +286,8 @@ jobs:
   # superci-layers against containerd's own conformance suites for snapshotters and content stores (as root: the
   # snapshotter suite mounts overlays), directly and through containerd's metadata layer.
   layers:
-    if: ${{ !inputs.mac }}
+    needs: changes
+    if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -291,7 +315,8 @@ jobs:
   # Docker with superci-layers against Docker as it comes, on the machines' versions and the newest: the same work
   # both ways, the same results (crates/layers/e2e/docker.sh).
   layers-docker:
-    if: ${{ !inputs.mac }}
+    needs: changes
+    if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
