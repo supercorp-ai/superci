@@ -4225,20 +4225,17 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "account"), ("cloud", "aws"), ("networks", "us-east-1 subnet-0000000g sg-00000000000000001")], "is not a subnet id"),
         (&[("action", "pool"), ("cloud", "cloudflare"), ("image", "ftp://example.com/image")], "https://"),
         (&[("action", "nothing-of-the-kind")], "Unknown change"),
-        // Label rows: a vendor SuperCI knows, a repository's jobs as each a key and a label, a repository's carrier by
-        // owner/name. (Their limits: the dashboard's own test.)
+        // Label rows: a vendor SuperCI knows, a repository's carrier by owner/name. (Their limits: the dashboard's own
+        // test.)
         (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown runner service"),
-        (&[("action", "route_jobs"), ("repo", "acme/app"), ("jobs", "superci")], "Jobs are each a key and a label"),
         (&[("action", "carrier_add"), ("repo", "acme")], "A repository is owner/name"),
+        (&[("action", "carrier_remove"), ("repo", "acme/a b")], "A repository is owner/name"),
         (&[("action", "carrier_add"), ("repo", "acme/a b")], "A repository is owner/name"),
         // What a runner or an account may spend: an amount needs one; nothing is free on AWS.
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "cap")], "How much a month?"),
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
         (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
         (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
-        // A repository routed or kept out, or told with its jobs: owner/name.
-        (&[("action", "route_repo"), ("repo", "acme")], "A repository is owner/name"),
-        (&[("action", "route_jobs"), ("jobs", "{}"), ("repo", "acme/a b")], "A repository is owner/name"),
     ] {
         let before = routing();
         let (status, text) = post(&mut b, "/routing", fields);
@@ -4845,10 +4842,10 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
 fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     for (case, said) in [("older app", "1 permission to add in its App"), ("other account", "Signed in to account 222222222222; its role is in 111111111111"), ("key only", "Sign in to check its role"),
-        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "2 permissions to add in its App"), ("label row off", "App superci-acme")] {
+        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "Optional: read your plan and minutes from GitHub"), ("label row off", "App superci-acme")] {
         let served = serve(|_| {});
         served.connect_github();
-        // (A vendor's label row in the order: the App is asked for what label rows add; one taken out asks nothing.)
+        // (A vendor's label row in the order: the App is offered what label rows may add; one taken out offers nothing.)
         if case == "label rows" { served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"blacksmith"}]}"#) }
         if case == "label row off" { served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"blacksmith","off":true}]}"#) }
         // (An App made before it asked for Actions; a sign-in to another account than its role's; no sign-in; and
@@ -4878,7 +4875,7 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
         if case == "label rows" {
             // Where each is in the App's settings.
             b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
-            b.wait("document.querySelector('dialog[open]') && ['Variables (write)', 'Repository permissions → Variables → Read and write', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t))");
+            b.wait("document.querySelector('dialog[open]') && ['Organization administration (read)', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t)) && !document.querySelector('dialog[open]').innerText.includes('Variables')");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -16286,7 +16283,7 @@ mod commands_dashboard_in_browser {
         assert!(!served.github.uninstalled());
         // Stopped: GitLab's webhook and GitHub's App let go of, then the control plane deleted (AWS answering as a real
         // account answered a control plane's deletion, this one's id in it).
-        // (A repository's SUPERCI variable it wrote, which GitHub would not list the repositories to delete: said.)
+        // (A repository's SUPERCI variable 0.22.0 wrote, which GitHub would not list the repositories to delete: said.)
         served.store.0.lock().unwrap().insert("label-map:acme/app".into(), r#"{"ci.yml/jobs/test":"superci"}"#.into());
         served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", superci_testkit::PLANE), ("http://new-plane.test", &served.url)]);
         let (status, _, said) = common::post(&link, "/plane/leave", &[("confirm", "superci")]);

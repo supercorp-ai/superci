@@ -9310,30 +9310,26 @@ fn the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it() {
 /// A test of this file run under the sweep: its name, and itself.
 type Swept = (&'static str, fn());
 #[test]
-fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_superci_variable() {
+fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier() {
     use std::cell::{Cell, RefCell as Cel};
-    // GitHub as it answered (2026-12-03): an organization's plan, the installation's repositories, a variable not
-    // there yet (404, then made), one the App may not write (403), and the month's billing summary.
-    let (plan, made, refuse, billed) = (Cel::new("free"), Cell::new(false), Cell::new(false), Cell::new(0.0));
-    let (none_installed, public_only, deleted, no_token) = (Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(false));
+    // GitHub as it answered (2026-12-03): an organization's plan, its Apps, the month's billing summary, a repository's
+    // default branch; its carrier on its own branch, or (`on_main`) only on the default branch.
+    let (plan, refuse, billed, on_main, nowhere) = (Cel::new("free"), Cell::new(false), Cell::new(0.0), Cell::new(false), Cell::new(false));
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
-        ("POST", u) if no_token.get() && u.ends_with("/access_tokens") => answer(500, serde_json::json!({ "message": "Server Error" })),
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
-        ("GET", "https://api.github.com/app/installations") if none_installed.get() => Some(Response::new(200, "application/json", "[]")),
-        ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") && public_only.get() => answer(200, serde_json::json!({ "total_count": 1, "repositories": [{ "full_name": "acme/site", "id": 1002, "private": false }] })),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "id": 1001, "private": true }, { "full_name": "acme/site", "id": 1002, "private": false }] })),
         ("GET", u) if u == "https://api.github.com/organizations/acme/settings/billing/usage/summary?year=2026&month=9" => answer(200, serde_json::json!({ "usageItems": [
             { "product": "Actions", "sku": "actions_linux", "grossQuantity": billed.get() }, { "product": "Actions", "sku": "actions_macos", "grossQuantity": 1.0 },
             { "product": "Actions", "sku": "actions_windows", "grossQuantity": 5.0 }, { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
-        (_, u) if u.contains("/actions/variables") && refuse.get() => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
-        ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI") if !made.get() => answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })),
-        ("PATCH", _) => Some(Response::new(204, "application/json", "")),
-        ("POST", "https://api.github.com/repos/acme/app/actions/variables") => { made.set(true); answer(201, serde_json::json!({})) }
-        // (acme/app's already gone once, as when someone deleted it by hand: no error.)
-        ("DELETE", u) if u.ends_with("/actions/variables/SUPERCI") => { let first = !deleted.replace(true); if first { answer(404, serde_json::json!({ "message": "Not Found", "status": "404" })) } else { Some(Response::new(204, "application/json", "")) } }
+        ("GET", "https://api.github.com/repos/acme/app") => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main" })),
+        ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
+            let branch = serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default()["ref"].as_str().unwrap_or_default().to_string();
+            if nowhere.get() || (on_main.get() && branch == "superci") { answer(422, serde_json::json!({ "message": "No ref found for: superci" })) } else { Some(Response::new(204, "application/json", "")) }
+        }
+        ("DELETE", u) if u.ends_with("/actions/variables/SUPERCI") => Some(Response::new(204, "application/json", "")),
         _ => None,
     });
     // A vendor's job, as GitHub tells of it: its label, when it began and ended.
@@ -9351,300 +9347,179 @@ fn a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_supe
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("groundbox"), Pool::of("cloudflare")];
-    // (Its jobs as `superci workflows update` told them: one no vendor in the order runs, 6 CPUs.)
-    let jobs = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<std::collections::BTreeMap<_, _>>();
-    config.routing.route_jobs = [("acme/app".to_string(), jobs(&[("ci.yml/jobs/build", "superci/cpu=4"), ("ci.yml/jobs/big", "superci/cpu=6")]))].into();
-    let variables = |clouds: &FakeClouds| clouds.calls.borrow().iter().filter(|c| c.1.contains("/actions/variables")).map(|c| (c.0.clone(), c.1.clone(), c.2.clone())).collect::<Vec<_>>();
-    let value = |clouds: &FakeClouds| variables(clouds).last().and_then(|w| serde_json::from_str::<serde_json::Value>(&w.2).ok()).map(|v| v["value"].as_str().unwrap_or_default().to_string());
-    {
-        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-        let run = |r: Request| block_on(plane.handle(r));
-        // The repository's first job: its variable written for the next (made, as it was not there), each job keyed
-        // by itself; this one run by SuperCI (on Cloudflare: GitHub already gave it its label).
-        assert_eq!(run(labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
-        let written = variables(&clouds.0);
-        assert_eq!(written.iter().map(|w| (w.0.as_str(), w.1.as_str())).collect::<Vec<_>>(), [("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), ("POST", "https://api.github.com/repos/acme/app/actions/variables")], "the repository's own variable");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&written[1].2).unwrap(), serde_json::json!({ "name": "SUPERCI", "value": r#"{"ci.yml/jobs/build":"blacksmith-4vcpu-ubuntu-2404"}"# }));
-        let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:8"]).unwrap();
-        assert_eq!(job["cloud"], "cloudflare");
-        // Its jobs again: nothing written.
-        run(labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
-        run(labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
-        assert_eq!(variables(&clouds.0).len(), 2);
-        // Blacksmith's jobs counted as it counts them: 1,490 minutes on 4 CPUs are 2,980 of its 3,000.
-        run(vendor_job("completed", 500, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 1490));
-        run(vendor_job("completed", 500, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 1490));
-        let _ = block_on(plane.alarm());
-        assert_eq!(variables(&clouds.0).len(), 2, "20 minutes left, nothing running: still Blacksmith");
-        // One more running could use more than is left: the next jobs go to Groundbox.
-        run(vendor_job("queued", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
-        // (Held against it from GitHub's word that it is queued, before it begins.)
-        assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| l.contains(r#""started_ms":null"#) || !l.contains("started_ms")), "{:?}", store.0.borrow().get("vendor-live:acme:blacksmith:501"));
-        run(vendor_job("in_progress", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
-        // (Begun: said so, and kept two days at most, should GitHub never say it ended.)
-        assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|l| l["started_ms"].is_u64())));
-        assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
-        let _ = block_on(plane.alarm());
-        assert_eq!(value(&clouds.0).as_deref(), Some(r#"{"ci.yml/jobs/build":"groundbox-4vcpu-ubuntu-2404"}"#));
-        // (GitHub's public repositories are free: not counted. Another vendor's label, a job with none: not either.)
-        run(vendor_job("completed", 502, "acme/site-public", "ubuntu-24.04", 30));
-        run(vendor_job("completed", 503, "acme/app", "windows-latest", 30));
-        assert!(!store.0.borrow().keys().any(|k| k.contains(":github:")));
-        // A private repository's job on GitHub's own machine is counted; a job that took no time uses nothing.
-        run(vendor_job("completed", 506, "acme/app", "ubuntu-24.04", 30));
-        run(vendor_job("completed", 507, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
-        assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("vendor-used:") && k.contains(":github:")).count(), 1);
-        assert!(!store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":507")));
-        // (Waiting, as GitHub says of a job held for an environment's approval: nothing to count yet.)
-        run(vendor_job("waiting", 508, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
-        assert!(!store.0.borrow().keys().any(|k| k.ends_with(":508")));
-        // Groundbox's job waits over ten minutes without beginning: passed over too (nothing left: an empty map).
-        store.0.borrow_mut().insert("vendor-live:acme:groundbox:504".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
-        let _ = block_on(plane.alarm());
-        assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
-        // As the dashboard and `superci runners list` read it: each vendor's minutes, its App, its stall.
-        let status = json(&run(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-        let owner = &status["label_rows"]["owners"][0];
-        assert_eq!((owner["owner"].as_str(), owner["plan"].as_str(), owner["repos"].clone()), (Some("acme"), Some("free"), serde_json::json!([{ "repo": "acme/app", "added": false, "jobs": 2, "map": {}, "left_out": 0 }])), "{owner}");
-        let vendors: Vec<(&str, Option<f64>, f64, bool, Option<bool>)> = owner["vendors"].as_array().unwrap().iter().map(|v| (v["vendor"].as_str().unwrap(), v["left"].as_f64(), v["running"].as_f64().unwrap(), v["stalled"] == true, v["installed"].as_bool())).collect();
-        assert_eq!(vendors, [("blacksmith", Some(20.0), 60.0, false, Some(true)), ("groundbox", Some(3000.0), 60.0, true, Some(false))]);
-        assert_eq!(owner["vendors"][1]["app"], "https://github.com/apps/groundbox-dev");
-        let n = variables(&clouds.0).len();
-        let _ = block_on(plane.alarm());
-        assert_eq!(variables(&clouds.0).len(), n, "written only when it changes");
-        // Blacksmith's job ends: its minutes counted, its running one no longer held against it.
-        run(vendor_job("completed", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 5));
-        assert!(!store.0.borrow().contains_key("vendor-live:acme:blacksmith:501"));
-        // And what each job cost at its machine's price ($0.008 a minute on 4 CPUs, $0.004 on 2).
-        assert_eq!(store.0.borrow().get(&format!("vendor-usd:acme:blacksmith:{}:501", superci_core::plane::month_of(1_789_900_000_000))).map(String::as_str), Some("0.02"));
-    }
+    let dispatches = |clouds: &FakeClouds| clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches") && c.0 == "POST").map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).collect::<Vec<_>>();
+    let job = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:{id}")]).unwrap();
+    let run = |config: &Config, r: Request| run_label(&store, &clouds, &wakes, &cache, config, r);
+    // No carrier in the repository: the runner services are passed over, and SuperCI's own runners take it.
+    assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
+    assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
+    // With it: Blacksmith's machine of 4 CPUs, its carrier started on its label, the job's runner kept for it.
+    config.routing.carriers = vec!["acme/app".into()];
+    run(&config, labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
+    let j = job(9);
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["machine_type"].as_str(), j["usd_per_hour"].as_f64()), (Some("launched"), Some("blacksmith"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(0.48)), "{j}");
+    let d = dispatches(&clouds.0).pop().unwrap();
+    assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("superci"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
+    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", d["inputs"]["nonce"].as_str().unwrap())]).unwrap();
+    assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("superci"), true, true), "in a queue that takes no fork's job: the runner checks it ({kept})");
+    // A machine no runner service in the order has (6 CPUs): the next row that runs it.
+    run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
+    assert_eq!(job(10)["cloud"], "cloudflare");
+    // Blacksmith's jobs at once (1): the next one to Groundbox, while Blacksmith runs its one.
+    config.routing.order[0].max_jobs = Some(1);
+    run(&config, labelled("queued", 11, "acme/app", None, "superci/cpu=4"));
+    assert_eq!(job(11)["cloud"], "groundbox");
+    config.routing.order[0].max_jobs = None;
+    // Blacksmith's jobs counted as it counts them: 1,490 minutes on 4 CPUs are 2,980 of its 3,000.
+    run(&config, vendor_job("completed", 500, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 1490));
+    run(&config, vendor_job("completed", 500, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 1490));
+    // (Held against it from GitHub's word that it is queued, before it begins; begun, kept two days at most.)
+    run(&config, vendor_job("queued", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
+    assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| l.contains(r#""started_ms":null"#) || !l.contains("started_ms")));
+    run(&config, vendor_job("in_progress", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
+    assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|l| l["started_ms"].is_u64())));
+    assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
+    // One more running could use more than is left: the next job to Groundbox.
+    run(&config, labelled("queued", 12, "acme/app", None, "superci/cpu=4"));
+    assert_eq!(job(12)["cloud"], "groundbox");
+    // (GitHub's public repositories are free: not counted. Another vendor's label, a job with none: not either.)
+    run(&config, vendor_job("completed", 502, "acme/site-public", "ubuntu-24.04", 30));
+    run(&config, vendor_job("completed", 503, "acme/app", "windows-latest", 30));
+    assert!(!store.0.borrow().keys().any(|k| k.contains(":github:")));
+    // A private repository's job on GitHub's own machine is counted; a job that took no time uses nothing.
+    run(&config, vendor_job("completed", 506, "acme/app", "ubuntu-24.04", 30));
+    run(&config, vendor_job("completed", 507, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("vendor-used:") && k.contains(":github:")).count(), 1);
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":507")));
+    // (Waiting, as GitHub says of a job held for an environment's approval: nothing to count yet.)
+    run(&config, vendor_job("waiting", 508, "acme/app", "groundbox-2vcpu-ubuntu-2404", 0));
+    assert!(!store.0.borrow().keys().any(|k| k.ends_with(":508")));
+    // Groundbox's job waits over ten minutes without beginning: passed over too, for SuperCI's own.
+    store.0.borrow_mut().insert("vendor-live:acme:groundbox:504".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
+    run(&config, labelled("queued", 13, "acme/app", None, "superci/cpu=4"));
+    assert_eq!(job(13)["cloud"], "cloudflare");
+    // The hourly read (from the sweep): the organization's plan and its Apps (no GitHub row: its billing never read).
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.contains("/settings/billing/")));
+    // As the dashboard and `superci runners list` read it: each vendor's minutes, its App, its stall.
+    let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    let owner = &status["label_rows"]["owners"][0];
+    assert_eq!((owner["owner"].as_str(), owner["plan"].as_str(), owner.get("repos")), (Some("acme"), Some("free"), None), "{owner}");
+    let vendors: Vec<(&str, Option<f64>, f64, bool, Option<bool>)> = owner["vendors"].as_array().unwrap().iter().map(|v| (v["vendor"].as_str().unwrap(), v["left"].as_f64(), v["running"].as_f64().unwrap(), v["stalled"] == true, v["installed"].as_bool())).collect();
+    assert_eq!(vendors, [("blacksmith", Some(20.0), 60.0, false, Some(true)), ("groundbox", Some(3000.0), 60.0, true, Some(false))]);
+    assert_eq!(owner["vendors"][1]["app"], "https://github.com/apps/groundbox-dev");
+    // Blacksmith's job ends: its minutes counted, its running one no longer held against it, its cost kept.
+    run(&config, vendor_job("completed", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 5));
+    assert!(!store.0.borrow().contains_key("vendor-live:acme:blacksmith:501"));
+    assert_eq!(store.0.borrow().get(&format!("vendor-usd:acme:blacksmith:{}:501", superci_core::plane::month_of(1_789_900_000_000))).map(String::as_str), Some("0.02"));
     // Past its free minutes (100 more on 2 CPUs: 3,085 of 3,000): free only, as a runner service is unless set, it
     // takes no job; with a monthly amount, while what it cost past them (≈ $0.34 of $12.34) stays under it; with no
     // limit, always.
-    run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 509, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 100));
+    run(&config, vendor_job("completed", 509, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 100));
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
-    let alarm = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
-    let to_blacksmith = Some(r#"{"ci.yml/jobs/build":"blacksmith-4vcpu-ubuntu-2404"}"#);
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    let goes = |config: &Config, id: u64| { run(config, labelled("queued", id, "acme/app", None, "superci/cpu=4")); job(id)["cloud"].as_str().unwrap_or_default().to_string() };
+    assert_eq!(goes(&config, 20), "cloudflare");
     config.routing.order[0] = Pool { free: Some(false), monthly_usd: Some(5.0), ..Pool::of("blacksmith") };
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
-    let status = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!(goes(&config, 21), "blacksmith");
+    let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     let bs = &status["label_rows"]["owners"][0]["vendors"][0];
     assert!((bs["usd"].as_f64().unwrap() - 12.34).abs() < 1e-9 && (0.33..0.35).contains(&bs["past_usd"].as_f64().unwrap()), "{bs}");
     // Its jobs stalling: passed over, budget or not.
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    assert_eq!(goes(&config, 22), "cloudflare");
     store.0.borrow_mut().remove("vendor-live:acme:blacksmith:900");
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
-    // A job waiting five minutes (not stalled yet) that could cost $0.06 in the hour held for it: $0.40 of $0.50.
-    store.0.borrow_mut().insert("vendor-live:acme:blacksmith:901".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 5 * 60_000, "factor": 1.0, "usd_min": 0.001 }).to_string());
-    config.routing.order[0].monthly_usd = Some(0.5);
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
-    store.0.borrow_mut().remove("vendor-live:acme:blacksmith:901");
     config.routing.order[0].monthly_usd = Some(0.3);
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    assert_eq!(goes(&config, 23), "cloudflare");
     config.routing.order[0].monthly_usd = None;
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), to_blacksmith);
-    // Taken out of the order (label rows off): its jobs still counted, and the map written again, empty; then
-    // nothing more is read or written.
+    assert_eq!(goes(&config, 24), "blacksmith");
+    // Taken out of the order: its jobs still counted while label rows are on elsewhere; with none, not counted.
     config.routing.order[0].off = true;
-    run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 510, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
-    assert!(store.0.borrow().keys().any(|k| k.starts_with("vendor-used:") && k.ends_with(":510")));
-    alarm(&config);
-    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
-    let n = variables(&clouds.0).len();
-    alarm(&config);
-    run_label(&store, &clouds, &wakes, &cache, &config, vendor_job("completed", 511, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
-    assert_eq!(variables(&clouds.0).len(), n);
-    assert!(!store.0.borrow().keys().any(|k| k.ends_with(":511")), "off, with no map naming it: not counted");
-    // GitHub's own row on a paid plan, for a job of 2 CPUs (none of GitHub's own runs 4 or 6): the repository's
-    // variable still; GitHub's minutes as its billing says (Linux 2,980, Windows 5 (ten) and a macOS minute (ten): all
-    // of Team's 3,000, asked for this month) when more than counted here. (No GitHub row in any order so far: its
-    // billing never read.)
-    assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.contains("/settings/billing/")));
+    run(&config, vendor_job("completed", 511, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
+    assert!(!store.0.borrow().keys().any(|k| k.ends_with(":511")), "off: not counted");
+    assert_eq!(goes(&config, 25), "cloudflare");
+    // GitHub's own row on a paid plan: a job of 2 CPUs carried to GitHub's machine; GitHub's minutes as its billing
+    // says (Linux 2,980, Windows 5 (ten) and a macOS minute (ten): all of Team's 3,000) when more than counted here.
     *plan.borrow_mut() = "team";
-    store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     config.routing.order = vec![Pool::of("github"), Pool::of("cloudflare")];
-    config.routing.route_jobs.get_mut("acme/app").unwrap().insert("ci.yml/jobs/lint".into(), "superci".into());
-    alarm(&config);
-    let calls = variables(&clouds.0);
-    let last = calls.last().unwrap();
-    assert_eq!((last.0.as_str(), last.1.as_str(), value(&clouds.0).as_deref()), ("PATCH", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI", Some(r#"{"ci.yml/jobs/lint":"ubuntu-24.04"}"#)));
-    assert!(!calls.iter().any(|c| c.1.contains("/orgs/")), "no organization variable");
-    // GitHub's own row has no App of its own to install.
-    let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert_eq!(goes(&config, 26), "github");
+    assert_eq!(dispatches(&clouds.0).pop().unwrap()["inputs"]["runner"], "ubuntu-24.04");
+    let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
     billed.set(2980.0);
-    // (Read once an hour: the next hour's sweep reads it.)
-    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed-read:"));
-    {
-        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-        let _ = block_on(plane.alarm());
-    }
-    assert_eq!(value(&clouds.0).as_deref(), Some("{}"));
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
-    // (Within the hour: GitHub's billing is not read again, nor the organization's Apps.)
+    assert_eq!(goes(&config, 27), "cloudflare");
+    // (Within the hour: nothing read again.)
     let asked = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
     let (billing, apps) = (asked("/settings/billing/"), asked("/orgs/acme/installations"));
-    alarm(&config);
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!((asked("/settings/billing/"), asked("/orgs/acme/installations")), (billing, apps));
-    // Refused: noted for the dashboard (GitHub's minutes back, so the map would change).
+    // The organization's administration not given (optional): its plan as last read, nothing noted as denied.
     refuse.set(true);
-    billed.set(0.0);
-    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed") && !k.starts_with("vendor-apps-read:"));
-    alarm(&config);
-    assert!(store.0.borrow().contains_key("denied:github:actions_variables") && store.0.borrow().contains_key("denied:github:organization_administration"));
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("denied:")) && store.0.borrow().get("vendor-plan:acme").map(String::as_str) == Some("team"));
     refuse.set(false);
-    // A personal account's App: no plan read; each repository's own variable. Jobs no vendor runs write nothing.
-    let store = Mem::default();
+    billed.set(0.0);
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed"));
+    // Windows on GitHub's machine, in a queue that takes no fork's job: the check its runner makes, for Windows.
+    let w = { run(&config, labelled("queued", 28, "acme/app", None, "superci/os=windows")); dispatches(&clouds.0).pop().unwrap() };
+    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", w["inputs"]["nonce"].as_str().unwrap())]).unwrap();
+    use base64::Engine;
+    assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().contains("Invoke-WebRequest"), "{kept}");
+    // The carrier only on the default branch (committed from the dashboard): started there, and only a carrier of
+    // that branch is given the job. On neither: said, with how to put it back (a single row: as it said it).
+    on_main.set(true);
+    assert_eq!(goes(&config, 29), "github");
+    let d = dispatches(&clouds.0);
+    assert_eq!(d[d.len() - 2..].iter().map(|d| d["ref"].as_str().unwrap()).collect::<Vec<_>>(), ["superci", "main"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("carrier:{}", d[d.len() - 1]["inputs"]["nonce"].as_str().unwrap())]).unwrap()["branch"], "main");
+    on_main.set(false);
+    nowhere.set(true);
+    let mut only = config.clone();
+    only.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    run(&only, labelled("queued", 30, "acme/app", None, "superci/cpu=2"));
+    assert!(job(30)["error"].as_str().unwrap_or_default().contains("acme/app's carrier is not there"), "{}", job(30));
+    nowhere.set(false);
+    // A queue that takes forks' jobs too: no check to make. A queue with rules: a job it refuses is never carried.
+    let taken = { run(&only, labelled("queued", 31, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("carrier:{}", taken["inputs"]["nonce"].as_str().unwrap())]).unwrap()["check"], serde_json::Value::Null);
+    let mut ruled = only.clone();
+    ruled.records.queues[0].allow.branches = vec!["release".into()];
+    run(&ruled, labelled("queued", 32, "acme/app", None, "superci/cpu=2"));
+    assert_ne!(job(32)["cloud"], "github", "{}", job(32));
+    // A GitLab job is never carried. (No label row: nothing counted, nothing read, nothing asked of GitHub.)
+    let (store2, quiet) = (Mem::default(), FakeClouds::default());
+    config.routing.order = vec![Pool::of("cloudflare")];
+    let plane = ControlPlane { store: &store2, http: &quiet, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 40, "acme/app", None, "superci/cpu=4")));
+    block_on(plane.handle(vendor_job("completed", 505, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 10)));
+    let _ = block_on(plane.alarm());
+    assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
+    assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
+    // What 0.22.0 kept of the variables it wrote: deleted at the next sweep (where the installation sees them), with
+    // what it kept beside them, label rows or not. A personal account's App: no plan read.
+    for (k, v) in [("label-map:acme/app", r#"{"ci.yml/jobs/a":"blacksmith-2vcpu-ubuntu-2404"}"#), ("label-map:acme/gone", "{}"), ("label-full:acme/app", "3"), ("label-repo:acme:acme/app", "1")] { store2.0.borrow_mut().insert(k.into(), v.into()); }
+    let _ = block_on(plane.alarm());
+    assert!(quiet.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.ends_with("/repos/acme/app/actions/variables/SUPERCI")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-")), "{:?}", store2.0.borrow().keys().collect::<Vec<_>>());
     let mut personal = config.clone();
     personal.app = Some(App { owner_is_org: false, ..app() });
     personal.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
-    // (Jobs told from a computer whose labels are not this CI's, or name no queue it has, or a machine no vendor
-    // runs: left out.)
-    personal.routing.route_jobs = [("acme/app".to_string(), jobs(&[("x.yml/jobs/a", "other"), ("x.yml/jobs/b", "superci/cpu=lots"), ("x.yml/jobs/c", "superci/queue=nosuch"), ("x.yml/jobs/d", "superci/cpu=6")]))].into();
-    let (before, plans) = (variables(&clouds.0).len(), clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count());
-    run_label(&store, &clouds, &wakes, &cache, &personal, labelled("queued", 14, "acme/app", None, "superci/cpu=6"));
-    assert_eq!(variables(&clouds.0).len(), before);
-    personal.routing.route_jobs.get_mut("acme/app").unwrap().insert("x.yml/jobs/e".into(), "superci/cpu=2".into());
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
-    let written = variables(&clouds.0);
-    assert_eq!((written.len(), written.last().map(|w| w.1.as_str()), value(&clouds.0).as_deref()), (before + 1, Some("https://api.github.com/repos/acme/app/actions/variables/SUPERCI"), Some(r#"{"x.yml/jobs/e":"groundbox-2vcpu-ubuntu-2404"}"#)));
-    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1 == "https://api.github.com/orgs/acme").count(), plans);
-    // A repository the installation no longer sees: not reached (its variable neither written nor deleted). One
-    // with no installations, a CI with no App: nothing asked.
-    public_only.set(true);
-    personal.routing.route_jobs.get_mut("acme/app").unwrap().insert("x.yml/jobs/f".into(), "superci/cpu=4".into());
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
-    assert_eq!(variables(&clouds.0).len(), before + 1);
-    public_only.set(false);
-    none_installed.set(true);
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
-    none_installed.set(false);
-    let mut bare = personal.clone();
-    (bare.app, bare.more_apps) = (None, vec![]);
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &bare, cache: &cache, containers: None }.alarm());
-    assert_eq!(variables(&clouds.0).len(), before + 1);
-    let status = json(&run_label(&store, &clouds, &wakes, &cache, &personal, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!(status["label_rows"]["owners"][0]["vendors"][0]["installed"], serde_json::Value::Null);
-    // Queues with rules or pinned repositories keep their jobs from vendors; a queue with only vendors' rows fails a
-    // job that still came with SuperCI's label.
-    {
-        use superci_core::plane::{Allow, Queue};
-        let store = Mem::default();
-        let mut queued = config.clone();
-        // (Groundbox connected, taken out of the default order: the other queues have it.)
-        queued.routing.order = vec![Pool::of("cloudflare"), Pool { off: true, ..Pool::of("groundbox") }];
-        let forks = Allow { forks: true, ..Default::default() };
-        queued.records.queues = vec![Queue { name: "standard".into(), order: vec!["cloudflare".into()], allow: forks.clone(), ..Default::default() },
-            Queue { name: "release".into(), order: vec!["groundbox".into(), "cloudflare".into()], allow: Allow { branches: vec!["main".into()], ..forks.clone() }, ..Default::default() },
-            Queue { name: "eu".into(), order: vec!["groundbox".into(), "cloudflare".into()], pins: vec!["acme/eu".into()], allow: forks.clone(), ..Default::default() },
-            Queue { name: "vendors".into(), order: vec!["groundbox".into()], allow: forks, ..Default::default() }];
-        queued.routing.route_jobs = [("acme/app".to_string(), jobs(&[("q.yml/jobs/r", "superci/queue=release"), ("q.yml/jobs/e", "superci/queue=eu"), ("q.yml/jobs/v", "superci/queue=vendors")]))].into();
-        let before = variables(&clouds.0).len();
-        for (job, label) in [(16, "superci/queue=release"), (17, "superci/queue=eu"), (18, "superci/queue=vendors")] { run_label(&store, &clouds, &wakes, &cache, &queued, labelled("queued", job, "acme/app", None, label)); }
-        assert_eq!((variables(&clouds.0).len(), value(&clouds.0).as_deref()), (before + 1, Some(r#"{"q.yml/jobs/v":"groundbox-2vcpu-ubuntu-2404"}"#)));
-        let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:18"]).unwrap();
-        assert!(job["error"].as_str().unwrap_or_default().contains("the queue vendors has only runner services in it"), "{job}");
-    }
-    // No label row in any queue: nothing noticed, nothing counted, nothing asked of GitHub.
-    let (store, quiet) = (Mem::default(), FakeClouds::default());
-    config.routing.order = vec![Pool::of("cloudflare")];
-    let plane = ControlPlane { store: &store, http: &quiet, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(labelled("queued", 13, "acme/app", None, "superci/cpu=4")));
-    block_on(plane.handle(vendor_job("completed", 505, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 10)));
-    let _ = block_on(plane.alarm());
-    assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
-    assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
-    // Only where SuperCI is used: each repository with jobs routed has its own variable (a public one too); a
-    // repository seen running SuperCI's labels with none routed has nothing to say; one taken out has its variable
-    // deleted (gone already by hand: no error).
-    let store = Mem::default();
-    *plan.borrow_mut() = "free";
-    config.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
-    config.routing.route_jobs = [("acme/app".to_string(), jobs(&[("ci.yml/jobs/a", "superci/cpu=2")])), ("acme/site".to_string(), jobs(&[("site.yml/jobs/a", "superci/cpu=4")]))].into();
-    let calls = |c: &FakeClouds, from: usize| c.calls.borrow()[from..].iter().filter(|c| c.1.contains("/actions/variables")).map(|c| (c.0.clone(), c.1.clone(), c.2.clone())).collect::<Vec<_>>();
-    let from = clouds.0.calls.borrow().len();
-    run_label(&store, &clouds, &wakes, &cache, &config, labelled("queued", 30, "acme/site", None, "superci/cpu=4"));
-    let each = calls(&clouds.0, from);
-    assert_eq!(each.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["https://api.github.com/repos/acme/app/actions/variables/SUPERCI", "https://api.github.com/repos/acme/site/actions/variables/SUPERCI"], "{each:?}");
-    let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([
-        { "repo": "acme/app", "added": false, "jobs": 1, "map": { "ci.yml/jobs/a": "groundbox-2vcpu-ubuntu-2404" }, "left_out": 0 },
-        { "repo": "acme/site", "added": false, "jobs": 1, "map": { "site.yml/jobs/a": "groundbox-4vcpu-ubuntu-2404" }, "left_out": 0 }]));
-    // More jobs than one variable holds (48 KB): those left out counted, for its card; fewer again, forgotten.
-    let one = config.routing.route_jobs.clone();
-    let many: Vec<(String, &str)> = (0..1000).map(|i| (format!("site.yml/jobs/{i:04}-{}", "x".repeat(40)), "superci/cpu=4")).collect();
-    config.routing.route_jobs.insert("acme/site".into(), jobs(&many.iter().map(|(k, l)| (k.as_str(), *l)).collect::<Vec<_>>()));
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    let left_out = |config: &Config| json(&run_label(&store, &clouds, &wakes, &cache, config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["label_rows"]["owners"][0]["repos"][1]["left_out"].as_u64();
-    assert!(left_out(&config).is_some_and(|n| n > 0 && n < 1000), "{:?}", left_out(&config));
-    // (One with no jobs routed, still read: its map written empty.)
-    config.routing.route_jobs.remove("acme/site");
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    assert_eq!(store.0.borrow().get("label-map:acme/site").map(String::as_str), Some("{}"));
-    config.routing.route_jobs = one;
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    assert_eq!((left_out(&config), store.0.borrow().contains_key("label-full:acme/site")), (Some(0), false));
-    // (Fewer again, with nothing left out before: nothing to forget.)
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    config.routing.route_repos_out = vec!["acme/app".into()];
-    config.routing.route_repos = vec!["acme/other".into()];
-    let from = clouds.0.calls.borrow().len();
-    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    assert_eq!(calls(&clouds.0, from).iter().map(|c| (c.0.as_str(), c.1.as_str())).collect::<Vec<_>>(), [("DELETE", "https://api.github.com/repos/acme/app/actions/variables/SUPERCI")]);
-    assert!(!store.0.borrow().contains_key("label-map:acme/app"));
-    let status = json(&run_label(&store, &clouds, &wakes, &cache, &config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!(status["label_rows"]["owners"][0]["repos"], serde_json::json!([
-        { "repo": "acme/other", "added": true, "jobs": 0, "map": null, "left_out": 0 },
-        { "repo": "acme/site", "added": false, "jobs": 1, "map": { "site.yml/jobs/a": "groundbox-4vcpu-ubuntu-2404" }, "left_out": 0 }]));
-    // A write refused stops there (acme/app back, refused: acme/site's deletion not tried); a deletion refused
-    // keeps what it was; both tried again at the next sweep.
-    let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
-    config.routing.route_repos_out = vec!["acme/site".into()];
-    refuse.set(true);
-    let from = clouds.0.calls.borrow().len();
-    sweep(&config);
-    assert!(store.0.borrow().contains_key("label-map:acme/site") && !calls(&clouds.0, from).iter().any(|c| c.0 == "DELETE"));
-    config.routing.route_repos_out = vec!["acme/app".into(), "acme/site".into()];
-    let from = clouds.0.calls.borrow().len();
-    sweep(&config);
-    assert!(store.0.borrow().contains_key("label-map:acme/site") && calls(&clouds.0, from).iter().any(|c| c.0 == "DELETE"));
-    refuse.set(false);
-    sweep(&config);
-    assert!(!store.0.borrow().keys().any(|k| k.starts_with("label-map:")), "{:?}", store.0.borrow().keys().collect::<Vec<_>>());
-    // Leaving: the variables it wrote deleted before the App is let go of (one in a repository the App no longer sees
-    // left); refused, said, and the App let go of all the same.
-    let leave = || json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }
-        .handle(Request::new("POST", &format!("{PLANE_URL}/leave")).with_header("authorization", "Bearer dashboard-session-key-1").with_body("{}".to_string()))));
+    let _ = block_on(ControlPlane { store: &store2, http: &quiet, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.alarm());
+    assert!(!quiet.calls.borrow().iter().any(|c| c.1 == "https://api.github.com/orgs/acme"));
+    let status = json(&block_on(ControlPlane { store: &store2, http: &quiet, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!((status["label_rows"]["owners"][0]["plan"].clone(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].clone()), (serde_json::Value::Null, serde_json::Value::Null));
+    // Leaving: the variables 0.22.0 wrote deleted before the App is let go of (one in a repository the App no longer
+    // sees left); refused, said, and the App let go of all the same.
+    let leave = || json(&run(&config, Request::new("POST", &format!("{PLANE_URL}/leave")).with_header("authorization", "Bearer dashboard-session-key-1").with_body("{}".to_string())));
     for repo in ["acme/app", "acme/site", "acme/gone"] { store.0.borrow_mut().insert(format!("label-map:{repo}"), r#"{"a":"superci"}"#.into()); }
-    refuse.set(true);
-    let left = leave();
-    assert!(left["github_variables"] == 0 && left["github_failed"].to_string().contains("acme's SUPERCI variables"), "{left}");
-    refuse.set(false);
-    let from = clouds.0.calls.borrow().len();
     let left = leave();
     assert_eq!(left["github_variables"], 2, "{left}");
-    assert_eq!(calls(&clouds.0, from).iter().filter(|c| c.0 == "DELETE" && c.1.ends_with("/actions/variables/SUPERCI")).count(), 2);
     assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("label-map:")).collect::<Vec<_>>(), ["label-map:acme/gone"]);
-    // (Only in a repository it no longer sees: nothing to delete.)
-    assert_eq!(leave()["github_variables"], 0);
-    // (No token from GitHub: said, nothing deleted.)
-    no_token.set(true);
-    let left = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &Cache::default(), containers: None }
-        .handle(Request::new("POST", &format!("{PLANE_URL}/leave")).with_header("authorization", "Bearer dashboard-session-key-1").with_body("{}".to_string()))));
-    assert!(left["github_variables"] == 0 && left["github_failed"].to_string().contains("acme's SUPERCI variables"), "{left}");
-    no_token.set(false);
-    // (Nothing written: no token asked for.)
-    store.0.borrow_mut().remove("label-map:acme/gone");
     assert_eq!(leave()["github_variables"], 0);
 }
 
@@ -9714,16 +9589,15 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
         let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
         store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["provider"] == "local" && j["run_id"].as_u64() == run_id).unwrap_or_default()
     };
-    // No carrier yet: refused, saying how to set it up, or to keep to SuperCI's own runners.
-    let j = start(&config, "superci/cpu=4", serde_json::json!({}));
-    assert!(j["state"] == "failed" && j["error"].as_str().unwrap_or_default().contains("Groundbox is first in the order for its machine, and acme/app has no carrier") && j["error"].as_str().unwrap_or_default().contains("--runners=api"), "{j}");
+    // No carrier yet: Groundbox passed over, for SuperCI's own runners.
+    assert_eq!(start(&config, "superci/cpu=4", serde_json::json!({}))["cloud"], "cloudflare");
     // With it: the carrier started at GitHub on Groundbox's label, the job's runner kept for it.
     config.routing.carriers = vec!["Acme/App".into()];
     let j = start(&config, "superci/cpu=4", serde_json::json!({}));
     assert_eq!((j["state"].as_str(), j["cloud"].as_str()), (Some("launched"), Some("groundbox")), "{j}");
     let dispatch = clouds.0.calls.borrow().iter().rev().find(|c| c.1.ends_with("/dispatches")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).unwrap();
     assert_eq!((dispatch["ref"].as_str(), dispatch["inputs"]["runner"].as_str(), dispatch["inputs"]["plane"].as_str(), dispatch["inputs"]["workflow"].as_str(), dispatch["inputs"]["job"].as_str()),
-        (Some("superci"), Some("groundbox-4vcpu-ubuntu-2404"), Some(PLANE_URL), Some(".github/workflows/ci.yml"), Some("test")));
+        (Some("superci"), Some("groundbox-4vcpu-ubuntu-2404"), Some(PLANE_URL), Some("SuperCI: .github/workflows/ci.yml"), Some("test")));
     let nonce = dispatch["inputs"]["nonce"].as_str().unwrap().to_string();
     // (What it is handed kept half an hour: the store ends it then, taken or not.)
     assert_eq!(store.3.borrow().get(&format!("carrier:{nonce}")), Some(&(1_790_000_000_000 + 30 * 60_000)));
@@ -9754,8 +9628,9 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let mut avrea = config.clone();
     avrea.routing.order = vec![Pool::of("avrea"), Pool::of("groundbox"), Pool::of("cloudflare")];
     assert_eq!(start(&avrea, "superci/cpu=4", serde_json::json!({}))["cloud"], "groundbox");
-    // A repository of an owner with no App here, or whose App is not installed: said.
+    // A repository of an owner with no App here, or whose App is not installed: said (Groundbox its only row).
     let mut more = config.clone();
+    more.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["groundbox".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
     more.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
     more.routing.carriers = vec!["acme/app".into(), "nobody/app".into(), "beta/app".into()];
     more.more_apps.push(App { id: 101, owner: "gamma".into(), ..app() });
@@ -9781,8 +9656,8 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let j = start(&empty, "superci/queue=empty", serde_json::json!({}));
     assert!(j["error"].as_str().unwrap_or_default().contains("the queue empty has no runners yet"), "{j}");
     // The carrier gone from GitHub: said with how to put it back.
-    let gone = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/dispatches").then(|| Response::new(404, "application/json", r#"{"message":"Not Found"}"#.to_string())));
-    let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let gone = With(FakeClouds::default(), |r: &Request, _: &str| (r.url.ends_with("/dispatches") || r.url.ends_with("/repos/acme/app")).then(|| Response::new(if r.url.ends_with("/dispatches") { 404 } else { 200 }, "application/json", r#"{"message":"Not Found"}"#.to_string())));
+    let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
     let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
         .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
     let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
@@ -9802,7 +9677,7 @@ macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())
 fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let tests: &[Swept] = tests![
         online_only_public_documents_and_a_yes_no_health,
-        a_repositorys_jobs_with_a_vendor_first_in_their_order_are_written_to_its_superci_variable,
+        a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,

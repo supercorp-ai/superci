@@ -4412,21 +4412,13 @@ impl Dashboard {
                         for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
                         routing.order = order;
                     }
-                    // A repository's jobs routed through its SUPERCI variable, from `superci workflows update` in its
-                    // checkout: each job's key and machine, all of them (a job no longer routed is gone from them).
-                    "route_jobs" => if let Err((said, more)) = route_jobs(&mut routing, &field("repo"), &field("jobs")) { return Ok(message(400, said, more)) },
-                    // A repository set to read the SUPERCI variable, or kept from it.
-                    "route_repo" => {
+                    // A repository with the carrier (its branch pushed from a computer, or the file committed from the
+                    // dashboard's link): its jobs may go to runner services' machines; or taken off the list.
+                    "carrier_add" | "carrier_remove" => {
                         let repo = field("repo").trim().to_string();
                         if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
-                        route_repo(&mut routing, &repo, field("routed") != "no");
-                    }
-                    // A repository with the carrier (its branch pushed from a computer): its runs from a computer may
-                    // go to vendors' machines.
-                    "carrier_add" => {
-                        let repo = field("repo").trim().to_string();
-                        if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
-                        if !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(&repo)) { routing.carriers.push(repo) }
+                        routing.carriers.retain(|r| !r.eq_ignore_ascii_case(&repo));
+                        if field("action") == "carrier_add" { routing.carriers.push(repo) }
                     }
                     // A vendor's row (its machines reached by their labels): added at the end of the rows in the
                     // order, or taken out of it whole (nothing of it is anywhere else).
@@ -4604,7 +4596,7 @@ impl Dashboard {
                 // (A runner service connected or removed: back to Providers, where that is done.)
                 if ["vendor_add", "vendor_remove"].contains(&field("action").as_str()) { return Ok(Response::redirect("/?p=providers")) }
                 // (A repository routed or kept out on Repositories: back there.)
-                if field("action") == "route_repo" { return Ok(Response::redirect("/?p=repos")) }
+                if field("action").starts_with("carrier_") { return Ok(Response::redirect("/?p=repos")) }
                 Ok(Response::redirect(if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
@@ -6345,26 +6337,29 @@ impl Dashboard {
         for app in &apps {
             let org = app["org"] != false;
             let (slug, owner, host) = (app["slug"].as_str().unwrap_or_default(), app["owner"].as_str().unwrap_or_default(), app["host"].as_str());
-            let asks = github_missing(&app["permissions"], org, label_rows);
+            // (What is needed first; then, with a runner service in the order, what reads the organization's plan.)
+            let asks = github_missing(&app["permissions"], org, false);
+            let optional = asks.is_empty() && label_rows && installs_of(&st, app).iter().all(|i| !i["permissions"].is_object() || github_missing(&i["permissions"], org, false).is_empty());
+            let asks = if optional { github_missing(&app["permissions"], org, true) } else { asks };
             let whose = if apps.len() > 1 { format!("{owner}: ") } else { String::new() };
             let id = format!("perm-gh-{}", app["id"].as_u64().unwrap_or_default());
             let web = github::web_base(host);
-            let installs: Vec<&serde_json::Value> = st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect();
+            let installs = installs_of(&st, app);
             let install_link = |i: &serde_json::Value| { let account = i["account"].as_str().unwrap_or_default(); if org { format!("{web}/organizations/{account}/settings/installations/{}", i["id"]) } else { format!("{web}/settings/installations/{}", i["id"]) } };
             let open = |href: &str, label: &str, quiet: bool| format!(r#"<a class="prompt-modal-copy{}" href="{}" target="_blank" rel="noopener">{} ↗</a>"#, if quiet { " is-quiet" } else { "" }, esc(href), esc(label));
             let (sub, end) = if app["permissions"].is_object() && !asks.is_empty() {
                 // Where each is in the App's settings.
                 let place = asks.iter().map(|n| match n.id { "actions" => "Repository permissions → Actions → Read and write", "administration" => "Repository permissions → Administration → Read and write",
-                    "organization_self_hosted_runners" => "Organization permissions → Self-hosted runners → Read and write", "actions_variables" => "Repository permissions → Variables → Read and write",
-"organization_administration" => "Organization permissions → Administration → Read-only", _ => n.what }).collect::<Vec<_>>().join("; ");
+                    "organization_self_hosted_runners" => "Organization permissions → Self-hosted runners → Read and write", "organization_administration" => "Organization permissions → Administration → Read-only", _ => n.what }).collect::<Vec<_>>().join("; ");
                 let accept = installs.iter().map(|i| open(&install_link(i), &format!("Open {}", i["account"].as_str().unwrap_or("the installation")), true)).collect::<String>();
                 dialogs.push_str(&perm_modal(&id, "Add in GitHub", &[
                     ("What to add", needs_card(&asks)),
                     ("Add it in the App's settings", format!(r#"<p class="prompt-modal-instruction">{}, then Save changes.</p><div class="perm-action">{}</div>"#, esc(&place), open(&format!("{}/permissions", app_settings_link(host, owner, slug, org)), "Open App settings", false))),
                     ("Accept it where it is installed", format!(r#"<p class="prompt-modal-instruction">GitHub asks the owners to accept it: open the installation and choose Review request.</p><div class="perm-action">{accept}</div>"#)),
                 ]));
-                (format!("{whose}{} to add in its App", count(asks.len(), "permission")), review(&id))
-            } else if let Some((i, missing)) = installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org, label_rows))).find(|(_, m)| !m.is_empty()) {
+                (if optional { format!("{whose}Optional: read your plan and minutes from GitHub (taken as Free's until then)") } else { format!("{whose}{} to add in its App", count(asks.len(), "permission")) }, review(&id))
+            } else if let Some((i, missing)) = installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org, false))).find(|(_, m)| !m.is_empty())
+                .or_else(|| label_rows.then(|| installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org, true))).find(|(_, m)| !m.is_empty())).flatten()) {
                 let account = i["account"].as_str().unwrap_or_default();
                 dialogs.push_str(&perm_modal(&id, "Accept in GitHub", &[
                     (&format!("What {account} has not accepted"), needs_card(&missing)),
@@ -7495,22 +7490,22 @@ fn spend_said(p: &superci_core::plane::Pool) -> String {
     }
 }
 
-/// The repositories whose jobs can go to runner services (they read the SUPERCI variable): each said as seen running
-/// SuperCI's labels or added, with Remove; those kept out, with Add back; one added by name. None without label rows.
+/// An App's installations, as the control plane's status has them.
+fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'a serde_json::Value> {
+    st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect()
+}
+
+/// The repositories whose jobs can go to runner services: those with SuperCI's carrier, each with Remove; one added by
+/// name, with GitHub's own page to commit the carrier on, filled in. None without a runner service in the order.
 fn routed_card(v: &PlaneView) -> String {
     let st = v.status.clone().unwrap_or_default();
-    let Some(owners) = st["label_rows"]["owners"].as_array() else { return String::new() };
-    let routing = v.routing();
-    let form = |repo: &str, routed: &str, label: &str, class: &str| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="repo" value="{}"><input type="hidden" name="routed" value="{routed}"><button class="button {class} sm">{label}</button></form>"#, esc(repo));
-    let rows: String = owners.iter().flat_map(|o| o["repos"].as_array().cloned().unwrap_or_default()).filter_map(|r| {
-        let repo = r["repo"].as_str()?.to_string();
-        let mut jobs = match r["jobs"].as_u64().unwrap_or(0) { 0 => String::new(), 1 => " · 1 job routed".into(), n => format!(" · {n} jobs routed") };
-        // (Past what one variable holds at GitHub: those left run on their lines' fallback.)
-        if let Some(n) = r["left_out"].as_u64().filter(|n| *n > 0) { jobs.push_str(&format!(" · {n} too many for its variable (48 KB): they run on their fallback")) }
-        Some(format!(r#"<div class="pick">{}<span><strong>{}</strong><small>{}{jobs}</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(&repo), if r["added"] == true { "Added" } else { "Seen running SuperCI's labels" }, form(&repo, "no", "Remove", "secondary")))
-    }).chain(routing.route_repos_out.iter().map(|repo| format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>Kept out</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "yes", "Add back", "secondary")))).collect();
-    let rows = if rows.is_empty() { r#"<p class="note">None yet: a repository is added once SuperCI sees one of its jobs, or `superci workflows update` runs in its checkout.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
-    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services: they read the SUPERCI variable.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px"><input type="hidden" name="action" value="route_repo"><input type="hidden" name="routed" value="yes"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add</button></form></section>"#)
+    if !st["label_rows"]["owners"].is_array() { return String::new() }
+    let form = |repo: &str, action: &str, label: &str| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="{action}"><input type="hidden" name="repo" value="{}"><button class="button secondary sm">{label}</button></form>"#, esc(repo));
+    let rows: String = v.routing().carriers.iter().map(|repo| format!(r#"<div class="pick">{}<span><strong>{}</strong><small>Has SuperCI's carrier</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "carrier_remove", "Remove"))).collect();
+    let rows = if rows.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
+    // (GitHub's page for a new file on the default branch, with the carrier in it: one commit. `HEAD` is the default branch.)
+    let link = format!("/new/HEAD?filename=.github/workflows/{}&value={}", superci_core::plane::CARRIER_FILE, url::form_urlencoded::byte_serialize(superci_core::plane::CARRIER_YML.as_bytes()).collect::<String>().replace('+', "%20"));
+    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services' machines: each has SuperCI's carrier, a workflow it starts there to run the job. Commit it on GitHub's page (filled in), then add the repository here, or run `superci repositories update` in its checkout.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px" onsubmit="window.open('https://github.com/'+this.repo.value.trim()+this.dataset.link,'_blank')" data-link="{}"><input type="hidden" name="action" value="carrier_add"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Commit on GitHub and add</button></form></section>"#, esc(&link))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
@@ -7520,26 +7515,6 @@ fn account_provider<'a>(records: &'a Records, account: &'a str) -> &'a str { rec
 fn valid_repo(repo: &str) -> bool {
     let mut p = repo.split('/');
     matches!((p.next(), p.next(), p.next()), (Some(o), Some(r), None) if github::valid_login(o) && !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
-}
-
-/// A repository's jobs routed through its SUPERCI variable (`jobs`: each key to its machine's label, as JSON), all of
-/// them: an empty list takes the repository's out. It reads the variable from then on. What is wrong, said.
-fn route_jobs(routing: &mut Routing, repo: &str, jobs: &str) -> std::result::Result<(), (&'static str, &'static str)> {
-    let repo = repo.trim().to_ascii_lowercase();
-    if !valid_repo(&repo) { return Err(("A repository is owner/name", "")) }
-    let Ok(jobs) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(jobs) else { return Err(("Jobs are each a key and a label", "")) };
-    if jobs.len() > 1000 || jobs.iter().any(|(k, l)| k.is_empty() || l.is_empty() || k.len() > 200 || l.len() > 200 || k.contains('\'') || l.contains('\'')) { return Err(("Too many jobs, or one too long", "")) }
-    if !routing.route_jobs.contains_key(&repo) && routing.route_jobs.len() >= 500 { return Err(("Too many repositories", "500 at most.")) }
-    if jobs.is_empty() { routing.route_jobs.remove(&repo); } else { routing.route_jobs.insert(repo.clone(), jobs); }
-    route_repo(routing, &repo, true);
-    Ok(())
-}
-
-/// A repository set to read the SUPERCI variable (`on`), or kept from it whether seen or not.
-fn route_repo(routing: &mut Routing, repo: &str, on: bool) {
-    routing.route_repos.retain(|r| !r.eq_ignore_ascii_case(repo));
-    routing.route_repos_out.retain(|r| !r.eq_ignore_ascii_case(repo));
-    if on { routing.route_repos.push(repo.to_string()) } else { routing.route_repos_out.push(repo.to_string()) }
 }
 
 /// A count with thousands set apart (3,000).
@@ -10638,44 +10613,13 @@ mod tests {
         assert!(av.contains("Install its App") && av.contains("Nothing this month") && av.contains("Passed over: it takes no carried jobs") && av.contains("$12 of free credit a month, it stops by itself") && av.contains("No limit past its free amount"), "{av}");
         let gh = page("github");
         assert!(gh.contains("Windows") && gh.contains("macOS") && !gh.contains("App installed") && !gh.contains("Install its App"), "{gh}");
-        // Repositories: those reading SUPERCI, said seen or added, with Remove; one kept out, Add back; none without
-        // label rows.
-        let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "route_repos": ["acme/web"], "route_repos_out": ["acme/old"] },
-            "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [{ "repo": "acme/app", "added": false, "jobs": 3, "left_out": 2 }, { "repo": "acme/web", "added": true, "jobs": 1 }, { "repo": "acme/docs", "added": true, "jobs": 0 }, { "added": true }] }] } })), ..view.clone() };
+        // Repositories with the carrier, each with Remove; one added with GitHub's page to commit it on, filled in; none
+        // without label rows.
+        let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         let card = routed_card(&repos);
-        for said in ["acme/app", "Seen running SuperCI's labels · 3 jobs routed · 2 too many for its variable (48 KB)", "acme/web", "Added · 1 job routed", "Added</small>", "acme/old", "Kept out", "Add back", r#"name="routed" value="no""#, r#"placeholder="owner/name""#] { assert!(card.contains(said), "{said}\n\n{card}") }
-        let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [], "repos": [] }] } })), ..view.clone() };
+        for said in ["acme/web", "Has SuperCI's carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"placeholder="owner/name""#, "/new/HEAD?filename=.github/workflows/superci.yml&amp;value=%23%20SuperCI", "Commit on GitHub and add"] { assert!(card.contains(said), "{said}\n\n{card}") }
+        let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
-        // Kept out, then back: in one list only.
-        let mut r = Routing::default();
-        route_repo(&mut r, "acme/app", false);
-        route_repo(&mut r, "Acme/App", true);
-        route_repo(&mut r, "acme/web", true);
-        route_repo(&mut r, "acme/web", true);
-        assert_eq!((r.route_repos.clone(), r.route_repos_out.clone()), (vec!["Acme/App".to_string(), "acme/web".to_string()], vec![]));
-        // A repository's jobs told: all of them at once (lowercase, it reads the variable, kept out no more); none takes
-        // it out; what is wrong refused, nothing changed.
-        route_repo(&mut r, "acme/ci", false);
-        assert_eq!(route_jobs(&mut r, " Acme/CI ", r#"{"ci.yml/jobs/a":"superci/cpu=8","ci.yml/jobs/b":"superci"}"#), Ok(()));
-        assert_eq!((r.route_jobs["acme/ci"].len(), r.route_repos.contains(&"acme/ci".to_string()), r.route_repos_out.is_empty()), (2, true, true));
-        assert_eq!(route_jobs(&mut r, "acme/ci", r#"{"ci.yml/jobs/a":"superci"}"#), Ok(()));
-        assert_eq!(r.route_jobs["acme/ci"].keys().collect::<Vec<_>>(), ["ci.yml/jobs/a"]);
-        assert_eq!(route_jobs(&mut r, "acme/ci", "{}"), Ok(()));
-        assert!(!r.route_jobs.contains_key("acme/ci"));
-        let long = format!(r#"{{"{}":"superci"}}"#, "x".repeat(201));
-        let long_label = format!(r#"{{"a":"{}"}}"#, "x".repeat(201));
-        let many = serde_json::to_string(&(0..1001).map(|i| (format!("ci.yml/jobs/j{i}"), "superci".to_string())).collect::<std::collections::BTreeMap<_, _>>()).unwrap();
-        let before = r.clone();
-        for (repo, jobs, said) in [("acme", "{}", "A repository is owner/name"), ("acme/a b", "{}", "A repository is owner/name"), ("acme/ci", "[]", "Jobs are each a key and a label"),
-            ("acme/ci", r#"{"":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":""}"#, "Too many jobs"), ("acme/ci", long.as_str(), "Too many jobs"), ("acme/ci", long_label.as_str(), "Too many jobs"), ("acme/ci", many.as_str(), "Too many jobs"),
-            ("acme/ci", r#"{"a'b":"superci"}"#, "Too many jobs"), ("acme/ci", r#"{"a":"super'ci"}"#, "Too many jobs")] {
-            assert!(route_jobs(&mut r, repo, jobs).is_err_and(|e| e.0.starts_with(said)), "{repo} {jobs}");
-        }
-        assert_eq!(r, before);
-        // 500 repositories at most; one already there is told again.
-        for i in 0..500 { r.route_jobs.insert(format!("acme/r{i}"), [("a".to_string(), "superci".to_string())].into()); }
-        assert_eq!(route_jobs(&mut r, "acme/more", r#"{"a":"superci"}"#), Err(("Too many repositories", "500 at most.")));
-        assert_eq!(route_jobs(&mut r, "acme/r1", r#"{"b":"superci"}"#), Ok(()));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None);
