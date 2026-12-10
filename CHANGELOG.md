@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.2 — 2026-12-10
+- A carried job runs on the runner service's own runner (its hooks and cache with it) also where that runner is the machine's home folder, as on some of Blacksmith's: the carrier no longer copies its own copy. 0.23.1 ran those jobs on GitHub's runner release instead. Run `superci repositories update` once more in each repository with a carrier.
+
 ## 0.23.1 — 2026-12-10
 - A carried job no longer fails on a runner service's machine whose runner has read-only folders (Blacksmith's, at times): the carrier copies the runner with each folder's mode set last, and fetches GitHub's runner when the copy still fails. Run `superci repositories update` once more in each repository with a carrier (or commit it again from Repositories → Runner services).
 
