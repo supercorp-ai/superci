@@ -9364,9 +9364,10 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("superci"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", d["inputs"]["nonce"].as_str().unwrap())]).unwrap();
     assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("superci"), false, true), "the standard queue takes forks' jobs: nothing to check ({kept})");
-    // A machine no runner service in the order has (6 CPUs): the next row that runs it.
+    // A machine no runner service in the order has (6 CPUs): never carried.
+    let carried = dispatches(&clouds.0).len();
     run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
-    assert_eq!(job(10)["cloud"], "cloudflare");
+    assert!(job(10)["cloud"] != "blacksmith" && job(10)["cloud"] != "groundbox" && dispatches(&clouds.0).len() == carried, "{}", job(10));
     // Blacksmith's jobs at once (1): the next one to Groundbox, while Blacksmith runs its one.
     config.routing.order[0].max_jobs = Some(1);
     run(&config, labelled("queued", 11, "acme/app", None, "superci/cpu=4"));
@@ -9633,7 +9634,7 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let mut avrea = config.clone();
     avrea.routing.order = vec![Pool::of("avrea"), Pool::of("groundbox"), Pool::of("cloudflare")];
     assert_eq!(start(&avrea, "superci/cpu=4", serde_json::json!({}))["cloud"], "groundbox");
-    // A repository of an owner with no App here, or whose App is not installed: said (Groundbox its only row).
+    // A repository of an owner with no App here, or whose App is not installed: passed over, and said when asked.
     let mut more = config.clone();
     more.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["groundbox".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
     more.routing.order = vec![Pool::of("groundbox")];
@@ -9647,7 +9648,10 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
             .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": repo }).to_string())));
         let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
         let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["run_id"].as_u64() == run_id).unwrap_or_default();
-        assert!(j["error"].as_str().unwrap_or_default().contains(said), "{repo}: {j}");
+        // (Passed over: never carried. Why, as the dashboard's link asks for its branch.)
+        assert_ne!(j["cloud"], "groundbox", "{repo}: {j}");
+        let asked = block_on(plane.handle(get(&format!("/github/default-branch?repo={repo}")).with_header("authorization", "Bearer dashboard-session-key-1")));
+        assert!(String::from_utf8_lossy(&asked.body).contains(said), "{repo}: {}", String::from_utf8_lossy(&asked.body));
     }
     // Only Groundbox in the order, and out of room: SuperCI's own runners connected since. A queue with no rows: its
     // job fails there, saying so.
