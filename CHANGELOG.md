@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.23.3
+## 0.23.3 — 2026-12-10
 - GitHub's own machines give a job that names no Ubuntu 26.04, as GitHub's `ubuntu-latest` has since 2026-11-19 (it was 24.04 there, while SuperCI's own machines gave 26.04); `ubuntu-26.04` is one of GitHub's machines now.
 - `superci workflows update` keeps a version of Ubuntu a job names: `ubuntu-26.04` becomes `superci/image=ubuntu26` (it was left as it was), `ubuntu-24.04` `superci/image=ubuntu24` (it was plain `superci`, which is 26.04 now).
 - A public repository allowed in Settings, in an organization whose runner group does not allow public repositories (GitHub's default), is said before any job comes: a line on every dashboard page and in `superci status`, with GitHub's page to allow them. Such a job is no longer given a machine that GitHub never hands it to: it ends at once, saying why.
