@@ -4630,8 +4630,9 @@ impl<'a> ControlPlane<'a> {
             let now = self.clock.now_ms();
             // (A job put back on spot machines, see `Job::spot_again`, is passed over nowhere.)
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
-            // (A runner service's machine only for a job no runner must check: a carried runner has no such check.)
-            let carry = (!gitlab && !checked && job.refused.is_none() && !job.api_only).then_some(job.repo.as_str());
+            // (A runner service's machine for a GitHub job its queue takes: the carried runner makes the same check, given
+            // it through the carrier.)
+            let carry = (!gitlab && job.refused.is_none() && !job.api_only).then_some(job.repo.as_str());
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {
