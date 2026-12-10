@@ -10578,9 +10578,10 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
         assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
-        // On Providers: connected, its App to install, taken out of the order; GitHub's own, with no App.
+        // On Providers: needing a carrier (none in any repository yet), its App to install, taken out of the order;
+        // GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
-        assert!(card("blacksmith").contains("Connected") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
+        assert!(card("blacksmith").contains("Needs a carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
         assert!(card("groundbox").contains("Install its App") && card("groundbox").contains("Groundbox · taken out"));
         assert!(card("github").contains("own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"), "{}", card("github"));
         // Its own logo, as an image of its own.
