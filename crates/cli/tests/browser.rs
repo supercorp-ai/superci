@@ -1891,6 +1891,8 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     let home = signed_in(&served);
     served.aws.fail("GetRolePolicy", 400, "<ErrorResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><Error><Type>Sender</Type><Code>RequestExpired</Code><Message>Request has expired.</Message></Error><RequestId>00000000-0000-4000-8000-000000000001</RequestId></ErrorResponse>", Some(1));
     let (mut child, link) = dashboard(&home);
+    // (Once its read has begun: the first page may come before it.)
+    until("its role being read", || page_of(&link).contains("Checking its role"));
     for _ in 0..12 {
         let p = page_of(&link);
         assert!(!p.contains("RequestExpired") && p.contains("Checking its role"), "{p}");
