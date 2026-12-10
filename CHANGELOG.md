@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.1 — 2026-12-10
+- A carried job no longer fails on a runner service's machine whose runner has read-only folders (Blacksmith's, at times): the carrier copies the runner with each folder's mode set last, and fetches GitHub's runner when the copy still fails. Run `superci repositories update` once more in each repository with a carrier (or commit it again from Repositories → Runner services).
+
 ## 0.23.0 — 2026-12-10
 - Each job is placed when it is queued, by who has room right then: a row that cannot run its machine (your Mac's arm64 VMs for an x64 job), is busy or out of room passes it to the next, a runner service's machines among them. A runner service's are reached through the repository's carrier, started on its label (`superci.yml`); the `SUPERCI` variable is gone, so a run no longer keeps the place it was given when it started.
 - `superci workflows update` writes each job as `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}`: a fork's pull request runs on GitHub's own runners, never on yours, and every other job on SuperCI's label. `ubuntu-latest` becomes plain `superci` (GitHub's standard machine, no size written); lines 0.22.0 wrote are rewritten so.

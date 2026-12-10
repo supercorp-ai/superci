@@ -103,11 +103,16 @@ jobs:
           mkdir -p /home/runner/work 2>/dev/null || { sudo -n mkdir -p /home/runner/work && sudo -n chown "$(id -u):$(id -g)" /home/runner/work; }
           # (A runner without its own .NET, one that leans on the machine's, cannot run a job on its own: the release's
           # whole runner is fetched instead.)
-          if [ -n "$root" ] && [ -x "$root/run.sh" ] && [ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]; then
-            # The whole runner, as it lies (GitHub's own machines keep its parts in versioned folders beside `bin`;
-            # its .env keeps the vendor's hooks and cache), without its registration, logs or work.
-            (cd "$root" && tar -cf - --exclude=./_work --exclude=./_diag --exclude=./.runner --exclude='./.credentials*' .) | tar -xf - -C "$dest"
+          # The whole runner, as it lies (GitHub's own machines keep its parts in versioned folders beside `bin`; its
+          # .env keeps the vendor's hooks and cache), without its registration, logs or work. (Read-only folders in it,
+          # as Blacksmith's may have: GNU tar sets a folder's mode once what is in it is written. A copy that still
+          # fails: the release's runner instead.)
+          late=$(tar --version 2>/dev/null | grep -q GNU && echo --delay-directory-restore || true)
+          if [ -n "$root" ] && [ -x "$root/run.sh" ] && [ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ] \
+            && (cd "$root" && tar -cf - --exclude=./_work --exclude=./_diag --exclude=./.runner --exclude='./.credentials*' .) | tar -xf - $late -C "$dest"; then
+            :
           else
+            chmod -R u+w "$dest" 2>/dev/null || true; rm -rf "$dest"; mkdir -p "$dest"
             v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
             os=$([ "$RUNNER_OS" = macOS ] && echo osx || echo linux); arch=$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)
             curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-$os-$arch-$v.tar.gz" | tar -xz -C "$dest"
@@ -447,7 +452,8 @@ mod tests {
         // (Known to GitHub from its branch's first push, which runs nothing: it can be started by hand from then on.)
         assert!(CARRIER_YML.contains("push:\n    branches: [superci]") && CARRIER_YML.contains("if: github.event_name == 'workflow_dispatch'"));
         // The whole runner copied (GitHub's own machines keep its parts in versioned folders), its own output read.
-        assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$log""#) && CARRIER_YML.contains(r#"dest="$HOME/.superci-carried/$GITHUB_RUN_ID""#) && !CARRIER_YML.contains("$RUNNER_TEMP/carried") && CARRIER_YML.contains("sudo -n mkdir -p /home/runner/work"));
+        assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$log""#) && CARRIER_YML.contains(r#"dest="$HOME/.superci-carried/$GITHUB_RUN_ID""#) && !CARRIER_YML.contains("$RUNNER_TEMP/carried") && CARRIER_YML.contains("sudo -n mkdir -p /home/runner/work")
+            && CARRIER_YML.contains(r#"tar -xf - $late -C "$dest"; then"#) && CARRIER_YML.contains("echo --delay-directory-restore"));
         assert!(crate::workflow::parse(CARRIER_YML).is_ok());
     }
 }
