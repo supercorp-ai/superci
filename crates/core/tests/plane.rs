@@ -9515,14 +9515,14 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // A public repository's job (allowed, with the carrier): GitHub's machine all the same, free (GitHub counts none
     // of its minutes).
     (config.routing.public_repos, config.routing.carriers) = (vec!["acme/site-public".into()], vec!["acme/app".into(), "acme/site-public".into()]);
-    run(&config, labelled("queued", 30, "acme/site-public", None, "superci/cpu=2"));
-    assert_eq!((job(30)["cloud"].as_str(), job(30)["usd_per_hour"].as_f64(), job(30)["public"].as_bool()), (Some("github"), Some(0.0), Some(true)), "{}", job(30));
+    run(&config, labelled("queued", 130, "acme/site-public", None, "superci/cpu=2"));
+    assert_eq!((job(130)["cloud"].as_str(), job(130)["usd_per_hour"].as_f64(), job(130)["public"].as_bool()), (Some("github"), Some(0.0), Some(true)), "{}", job(130));
     // Past them, with no limit set: GitHub's machine at its price; for a public repository, free (GitHub counts none
     // of its minutes).
     config.routing.order[0] = Pool { free: Some(false), ..Pool::of("github") };
-    assert_eq!((goes_as(&config, 28, "superci/cpu=2").as_str(), job(28)["usd_per_hour"].as_f64()), ("github", Some(0.36)));
+    assert_eq!((goes_as(&config, 128, "superci/cpu=2").as_str(), job(128)["usd_per_hour"].as_f64()), ("github", Some(0.36)));
     public.set(true);
-    assert_eq!((goes_as(&config, 29, "superci/cpu=2").as_str(), job(29)["usd_per_hour"].as_f64()), ("github", Some(0.0)));
+    assert_eq!((goes_as(&config, 129, "superci/cpu=2").as_str(), job(129)["usd_per_hour"].as_f64()), ("github", Some(0.0)));
     public.set(false);
     config.routing.order[0] = Pool::of("github");
     // (Within the hour: nothing read again.)
