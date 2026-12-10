@@ -7,9 +7,14 @@ set -e
 # An index file that failed to download is an error, not a warning: apt otherwise goes on without it (a mirror caught
 # mid-sync left out universe on 2026-12-05) and a package it held is then "Unable to locate".
 printf 'Acquire::Retries "5";\nAPT::Update::Error-Mode "any";\n' > /etc/apt/apt.conf.d/80-superci
-printf '%s\tpriority:%s\n' http://azure.archive.ubuntu.com/ubuntu/ 1 http://archive.ubuntu.com/ubuntu/ 2 http://mirrors.edge.kernel.org/ubuntu/ 3 > /etc/apt/superci-mirrors.txt
+# (Arm and other machines but x64: Ubuntu's ports, which the x64 mirrors do not carry.)
+if [ "$(dpkg --print-architecture)" = amd64 ]; then
+  printf '%s\tpriority:%s\n' http://azure.archive.ubuntu.com/ubuntu/ 1 http://archive.ubuntu.com/ubuntu/ 2 http://mirrors.edge.kernel.org/ubuntu/ 3 > /etc/apt/superci-mirrors.txt
+else
+  printf '%s\tpriority:%s\n' http://azure.ports.ubuntu.com/ubuntu-ports/ 1 http://ports.ubuntu.com/ubuntu-ports/ 2 > /etc/apt/superci-mirrors.txt
+fi
 for f in /etc/apt/sources.list.d/*.sources; do
-  [ -f "$f" ] && sed -i -E 's#^URIs: (https?://(archive|security|azure\.archive)\.ubuntu\.com/ubuntu/?|mirror\+file:/etc/apt/apt-mirrors\.txt)$#URIs: mirror+file:/etc/apt/superci-mirrors.txt#' "$f"
+  [ -f "$f" ] && sed -i -E 's#^URIs: (https?://(archive|security|azure\.archive)\.ubuntu\.com/ubuntu/?|https?://(azure\.)?ports\.ubuntu\.com/ubuntu-ports/?|mirror\+file:/etc/apt/apt-mirrors\.txt)$#URIs: mirror+file:/etc/apt/superci-mirrors.txt#' "$f"
 done
 # A machine whose image came with no Ubuntu sources (one of GitHub's ubuntu-26.04 VMs, 20261207.23.1, had neither
 # ubuntu.sources nor lines in sources.list on 2026-12-10, while others of the same image had them): the release's own,
