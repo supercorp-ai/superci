@@ -459,6 +459,8 @@ pub struct Job {
     /// Not on a spot machine this time, if another place in the order can run it: run again after AWS took its spot
     /// machine back, or a try that ran out of time with every region refusing a spot machine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub no_spot: bool,
+    /// From a public repository (GitHub's own machines count none of its minutes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub public: bool,
     /// Run again after AWS took its spot machine back (GitHub's new attempt of the job, or GitLab's retry).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub after_reclaim: bool,
     /// Refused spot at the account's limit while machines SuperCI had just ended still counted there (AWS counts a
@@ -3836,7 +3838,7 @@ impl<'a> ControlPlane<'a> {
     /// `no_function`: Modal's Functions likewise, for a job Modal preempted.
     /// `carry`: the job's repository, when it may go to a runner service through its carrier (a GitHub job, or a run
     /// from a computer, in a queue whose runners need not check the job they are given).
-    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<&str>) -> Result<Placement> {
+    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let mut connected = vec![];
@@ -3916,11 +3918,12 @@ impl<'a> ControlPlane<'a> {
             // A runner service's row: its machine for the job, carried there by the repository's carrier, while it has
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
-                let Some(repo) = carry else { never.push(format!("{} takes only GitHub's jobs, in a queue without rules", v.name)); continue };
+                let Some((repo, public)) = carry else { never.push(format!("{} takes only GitHub's jobs, in a queue without rules", v.name)); continue };
                 let Some(m) = v.machine(spec, false).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
                 if !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, once)", v.name)); continue }
                 if let Some(max) = pool.and_then(|p| p.max_jobs).filter(|&max| jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 >= max) { later.push(format!("{} runs {max} at once", v.name)); continue }
-                if !self.vendor_has_room(repo, v).await? { never.push(format!("{} has no room left this month (its free minutes or budget)", v.name)); continue }
+                // (GitHub's own machines for a public repository: free, whatever its minutes.)
+                if !(public && v.word == "github") && !self.vendor_has_room(repo, v).await? { never.push(format!("{} has no room left this month (its free minutes or budget)", v.name)); continue }
                 places.push((cloud.clone(), Runner::Carrier(v, m), Size { cpu: m.cpu, ram_gb: m.ram_gb, disk_gb: 0, gpu: None }));
                 continue
             }
@@ -4132,7 +4135,7 @@ impl<'a> ControlPlane<'a> {
         let key = format!("job:{}", ev.job_id);
         let mut job = Job { job_id: ev.job_id, run_id: ev.run_id, repo: ev.repo.clone(), state: "launching".into(), at_ms: self.clock.now_ms(), installation_id: ev.installation_id, label: ev.label.clone(),
             name: ev.name.clone(), workflow: ev.workflow.clone(), app_id: Some(app.id), attempt: Some(ev.attempt).filter(|a| *a > 0), queued_ms: ev.created_ms,
-            repo_id: ev.repo_id, branch: ev.branch.clone(), default_branch: ev.default_branch.clone(), ..Default::default() };
+            repo_id: ev.repo_id, branch: ev.branch.clone(), default_branch: ev.default_branch.clone(), public: ev.public, ..Default::default() };
         // Claimed once, however many deliveries of the event arrive at once. A claim that never got past launching (the
         // runtime restarted mid-way) is taken over by a later delivery.
         if self.store.put_if_absent(&key, crate::io::json(&job)).await? { self.index_claim(&key, &job).await? } else {
@@ -4680,7 +4683,7 @@ impl<'a> ControlPlane<'a> {
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
             // (A runner service's machine for a GitHub job its queue takes: the carried runner makes the same check, given
             // it through the carrier.)
-            let carry = (!gitlab && job.refused.is_none() && !job.api_only).then_some(job.repo.as_str());
+            let carry = (!gitlab && job.refused.is_none() && !job.api_only).then_some((job.repo.as_str(), job.public));
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry).await? {
                 Placement::Run(p) => p,
                 Placement::Wait(why) => {

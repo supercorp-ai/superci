@@ -9363,6 +9363,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
             { "product": "actions", "sku": "Actions Linux", "quantity": billed.get(), "repositoryName": "app" }, { "product": "actions", "sku": "Actions macOS 3-core", "quantity": 1.0, "repositoryName": "app" },
             { "product": "actions", "sku": "Actions Windows", "quantity": 5.0, "repositoryName": "gone" }, { "product": "actions", "sku": "Actions storage", "quantity": 0.17, "repositoryName": "app" },
             { "product": "actions", "sku": "Actions Linux ARM", "quantity": 50.0, "repositoryName": "app" }, { "product": "actions", "sku": "Actions Linux", "quantity": 90_000.0, "repositoryName": "Site" }] })),
+        ("GET", "https://api.github.com/repos/acme/site-public") => answer(200, serde_json::json!({ "full_name": "acme/site-public", "default_branch": "main", "private": false })),
+        ("POST", "https://api.github.com/repos/acme/site-public/actions/workflows/superci.yml/dispatches") => Some(Response::new(204, "application/json", "")),
         ("GET", "https://api.github.com/repos/acme/app") if public.get() => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main", "private": false })),
         ("GET", "https://api.github.com/repos/acme/app") => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main" })),
         ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
@@ -9510,6 +9512,11 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
     assert_eq!(goes_as(&config, 27, "superci/cpu=2"), "cloudflare");
+    // A public repository's job (allowed, with the carrier): GitHub's machine all the same, free (GitHub counts none
+    // of its minutes).
+    (config.routing.public_repos, config.routing.carriers) = (vec!["acme/site-public".into()], vec!["acme/app".into(), "acme/site-public".into()]);
+    run(&config, labelled("queued", 30, "acme/site-public", None, "superci/cpu=2"));
+    assert_eq!((job(30)["cloud"].as_str(), job(30)["usd_per_hour"].as_f64(), job(30)["public"].as_bool()), (Some("github"), Some(0.0), Some(true)), "{}", job(30));
     // Past them, with no limit set: GitHub's machine at its price; for a public repository, free (GitHub counts none
     // of its minutes).
     config.routing.order[0] = Pool { free: Some(false), ..Pool::of("github") };
