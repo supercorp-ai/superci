@@ -4844,7 +4844,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("its carrier in 1 repository"));
     post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "acme/app"), ("back", "blacksmith")]);
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&reads("Needs a carrier"));
+    b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("its carrier in")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
     b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
     // Up to $20 a month past its free minutes, set there: back on its page, said so.

@@ -7393,7 +7393,8 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     // (One that takes carried jobs: in how many repositories its carrier is, and said when in none, as it then takes none.)
     let carriers = v.routing().carriers.len();
     let line = if x.carrier && carriers > 0 { format!("{line} · its carrier in {carriers} {}", if carriers == 1 { "repository" } else { "repositories" }) } else { line };
-    let state = if x.carrier && carriers == 0 { pill("open", "Needs a carrier") } else if state.is_empty() { pill("good", "Connected") } else { state };
+    // (What else keeps it from jobs, such as its App to install, is said first.)
+    let state = if !state.is_empty() { state } else if x.carrier && carriers == 0 { pill("open", "Needs a carrier") } else { pill("good", "Connected") };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
     format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
@@ -10578,7 +10579,7 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
         assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
-        // On Providers: needing a carrier (none in any repository yet), its App to install, taken out of the order;
+        // On Providers: needing a carrier (none in any repository yet), its App to install first, taken out of the order;
         // GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
         assert!(card("blacksmith").contains("Needs a carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
