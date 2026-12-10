@@ -129,14 +129,18 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     /// or when it cannot be: a Mac may still take macOS jobs).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub linux_jobs: Option<u32>,
     /// Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made: too little room).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub notes: Vec<String> }
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub notes: Vec<String>,
+    /// The Ubuntu its Linux jobs' image is (`ubuntu26`, `ubuntu24`, or both for an image of one's own); none said (a
+    /// superci-host from before it said so): 24.04, its image then.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub images: Option<Vec<String>> }
 
 impl Room {
     /// What it said, if it can be (within what a computer has).
     pub fn of(v: &Value) -> Option<Room> {
         let r: Room = serde_json::from_value(v.clone()).ok()?;
         (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
-            && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))).then_some(r)
+            && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))
+            && r.images.as_ref().is_none_or(|i| (1..=2).contains(&i.len()) && i.iter().all(|i| i == "ubuntu24" || i == "ubuntu26"))).then_some(r)
     }
     /// Whether a machine of `size` starts in it now (a macOS one: a macOS VM's room too).
     fn takes(&self, size: Size, macos: bool) -> bool {
@@ -181,7 +185,7 @@ impl Host {
     pub fn capacity(&self) -> Capacity {
         let ram = (self.room.job_memory_mb / 1024) as u32;
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch: vec![self.machine.arch.clone()], os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
-            images: vec!["ubuntu24".into(), "ubuntu26".into()], own_images: false, std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
+            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
             ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false }
     }
 }

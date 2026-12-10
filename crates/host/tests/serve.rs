@@ -1275,10 +1275,11 @@ fn failing_kit() -> std::path::PathBuf {
 }
 
 /// The images a disk test's registry has: `reg.example/acme/app:1` (an index), GitHub's runner image, and the slim
-/// and full ones.
+/// and full ones (Ubuntu 26.04's, and 24.04's).
 fn images() -> Vec<Route> {
     [image_routes("acme/app", "1", &[(b"layer one", GZIP)], true), image_routes("actions/actions-runner", "latest", &[(b"the runner", GZIP)], false),
-        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[1u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[2u8; 3000], GZIP)], false)].concat()
+        image_routes("catthehacker/ubuntu", "act-26.04", &[(&[1u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-26.04", &[(&[2u8; 3000], GZIP)], false),
+        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[4u8; 3000], GZIP)], false)].concat()
 }
 
 #[cfg(target_os = "linux")]
@@ -1316,6 +1317,11 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     assert!(said.contains("GitHub's full image needs about 1 GB"), "{said}");
     let (_, said) = disk(&reg, &temp("room"), &["--image=slim", "--job-disk-gb=16000"]);
     assert!(said.trim_end().ends_with("lower --disk-gb"), "{said}");
+    // (Either on Ubuntu 24.04, by its name.)
+    for (image, named) in [("full24", "full-24.04"), ("slim24", "act-24.04")] {
+        let (_, said) = disk(&reg, &temp("room"), &[&format!("--image={image}"), "--job-disk-gb=16000"]);
+        assert!(said.contains(&format!("ghcr.io/catthehacker/ubuntu:{named} needs about 1 GB")), "{said}");
+    }
 
     // What a registry answers that is no image this computer takes, each said.
     let changed = |f: &dyn Fn(&mut Route)| { let mut r = images(); r.iter_mut().for_each(f); r };

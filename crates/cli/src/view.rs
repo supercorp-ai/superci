@@ -59,16 +59,7 @@ impl PlaneView {
     /// The latest jobs, each a machine's row. A machine that took another job's work than the one it was started
     /// for (GitHub gives a waiting job to any runner with its label, so jobs queued together run on each other's
     /// machines) is listed as the job it ran: that job's name, its page and how it ended, as GitHub shows them.
-    pub fn jobs(&self) -> Vec<Value> {
-        let mut jobs = self.status.as_ref().and_then(|s| s["jobs"].as_array().cloned()).unwrap_or_default();
-        let own: std::collections::HashMap<u64, Value> = jobs.iter().filter_map(|j| Some((j["job_id"].as_u64()?, j.clone()))).collect();
-        for j in jobs.iter_mut() {
-            let Some(ran) = j["ran"].as_u64().and_then(|id| own.get(&id)) else { continue };
-            j["started_for"] = j["job_id"].clone();
-            ["job_id", "name", "workflow", "run_id", "attempt", "repo", "conclusion"].into_iter().for_each(|field| j[field] = ran[field].clone());
-        }
-        jobs
-    }
+    pub fn jobs(&self) -> Vec<Value> { as_ran(self.status.as_ref().and_then(|s| s["jobs"].as_array().cloned()).unwrap_or_default()) }
     pub fn app_slug(&self) -> Option<String> { self.status.as_ref().and_then(|s| s["app"]["slug"].as_str().map(str::to_string)) }
     /// Where the first App's GitHub is, when not github.com.
     pub fn app_host(&self) -> Option<String> { self.status.as_ref().and_then(|s| s["app"]["host"].as_str().map(str::to_string)) }
@@ -402,4 +393,16 @@ pub fn queues_in(status: &Value, machine: &superci_core::spec::Spec) -> (Vec<sup
     let queues = serde_json::from_value::<Vec<Queue>>(status["queues"].clone()).ok().filter(|_| status["queues"].is_array())
         .unwrap_or_else(|| vec![superci_core::plane::standard_queue(&serde_json::from_value::<Routing>(status["routing"].clone()).unwrap_or_default(), machine)]);
     (queues, default)
+}
+
+/// Jobs as their machines ran them: a machine that took another job's work than the one it was started for (GitHub
+/// gives a waiting job to any runner with its label) is listed as the job it ran, when that job is among them.
+pub fn as_ran(mut jobs: Vec<Value>) -> Vec<Value> {
+    let own: std::collections::HashMap<u64, Value> = jobs.iter().filter_map(|j| Some((j["job_id"].as_u64()?, j.clone()))).collect();
+    for j in jobs.iter_mut() {
+        let Some(ran) = j["ran"].as_u64().and_then(|id| own.get(&id)) else { continue };
+        j["started_for"] = j["job_id"].clone();
+        ["job_id", "name", "workflow", "run_id", "attempt", "repo", "conclusion"].into_iter().for_each(|field| j[field] = ran[field].clone());
+    }
+    jobs
 }

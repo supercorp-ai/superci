@@ -255,6 +255,16 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
         let j = job(&served, id);
         assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains(why), "{j}");
     }
+    // A job naming an Ubuntu its computers' image is not: it fails, saying so (a computer that does not say its image's
+    // is 24.04, as a superci-host from before it said so); one that says it, it goes there.
+    let j = job(&served, queued(&served, "superci/image=ubuntu26"));
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("no ubuntu26 image (only ubuntu24)"), "{j}");
+    let mut r = room(2);
+    r["images"] = json!(["ubuntu26"]);
+    hello(&served, &key, r, &[]);
+    hello(&served, &arm, room(0), &[]);
+    let j = job(&served, queued(&served, "superci/image=ubuntu26"));
+    assert_eq!(j["cloud"], "computers", "{j}");
 
     // Its room taken by another job as it was offered: it waits, as for any runner that is full.
     let served = with_order(&["computers"]);

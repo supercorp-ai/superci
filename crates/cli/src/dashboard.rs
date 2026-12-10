@@ -8692,7 +8692,8 @@ pub fn list_page(v: &PlaneView, key: &str, path: &str, (filter, limit, after): &
     }
     let asked = format!("{path}?filter={}&limit={limit}{}", enc(filter), after.as_ref().map(|a| format!("&after={a}")).unwrap_or_default());
     let got = cloudflare::plane_get(v.plane.url(), key, &asked)?;
-    Ok((got["jobs"].as_array().cloned().unwrap_or_default(), got["has_more"] == true, got["next"].clone(), false))
+    // (Each machine as the job it ran, as the latest are: see `view::as_ran`.)
+    Ok((view::as_ran(got["jobs"].as_array().cloned().unwrap_or_default()), got["has_more"] == true, got["next"].clone(), false))
 }
 
 /// The version lists by a filter, a page at a time, came in (`list_page`).

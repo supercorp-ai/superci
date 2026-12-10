@@ -640,14 +640,29 @@ fn macos_image(args: &Args) -> Result<()> {
 /// The most the jobs' cache keeps on this computer, in GB (the least recently used goes first).
 const CACHE_GB: u64 = 20;
 const NO_VM: &str = "this computer has no VM to run it in yet";
-/// GitHub's full image, as the community keeps it (Ubuntu 24.04 with the tools of GitHub's runners).
-const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-24.04";
-/// A slim one: Ubuntu 24.04 with Node, Python, git and Docker's client, not GitHub's other tools.
-const SLIM_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:act-24.04";
+/// GitHub's full image, as the community keeps it (Ubuntu 26.04 with the tools of GitHub's runners), as GitHub's
+/// `ubuntu-latest` is 26.04.
+const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-26.04";
+/// A slim one: Ubuntu 26.04 with Node, Python, git and Docker's client, not GitHub's other tools.
+const SLIM_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:act-26.04";
 
-/// The jobs' image `--image` names: full (the default), slim, or an image's own name.
+/// The jobs' image `--image` names: full (the default), slim, either on Ubuntu 24.04 (full24, slim24), or an image's
+/// own name.
 fn image_of(args: &Args) -> &str {
-    match args.get("image") { None | Some("full") => FULL_IMAGE, Some("slim") => SLIM_IMAGE, Some(r) => r }
+    match args.get("image") {
+        None | Some("full") => FULL_IMAGE,
+        Some("slim") => SLIM_IMAGE,
+        Some("full24") => "ghcr.io/catthehacker/ubuntu:full-24.04",
+        Some("slim24") => "ghcr.io/catthehacker/ubuntu:act-24.04",
+        Some(r) => r,
+    }
+}
+
+/// The Ubuntu a job's `image=` names that an image is (one of the community's by its tag), for the control plane;
+/// an image of one's own, either.
+fn ubuntu_of(image: &str) -> Vec<&'static str> {
+    let tag = image.rsplit(':').next().unwrap_or_default();
+    if tag.ends_with("26.04") { vec!["ubuntu26"] } else if tag.ends_with("24.04") { vec!["ubuntu24"] } else { vec!["ubuntu24", "ubuntu26"] }
 }
 
 /// The room free on the disk a path is on, in GB (in a debug build, `SUPERCI_HOST_FREE`: a file saying it, as a test
@@ -815,6 +830,7 @@ fn serve(args: &Args) -> Result<()> {
         let paused = folder.join("paused").exists();
         let room_now = |vms: &Vms| {
             let mut room = give.room(vms);
+            room["images"] = ubuntu_of(image_of(args)).into();
             if paused {
                 room["jobs"] = 0.into();
                 if room.get("macos_jobs").is_some() { room["macos_jobs"] = 0.into() }
@@ -1042,6 +1058,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// What the control plane is told of the image's Ubuntu: the community's by its tag, one's own either.
+    #[test]
+    fn an_images_ubuntu_is_said_by_its_tag() {
+        assert_eq!(super::ubuntu_of(super::FULL_IMAGE), ["ubuntu26"]);
+        assert_eq!(super::ubuntu_of("ghcr.io/catthehacker/ubuntu:act-24.04"), ["ubuntu24"]);
+        assert_eq!(super::ubuntu_of("ghcr.io/acmeci/image:1"), ["ubuntu24", "ubuntu26"]);
+    }
+
     use super::*;
 
     /// A serve reads `host.json` without the lock while a join or a delete beside it rewrites it: it never reads it

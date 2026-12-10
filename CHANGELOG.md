@@ -10,6 +10,8 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - GitHub's own minutes are read from its billing every five minutes once they are within a fifth of the plan's (it was every hour), and at once after the control plane is updated.
 - A public repository's jobs go on to GitHub's own machines when the organization's included minutes are used up (they were passed over, though GitHub counts none of a public repository's minutes).
 - A run's jobs that come at once all go to your computers while they have room: one whose room another job took a moment before is offered again (it went on to the next row in the order, so a run of ten put one or two on a Mac with room for twelve).
+- Your computers run Ubuntu 26.04 jobs, as GitHub's `ubuntu-latest` is (`superci-host --image=full24` or `slim24` keeps 24.04), and each says which it has: a job naming `image=ubuntu26` or `ubuntu24` goes to a computer that has it (any computer was taken to have both). A computer on a superci-host from before is taken as 24.04.
+- `superci jobs list` and the dashboard's Jobs page list a machine that took another job of its run (GitHub gives a waiting job to any runner with its label) as the job it ran, as the latest jobs were already.
 - A carried job costs nothing in the dashboard's spend when it is free: on GitHub's own machines for a public repository, or within a runner service's free minutes (it was at the runner service's price either way).
 - The dashboard's Add on GitHub, with several workspaces on the computer, opens GitHub's page to commit the carrier (it opened a page asking which workspace, with no way on).
 
