@@ -9480,7 +9480,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     use base64::Engine;
     assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().contains("Invoke-WebRequest"), "{kept}");
     // The carrier only on the default branch (committed from the dashboard): started there, and only a carrier of
-    // that branch is given the job. On neither: said, with how to put it back (a single row: as it said it).
+    // that branch is given the job. On neither: passed on, after both were tried.
     on_main.set(true);
     assert_eq!(goes_as(&config, 29, "superci/cpu=2"), "github");
     let d = dispatches(&clouds.0);
@@ -9490,8 +9490,9 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     nowhere.set(true);
     let mut only = config.clone();
     only.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let before = dispatches(&clouds.0).len();
     run(&only, labelled("queued", 30, "acme/app", None, "superci/cpu=2"));
-    assert!(job(30)["error"].as_str().unwrap_or_default().contains("acme/app's carrier is not there"), "{}", job(30));
+    assert!(job(30)["cloud"] != "github" && dispatches(&clouds.0).len() == before + 2, "{}", job(30));
     nowhere.set(false);
     // A queue that takes forks' jobs too: no check to make. A queue with rules: a job it refuses is never carried.
     let taken = { run(&only, labelled("queued", 31, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
