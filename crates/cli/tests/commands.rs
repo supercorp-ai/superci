@@ -2845,11 +2845,13 @@ fn a_control_plane_with_gitlab_alone_and_runners_is_ready_for_jobs() {
 fn status_says_when_the_runner_group_refuses_an_allowed_public_repository() {
     let served = serve(|_| {});
     served.connect_github();
-    let home = home(&served);
-    assert!(superci(&home, &["public_repos", "create", "acme/site"]).status.success());
-    served.github.answer_with("GET", "/orgs/acme/actions/runner-groups/1", 200, &[("content-type", "application/json")], r#"{"id":1,"name":"Default","allows_public_repositories":false}"#);
+    let home = common::signed_in(&served);
+    served.github.set_public(true);
+    served.github.set_group_private_only(true);
+    let o = superci(&home, &["public_repos", "create", "acme/app"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let said = String::from_utf8_lossy(&superci(&home, &["status"]).stdout).into_owned();
-    assert!(said.contains("Public jobs   would wait: acme's runner group does not allow public repositories (acme/site); allow them at https://github.com/organizations/acme/settings/actions/runner-groups/1"), "{said}");
+    assert!(said.contains("Public jobs   would wait: acme's runner group does not allow public repositories (acme/app); allow them at https://github.com/organizations/acme/settings/actions/runner-groups/1"), "{said}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

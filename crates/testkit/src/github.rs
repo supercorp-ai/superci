@@ -38,6 +38,9 @@ struct Hub {
     next: u64,
     /// `acme/app` is public (anyone can open a pull request that runs code there).
     public: bool,
+    /// The organization's default runner group refuses public repositories (GitHub's default for an organization; here
+    /// it allows them unless set).
+    group_private_only: bool,
     /// The App is installed on chosen repositories only (not all of the organization's), or nowhere yet.
     selected: bool,
     nowhere: bool,
@@ -88,6 +91,9 @@ pub(crate) fn iso(ms: u64) -> String {
 impl GitHub {
     /// Makes `acme/app` public, or private again.
     pub fn set_public(&self, public: bool) { self.hub.lock().unwrap().public = public }
+
+    /// The organization's default runner group refuses public repositories' jobs, or allows them.
+    pub fn set_group_private_only(&self, only: bool) { self.hub.lock().unwrap().group_private_only = only }
 
     /// The App installed on chosen repositories only, or (`nowhere`) not installed anywhere yet.
     pub fn set_installed(&self, selected: bool, nowhere: bool) { let mut h = self.hub.lock().unwrap(); (h.selected, h.nowhere) = (selected, nowhere) }
@@ -457,6 +463,9 @@ impl GitHub {
             // A repository by its id (docs.github.com/rest/repos/repos#get-a-repository, as `/repositories/{id}`).
             ("GET", ["repositories", id]) => { drop(h); let r = self.repo(); if r["id"].to_string() == *id { ok(200, r) } else { ok(404, json!({ "message": "Not Found", "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository", "status": "404" })) } }
             ("GET", ["installation", "repositories"]) => { let selection = if h.selected { "selected" } else { "all" }; drop(h); ok(200, json!({ "total_count": 1, "repository_selection": selection, "repositories": [self.repo()] })) }
+            // The default runner group (docs.github.com/rest/actions/self-hosted-runner-groups#get-a-self-hosted-runner-group-for-an-organization).
+            ("GET", ["orgs", OWNER, "actions", "runner-groups", "1"]) => ok(200, json!({ "id": 1, "name": "Default", "visibility": "all", "default": true, "inherited": false,
+                "allows_public_repositories": !h.group_private_only, "restricted_to_workflows": false, "selected_workflows": [] })),
             // A runner for one job (docs.github.com/rest/actions/self-hosted-runners).
             // (A personal account's App registers its runners in each repository: the same, there.)
             ("POST", ["orgs", OWNER, "actions", "runners", "generate-jitconfig"] | ["repos", OWNER, "app", "actions", "runners", "generate-jitconfig"]) => {

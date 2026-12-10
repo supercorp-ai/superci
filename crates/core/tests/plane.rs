@@ -9539,7 +9539,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(asked("/settings/billing/"), billing + 1);
     assert!(!store.0.borrow().contains_key("vendor-read:acme:497222"));
-    read_at(now, "0.23.2");
+    read_at(now, "0.0.1");
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(asked("/settings/billing/"), billing + 2);
     // The organization's administration not given (optional): its plan as last read, nothing noted as denied.
