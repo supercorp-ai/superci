@@ -9510,6 +9510,18 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let (billing, apps) = (asked("/settings/billing/"), asked("/orgs/acme/installations"));
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!((asked("/settings/billing/"), asked("/orgs/acme/installations")), (billing, apps));
+    // Within a fifth of the plan's minutes (3,000 of 3,000): read again six minutes later, not an hour; and at once by
+    // another version of SuperCI. (When it was read, as 0.23.2 kept it, a key an hour: gone.)
+    let now = 1_790_000_000_000u64;
+    let read_at = |at: u64, version: &str| { store.0.borrow_mut().insert("vendor-read:acme".into(), serde_json::json!([at, version]).to_string()); };
+    read_at(now - 6 * 60_000, superci_core::plane::VERSION);
+    store.0.borrow_mut().insert("vendor-read:acme:497222".into(), now.to_string());
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert_eq!(asked("/settings/billing/"), billing + 1);
+    assert!(!store.0.borrow().contains_key("vendor-read:acme:497222"));
+    read_at(now, "0.23.2");
+    let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert_eq!(asked("/settings/billing/"), billing + 2);
     // The organization's administration not given (optional): its plan as last read, nothing noted as denied.
     refuse.set(true);
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));

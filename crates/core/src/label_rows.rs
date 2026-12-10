@@ -351,7 +351,13 @@ impl<'a> ControlPlane<'a> {
                 if old { let _ = self.forget_label_maps(app, i.id).await; }
                 if !self.label_rows_on() || !app.owner_is_org { continue }
                 let owner = app.owner.to_ascii_lowercase();
-                if !self.store.put_if_absent(&format!("vendor-read:{owner}:{}", now / 3_600_000), now.to_string()).await? { continue }
+                // (Once an hour; every five minutes while GitHub's own minutes are within a fifth of the plan's, so
+                // that its billing, hours late at worst, is not what lets them run out; and at once on a new version.)
+                let every = if self.github_minutes_near_end(&owner).await { 300_000 } else { 3_600_000 };
+                let key = format!("vendor-read:{owner}");
+                let last: Option<(u64, String)> = get_json(self.store, &key).await?;
+                if last.is_some_and(|(at, version)| version == crate::plane::VERSION && now.saturating_sub(at) < every) { continue }
+                put_json(self.store, &key, &(now, crate::plane::VERSION)).await?;
                 let token = self.installation_token(app, i.id).await?;
                 let api = app.api();
                 if let Ok(Some(plan)) = github::org_plan(self.http, &api, &token, &app.owner).await { self.store.put(&format!("{VENDOR_PLAN}{owner}"), plan).await? }
@@ -359,9 +365,23 @@ impl<'a> ControlPlane<'a> {
                 let _ = self.read_vendor_apps(&api, &token, &app.owner).await;
             }
         }
+        // (When each was read, as 0.23.2 and before kept it: a key an hour.)
+        for (k, _) in self.store.list("vendor-read:").await? { if k.matches(':').count() > 1 { self.store.delete(&k).await? } }
         // (What 0.22.0 kept: gone, its variables deleted where they could be.)
         for prefix in [LABEL_MAP, LABEL_FULL, LABEL_REPO] { for (k, _) in self.store.list(prefix).await? { self.store.delete(&k).await? } }
         Ok(())
+    }
+
+    /// Whether GitHub's row is in an order and its included minutes for an organization are within a fifth of the end
+    /// (as used minutes stand now: counted, or billed).
+    async fn github_minutes_near_end(&self, owner: &str) -> bool {
+        let Some(v) = vendors::VENDORS.iter().find(|v| v.word == "github") else { return false };
+        if !self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)) { return false }
+        let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
+        let plan = plan.as_deref().unwrap_or("free");
+        let used = self.vendor_usage(owner, v).await.map(|u| u.used).unwrap_or_default();
+        let (all, left) = (vendors::minutes_left(v, plan, 0.0), vendors::minutes_left(v, plan, used));
+        all.zip(left).is_some_and(|(all, left)| left < all / 5.0)
     }
 
     /// Leaving: each repository's variable written by 0.22.0, of those the installation sees, deleted; how many.
