@@ -9350,6 +9350,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let dispatches = |clouds: &FakeClouds| clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches") && c.0 == "POST").map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).collect::<Vec<_>>();
     let job = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:{id}")]).unwrap();
     let run = |config: &Config, r: Request| run_label(&store, &clouds, &wakes, &cache, config, r);
+    // The branch the dashboard's link commits the carrier on: the repository's default one, as GitHub says.
+    assert_eq!(json(&run(&config, get("/github/default-branch?repo=acme/app").with_header("authorization", "Bearer dashboard-session-key-1")))["branch"], "main");
     // No carrier in the repository: the runner services are passed over, and SuperCI's own runners take it.
     assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
     assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));

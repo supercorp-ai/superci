@@ -2338,6 +2338,7 @@ impl<'a> ControlPlane<'a> {
             ("POST", "/runs/tree") if self.dashboard(&req) || self.run_key(&req).is_some() => self.tree_part(&url, &req, &plane_url).await,
             // A carrier's job on a vendor's machine, with GitHub's token for it: the runner configuration it carries.
             ("POST", "/carrier") => self.carrier_config(&req).await,
+            ("GET", "/github/default-branch") if self.dashboard(&req) => self.default_branch(&url).await,
             ("POST", "/runs") if self.dashboard(&req) => self.create_run(&req, &plane_url, None).await,
             ("POST", "/runs") if self.run_key(&req).is_some() => { let k = self.run_key(&req); self.create_run(&req, &plane_url, k).await }
             ("POST", p) if p.starts_with("/runs/") && p.ends_with("/cancel") && (self.dashboard(&req) || self.run_key(&req).is_some()) => { let github_too = self.dashboard(&req); self.cancel_run(p, &plane_url, github_too).await }

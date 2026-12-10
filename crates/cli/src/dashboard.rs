@@ -4596,6 +4596,14 @@ impl Dashboard {
                 // (A runner service connected or removed: back to Providers, where that is done.)
                 if ["vendor_add", "vendor_remove"].contains(&field("action").as_str()) { return Ok(Response::redirect("/?p=providers")) }
                 // (A repository routed or kept out on Repositories: back there.)
+                // (Added: on to GitHub's page that commits the carrier on the repository's default branch, filled in.)
+                if field("action") == "carrier_add" {
+                    let repo = field("repo").trim().to_string();
+                    return Ok(match cloudflare::plane_get(plane.url(), &self.status_key, &format!("/github/default-branch?repo={repo}")) {
+                        Ok(b) => Response::redirect(&carrier_link(&repo, b["branch"].as_str().unwrap_or("main"))),
+                        Err(e) => message(502, "Added, but its default branch could not be read", &esc(&format!("{e}. Run `superci repositories update` in its checkout instead."))),
+                    })
+                }
                 if field("action").starts_with("carrier_") { return Ok(Response::redirect("/?p=repos")) }
                 Ok(Response::redirect(if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
             }
@@ -7504,14 +7512,19 @@ fn routed_card(v: &PlaneView) -> String {
     let rows: String = v.routing().carriers.iter().map(|repo| format!(r#"<div class="pick">{}<span><strong>{}</strong><small>Has SuperCI's carrier</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "carrier_remove", "Remove"))).collect();
     let rows = if rows.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
     // (GitHub's page for a new file on the default branch, with the carrier in it: one commit. `HEAD` is the default branch.)
-    let link = format!("/new/HEAD?filename=.github/workflows/{}&value={}", superci_core::plane::CARRIER_FILE, url::form_urlencoded::byte_serialize(superci_core::plane::CARRIER_YML.as_bytes()).collect::<String>().replace('+', "%20"));
-    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services' machines: each has SuperCI's carrier, a workflow it starts there to run the job. Commit it on GitHub's page (filled in), then add the repository here, or run `superci repositories update` in its checkout.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px" onsubmit="window.open('https://github.com/'+this.repo.value.trim()+this.dataset.link,'_blank')" data-link="{}"><input type="hidden" name="action" value="carrier_add"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Commit on GitHub and add</button></form></section>"#, esc(&link))
+    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services' machines: each has SuperCI's carrier, a workflow it starts there to run the job. Add one here and commit it on GitHub's page that opens (filled in), or run `superci repositories update` in its checkout.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Commit on GitHub and add</button></form></section>"#)
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
 fn account_provider<'a>(records: &'a Records, account: &'a str) -> &'a str { records.accounts.iter().find(|a| a.name == account).map_or(account, |a| a.provider.as_str()) }
 
 /// A repository's full name as GitHub writes it: owner/name.
+/// GitHub's new-file page for a repository's carrier on a branch, filled in (it takes a branch's name, not `HEAD`).
+fn carrier_link(repo: &str, branch: &str) -> String {
+    let enc = |t: &str| url::form_urlencoded::byte_serialize(t.as_bytes()).collect::<String>().replace('+', "%20");
+    format!("https://github.com/{repo}/new/{}?filename=.github/workflows/{}&value={}", enc(branch), superci_core::plane::CARRIER_FILE, enc(superci_core::plane::CARRIER_YML))
+}
+
 fn valid_repo(repo: &str) -> bool {
     let mut p = repo.split('/');
     matches!((p.next(), p.next(), p.next()), (Some(o), Some(r), None) if github::valid_login(o) && !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
@@ -10617,7 +10630,8 @@ mod tests {
         // without label rows.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         let card = routed_card(&repos);
-        for said in ["acme/web", "Has SuperCI's carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"placeholder="owner/name""#, "/new/HEAD?filename=.github/workflows/superci.yml&amp;value=%23%20SuperCI", "Commit on GitHub and add"] { assert!(card.contains(said), "{said}\n\n{card}") }
+        for said in ["acme/web", "Has SuperCI's carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"placeholder="owner/name""#, r#"target="_blank""#, "Commit on GitHub and add"] { assert!(card.contains(said), "{said}\n\n{card}") }
+        assert!(carrier_link("acme/app", "release/1").starts_with("https://github.com/acme/app/new/release%2F1?filename=.github/workflows/superci.yml&value=%23%20SuperCI"));
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
         // Taken out of the order: said so, and no menu.

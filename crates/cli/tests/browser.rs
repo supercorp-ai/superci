@@ -4242,6 +4242,14 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         assert!(status >= 400 && text.contains(said), "{fields:?}: {status} {text}");
         assert_eq!(routing(), before, "{fields:?}: nothing changed");
     }
+    // A repository's carrier added: its default branch read (GitHub's new-file page takes a branch's name, not HEAD),
+    // and on to that page; one whose owner has no App here: added, and said, with the other way to set it up.
+    served.github.answer_at("GET", "/repos/acme/app", 200, r#"{"full_name":"acme/app","default_branch":"trunk"}"#);
+    assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app")]).1, "redirected");
+    until("the carrier added", || routing()["carriers"] == serde_json::json!(["acme/app"]));
+    assert!(served.github.asked.lock().unwrap().iter().any(|a| a.ends_with("/repos/acme/app")), "{:?}", served.github.asked.lock().unwrap());
+    let (status, text) = post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "other/app")]);
+    assert!(status == 502 && text.contains("Added, but its default branch could not be read") && text.contains("superci repositories update"), "{status} {text}");
     // Left out: a limit that is no amount, a largest machine out of range (or the standard one).
     for usd in ["-5", "abc", "0"] {
         post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", usd)]);

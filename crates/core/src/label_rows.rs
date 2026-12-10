@@ -267,12 +267,26 @@ impl<'a> ControlPlane<'a> {
     /// A job carried to a runner service's machine: its runner's configuration (`jit`, and the check of the job GitHub
     /// gives it, in a queue with rules) kept for the carrier, and the carrier started at GitHub on the service's label
     /// (the repository's `superci.yml`, on its own branch).
-    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, check: Option<&str>, v: &Vendor, m: &Machine) -> Result<()> {
-        let owner = job.repo.split('/').next().unwrap_or_default().to_string();
+    /// The App of a repository's owner, and a token of its installation there.
+    async fn app_for(&self, repo: &str) -> Result<(&App, String)> {
+        let owner = repo.split('/').next().unwrap_or_default().to_string();
         let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(&owner)).ok_or(format!("no GitHub App of {owner}'s here to start its carrier with"))?;
+        let installation = github::installations(self.http, app, self.clock.now_ms()).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or(format!("the App is not installed on {owner}"))?;
+        Ok((app, self.installation_token(app, installation.id).await?))
+    }
+
+    /// `GET /github/default-branch?repo=OWNER/NAME`: the branch the dashboard's link commits the carrier on (GitHub's
+    /// new-file page takes a branch's name, not `HEAD`).
+    pub(super) async fn default_branch(&self, url: &url::Url) -> Result<Response> {
+        let repo = url.query_pairs().find(|(k, _)| k == "repo").map(|(_, v)| v.into_owned()).unwrap_or_default();
+        let (app, gh) = self.app_for(&repo).await?;
+        let branch = github::repository(self.http, &app.api(), &gh, &repo).await?["default_branch"].as_str().unwrap_or("main").to_string();
+        Ok(Response::json(&serde_json::json!({ "branch": branch })))
+    }
+
+    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, check: Option<&str>, v: &Vendor, m: &Machine) -> Result<()> {
+        let (app, gh) = self.app_for(&job.repo).await?;
         let now = self.clock.now_ms();
-        let installation = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or(format!("the App is not installed on {owner}"))?;
-        let gh = self.installation_token(app, installation.id).await?;
         let check = check.map(|link| if m.os == "windows" { crate::aws::check_hook_windows(link) } else { crate::aws::check_hook(link) }).transpose()?;
         let nonce = crate::crypto::random_token(24);
         let workflow = match job.provider.as_str() {
