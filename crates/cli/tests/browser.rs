@@ -4859,6 +4859,8 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&format!("{} && !({})", reads("Passed over: it takes no carried jobs"), reads("Carriers")));
     post(&mut b, "/routing", &[("action", "vendor_remove"), ("cloud", "avrea")]);
     // Up to $20 a month past its free minutes, set there: back on its page, said so.
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
     b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
     // Removed from its page: out of the CI.

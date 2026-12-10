@@ -210,7 +210,7 @@ mod tests {
         let l = |fork: &str, label: &str| format!("    runs-on: {}", line(fork, label));
         assert_eq!(changed.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>(), [
             ("    runs-on: superci/cpu=8 # fast".to_string(), format!("{} # fast", l("ubuntu-latest", "superci/cpu=8"))),
-            ("    runs-on: \"ubuntu-22.04\"".into(), l("ubuntu-22.04", "superci")),
+            ("    runs-on: \"ubuntu-22.04\"".into(), l("ubuntu-22.04", "superci/image=ubuntu24")),
             ("    runs-on: superci/gpu=any".into(), l("ubuntu-latest", "superci/gpu=any")),
             ("    runs-on: superci".into(), l("ubuntu-latest", "superci")),
             ("    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/old'] || 'ubuntu-latest' }}".into(), l("ubuntu-latest", "superci")),
