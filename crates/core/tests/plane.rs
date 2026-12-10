@@ -9513,8 +9513,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // What 0.22.0 kept of the variables it wrote: deleted at the next sweep (where the installation sees them), with
     // what it kept beside them, label rows or not. A personal account's App: no plan read.
     for (k, v) in [("label-map:acme/app", r#"{"ci.yml/jobs/a":"blacksmith-2vcpu-ubuntu-2404"}"#), ("label-map:acme/gone", "{}"), ("label-full:acme/app", "3"), ("label-repo:acme:acme/app", "1")] { store2.0.borrow_mut().insert(k.into(), v.into()); }
-    let _ = block_on(plane.alarm());
-    assert!(quiet.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.ends_with("/repos/acme/app/actions/variables/SUPERCI")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-")), "{:?}", store2.0.borrow().keys().collect::<Vec<_>>());
+    let _ = block_on(ControlPlane { store: &store2, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert!(clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.ends_with("/repos/acme/app/actions/variables/SUPERCI")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-")), "{:?}", store2.0.borrow().keys().collect::<Vec<_>>());
     let mut personal = config.clone();
     personal.app = Some(App { owner_is_org: false, ..app() });
     personal.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
