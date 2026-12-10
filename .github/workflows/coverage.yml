@@ -64,7 +64,7 @@ jobs:
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   tested:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
     timeout-minutes: 5
     permissions:
       contents: read
