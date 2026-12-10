@@ -391,9 +391,12 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
 /// run it (whether one has room now is for `offer`), or why not, and whether that is for now only (none of its
 /// computers is on) or for good (too large for each, or of another architecture).
 pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (bool, String)> {
-    let tried: Vec<std::result::Result<Size, String>> = hosts.iter().filter(|h| h.on(now)).map(|h| h.capacity().fit(spec)).collect();
+    // (Each with whether it is of the job's architecture and system: why one of those cannot run it is said first, not
+    // that another computer is of another architecture.)
+    let tried: Vec<(bool, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| { let c = h.capacity(); (c.arch.iter().any(|a| a == spec.arch()) && c.os.iter().any(|o| o == spec.os()), c.fit(spec)) }).collect();
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
-    tried.iter().find_map(|t| t.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", tried.iter().find_map(|t| t.as_ref().err()).cloned().unwrap_or_default())))
+    let why = || tried.iter().filter(|t| t.0).chain(tried.iter()).find_map(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
+    tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
 /// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id and name, or none when
