@@ -9542,8 +9542,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert!(!quiet.calls.borrow().iter().any(|c| c.1 == "https://api.github.com/orgs/acme"));
     let status = json(&block_on(ControlPlane { store: &store2, http: &quiet, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!((status["label_rows"]["owners"][0]["plan"].clone(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].clone()), (serde_json::Value::Null, serde_json::Value::Null));
-    // What 0.22.0 kept goes all the same with no App here, an App installed nowhere, or an installation whose token
-    // GitHub refuses (its plan then not read either).
+    // What 0.22.0 kept goes all the same with no App here or an App installed nowhere; an installation whose token
+    // GitHub refuses keeps it (its variable still there) for the next sweep, its plan not read either.
     let installs = Cel::new("[]");
     let refusing = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/app/installations").then(|| Response::new(200, "application/json", installs.borrow().to_string())));
     let mut on = config.clone();
@@ -9555,7 +9555,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
         let store3 = Mem::default();
         store3.0.borrow_mut().insert("label-map:acme/app".into(), "{}".into());
         let _ = block_on(ControlPlane { store: &store3, http: &refusing, clock: &FixedClock, timer: &wakes, config, cache: &Cache::default(), containers: None }.alarm());
-        assert!(!store3.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-plan")), "{list}: {:?}", store3.0.borrow().keys().collect::<Vec<_>>());
+        let kept = store3.0.borrow().keys().filter(|k| k.starts_with("label-") || k.starts_with("vendor-plan")).cloned().collect::<Vec<_>>();
+        assert_eq!(kept, if list.contains("99") { vec!["label-map:acme/app".to_string()] } else { vec![] }, "{list}");
     }
     assert!(!refusing.0.calls.borrow().iter().any(|c| c.0 == "DELETE"));
     // Leaving: the variables 0.22.0 wrote deleted before the App is let go of (one in a repository the App no longer
