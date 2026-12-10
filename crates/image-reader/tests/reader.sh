@@ -8,8 +8,11 @@ cd /srv && cp -r /t/out /srv/out
 cp -r /srv/out/$PIN /srv/bad && mkdir -p /srv/badroot && mv /srv/bad /srv/badroot/$PIN && printf 'XXXX' | dd of=/srv/badroot/$PIN/p/000020 bs=1 seek=100 conv=notrunc 2>/dev/null
 mkdir -p /srv/otherroot && cp -r /srv/out/$PIN /srv/otherroot/$PIN && sed -i 's/"piece":1048576/"piece":1048576 /' /srv/otherroot/$PIN/index.json
 mkdir -p /srv/hotroot && cp -r /srv/out/$PIN /srv/hotroot/$PIN && echo '[5,6,7]' > /srv/hotroot/$PIN/hot.json
+# (A server started in the background: waited for until it answers, ten seconds at most, never a fixed sleep: a busy
+# machine starts Python slower than that.)
+listening() { for i in $(seq 1 100); do (exec 3<>/dev/tcp/127.0.0.1/$1) 2>/dev/null && return; sleep 0.1; done; }
 (cd /srv && python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &)
-sleep 1
+listening 8000
 pass=0; fail=0
 ok() { if [ "$2" = "$3" ]; then echo "ok   $1 (${SECONDS} s)"; pass=$((pass+1)); else echo "FAIL $1 (${SECONDS} s): got '$2', expected '$3'"; fail=$((fail+1)); fi; }
 start_at() { # address, cache name, extra args
@@ -154,7 +157,7 @@ class Slow(http.server.SimpleHTTPRequestHandler):
 http.server.ThreadingHTTPServer(('127.0.0.1', 8002), functools.partial(Slow, directory='/srv')).serve_forever()
 PY
 (python3 /srv/slow.py >/dev/null 2>&1 &)
-sleep 1
+listening 8002
 start_at "http://127.0.0.1:8002/out/$PIN" o --parallel 1 --ahead 4
 ok "one slow fetcher: files read" "$(sums o | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
 
@@ -175,7 +178,7 @@ class Cut(http.server.SimpleHTTPRequestHandler):
 http.server.ThreadingHTTPServer(('127.0.0.1', 8003), functools.partial(Cut, directory='/srv')).serve_forever()
 PY
 (python3 /srv/cut.py >/dev/null 2>&1 &)
-sleep 1
+listening 8003
 start_at http://127.0.0.1:8003/cutroot q
 sums q > /dev/null
 ok "a piece the address has not is said" "$(grep -c '^piece 5: ' /mnt/q/log | sed 's/[1-9][0-9]*/some/')" some
