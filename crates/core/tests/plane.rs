@@ -9363,7 +9363,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let d = dispatches(&clouds.0).pop().unwrap();
     assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("superci"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", d["inputs"]["nonce"].as_str().unwrap())]).unwrap();
-    assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("superci"), true, true), "in a queue that takes no fork's job: the runner checks it ({kept})");
+    assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("superci"), false, true), "the standard queue takes forks' jobs: nothing to check ({kept})");
     // A machine no runner service in the order has (6 CPUs): the next row that runs it.
     run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
     assert_eq!(job(10)["cloud"], "cloudflare");
@@ -9420,7 +9420,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     run(&config, vendor_job("completed", 509, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 100));
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
-    let goes = |config: &Config, id: u64| { run(config, labelled("queued", id, "acme/app", None, "superci/cpu=4")); job(id)["cloud"].as_str().unwrap_or_default().to_string() };
+    let goes_as = |config: &Config, id: u64, label: &str| { run(config, labelled("queued", id, "acme/app", None, label)); job(id)["cloud"].as_str().unwrap_or_default().to_string() };
+    let goes = |config: &Config, id: u64| goes_as(config, id, "superci/cpu=4");
     assert_eq!(goes(&config, 20), "cloudflare");
     config.routing.order[0] = Pool { free: Some(false), monthly_usd: Some(5.0), ..Pool::of("blacksmith") };
     assert_eq!(goes(&config, 21), "blacksmith");
@@ -9446,7 +9447,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     config.routing.order = vec![Pool::of("github"), Pool::of("cloudflare")];
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
-    assert_eq!(goes(&config, 26), "github");
+    assert_eq!(goes_as(&config, 26, "superci/cpu=2"), "github");
     assert_eq!(dispatches(&clouds.0).pop().unwrap()["inputs"]["runner"], "ubuntu-24.04");
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
@@ -9454,7 +9455,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
-    assert_eq!(goes(&config, 27), "cloudflare");
+    assert_eq!(goes_as(&config, 27, "superci/cpu=2"), "cloudflare");
     // (Within the hour: nothing read again.)
     let asked = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
     let (billing, apps) = (asked("/settings/billing/"), asked("/orgs/acme/installations"));
@@ -9469,14 +9470,16 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     billed.set(0.0);
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed"));
     // Windows on GitHub's machine, in a queue that takes no fork's job: the check its runner makes, for Windows.
-    let w = { run(&config, labelled("queued", 28, "acme/app", None, "superci/os=windows")); dispatches(&clouds.0).pop().unwrap() };
+    let mut checked = config.clone();
+    checked.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into(), "cloudflare".into()], ..Default::default() }];
+    let w = { run(&checked, labelled("queued", 28, "acme/app", None, "superci/os=windows")); dispatches(&clouds.0).pop().unwrap() };
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", w["inputs"]["nonce"].as_str().unwrap())]).unwrap();
     use base64::Engine;
     assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().contains("Invoke-WebRequest"), "{kept}");
     // The carrier only on the default branch (committed from the dashboard): started there, and only a carrier of
     // that branch is given the job. On neither: said, with how to put it back (a single row: as it said it).
     on_main.set(true);
-    assert_eq!(goes(&config, 29), "github");
+    assert_eq!(goes_as(&config, 29, "superci/cpu=2"), "github");
     let d = dispatches(&clouds.0);
     assert_eq!(d[d.len() - 2..].iter().map(|d| d["ref"].as_str().unwrap()).collect::<Vec<_>>(), ["superci", "main"]);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("carrier:{}", d[d.len() - 1]["inputs"]["nonce"].as_str().unwrap())]).unwrap()["branch"], "main");
@@ -9633,6 +9636,7 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     // A repository of an owner with no App here, or whose App is not installed: said (Groundbox its only row).
     let mut more = config.clone();
     more.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["groundbox".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    more.routing.order = vec![Pool::of("groundbox")];
     more.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
     more.routing.carriers = vec!["acme/app".into(), "nobody/app".into(), "beta/app".into()];
     more.more_apps.push(App { id: 101, owner: "gamma".into(), ..app() });

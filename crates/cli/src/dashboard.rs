@@ -4418,7 +4418,7 @@ impl Dashboard {
                         let repo = field("repo").trim().to_string();
                         if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
                         routing.carriers.retain(|r| !r.eq_ignore_ascii_case(&repo));
-                        if field("action") == "carrier_add" && field("github") == "commit" { routing.carriers.push(repo) }
+                        if field("action") == "carrier_add" { routing.carriers.push(repo) }
                     }
                     // A vendor's row (its machines reached by their labels): added at the end of the rows in the
                     // order, or taken out of it whole (nothing of it is anywhere else).
