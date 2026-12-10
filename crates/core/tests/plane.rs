@@ -304,6 +304,13 @@ fn online_only_public_documents_and_a_yes_no_health() {
     for path in ["/", "/setup?token=x", "/api/status", "/github/start", "/aws/connect"] { assert_eq!(run(get(path)).status, 404, "{path}"); }
     assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": false, "gitlab": false, "installed": false, "aws": false, "runners": false, "version": superci_core::plane::VERSION }));
     assert_eq!(json(&run(get("/.well-known/openid-configuration")))["issuer"], PLANE_URL);
+    // Runners without a cloud: a runner of your own computers, or a runner service's row (GitHub's own) in an order.
+    let health = |config: &Config| json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(get("/health"))))["runners"].clone();
+    let mut computers = Config::new(PLANE_ID.into());
+    computers.records = superci_core::plane::Records { accounts: vec![superci_core::plane::Account { name: "office".into(), provider: superci_core::hosts::PROVIDER.into(), cloud_id: None }], runners: vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }], ..Default::default() };
+    let mut github = Config::new(PLANE_ID.into());
+    github.routing.order = vec![superci_core::plane::Pool::of("github")];
+    assert_eq!((health(&computers), health(&github)), (serde_json::json!(true), serde_json::json!(true)));
     let jwk = &json(&run(get("/.well-known/jwks.json")))["keys"][0];
     assert_eq!((jwk["crv"].as_str(), jwk.get("d")), (Some("P-256"), None), "public key only");
     assert_eq!(run(report("anything", &role_arn("123456789012", PLANE_ID))).status, 409, "no connection in progress");
@@ -7341,7 +7348,7 @@ fn an_app_installed_nowhere_has_no_public_repositories_and_nothing_to_uninstall_
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     let key = |r: Request| r.with_header("authorization", "Bearer dashboard-session-key-1");
-    assert_eq!(json(&run(key(get("/github/public-repos")))), serde_json::json!({ "repos": [], "failed": [] }));
+    assert_eq!(json(&run(key(get("/github/public-repos")))), serde_json::json!({ "repos": [], "private": [], "failed": [] }));
     assert_eq!(json(&run(key(Request::new("POST", &format!("{PLANE_URL}/github/uninstall")).with_body(r#"{"app":100}"#))))["github_installations"], 0);
     // Leaving: GitHub fails for each App, said for each; GitLab's runner kept without its id is forgotten all the same.
     refused.set(true);
@@ -9321,9 +9328,13 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
         ("GET", u) if u.starts_with("https://api.github.com/installation/repositories") => answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/app", "id": 1001, "private": true }, { "full_name": "acme/site", "id": 1002, "private": false }] })),
-        ("GET", u) if u == "https://api.github.com/organizations/acme/settings/billing/usage/summary?year=2026&month=9" => answer(200, serde_json::json!({ "usageItems": [
-            { "product": "Actions", "sku": "actions_linux", "grossQuantity": billed.get() }, { "product": "Actions", "sku": "actions_macos", "grossQuantity": 1.0 },
-            { "product": "Actions", "sku": "actions_windows", "grossQuantity": 5.0 }, { "product": "Actions", "sku": "actions_storage", "grossQuantity": 0.17 }, { "product": "Actions", "sku": "actions_linux_4_core", "grossQuantity": 50.0 }] })),
+        // (Its usage by repository: acme/site is public, its minutes free and not counted; storage and larger or Arm
+        // machines are never included minutes.)
+        ("GET", u) if u == "https://api.github.com/orgs/acme/repos?type=public&per_page=100&page=1" => answer(200, serde_json::json!([{ "name": "site", "private": false }])),
+        ("GET", u) if u == "https://api.github.com/organizations/acme/settings/billing/usage?year=2026&month=9" => answer(200, serde_json::json!({ "usageItems": [
+            { "product": "actions", "sku": "Actions Linux", "quantity": billed.get(), "repositoryName": "app" }, { "product": "actions", "sku": "Actions macOS 3-core", "quantity": 1.0, "repositoryName": "app" },
+            { "product": "actions", "sku": "Actions Windows", "quantity": 5.0, "repositoryName": "gone" }, { "product": "actions", "sku": "Actions storage", "quantity": 0.17, "repositoryName": "app" },
+            { "product": "actions", "sku": "Actions Linux ARM", "quantity": 50.0, "repositoryName": "app" }, { "product": "actions", "sku": "Actions Linux", "quantity": 90_000.0, "repositoryName": "Site" }] })),
         ("GET", "https://api.github.com/repos/acme/app") => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main" })),
         ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
             let branch = serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default()["ref"].as_str().unwrap_or_default().to_string();

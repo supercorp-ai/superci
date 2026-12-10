@@ -4834,6 +4834,19 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("Through its GitHub App"));
     b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
+    // Its carriers: the repositories its App sees, here acme/app without one (and Providers says it needs one); added
+    // (GitHub's page aside), it has it, there and on Providers.
+    b.wait(&format!("{} && {}", reads("Carriers"), reads("acme/app No carrier: its jobs go to the next runner in their queue")));
+    assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app"), ("back", "blacksmith")]).1, "redirected");
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&reads("acme/app Has the carrier"));
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&reads("its carrier in 1 repository"));
+    post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "acme/app"), ("back", "blacksmith")]);
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&reads("Needs a carrier"));
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
     // Up to $20 a month past its free minutes, set there: back on its page, said so.
     b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));

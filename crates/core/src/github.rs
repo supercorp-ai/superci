@@ -152,29 +152,28 @@ pub async fn installations(http: &dyn Http, app: &App, now_ms: u64) -> Result<Ve
     }).collect()).unwrap_or_default())
 }
 
-/// The public repositories an installation can see (its jobs come only from repositories it is installed on).
-pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Result<Vec<String>> { repositories(http, api, token, false).await }
-
-/// The public, or private, repositories an installation can see.
-pub async fn repositories(http: &dyn Http, api: &str, token: &str, private: bool) -> Result<Vec<String>> {
-    Ok(installation_repos(http, api, token).await?.into_iter().filter(|r| r.2 == private).map(|r| r.0).collect())
-}
-
 /// An organization's plan as GitHub names it ("free", "team", "enterprise"): told to an App with organization
 /// administration (read); None when GitHub does not say.
 pub async fn org_plan(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Option<String>> {
     Ok(gh(http, api, "GET", &format!("/orgs/{org}"), token, None).await?["plan"]["name"].as_str().map(str::to_string))
 }
 
-/// GitHub's own Actions minutes an organization used in a month, as its included minutes count them (a Linux minute
-/// one, Windows two, macOS ten; larger machines are never included and not counted): from its billing summary, which
-/// needs organization administration (read).
+/// GitHub's own Actions minutes an organization's private repositories used in a month, as its included minutes
+/// count them (a Linux minute one, Windows two, macOS ten; larger machines are never included and not counted; a
+/// public repository's minutes are free and use none of them): from its billing usage by repository, which needs
+/// organization administration (read). A repository not among its public ones (one deleted, too) counts.
 pub async fn billing_minutes(http: &dyn Http, api: &str, token: &str, org: &str, year: i64, month: u32) -> Result<f64> {
-    let v = gh(http, api, "GET", &format!("/organizations/{org}/settings/billing/usage/summary?year={year}&month={month}"), token, None).await?;
-    Ok(v["usageItems"].as_array().into_iter().flatten().map(|i| {
-        let factor = match i["sku"].as_str().unwrap_or_default() { "actions_linux" => 1.0, "actions_windows" => 2.0, "actions_macos" => 10.0, _ => 0.0 };
-        i["grossQuantity"].as_f64().unwrap_or(0.0) * factor
+    let public = public_repos(http, api, token, org).await?;
+    let v = gh(http, api, "GET", &format!("/organizations/{org}/settings/billing/usage?year={year}&month={month}"), token, None).await?;
+    Ok(v["usageItems"].as_array().into_iter().flatten().filter(|i| !public.iter().any(|p| i["repositoryName"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(p)))).map(|i| {
+        let factor = match i["sku"].as_str().unwrap_or_default() { "Actions Linux" => 1.0, "Actions Windows" => 2.0, "Actions macOS 3-core" => 10.0, _ => 0.0 };
+        i["quantity"].as_f64().unwrap_or(0.0) * factor
     }).sum())
+}
+
+/// An organization's public repositories by name (without the owner).
+async fn public_repos(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<String>> {
+    Ok(pages(http, api, token, &format!("/orgs/{org}/repos?type=public&per_page=100"), None).await?.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
 }
 
 /// The Apps installed on an organization, by slug (a vendor's is how its machines take the organization's jobs):
@@ -191,13 +190,19 @@ pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workf
 
 /// The repositories an installation can see: name, GitHub's id, and whether private (ten pages at most: a thousand).
 pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Result<Vec<(String, u64, bool)>> {
+    Ok(pages(http, api, token, "/installation/repositories?per_page=100", Some("repositories")).await?.iter().map(|x| (x["full_name"].as_str().unwrap_or_default().to_string(), x["id"].as_u64().unwrap_or_default(), x["private"] == true)).collect())
+}
+
+/// Every item of a list GitHub gives a hundred a page (in `field`, or the answer itself; ten pages at most: a thousand).
+async fn pages(http: &dyn Http, api: &str, token: &str, path: &str, field: Option<&str>) -> Result<Vec<serde_json::Value>> {
     let (mut out, mut page) = (vec![], 0);
     loop {
         page += 1;
-        let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
-        let repos = r["repositories"].as_array().cloned().unwrap_or_default();
-        out.extend(repos.iter().map(|x| (x["full_name"].as_str().unwrap_or_default().to_string(), x["id"].as_u64().unwrap_or_default(), x["private"] == true)));
-        if repos.len() < 100 || page == 10 { return Ok(out) }
+        let r = gh(http, api, "GET", &format!("{path}&page={page}"), token, None).await?;
+        let items = field.map_or(&r, |f| &r[f]).as_array().cloned().unwrap_or_default();
+        let got = items.len();
+        out.extend(items);
+        if got < 100 || page == 10 { return Ok(out) }
     }
 }
 
@@ -632,9 +637,9 @@ mod tests {
         assert!(waiting.is_empty());
         assert!(run(waiting_jobs(&Answers(|_| answer(200, serde_json::json!({ "workflow_runs": [] }))), API, "t", "acme/app", false)).unwrap().is_empty());
         // A thousand repositories at most, a hundred a page; fewer, the last page.
-        let full = run(public_repositories(&Answers(|_| answer(200, serde_json::json!({ "repositories": vec![serde_json::json!({ "full_name": "acme/x", "private": false }); 100] }))), API, "t")).unwrap();
+        let full = run(installation_repos(&Answers(|_| answer(200, serde_json::json!({ "repositories": vec![serde_json::json!({ "full_name": "acme/x", "private": false }); 100] }))), API, "t")).unwrap();
         assert_eq!(full.len(), 1000);
-        assert_eq!(run(public_repositories(&Answers(|_| answer(200, serde_json::json!({ "repositories": [{ "full_name": "acme/x", "private": false }, { "full_name": "acme/y", "private": true }] }))), API, "t")).unwrap(), ["acme/x"]);
+        assert_eq!(run(installation_repos(&Answers(|_| answer(200, serde_json::json!({ "repositories": [{ "full_name": "acme/x", "private": false, "id": 1 }, { "full_name": "acme/y", "private": true, "id": 2 }] }))), API, "t")).unwrap(), [("acme/x".to_string(), 1, false), ("acme/y".to_string(), 2, true)]);
     }
 
     #[test]

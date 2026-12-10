@@ -321,7 +321,7 @@ pub struct Cache {
     /// Each GitLab connection's token as GitLab last said it (its scopes; its last day, or that GitLab refuses it).
     gitlab_tokens: RefCell<HashMap<String, (Option<Vec<String>>, serde_json::Value, u64)>>,
     /// The public repositories the App is installed on, and until when they are taken as current.
-    public_repos: RefCell<Option<(Vec<String>, u64)>>,
+    public_repos: RefCell<Option<(Vec<String>, Vec<String>, u64)>>,
     /// The control plane's own network per AWS region (None: not made there), and until when it is taken as current.
     network: RefCell<HashMap<String, (Option<aws::Network>, u64)>>,
     /// Whether a region's cache bucket has this version's `superci-cache`, and until when that is taken as current.
@@ -2038,7 +2038,8 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/.well-known/jwks.json") => Ok(Response::json(&serde_json::json!({ "keys": [self.identity().await?.signing.public_jwk()?] }))),
             ("GET", "/health") => {
                 let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
-                let runners = aws || !self.config.launchers.is_empty() || self.own_containers();
+                // (Runners: a cloud's, your own computers' or a runner service's row in an order: each can take a job.)
+                let runners = aws || !self.config.launchers.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
                 let moved_to = get_json::<String>(self.store, "moved_to").await?;
                 let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
                 // Moved: another control plane took over (the dashboard shows it as not in use). Standby: taking over,
@@ -2226,32 +2227,33 @@ impl<'a> ControlPlane<'a> {
                 put_json(self.store, "moved_to", &to).await?;
                 Ok(Response::json(&serde_json::json!({ "moved_to": to })))
             }
-            // The public repositories the App is installed on, for the dashboard to allow them one by one (read again
-            // after five minutes).
+            // The public repositories the App is installed on, for the dashboard to allow them one by one, and its
+            // private ones (with the public, where a runner service's carrier goes) (read again after five minutes).
             ("GET", "/github/public-repos") if self.dashboard(&req) => {
                 let now = self.clock.now_ms();
-                if let Some((repos, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&serde_json::json!({ "repos": repos }))) } }
+                if let Some((repos, private, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private }))) } }
                 if self.config.app.is_none() { return Err("no GitHub App".into()) }
                 // Each App by itself: one that GitHub no longer answers for (deleted there) does not hide the others'.
-                let (mut repos, mut failed) = (vec![], vec![]);
+                let (mut repos, mut private, mut failed) = (vec![], vec![], vec![]);
                 // (At least the first App: the loop is written out, as one over none never happens.)
                 let mut apps = self.config.apps();
                 loop {
                     let Some(app) = apps.next() else { break };
-                    let of_app: Result<Vec<String>> = async {
+                    let of_app: Result<Vec<(String, u64, bool)>> = async {
                         let mut out = vec![];
                         for i in github::installations(self.http, app, now).await? {
                             let token = self.installation_token(app, i.id).await?;
-                            out.extend(github::public_repositories(self.http, &app.api(), &token).await?);
+                            out.extend(github::installation_repos(self.http, &app.api(), &token).await?);
                         }
                         Ok(out)
                     }.await;
-                    match of_app { Ok(r) => repos.extend(r), Err(e) => failed.push(format!("{}: {}", app.owner, e.chars().take(200).collect::<String>())) }
+                    match of_app { Ok(r) => for (name, _, hidden) in r { if hidden { private.push(name) } else { repos.push(name) } }, Err(e) => failed.push(format!("{}: {}", app.owner, e.chars().take(200).collect::<String>())) }
                 }
-                if repos.is_empty() && !failed.is_empty() { return Err(failed.join("; ")) }
+                if !failed.is_empty() && repos.len() + private.len() == 0 { return Err(failed.join("; ")) }
                 repos.sort();
-                if failed.is_empty() { *self.cache.public_repos.borrow_mut() = Some((repos.clone(), now + 300_000)); }
-                Ok(Response::json(&serde_json::json!({ "repos": repos, "failed": failed })))
+                private.sort();
+                if failed.is_empty() { *self.cache.public_repos.borrow_mut() = Some((repos.clone(), private.clone(), now + 300_000)); }
+                Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private, "failed": failed })))
             }
             // The dashboard gave a cloud the permissions this version asks for: what it refused before is forgotten.
             // An organization removed: its App (one of the further ones) is uninstalled where it is installed. The

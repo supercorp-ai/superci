@@ -4605,7 +4605,7 @@ impl Dashboard {
                         Err(e) => message(502, "Added, but its default branch could not be read", &esc(&format!("{e}. Run `superci repositories update` in its checkout instead."))),
                     })
                 }
-                if field("action").starts_with("carrier_") { return Ok(Response::redirect("/?p=repos")) }
+                if field("action").starts_with("carrier_") { return Ok(Response::redirect(&format!("/?p=provider&id={}", url::form_urlencoded::byte_serialize(field("back").as_bytes()).collect::<String>()))) }
                 Ok(Response::redirect(if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
@@ -5264,7 +5264,7 @@ mark();load()})();</script>"#;
         // 3. Runners.
         let logos = format!(r#"<span class="logos">{}{}{}</span>"#, logo("cloudflare", 22), logo("aws", 22), logo("modal", 22));
         let runners = if v.runners {
-            step(3, "done", format!("<h3>Runners {}</h3>", pill("good", "added")), format!("<p>{}</p>", esc(&v.clouds().iter().map(|c| cloud_name(c)).collect::<Vec<_>>().join(", "))))
+            step(3, "done", format!("<h3>Runners {}</h3>", pill("good", "added")), format!("<p>{}</p>", esc(&v.order().iter().filter(|p| !p.off).map(|p| pool_text(v, p).1).collect::<Vec<_>>().join(", "))))
         } else {
             step(3, "", format!("<h3>Add runners {logos}</h3>"), r#"<p>Where jobs run: containers in Cloudflare, spot machines in AWS, sandboxes in Modal. Add one or more; the control plane decides per job.</p><div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#.to_string())
         };
@@ -5504,7 +5504,11 @@ impl Dashboard {
         if let Some(v) = v.filter(|v| v.records().provider_of(&word) == superci_core::hosts::PROVIDER) { return computers_page(v, &self.status_key) }
         // A runner service connected (in the order): a page of its own.
         if let Some((v, x)) = v.zip(superci_core::vendors::vendor(&word)) {
-            if let Some((i, p)) = v.order().into_iter().enumerate().find(|(_, p)| p.cloud == word) { return service_page(v, x, i, &p, &self.quotas, self.aws_look()) }
+            if let Some((i, p)) = v.order().into_iter().enumerate().find(|(_, p)| p.cloud == word) { {
+                // (The repositories its App sees, for its carriers: a runner service that takes carried jobs.)
+                let repos = if x.carrier { cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["private"].as_array().map(|p| p.iter().chain(r["repos"].as_array().into_iter().flatten()).filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>())) } else { None };
+                return service_page(v, x, i, &p, &self.quotas, self.aws_look(), repos.as_deref())
+            } }
         }
         let Some(v) = v.filter(|v| v.clouds().contains(&word)) else { return format!(r#"<div class="bar"><h1 class="page-title">Provider</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such provider", "It is not one of this CI's accounts.", "")) };
         let provider = v.records().provider_of(&word).to_string();
@@ -5747,7 +5751,7 @@ impl Dashboard {
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
             more_rows("More code hosts", &HOSTS_SOON), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
-        format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div><p class="note" style="margin:-4px 0 18px">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p>{note}<div class="prov-list">{github}{gitlab}</div>{}{dialog}"#, routed_card(v))
+        format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div><p class="note" style="margin:-4px 0 18px">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p>{note}<div class="prov-list">{github}{gitlab}</div>{dialog}"#)
     }
 
     /// How workflows use your runners, for the code hosts connected (a switch when both are): the label, the steps
@@ -7386,7 +7390,10 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     let line = if line == how { format!("{how} · {}", vendor_free(x).to_lowercase()) } else { line };
     // (And what it may spend: free only unless set.)
     let line = format!("{line} · {}", spend_said(&v.order().into_iter().find(|p| p.cloud == x.word).unwrap_or_else(|| superci_core::plane::Pool::of(x.word))).to_lowercase());
-    let state = if state.is_empty() { pill("good", "Connected") } else { state };
+    // (One that takes carried jobs: in how many repositories its carrier is, and said when in none, as it then takes none.)
+    let carriers = v.routing().carriers.len();
+    let line = if x.carrier && carriers > 0 { format!("{line} · its carrier in {carriers} {}", if carriers == 1 { "repository" } else { "repositories" }) } else { line };
+    let state = if x.carrier && carriers == 0 { pill("open", "Needs a carrier") } else if state.is_empty() { pill("good", "Connected") } else { state };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
     format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
@@ -7395,7 +7402,7 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
 /// A runner service's own page, as a cloud's is: its runner (the queues it is in, its menu), what there is to know of
 /// it (its free amount, each organization's minutes and App, what it cost past its free amount, its machines and
 /// their prices), its spend, and removing it, last.
-fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &superci_core::plane::Pool, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>) -> String {
+fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &superci_core::plane::Pool, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>, repos: Option<&[String]>) -> String {
     let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
     let order = v.order();
     let p = p.clone();
@@ -7429,10 +7436,12 @@ fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &
     let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
         esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
+    // (Its carriers: right after its runner, as what it needs in each repository.)
+    let carriers = if x.carrier { carriers_card(v, x, repos) } else { String::new() };
     let (_, top_state) = vendor_state(v, x.word, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
     format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
-<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=routing">Routing ›</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section><section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
+<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=routing">Routing ›</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section>{carriers}<section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
         logo(x.word, 32), esc(x.name), esc(&service_what(x)))
 }
 
@@ -7504,16 +7513,25 @@ fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'
     st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect()
 }
 
-/// The repositories whose jobs can go to runner services: those with SuperCI's carrier, each with Remove; one added by
-/// name, with GitHub's own page to commit the carrier on, filled in. None without a runner service in the order.
-fn routed_card(v: &PlaneView) -> String {
-    let st = v.status.clone().unwrap_or_default();
-    if !st["label_rows"]["owners"].is_array() { return String::new() }
-    let form = |repo: &str, action: &str, label: &str| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="{action}"><input type="hidden" name="repo" value="{}"><button class="button secondary sm">{label}</button></form>"#, esc(repo));
-    let rows: String = v.routing().carriers.iter().map(|repo| format!(r#"<div class="pick">{}<span><strong>{}</strong><small>Has SuperCI's carrier</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "carrier_remove", "Remove"))).collect();
+/// On a runner service's page that takes carried jobs: the repositories its App sees (each GitHub App installation's,
+/// public and private), each with SuperCI's carrier or a button to GitHub's page that commits it there, filled in; one
+/// with the carrier that the App no longer sees too. With no list (an older control plane, or GitHub not answering):
+/// a repository named instead.
+fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option<&[String]>) -> String {
+    let carriers = v.routing().carriers;
+    let form = |repo: &str, action: &str, label: &str, extra: &str| format!(r#"<form method="post" action="/routing"{}><input type="hidden" name="action" value="{action}"><input type="hidden" name="back" value="{}"><input type="hidden" name="repo" value="{}">{extra}<button class="button secondary sm">{label}</button></form>"#, if extra.is_empty() { "" } else { r#" target="_blank""# }, x.word, esc(repo));
+    let mut all: Vec<String> = repos.unwrap_or_default().to_vec();
+    for c in &carriers { if !all.iter().any(|r| r.eq_ignore_ascii_case(c)) { all.push(c.clone()) } }
+    all.sort_by_key(|r| r.to_ascii_lowercase());
+    let rows: String = all.iter().map(|repo| {
+        let has = carriers.iter().any(|c| c.eq_ignore_ascii_case(repo));
+        let (said, end) = if has { (pill("good", "Has the carrier"), form(repo, "carrier_remove", "Remove", "")) } else { (r#"<small>No carrier: its jobs go to the next runner in their queue</small>"#.to_string(), form(repo, "carrier_add", "Add on GitHub ↗", r#"<input type="hidden" name="github" value="commit">"#)) };
+        format!(r#"<div class="pick">{}<span><strong>{}</strong>{said}</span><span class="pick-end">{end}</span></div>"#, logo("github", 32), esc(repo))
+    }).collect();
     let rows = if rows.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
-    // (GitHub's page for a new file on the default branch, with the carrier in it: one commit. `HEAD` is the default branch.)
-    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services' machines: each has SuperCI's carrier, a workflow it starts there to run the job. Add one here and commit it on GitHub's page that opens (filled in), or run `superci repositories update` in its checkout.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Commit on GitHub and add</button></form></section>"#)
+    // (No list: a repository named, as before.)
+    let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
+    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Add it where its jobs should go here: GitHub's page opens with the file filled in, to commit. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
@@ -10618,7 +10636,7 @@ mod tests {
         assert!(limits.contains(r#"<span class="lim">Free only</span>"#) && limits.contains("Free only: within the usage Workers Paid includes each month") && limits.contains("Free only: within your Modal plan") && !limits.contains("Blacksmith"), "{limits}");
         // A runner service's own page: its minutes and App in each organization, what it cost past them, its machines
         // and prices, whether runs from a computer reach it; its spend and removing it.
-        let page = |w: &str| { let (i, p) = view.order().into_iter().enumerate().find(|(_, p)| p.cloud == w).unwrap(); service_page(&view, vendor(w).unwrap(), i, &p, &HashMap::new(), None) };
+        let page = |w: &str| { let (i, p) = view.order().into_iter().enumerate().find(|(_, p)| p.cloud == w).unwrap(); service_page(&view, vendor(w).unwrap(), i, &p, &HashMap::new(), None, None) };
         let bs = page("blacksmith");
         for said in ["Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month", "App installed", "0 free minutes left this month", "≈ $0.34 this month", "<code>blacksmith-16vcpu-ubuntu-2404-arm</code>", "$0.0025", "Through a repository's carrier", r#"value="vendor_remove""#, "Up to $20 a month past its free amount"] {
             assert!(bs.contains(said), "{said}\n\n{bs}");
@@ -10627,17 +10645,24 @@ mod tests {
         assert!(av.contains("Install its App") && av.contains("Nothing this month") && av.contains("Passed over: it takes no carried jobs") && av.contains("$12 of free credit a month, it stops by itself") && av.contains("No limit past its free amount"), "{av}");
         let gh = page("github");
         assert!(gh.contains("Windows") && gh.contains("macOS") && !gh.contains("App installed") && !gh.contains("Install its App"), "{gh}");
-        // Repositories with the carrier, each with Remove; one added with GitHub's page to commit it on, filled in; none
-        // without label rows.
-        let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
-        let card = routed_card(&repos);
-        for said in ["acme/web", "Has SuperCI's carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"placeholder="owner/name""#, r#"target="_blank""#, "Commit on GitHub and add"] { assert!(card.contains(said), "{said}\n\n{card}") }
+        // Its carriers: each repository its App sees, with the carrier and Remove, or without and GitHub's page to commit
+        // it on (filled in); one with the carrier the App no longer sees, too. No list: a repository named instead.
+        let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web", "acme/old"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
+        let card = carriers_card(&repos, vendor("blacksmith").unwrap(), Some(&["acme/web".to_string(), "acme/app".to_string()]));
+        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "its jobs go to the next runner", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        assert!(card.find("acme/app") < card.find("acme/old") && card.find("acme/old") < card.find("acme/web") && !card.contains("owner/name"));
         assert!(carrier_link("acme/app", "release/1").starts_with("https://github.com/acme/app/new/release%2F1?filename=.github/workflows/superci.yml&value=%23%20SuperCI"));
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
-        assert!(routed_card(&none).contains("None yet") && routed_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }).is_empty());
+        assert!(carriers_card(&none, vendor("github").unwrap(), Some(&[])).contains("None yet") && carriers_card(&none, vendor("github").unwrap(), None).contains(r#"placeholder="owner/name""#));
+        // On its page (with the list), and on Providers: in how many repositories, or that it needs one.
+        let (i, p) = repos.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
+        assert!(service_page(&repos, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[])).contains("<h2>Carriers</h2>"));
+        assert!(service_card(&repos, vendor("blacksmith").unwrap()).contains("its carrier in 2 repositories") && service_card(&none, vendor("github").unwrap()).contains("Needs a carrier"));
+        let one = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/web"] } })), ..view.clone() };
+        assert!(service_card(&one, vendor("github").unwrap()).contains("its carrier in 1 repository") && !service_page(&repos, vendor("avrea").unwrap(), i, &p, &HashMap::new(), None, None).contains("<h2>Carriers</h2>"));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
-        let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None);
+        let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None, None);
         assert!(gb.contains("Taken out") && gb.contains("In no queue") && !gb.contains("step-menu"), "{gb}");
     }
 

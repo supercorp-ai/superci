@@ -4,6 +4,9 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## 0.23.2 — 2026-12-10
 - A carried job runs on the runner service's own runner (its hooks and cache with it) also where that runner is the machine's home folder, as on some of Blacksmith's: the carrier no longer copies its own copy. 0.23.1 ran those jobs on GitHub's runner release instead. Run `superci repositories update` once more in each repository with a carrier.
+- GitHub's included minutes count only private repositories' minutes, as GitHub's own do: an organization with busy public repositories no longer shows GitHub's row as used up.
+- Your own computers, or a runner service such as GitHub's own machines, count as runners: Overview's set-up steps end, and `superci status` says jobs can run, without a cloud.
+- Carriers moved to the page of each runner service that needs one (GitHub's own machines, Blacksmith and others) and off Repositories: each repository its App sees is listed, with the carrier or a button that opens GitHub's page to commit it, nothing typed. On Providers, such a service says in how many repositories its carrier is, or that it needs one.
 
 ## 0.23.1 — 2026-12-10
 - A carried job no longer fails on a runner service's machine whose runner has read-only folders (Blacksmith's, at times): the carrier copies the runner with each folder's mode set last, and fetches GitHub's runner when the copy still fails. Run `superci repositories update` once more in each repository with a carrier (or commit it again from Repositories → Runner services).
