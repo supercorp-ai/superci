@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.23.0
 - Each job is placed when it is queued, by who has room right then: a row that cannot run its machine (your Mac's arm64 VMs for an x64 job), is busy or out of room passes it to the next, a runner service's machines among them. A runner service's are reached through the repository's carrier, started on its label (`superci.yml`); the `SUPERCI` variable is gone, so a run no longer keeps the place it was given when it started.
 - `superci workflows update` writes each job as `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}`: a fork's pull request runs on GitHub's own runners, never on yours, and every other job on SuperCI's label. `ubuntu-latest` becomes plain `superci` (GitHub's standard machine, no size written); lines 0.22.0 wrote are rewritten so.
 - The carrier can be committed on the repository's default branch from GitHub's own page, filled in (Repositories → Runner services → Commit on GitHub and add), as well as pushed to its own branch with `superci repositories update`. A carried runner checks the job GitHub gives it in a queue that takes no fork's jobs, as SuperCI's own machines do, and ends when no job comes in 10 minutes.
