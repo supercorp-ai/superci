@@ -11,3 +11,11 @@ printf '%s\tpriority:%s\n' http://azure.archive.ubuntu.com/ubuntu/ 1 http://arch
 for f in /etc/apt/sources.list.d/*.sources; do
   [ -f "$f" ] && sed -i -E 's#^URIs: (https?://(archive|security|azure\.archive)\.ubuntu\.com/ubuntu/?|mirror\+file:/etc/apt/apt-mirrors\.txt)$#URIs: mirror+file:/etc/apt/superci-mirrors.txt#' "$f"
 done
+# A machine whose image came with no Ubuntu sources (one of GitHub's ubuntu-26.04 VMs, 20261207.23.1, had neither
+# ubuntu.sources nor lines in sources.list on 2026-12-10, while others of the same image had them): the release's own,
+# from the same mirrors.
+if ! grep -qs 'superci-mirrors.txt' /etc/apt/sources.list.d/*.sources; then
+  . /etc/os-release
+  printf 'Types: deb\nURIs: mirror+file:/etc/apt/superci-mirrors.txt\nSuites: %s %s-updates %s-backports %s-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+    "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" > /etc/apt/sources.list.d/superci-ubuntu.sources
+fi
