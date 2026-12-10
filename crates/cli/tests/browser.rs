@@ -4250,6 +4250,9 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     assert!(served.github.asked.lock().unwrap().iter().any(|a| a.ends_with("/repos/acme/app")), "{:?}", served.github.asked.lock().unwrap());
     let (status, text) = post(&mut b, "/routing", &[("action", "carrier_add"), ("github", "commit"), ("repo", "other/app")]);
     assert!(status == 502 && text.contains("Added, but its default branch could not be read") && text.contains("superci repositories update"), "{status} {text}");
+    // Taken off the list.
+    post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "Other/App")]);
+    until("the carrier taken off", || routing()["carriers"] == serde_json::json!(["acme/app"]));
     // Left out: a limit that is no amount, a largest machine out of range (or the standard one).
     for usd in ["-5", "abc", "0"] {
         post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", usd)]);

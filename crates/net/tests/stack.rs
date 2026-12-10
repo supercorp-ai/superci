@@ -341,11 +341,13 @@ fn tcp_goes_both_ways_where_it_is_let_through_and_ends_as_either_end_ends_it() {
         let (mut c, _) = talker.accept().unwrap();
         c.write_all(&vec![7; 2 << 20]).unwrap();
     });
-    // And this one resets the connection.
+    // And this one resets the connection, once the VM has it (told by `reset`), before the VM sends anything.
     let resetter = TcpListener::bind("127.0.0.1:0").unwrap();
     let resetter_at = resetter.local_addr().unwrap();
+    let (reset, now) = std::sync::mpsc::channel::<()>();
     thread::spawn(move || {
         let (c, _) = resetter.accept().unwrap();
+        let _ = now.recv();
         let linger = libc::linger { l_onoff: 1, l_linger: 0 };
         // SAFETY: SO_LINGER on an open socket, so its close resets.
         unsafe { libc::setsockopt(c.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, &linger as *const _ as *const libc::c_void, std::mem::size_of::<libc::linger>() as u32) };
@@ -372,8 +374,9 @@ fn tcp_goes_both_ways_where_it_is_let_through_and_ends_as_either_end_ends_it() {
     vm.tcp(c).close();
     vm.until("closed", |vm| matches!(vm.tcp(c).state(), tcp::State::TimeWait | tcp::State::Closed).then_some(()));
 
-    // (Its reset may come before the VM has the connection, or after.)
     let c = vm.connect(v4(resetter_at));
+    assert!(vm.opened(c));
+    reset.send(()).unwrap();
     let mut seen = vec![];
     let start = Instant::now();
     loop {

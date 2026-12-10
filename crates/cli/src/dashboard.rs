@@ -10876,6 +10876,19 @@ mod tests {
         // GitHub: the installation has not accepted what the App asks for. GitLab: the token lacks a scope.
         let gh = dialog(&html, "perm-gh-1");
         assert!(html.contains("<small>acme has 1 permission to accept</small>") && gh.contains("<h2>What acme has not accepted</h2>") && gh.contains("Actions (write)<em>Changes</em>") && gh.contains(r#"href="https://github.com/organizations/acme/settings/installations/42""#));
+        // With a runner service in the order: what reads the plan is asked of each installation too, once it has
+        // accepted what is needed (one GitHub has said nothing of is passed over); until then, what is needed first.
+        let rows_on = |installations: serde_json::Value| { let mut st = status(serde_json::json!({}));
+            st["routing"] = serde_json::json!({ "order": [{ "cloud": "blacksmith" }] });
+            st["permissions"]["github_app"]["organization_administration"] = "read".into();
+            st["installations"] = installations;
+            d.render("planes", &[view(st)], None) };
+        let needed = serde_json::json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" });
+        let html3 = rows_on(serde_json::json!([{ "id": 41, "account": "acme", "selection": "all" }, { "id": 42, "account": "acme", "selection": "all", "permissions": needed }]));
+        assert!(html3.contains("<small>acme has 1 permission to accept</small>") && dialog(&html3, "perm-gh-1").contains("Organization administration (read)"), "{html3}");
+        let html3 = rows_on(serde_json::json!([{ "id": 42, "account": "acme", "selection": "all", "permissions": { "organization_self_hosted_runners": "write", "metadata": "read" } }]));
+        let gh3 = dialog(&html3, "perm-gh-1");
+        assert!(html3.contains("<small>acme has 1 permission to accept</small>") && gh3.contains("Actions (write)") && !gh3.contains("Organization administration"), "{html3}");
         let gl = dialog(&html, "perm-gitlab");
         assert!(html.contains("<small>Its token lacks 1 scope</small>") && gl.contains("manage_runner<em>Changes</em>") && gl.contains("https://gitlab.com/-/user_settings/personal_access_tokens?name=superci&amp;scopes=api,create_runner,manage_runner") && gl.contains(r#"href="/?p=gitlab&g=&open=gl-token""#));
         // The sign-in in the dialog comes back to the dialog (the page opens it again once it is there).

@@ -201,16 +201,7 @@ pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Resu
     }
 }
 
-/// A repository's Actions variable set (`scope`: `repos/OWNER/NAME`): changed when there, else made.
-pub async fn set_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str, value: &str) -> Result<()> {
-    let body = serde_json::json!({ "name": name, "value": value });
-    match gh(http, api, "PATCH", &format!("/{scope}/actions/variables/{name}"), token, Some(body.clone())).await {
-        Err(e) if e.contains(": 404 ") => gh(http, api, "POST", &format!("/{scope}/actions/variables"), token, Some(body)).await.map(|_| ()),
-        r => r.map(|_| ()),
-    }
-}
-
-/// An Actions variable deleted (`scope` as `set_variable`'s); one already gone is no error.
+/// An Actions variable deleted (`scope`: `repos/OWNER/NAME`); one already gone is no error.
 pub async fn delete_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str) -> Result<()> {
     match gh(http, api, "DELETE", &format!("/{scope}/actions/variables/{name}"), token, None).await {
         Err(e) if e.contains(": 404 ") => Ok(()),

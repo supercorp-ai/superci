@@ -148,8 +148,9 @@ mod tests {
         let l = line("ubuntu-latest", "superci/cpu=8");
         assert_eq!(l, "${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci/cpu=8' }}");
         assert_eq!(routed(&l), Some(("ubuntu-latest".into(), "superci/cpu=8".into())));
-        for not in ["superci", "${{ vars.X }}", "${{ github.event.pull_request.head.repo.fork && 'a' }}", "${{ github.event.pull_request.head.repo.fork && 'a'b' || 'c' }}", "${{ github.event.pull_request.head.repo.fork && 'a' || 'c' }} x"] { assert_eq!(routed(not), None, "{not}") }
+        for not in ["superci", "${{ vars.X }}", "${{ github.event.pull_request.head.repo.fork && 'a' }}", "${{ github.event.pull_request.head.repo.fork && 'a'b' || 'c' }}", "${{ github.event.pull_request.head.repo.fork && 'a' || 'c'd' }}", "${{ github.event.pull_request.head.repo.fork && 'a' || 'c' }} x"] { assert_eq!(routed(not), None, "{not}") }
         assert_eq!(read_variable("${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c'd' }}"), None);
+        assert_eq!(read_variable("${{ fromJSON(vars.SUPERCI || '{}')['a'b'] || 'c' }}"), None);
     }
 
     #[test]

@@ -9329,6 +9329,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
             let branch = serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default()["ref"].as_str().unwrap_or_default().to_string();
             if nowhere.get() || (on_main.get() && branch == "superci") { answer(422, serde_json::json!({ "message": "No ref found for: superci" })) } else { Some(Response::new(204, "application/json", "")) }
         }
+        // (One already gone: GitHub's 404.)
+        ("DELETE", u) if u.ends_with("/repos/acme/site/actions/variables/SUPERCI") => answer(404, serde_json::json!({ "message": "Not Found" })),
         ("DELETE", u) if u.ends_with("/actions/variables/SUPERCI") => Some(Response::new(204, "application/json", "")),
         _ => None,
     });
@@ -9352,6 +9354,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let run = |config: &Config, r: Request| run_label(&store, &clouds, &wakes, &cache, config, r);
     // The branch the dashboard's link commits the carrier on: the repository's default one, as GitHub says.
     assert_eq!(json(&run(&config, get("/github/default-branch?repo=acme/app").with_header("authorization", "Bearer dashboard-session-key-1")))["branch"], "main");
+    assert_ne!(run(&config, get("/github/default-branch?repo=acme/app")).status, 200);
     // No carrier in the repository: the runner services are passed over, and SuperCI's own runners take it.
     assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
     assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
@@ -9368,7 +9371,11 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let carried = dispatches(&clouds.0).len();
     run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
     assert!(job(10)["cloud"] != "blacksmith" && job(10)["cloud"] != "groundbox" && dispatches(&clouds.0).len() == carried, "{}", job(10));
-    // Blacksmith's jobs at once (1): the next one to Groundbox, while Blacksmith runs its one.
+    // Blacksmith's jobs at once (1): the next one to Groundbox, while Blacksmith runs its one (one of its that ended
+    // and is still looked after is not counted).
+    let mut ended = job(9);
+    (ended["job_id"], ended["state"]) = (serde_json::json!(600), serde_json::json!("ended"));
+    store.0.borrow_mut().extend([("job:600".to_string(), ended.to_string()), ("live:600".to_string(), String::new())]);
     config.routing.order[0].max_jobs = Some(1);
     run(&config, labelled("queued", 11, "acme/app", None, "superci/cpu=4"));
     assert_eq!(job(11)["cloud"], "groundbox");
@@ -9385,6 +9392,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // One more running could use more than is left: the next job to Groundbox.
     run(&config, labelled("queued", 12, "acme/app", None, "superci/cpu=4"));
     assert_eq!(job(12)["cloud"], "groundbox");
+    // (A job of Groundbox's queued a moment ago and not begun yet: not stalled.)
+    store.0.borrow_mut().insert("vendor-live:acme:groundbox:000".into(), r#"{"queued_ms":1790000000000,"factor":0.0}"#.into());
     // (GitHub's public repositories are free: not counted. Another vendor's label, a job with none: not either.)
     run(&config, vendor_job("completed", 502, "acme/site-public", "ubuntu-24.04", 30));
     run(&config, vendor_job("completed", 503, "acme/app", "windows-latest", 30));
@@ -9479,6 +9488,16 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", w["inputs"]["nonce"].as_str().unwrap())]).unwrap();
     use base64::Engine;
     assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().contains("Invoke-WebRequest"), "{kept}");
+    // (A control plane reached over plain http: no check its runner could make; not carried.)
+    let mut plain = labelled("queued", 34, "acme/app", None, "superci/cpu=2");
+    plain.url = plain.url.replace("https://", "http://");
+    let carried = dispatches(&clouds.0).len();
+    run(&checked, plain);
+    assert!(job(34)["cloud"] != "github" && dispatches(&clouds.0).len() == carried, "{}", job(34));
+    // (And Linux's.)
+    let l = { run(&checked, labelled("queued", 33, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
+    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", l["inputs"]["nonce"].as_str().unwrap())]).unwrap();
+    assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().starts_with("#!/bin/bash"), "{kept}");
     // The carrier only on the default branch (committed from the dashboard): started there, and only a carrier of
     // that branch is given the job. On neither: passed on, after both were tried.
     on_main.set(true);
@@ -9512,8 +9531,9 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
     // What 0.22.0 kept of the variables it wrote: deleted at the next sweep (where the installation sees them), with
     // what it kept beside them, label rows or not. A personal account's App: no plan read.
-    for (k, v) in [("label-map:acme/app", r#"{"ci.yml/jobs/a":"blacksmith-2vcpu-ubuntu-2404"}"#), ("label-map:acme/gone", "{}"), ("label-full:acme/app", "3"), ("label-repo:acme:acme/app", "1")] { store2.0.borrow_mut().insert(k.into(), v.into()); }
+    for (k, v) in [("label-map:acme/app", r#"{"ci.yml/jobs/a":"blacksmith-2vcpu-ubuntu-2404"}"#), ("label-map:acme/gone", "{}"), ("label-map:acme/site", "{}"), ("label-full:acme/app", "3"), ("label-repo:acme:acme/app", "1")] { store2.0.borrow_mut().insert(k.into(), v.into()); }
     let _ = block_on(ControlPlane { store: &store2, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
+    assert!(clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.ends_with("/repos/acme/site/actions/variables/SUPERCI")));
     assert!(clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.ends_with("/repos/acme/app/actions/variables/SUPERCI")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-")), "{:?}", store2.0.borrow().keys().collect::<Vec<_>>());
     let mut personal = config.clone();
     personal.app = Some(App { owner_is_org: false, ..app() });
@@ -9522,6 +9542,22 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert!(!quiet.calls.borrow().iter().any(|c| c.1 == "https://api.github.com/orgs/acme"));
     let status = json(&block_on(ControlPlane { store: &store2, http: &quiet, clock: &FixedClock, timer: &wakes, config: &personal, cache: &cache, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!((status["label_rows"]["owners"][0]["plan"].clone(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].clone()), (serde_json::Value::Null, serde_json::Value::Null));
+    // What 0.22.0 kept goes all the same with no App here, an App installed nowhere, or an installation whose token
+    // GitHub refuses (its plan then not read either).
+    let installs = Cel::new("[]");
+    let refusing = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/app/installations").then(|| Response::new(200, "application/json", installs.borrow().to_string())));
+    let mut on = config.clone();
+    on.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
+    let mut no_app = on.clone();
+    no_app.app = None;
+    for (config, list) in [(&no_app, "[]"), (&on, "[]"), (&on, r#"[{ "id": 99, "account": { "login": "acme" }, "repository_selection": "all" }]"#)] {
+        installs.replace(list);
+        let store3 = Mem::default();
+        store3.0.borrow_mut().insert("label-map:acme/app".into(), "{}".into());
+        let _ = block_on(ControlPlane { store: &store3, http: &refusing, clock: &FixedClock, timer: &wakes, config, cache: &Cache::default(), containers: None }.alarm());
+        assert!(!store3.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-plan")), "{list}: {:?}", store3.0.borrow().keys().collect::<Vec<_>>());
+    }
+    assert!(!refusing.0.calls.borrow().iter().any(|c| c.0 == "DELETE"));
     // Leaving: the variables 0.22.0 wrote deleted before the App is let go of (one in a repository the App no longer
     // sees left); refused, said, and the App let go of all the same.
     let leave = || json(&run(&config, Request::new("POST", &format!("{PLANE_URL}/leave")).with_header("authorization", "Bearer dashboard-session-key-1").with_body("{}".to_string())));
