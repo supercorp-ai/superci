@@ -52,9 +52,11 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
     target/vm
-  # How many parts every test is measured in, side by side (the mutants' shares are listed below). GitHub lets the
-  # organization run 120 jobs at once: a pull request's run, a mutants run and the Test workflow together stay under it.
-  PARTS: "32"
+  # How many parts every test is measured in, side by side (the mutants' shares are listed below). Each part spends about
+  # 7 minutes on its own setup (the instrumented workspace, its build) whatever its share, so more parts cut a round
+  # less than in proportion: 56 took the slowest part from about 20 minutes to about 13. GitHub lets the organization
+  # run 120 jobs at once: a run here and the Test workflow together stay under it (mutants run apart).
+  PARTS: "56"
 
 jobs:
   # Whether this very code (its git tree) already passed every test here, measured: main as a run by hand on a branch
@@ -200,12 +202,23 @@ jobs:
           grep -E 'holds?_with_each_call_and_store_operation_failing' tests.txt > sweeps.txt || true
           awk -F '\t' 'NR == FNR { sweep[$0] = 1; next } !($2 in sweep)' sweeps.txt listed.txt > rest.txt
           python3 .github/test-times.py deal test-times.json rest.txt "$PARTS" > parts.json
+          # (Each part's tests in a file of its own, passed on with the run: in the job's outputs, every part's names and
+          # the sweeps' again for each, 56 parts went over GitHub's limit of a megabyte.)
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json
-          sweeps = " ".join(sorted(open("sweeps.txt").read().split()))
-          parts = [{"part": i + 1, "tests": " ".join(p), "sweeps": sweeps} for i, p in enumerate(json.load(open("parts.json")))]
-          print("parts=" + json.dumps(parts))
+          import json, os
+          os.makedirs("parts", exist_ok=True)
+          open("parts/sweeps.txt", "w").write(" ".join(sorted(open("sweeps.txt").read().split())) + "\n")
+          parts = json.load(open("parts.json"))
+          for i, p in enumerate(parts): open(f"parts/{i + 1}.txt", "w").write(" ".join(p) + "\n")
+          print("parts=" + json.dumps([{"part": i + 1} for i in range(len(parts))]))
           EOF
+      - uses: actions/upload-artifact@v4
+        if: (inputs.tests || 'all') == 'all'
+        with:
+          name: coverage-parts
+          path: parts
+          retention-days: 7
+          if-no-files-found: error
 
   shard:
     needs: prepare
@@ -279,12 +292,16 @@ jobs:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
           save-rust-cache: ${{ matrix.part == 1 }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-parts
+          # (Outside the checkout: supercov counts what is in it as the source a run measured, and each part's would
+          # differ.)
+          path: ${{ runner.temp }}/parts
       # (One run: its share of the tests and its slice of every sweep's faults together. The faults change nothing for
       # the other tests, and a run of the sweeps alone would leave out what only some tests build.)
       - name: Part ${{ matrix.part }} of the tests and slice ${{ matrix.part }} of every sweep's faults, measured
         env:
-          TESTS: ${{ matrix.tests }}
-          SWEEPS: ${{ matrix.sweeps }}
           SUPERCI_SWEEP_FAULTS: "1"
           SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/${{ strategy.job-total }}
           SUPERCI_BUILT: ${{ github.workspace }}
@@ -292,8 +309,8 @@ jobs:
           # without running. With 4.29.17 one that overflowed, `now * 31 * 86_400_000` for `now + …`, panicked in the
           # code under test.)
           SUPERCOV_MUTANTS: "1"
-        # shellcheck disable=SC2086
-        run: npx -y supercov@4.36.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $TESTS $SWEEPS
+        # shellcheck disable=SC2046
+        run: npx -y supercov@4.36.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $(cat "$RUNNER_TEMP/parts/${{ matrix.part }}.txt" "$RUNNER_TEMP/parts/sweeps.txt")
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -336,8 +353,13 @@ jobs:
         if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         run: test "${{ needs.all.result }}" = success || { echo "A part of the tests failed or did not finish (${{ needs.all.result }})" >&2; exit 1; }
       - name: 100% of lines, branches and MC/DC conditions
-        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
+        if: ${{ !cancelled() && needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all' }}
         run: .github/coverage-gate.sh
+      # (Each file short of it, its missing conditions written in gaps/: only those files, side by side. Every file's,
+      # one after another, took ten minutes of each run, passed or not.)
+      - name: Each file short of it, its gaps
+        if: ${{ failure() && needs.tested.outputs.by == '' }}
+        run: .github/coverage-gaps.sh files
       - uses: actions/upload-artifact@v4
         if: always() && needs.tested.outputs.by == ''
         with:
@@ -360,7 +382,7 @@ jobs:
           path: mark
           retention-days: 30
 
-  # The merged run's mutants (cargo-mutants' own) tested, in 48 shares of about the same cost side by side: each
+  # The merged run's mutants (cargo-mutants' own) tested, in 96 shares of about the same cost side by side: each
   # mutant built into one switched copy, and run against only the tests that reached it, by their exact names, until
   # one fails. A share that runs out of time saves what it decided; the next pass runs the rest.
   mutants:
@@ -373,7 +395,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96]
     env:
       SUPERCI_BUILT: ${{ github.workspace }}
       SUPERCI_LAYERS_E2E: "1"
