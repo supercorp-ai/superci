@@ -1922,13 +1922,26 @@ fn public_repositories_run_only_when_allowed_and_never_from_forks() {
     block_on(plane.handle(job_event("queued", 5, "acme/site-public", None)));
     assert_eq!((job(&store, 5)["state"].as_str(), job(&store, 5)["error"].as_str()), (Some("failed"), Some("acme's runner group does not allow public repositories, so GitHub gives this job to none of your runners: allow them at https://github.com/organizations/acme/settings/actions/runner-groups/1")));
     assert_eq!(own.0.borrow().iter().filter(|c| c.starts_with("start")).count(), 1);
-    // Allowed on GitHub (asked again once five minutes have gone; here, a new control plane): runs, and nothing said.
+    // (An App installed nowhere: nothing known, nothing said.)
+    let nowhere = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/app/installations").then(|| Response::new(200, "application/json", "[]")));
+    let fresh = Cache::default();
+    assert_eq!(status(&ControlPlane { store: &store, http: &nowhere, clock: &FixedClock, timer: &wakes, config: &config, cache: &fresh, containers: Some(&own) })["public_blocked"], serde_json::json!([]));
+    // Allowed on GitHub: what was read is kept five minutes (still refused), then asked again: runs, and nothing said.
     GROUP_PUBLIC.with(|g| g.set(Some(true)));
-    let cache = Cache::default();
-    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let clock = MovingClock(std::cell::Cell::new(FixedClock.now_ms() + 299_000));
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     block_on(plane.handle(job_event("queued", 6, "acme/site-public", None)));
-    assert_eq!(job(&store, 6)["state"], "launched");
+    assert_eq!(job(&store, 6)["state"], "failed");
+    clock.0.set(FixedClock.now_ms() + 300_000);
+    block_on(plane.handle(job_event("queued", 7, "acme/site-public", None)));
+    assert_eq!(job(&store, 7)["state"], "launched");
     assert_eq!(status(&plane)["public_blocked"], serde_json::json!([]));
+    // A personal account's App: its runners are the repository's own, whatever a group would say (none asked).
+    GROUP_PUBLIC.with(|g| g.set(Some(false)));
+    let personal = Config { app: Some(App { owner_is_org: false, ..app() }), ..config.clone() };
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &personal, cache: &Cache::default(), containers: Some(&own) };
+    block_on(plane.handle(job_event("queued", 8, "acme/site-public", None)));
+    assert_eq!(job(&store, 8)["state"], "launched");
     GROUP_PUBLIC.with(|g| g.set(None));
 }
 
@@ -9517,6 +9530,12 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     (config.routing.public_repos, config.routing.carriers) = (vec!["acme/site-public".into()], vec!["acme/app".into(), "acme/site-public".into()]);
     run(&config, labelled("queued", 130, "acme/site-public", None, "superci/cpu=2"));
     assert_eq!((job(130)["cloud"].as_str(), job(130)["usd_per_hour"].as_f64(), job(130)["public"].as_bool()), (Some("github"), Some(0.0), Some(true)), "{}", job(130));
+    // (On another runner service, a public repository's job counts as any: its room this month is asked, and it goes
+    // there or on.)
+    let order = std::mem::replace(&mut config.routing.order, vec![Pool::of("blacksmith"), Pool::of("cloudflare")]);
+    run(&config, labelled("queued", 131, "acme/site-public", None, "superci/cpu=2"));
+    assert!(["blacksmith", "cloudflare"].contains(&job(131)["cloud"].as_str().unwrap_or_default()) && job(131)["public"] == true, "{}", job(131));
+    config.routing.order = order;
     // Past them, with no limit set: GitHub's machine at its price; for a public repository, free (GitHub counts none
     // of its minutes).
     config.routing.order[0] = Pool { free: Some(false), ..Pool::of("github") };

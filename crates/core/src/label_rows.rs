@@ -383,7 +383,7 @@ impl<'a> ControlPlane<'a> {
     /// Whether GitHub's row is in an order and its included minutes for an organization are within a fifth of the end
     /// (as used minutes stand now: counted, or billed).
     async fn github_minutes_near_end(&self, owner: &str) -> bool {
-        let Some(v) = vendors::VENDORS.iter().find(|v| v.word == "github") else { return false };
+        let v = vendors::vendor("github").expect("GitHub's row is among the runner services");
         if !self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)) { return false }
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
         let plan = plan.as_deref().unwrap_or("free");

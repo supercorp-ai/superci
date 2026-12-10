@@ -406,16 +406,18 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     // tried again, a few times, before the job goes on to the next row.)
     for _ in 0..OFFER_TRIES {
         let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s, spec.os() == "macos")).map(|s| (h, s))).collect();
-        if hosts.is_empty() { return Ok(None) }
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
+        // (None with room: none; one whose room another took meanwhile: all read again.)
+        let mut lost = false;
         for (h, size) in hosts {
             let at = format!("host:{}", h.id);
             let was = crate::io::json(&h);
-            if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less(size, spec.os() == "macos"), ..h.clone() })).await? { continue }
+            if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less(size, spec.os() == "macos"), ..h.clone() })).await? { lost = true; continue }
             let offer = Offer { name: name.to_string(), job: job.to_string(), work: work.clone(), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false };
             store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
             return Ok(Some((h.id, h.machine.name, size)))
         }
+        if !lost { return Ok(None) }
     }
     Ok(None)
 }
