@@ -4837,6 +4837,12 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     // Its carriers: the repositories its App sees, here acme/app without one (and Providers says it needs one); added
     // (GitHub's page aside), it has it, there and on Providers.
     b.wait(&format!("{} && {}", reads("Carriers"), reads("acme/app No carrier: its jobs go to the next runner in their queue")));
+    // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
+    // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
+    b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));
+    b.wait(&reads("acme/app No carrier"));
+    let sent = b.eval("window.sent = null; window.addEventListener('submit', e => { window.sent = !e.defaultPrevented && !!e.target.querySelector('input[name=w]'); e.preventDefault() }, { once: true }); [...document.querySelectorAll('main form[target=_blank]')].find(f => f.querySelector('input[value=carrier_add]')).querySelector('button').click(); window.sent");
+    assert_eq!(sent, serde_json::json!(true), "sent by the browser, with its workspace");
     assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app"), ("back", "blacksmith")]).1, "redirected");
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
     b.wait(&reads("acme/app Has the carrier"));
