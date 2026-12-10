@@ -151,6 +151,8 @@ mod tests {
         for not in ["superci", "${{ vars.X }}", "${{ github.event.pull_request.head.repo.fork && 'a' }}", "${{ github.event.pull_request.head.repo.fork && 'a'b' || 'c' }}", "${{ github.event.pull_request.head.repo.fork && 'a' || 'c'd' }}", "${{ github.event.pull_request.head.repo.fork && 'a' || 'c' }} x"] { assert_eq!(routed(not), None, "{not}") }
         assert_eq!(read_variable("${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c'd' }}"), None);
         assert_eq!(read_variable("${{ fromJSON(vars.SUPERCI || '{}')['a'b'] || 'c' }}"), None);
+        assert_eq!(read_variable("${{ fromJSON(vars.SUPERCI || '{}')['a'] || 'c' }} x"), None);
+        assert_eq!(read_variable("${{ fromJSON(vars.SUPERCI || '{}')['a' }}"), None);
     }
 
     #[test]
