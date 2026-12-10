@@ -10661,6 +10661,8 @@ mod tests {
         assert!(service_page(&repos, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[])).contains("<h2>Carriers</h2>"));
         assert!(service_card(&repos, vendor("blacksmith").unwrap()).contains("its carrier in 2 repositories") && service_card(&none, vendor("github").unwrap()).contains("Needs a carrier"));
         let one = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/web"] } })), ..view.clone() };
+        // (One that takes no carried jobs: no carrier said, none needed.)
+        assert!(!service_card(&none, vendor("avrea").unwrap()).contains("carrier") && !service_card(&one, vendor("avrea").unwrap()).contains("carrier"));
         assert!(service_card(&one, vendor("github").unwrap()).contains("its carrier in 1 repository") && !service_page(&repos, vendor("avrea").unwrap(), i, &p, &HashMap::new(), None, None).contains("<h2>Carriers</h2>"));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };

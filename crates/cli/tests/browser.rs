@@ -4847,6 +4847,11 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("its carrier in")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
     b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
+    // One that takes no carried jobs (Avrea): its page has no carriers.
+    post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "avrea")]);
+    b.goto(&format!("{link}&p=provider&id=avrea"));
+    b.wait(&format!("{} && !({})", reads("Passed over: it takes no carried jobs"), reads("Carriers")));
+    post(&mut b, "/routing", &[("action", "vendor_remove"), ("cloud", "avrea")]);
     // Up to $20 a month past its free minutes, set there: back on its page, said so.
     b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
