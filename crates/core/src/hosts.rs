@@ -395,18 +395,26 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (
 /// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id and name, or none when
 /// none is on with room now (all busy, or the room taken by another job a moment before). Its room is taken at once, so that the next job goes elsewhere until it asks again.
 pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value) -> Result<Option<(String, String, Size)>> {
-    let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s, spec.os() == "macos")).map(|s| (h, s))).collect();
-    hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
-    for (h, size) in hosts {
-        let at = format!("host:{}", h.id);
-        let was = crate::io::json(&h);
-        if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less(size, spec.os() == "macos"), ..h.clone() })).await? { continue }
-        let offer = Offer { name: name.to_string(), job: job.to_string(), work: work.clone(), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false };
-        store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
-        return Ok(Some((h.id, h.machine.name, size)))
+    // (Room taken by another job at the same moment, as a run's jobs all come at once: its computers read again and
+    // tried again, a few times, before the job goes on to the next row.)
+    for _ in 0..OFFER_TRIES {
+        let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s, spec.os() == "macos")).map(|s| (h, s))).collect();
+        if hosts.is_empty() { return Ok(None) }
+        hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
+        for (h, size) in hosts {
+            let at = format!("host:{}", h.id);
+            let was = crate::io::json(&h);
+            if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less(size, spec.os() == "macos"), ..h.clone() })).await? { continue }
+            let offer = Offer { name: name.to_string(), job: job.to_string(), work: work.clone(), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false };
+            store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
+            return Ok(Some((h.id, h.machine.name, size)))
+        }
     }
     Ok(None)
 }
+
+/// How many times a job's machine is offered again when other jobs took the room it was offered first.
+const OFFER_TRIES: usize = 8;
 
 /// How a job's machine on a computer (`<host>/<name>`, its machine's id) stands: fine, not run (not taken in time, or
 /// ended by its computer), or lost (its computer stopped answering, or was taken out).
@@ -443,6 +451,58 @@ fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collec
 
 #[cfg(test)]
 mod tests {
+    use crate::io::{Result, Store};
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    /// The store, in memory: its first `1` swaps lost, as to another job's at the same moment (which took a job's room).
+    #[derive(Default)]
+    struct Mem(RefCell<BTreeMap<String, String>>, Cell<u32>);
+    #[async_trait::async_trait(?Send)]
+    impl Store for Mem {
+        async fn get(&self, k: &str) -> Result<Option<String>> { Ok(self.0.borrow().get(k).cloned()) }
+        async fn put(&self, k: &str, v: String) -> Result<()> { self.0.borrow_mut().insert(k.into(), v); Ok(()) }
+        async fn put_if_absent(&self, k: &str, v: String) -> Result<bool> { if self.0.borrow().contains_key(k) { return Ok(false) } self.0.borrow_mut().insert(k.into(), v); Ok(true) }
+        async fn swap(&self, k: &str, was: Option<&str>, v: String) -> Result<bool> {
+            if self.1.get() > 0 {
+                self.1.set(self.1.get() - 1);
+                // (The other job's: one job's room less, written first.)
+                let mut h: super::Host = serde_json::from_str(&self.0.borrow()[k]).unwrap();
+                h.room.jobs -= 1;
+                self.0.borrow_mut().insert(k.into(), serde_json::to_string(&h).unwrap());
+                return Ok(false)
+            }
+            crate::io::swap_in_two_steps(self, k, was, v).await
+        }
+        async fn delete(&self, k: &str) -> Result<()> { self.0.borrow_mut().remove(k); Ok(()) }
+        async fn list(&self, p: &str) -> Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
+    }
+
+    /// A run's jobs come at once: one whose room on a computer another took a moment before is offered there again,
+    /// a few times, before it goes on to the next row; a computer with no room left, none.
+    #[test]
+    fn a_job_whose_room_another_took_at_once_is_offered_again() {
+        let now = 1_790_000_000_000u64;
+        let host = serde_json::json!({ "id": "h1", "runner": "computers", "machine": { "name": "MacBook Pro", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 36_864, "version": "0.23.3" },
+            "key_hash": "", "by": "", "joined_ms": now, "last_ms": now, "room": { "jobs": 3, "cpus": 12, "memory_mb": 24_576, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20 } });
+        let spec = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
+        let offer = |store: &Mem, name: &str| futures::executor::block_on(super::offer(store, now, "computers", &spec, name, "job:1", serde_json::json!({}))).unwrap();
+        let store = Mem::default();
+        store.0.borrow_mut().insert("host:h1".into(), host.to_string());
+        // Two swaps lost (two other jobs took its room): the third try takes the last of it.
+        store.1.set(2);
+        assert_eq!(offer(&store, "r1").map(|(h, m, _)| (h, m)), Some(("h1".into(), "MacBook Pro".into())));
+        let left: super::Host = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
+        assert_eq!(left.room.jobs, 0);
+        // None left: the next row.
+        assert_eq!(offer(&store, "r2"), None);
+        // Lost every time: the next row too, after its tries.
+        store.0.borrow_mut().insert("host:h1".into(), serde_json::json!({ "room": { "jobs": 99, "cpus": 12, "memory_mb": 24_576, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20 } }).as_object().unwrap().iter().fold(host.clone(), |mut h, (k, v)| { h[k] = v.clone(); h }).to_string());
+        store.1.set(99);
+        assert_eq!(offer(&store, "r3"), None);
+        assert_eq!(store.1.get(), 99 - super::OFFER_TRIES as u32);
+    }
+
     #[test]
     fn jobs_waiting_for_off_computers_are_counted_by_runner() {
         let reasons = ["waiting: office has none of its computers on", "waiting: aws runs 2 at once; lab has none of its computers on", "waiting: office has no computers yet", "it failed: office has none of its computers on", "waiting: office has none of its computers on"];
