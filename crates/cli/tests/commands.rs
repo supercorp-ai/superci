@@ -2839,6 +2839,20 @@ fn a_control_plane_with_gitlab_alone_and_runners_is_ready_for_jobs() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A public repository allowed whose organization's runner group refuses public repositories: `superci status` says
+/// its jobs would wait, with GitHub's page.
+#[test]
+fn status_says_when_the_runner_group_refuses_an_allowed_public_repository() {
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = home(&served);
+    assert!(superci(&home, &["public_repos", "create", "acme/site"]).status.success());
+    served.github.answer_with("GET", "/orgs/acme/actions/runner-groups/1", 200, &[("content-type", "application/json")], r#"{"id":1,"name":"Default","allows_public_repositories":false}"#);
+    let said = String::from_utf8_lossy(&superci(&home, &["status"]).stdout).into_owned();
+    assert!(said.contains("Public jobs   would wait: acme's runner group does not allow public repositories (acme/site); allow them at https://github.com/organizations/acme/settings/actions/runner-groups/1"), "{said}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// SuperCI stopped from the CLI with another control plane in the workspace beside the one in use: one that serves
 /// nothing and answers goes with it, and so does one that had moved to the one in use (it only passed jobs on).
 #[test]

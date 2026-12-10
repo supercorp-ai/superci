@@ -267,6 +267,15 @@ pub async fn job_log(http: &dyn Http, api: &str, token: &str, repo: &str, job_id
     }
 }
 
+/// Whether an organization's default runner group (where SuperCI registers its runners) lets public repositories'
+/// jobs reach them: GitHub's default for an organization is not. Needs self-hosted runners (read).
+pub async fn default_group_public(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<bool> {
+    Ok(gh(http, api, "GET", &format!("/orgs/{org}/actions/runner-groups/1"), token, None).await?["allows_public_repositories"] == true)
+}
+
+/// GitHub's page where an organization's default runner group allows public repositories.
+pub fn default_group_page(org: &str) -> String { format!("https://github.com/organizations/{org}/settings/actions/runner-groups/1") }
+
 /// A just-in-time runner for exactly one job: org-level for organizations (runner group 1 is the default group),
 /// repository level for personal accounts. `work_folder`: where it checks out code (/home/runner/work, as on GitHub's
 /// hosted runners).

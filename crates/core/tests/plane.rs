@@ -160,6 +160,8 @@ mod faults {
     }
 }
 
+// What acme's default runner group says of public repositories (None: GitHub does not answer).
+thread_local! { static GROUP_PUBLIC: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
 #[derive(Default)]
 struct FakeClouds { calls: RefCell<Vec<(String, String, String)>>, headers: RefCell<Vec<(String, Vec<(String, String)>)>> }
 #[async_trait(?Send)]
@@ -180,6 +182,9 @@ impl Http for FakeClouds {
         if u.ends_with("/orgs/beta/actions/runners/generate-jitconfig") {
             assert_eq!(r.header("authorization"), Some("Bearer ghs_beta"), "registered with the second organization's own token");
             return json(serde_json::json!({ "encoded_jit_config": "JITBETA", "runner": { "id": 6 } }));
+        }
+        if u == "https://api.github.com/orgs/acme/actions/runner-groups/1" {
+            if let Some(ok) = GROUP_PUBLIC.with(|g| g.get()) { return Ok(Response::new(200, "application/json", serde_json::json!({ "id": 1, "allows_public_repositories": ok }).to_string())) }
         }
         // A public repository's runs: one from the repository itself, one from a fork's pull request.
         if u == "https://api.github.com/repos/acme/site-public/actions/runs/3" { return Ok(Response::new(200, "application/json", serde_json::json!({ "event": "push", "repository": { "id": 1 }, "head_repository": { "id": 1 } }).to_string())); }
@@ -1892,6 +1897,8 @@ fn public_repositories_run_only_when_allowed_and_never_from_forks() {
     config.app = Some(app());
     config.containers = true;
     config.routing.public_repos = vec!["acme/site-public".into(), "acme/docs-public".into()];
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let status = |plane: &ControlPlane| json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     // Allowed, from the repository itself: runs.
     block_on(plane.handle(job_event("queued", 2, "acme/site-public", None)));
@@ -1903,6 +1910,26 @@ fn public_repositories_run_only_when_allowed_and_never_from_forks() {
     block_on(plane.handle(job_event("queued", 4, "acme/other-public", None)));
     assert_eq!(job(&store, 4)["state"], "failed");
     assert_eq!(own.0.borrow().iter().filter(|c| c.starts_with("start")).count(), 1);
+    // GitHub did not say what the runner group allows: nothing said in the status.
+    assert_eq!(status(&plane)["public_blocked"], serde_json::json!([]));
+
+    // The organization's runner group refuses public repositories: an allowed repository's job is not started (GitHub
+    // would give it to none of the runners), and says where to allow them; the status says it before any job comes.
+    GROUP_PUBLIC.with(|g| g.set(Some(false)));
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    assert_eq!(status(&plane)["public_blocked"], serde_json::json!([{ "owner": "acme", "repos": ["acme/site-public", "acme/docs-public"], "page": "https://github.com/organizations/acme/settings/actions/runner-groups/1" }]));
+    block_on(plane.handle(job_event("queued", 5, "acme/site-public", None)));
+    assert_eq!((job(&store, 5)["state"].as_str(), job(&store, 5)["error"].as_str()), (Some("failed"), Some("acme's runner group does not allow public repositories, so GitHub gives this job to none of your runners: allow them at https://github.com/organizations/acme/settings/actions/runner-groups/1")));
+    assert_eq!(own.0.borrow().iter().filter(|c| c.starts_with("start")).count(), 1);
+    // Allowed on GitHub (asked again once five minutes have gone; here, a new control plane): runs, and nothing said.
+    GROUP_PUBLIC.with(|g| g.set(Some(true)));
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    block_on(plane.handle(job_event("queued", 6, "acme/site-public", None)));
+    assert_eq!(job(&store, 6)["state"], "launched");
+    assert_eq!(status(&plane)["public_blocked"], serde_json::json!([]));
+    GROUP_PUBLIC.with(|g| g.set(None));
 }
 
 #[test]

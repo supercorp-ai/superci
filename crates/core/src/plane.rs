@@ -328,6 +328,9 @@ pub struct Cache {
     cache_ready: RefCell<HashMap<String, (bool, u64)>>,
     /// GitHub's keys for its jobs' tokens, and when they were fetched.
     github_keys: RefCell<Option<(serde_json::Value, u64)>>,
+    /// Per organization: whether its default runner group lets public repositories' jobs reach SuperCI's runners,
+    /// and until when that is taken as current.
+    runner_groups: RefCell<HashMap<String, (bool, u64)>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -2994,6 +2997,8 @@ impl<'a> ControlPlane<'a> {
             },
             // Label rows: each owner's plan, variable and vendors' free minutes (see `label_rows`).
             "label_rows": self.label_rows_status().await,
+            // Organizations with a public repository allowed whose runner group refuses public repositories.
+            "public_blocked": self.public_blocked().await,
             "jobs": with_machines,
             "usage": usage,
             // Where spot machines are passed over now, for those AWS took back lately (see `spot_out`).
@@ -3116,6 +3121,39 @@ impl<'a> ControlPlane<'a> {
     }
 
     fn owner_of(app: &App) -> Owner { Owner { org: app.owner_is_org, login: app.owner.clone() } }
+
+    /// The organizations with a public repository allowed (Settings) whose default runner group refuses public
+    /// repositories, so that GitHub would give those jobs to none of SuperCI's runners: each with the repositories
+    /// allowed and GitHub's page to change it. None asked of GitHub without a public repository allowed; not known
+    /// (GitHub not answering): not said.
+    async fn public_blocked(&self) -> serde_json::Value {
+        let mut out = vec![];
+        for app in self.config.apps().filter(|a| a.owner_is_org) {
+            let allowed: Vec<&String> = self.config.routing.public_repos.iter().filter(|p| p.split('/').next().is_some_and(|o| o.eq_ignore_ascii_case(&app.owner))).collect();
+            if allowed.is_empty() { continue }
+            let now = self.clock.now_ms();
+            let token = async {
+                let i = github::installations(self.http, app, now).await?.into_iter().next().ok_or("installed nowhere")?;
+                self.installation_token(app, i.id).await
+            };
+            let known = self.cache.runner_groups.borrow().get(&app.owner).copied().filter(|(_, until)| before(now, *until)).map(|(ok, _)| ok);
+            let reach = match known { Some(ok) => Ok(ok), None => match token.await { Ok(t) => self.public_reach(app, &t).await, Err(e) => Err(e) } };
+            if let Ok(false) = reach { out.push(serde_json::json!({ "owner": app.owner, "repos": allowed, "page": github::default_group_page(&app.owner) })) }
+        }
+        serde_json::json!(out)
+    }
+
+    /// Whether a public repository's jobs can reach SuperCI's runners for an App's owner: a personal account's always
+    /// (its runners are the repository's own); an organization's as its default runner group says, asked of GitHub at
+    /// most every five minutes.
+    async fn public_reach(&self, app: &App, token: &str) -> Result<bool> {
+        if !app.owner_is_org { return Ok(true) }
+        let now = self.clock.now_ms();
+        if let Some((ok, until)) = self.cache.runner_groups.borrow().get(&app.owner).copied() { if before(now, until) { return Ok(ok) } }
+        let ok = github::default_group_public(self.http, &app.api(), token, &app.owner).await?;
+        self.cache.runner_groups.borrow_mut().insert(app.owner.clone(), (ok, now + 300_000));
+        Ok(ok)
+    }
 
     /// Why a job may not use its queue, if so: a fork's run in a queue that takes none, or a run its rules do not take
     /// (GitHub's record of the run read once per run; one that cannot be read refuses, in doubt). GitLab's jobs: its
@@ -4116,12 +4154,19 @@ impl<'a> ControlPlane<'a> {
             let refused = if !self.config.routing.allows_public(&ev.repo) {
                 Some("a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds".to_string())
             } else {
-                let outside = match self.installation_token(app, ev.installation_id).await {
-                    Ok(token) => github::run_from_outside(self.http, &app.api(), &token, &ev.repo, ev.run_id).await,
-                    Err(e) => Err(e),
+                let token = self.installation_token(app, ev.installation_id).await;
+                let outside = match &token {
+                    Ok(token) => github::run_from_outside(self.http, &app.api(), token, &ev.repo, ev.run_id).await,
+                    Err(e) => Err(e.clone()),
                 };
                 match outside {
-                    Ok(None) => None,
+                    // (From the repository itself: run, unless GitHub would give it to none of SuperCI's runners, as
+                    // an organization's runner group that refuses public repositories does; then no machine is
+                    // started for it, and the job says what to change. Not known: run, as before.)
+                    Ok(None) => match self.public_reach(app, token.as_deref().unwrap_or_default()).await {
+                        Ok(false) => Some(format!("{}'s runner group does not allow public repositories, so GitHub gives this job to none of your runners: allow them at {}", app.owner, github::default_group_page(&app.owner))),
+                        _ => None,
+                    },
                     Ok(Some(what)) => Some(format!("{what} in a public repository: not run on your clouds")),
                     Err(e) => Some(format!("could not check where its run came from ({e}): not run on your clouds")),
                 }

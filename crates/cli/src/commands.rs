@@ -2038,6 +2038,11 @@ fn status_lines(v: &Value) -> Vec<String> {
     out.push(format!("Jobs can run  {}", if p["ready"] == true { "yes" } else { "not yet: it needs repositories (`superci connections create github OWNER`) and a runner provider (`superci runners create aws`)" }));
     let st = &v["status"];
     if st.is_null() { out.push("Its jobs could not be read just now (it did not answer with this machine's key yet). Try again in a moment.".into()); return out }
+    // (A public repository allowed whose organization's runner group refuses public repositories: its jobs would wait.)
+    for b in st["public_blocked"].as_array().into_iter().flatten() {
+        let repos: Vec<&str> = b["repos"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
+        out.push(format!("Public jobs   would wait: {}'s runner group does not allow public repositories ({}); allow them at {}", s(&b["owner"]), repos.join(", "), s(&b["page"])));
+    }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
     let count = |states: &[&str]| jobs.iter().filter(|j| states.contains(&j["state"].as_str().unwrap_or_default())).count();
     out.push(format!("Jobs          {} listed · {} running · {} starting · {} waiting", jobs.len(), count(&["running"]), count(&["launching", "launched"]), count(&["waiting"])));

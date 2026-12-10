@@ -1148,6 +1148,18 @@ fn off_spot(j: &serde_json::Value) -> Option<(String, Option<String>)> {
     })
 }
 
+/// On every page, while a public repository is allowed (Settings) whose organization's runner group refuses public
+/// repositories: GitHub would give its jobs to none of the runners, so they would wait. Said before any job comes,
+/// with GitHub's page to change it; the control plane asks again every five minutes.
+fn public_blocked_notice(views: &[PlaneView]) -> String {
+    let Some(v) = views.get(view::in_use(views)) else { return String::new() };
+    v.status.as_ref().and_then(|s| s["public_blocked"].as_array().cloned()).unwrap_or_default().iter().map(|b| {
+        let repos: Vec<&str> = b["repos"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
+        format!(r#"<div class="notice warn"><span>Jobs from {} would wait: {}'s runner group does not allow public repositories, so GitHub gives them to none of your runners. Forks' pull requests stay on GitHub's own runners either way.</span><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Allow on GitHub ↗</a></div>"#,
+            esc(&repos.join(", ")), esc(b["owner"].as_str().unwrap_or_default()), esc(b["page"].as_str().unwrap_or_default()))
+    }).collect()
+}
+
 /// One line above the jobs when some of the last day's ran on on-demand machines because the account's spot limit
 /// was reached: how many, and where to ask AWS for more.
 fn spot_limit_notice(jobs: &[serde_json::Value]) -> String {
@@ -4829,7 +4841,7 @@ mark();load()})();</script>"#;
         // The App is installed (or the wait is over): nothing more to wait for.
         if d.github_expected.is_some_and(|until| now_ms() >= until) || views.get(view::in_use(&views)).is_some_and(|v| v.github && v.installed) { d.github_expected = None }
         let said_once = d.notice.take().map(|n| format!(r#"<div class="notice"><span>{}</span></div>"#, esc(&n))).unwrap_or_default();
-        let html = format!("{said_once}{}{}{}{}{}", d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), d.render(section, &views, last));
+        let html = format!("{said_once}{}{}{}{}{}{}", d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), d.render(section, &views, last));
         // (Each routing form with what the page shows of it: see `with_seen`.)
         let html = match views.get(view::in_use(&views)) { Some(v) => with_seen(&html, v.plane.plane_id(), v.status.as_ref().map(|s| &s["routing"])), None => html };
         let html = if look_again && !html.contains("data-refresh=") { format!(r#"<div data-refresh="2"></div>{html}"#) } else { html };
@@ -10188,6 +10200,19 @@ mod tests {
         // The control plane in use's alone (a standby one's is not shown), and nothing when nothing was said.
         let in_use = Dashboard::cloud_says_notice(&[view("p00000000002", serde_json::json!([]), false), view("p00000000003", says, true)]);
         assert!(!in_use.contains("deprecated") && !in_use.contains("upgrade by"), "{in_use}");
+    }
+
+    /// A public repository allowed whose organization's runner group refuses public repositories: a line above every
+    /// page, naming the repositories, with GitHub's page; nothing without a control plane, or with nothing blocked.
+    #[test]
+    fn a_runner_group_refusing_public_repositories_is_said_above_the_pages() {
+        let plane = Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-p1.modal.run".into(), plane_id: "p1".into(), label: "superci".into() };
+        let view = |blocked: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+            version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "public_blocked": blocked })) };
+        let notice = public_blocked_notice(&[view(serde_json::json!([{ "owner": "acme", "repos": ["acme/site", "acme/docs"], "page": "https://github.com/organizations/acme/settings/actions/runner-groups/1" }]))]);
+        assert_eq!(notice, r#"<div class="notice warn"><span>Jobs from acme/site, acme/docs would wait: acme's runner group does not allow public repositories, so GitHub gives them to none of your runners. Forks' pull requests stay on GitHub's own runners either way.</span><a class="button secondary sm" href="https://github.com/organizations/acme/settings/actions/runner-groups/1" target="_blank" rel="noopener">Allow on GitHub ↗</a></div>"#);
+        assert_eq!(public_blocked_notice(&[view(serde_json::json!([]))]), "");
+        assert_eq!(public_blocked_notice(&[]), "");
     }
 
     #[test]
