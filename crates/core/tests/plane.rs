@@ -9469,7 +9469,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-read:"));
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(goes_as(&config, 26, "superci/cpu=2"), "github");
-    assert_eq!(dispatches(&clouds.0).pop().unwrap()["inputs"]["runner"], "ubuntu-24.04");
+    // (GitHub's `ubuntu-latest`, 26.04, for a job naming no Ubuntu.)
+    assert_eq!(dispatches(&clouds.0).pop().unwrap()["inputs"]["runner"], "ubuntu-26.04");
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
     billed.set(2980.0);

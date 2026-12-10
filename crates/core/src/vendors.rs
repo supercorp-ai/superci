@@ -49,6 +49,9 @@ pub const VENDORS: &[Vendor] = &[
     // Private repositories' standard machines (public ones get 4 CPUs and are free). Included minutes by plan; a
     // Windows minute counts two, macOS ten.
     Vendor { word: "github", name: "GitHub", app: None, free: Free::Plan, cap: Cap::Budget, longest_min: 6 * 60, carrier: true, machines: &[
+        // (26.04 first: GitHub's `ubuntu-latest` since 2026-11-19, so a job naming no Ubuntu gets it, as on SuperCI's
+        // own machines.)
+        m("ubuntu-26.04", "linux", "x64", 2, 7, "ubuntu26", 1.0, 0.006),
         m("ubuntu-24.04", "linux", "x64", 2, 7, "ubuntu24", 1.0, 0.006),
         m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0, 0.005),
         m("windows-2025", "windows", "x64", 2, 7, "", 2.0, 0.01),
@@ -247,6 +250,8 @@ mod tests {
         let gh = vendor("github").unwrap();
         assert_eq!(gh.machine(&spec("superci/os=macos"), true).map(|m| m.label), Some("macos-15"));
         assert_eq!(gh.machine(&spec("superci/os=windows"), false).map(|m| m.label), Some("windows-2025"));
+        // GitHub's Ubuntu: `ubuntu-latest`'s 26.04 when none is named, 24.04 when that is (and on Arm, 24.04 only).
+        assert_eq!([gh.machine(&spec("superci"), false), gh.machine(&spec("superci/image=ubuntu24"), false), gh.machine(&spec("superci/arch=arm64"), false), gh.machine(&spec("superci/arch=arm64/image=ubuntu26"), false)].map(|m| m.map(|m| m.label)), [Some("ubuntu-26.04"), Some("ubuntu-24.04"), Some("ubuntu-24.04-arm"), None]);
         // Namespace's default profiles are 22.04: only for a machine that names no Ubuntu.
         let ns = vendor("namespace").unwrap();
         assert_eq!((ns.machine(&spec("superci/cpu=4"), false).map(|m| m.label), ns.machine(&spec("superci/cpu=4/image=ubuntu24"), false)), (Some("namespace-profile-default"), None));

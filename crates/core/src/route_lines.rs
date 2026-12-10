@@ -35,11 +35,15 @@ pub fn github_label(s: &Spec) -> &'static str {
 }
 
 /// The SuperCI label for one of GitHub's standard labels (`ubuntu-latest` is `base`: GitHub's standard machine for
-/// the repository, as SuperCI's plain label is), if it is one.
+/// the repository, as SuperCI's plain label is; a version of Ubuntu named, that one), if it is one.
 pub fn from_github(label: &str, base: &str) -> Option<String> {
     let l = label.to_ascii_lowercase();
-    let keys = if l == "ubuntu-latest" || l == "ubuntu-24.04" || l == "ubuntu-22.04" { "" }
-        else if l == "ubuntu-24.04-arm" || l == "ubuntu-22.04-arm" { "/arch=arm64" }
+    // (An Ubuntu named keeps it: 26.04, or 24.04 for an older one, as SuperCI's machines have no 22.04.)
+    let keys = if l == "ubuntu-latest" { "" }
+        else if l == "ubuntu-26.04" { "/image=ubuntu26" }
+        else if l == "ubuntu-24.04" || l == "ubuntu-22.04" { "/image=ubuntu24" }
+        else if l == "ubuntu-26.04-arm" { "/arch=arm64/image=ubuntu26" }
+        else if l == "ubuntu-24.04-arm" || l == "ubuntu-22.04-arm" { "/arch=arm64/image=ubuntu24" }
         else if l.starts_with("windows-") { "/os=windows" }
         else if l.starts_with("macos-") { "/os=macos" }
         else { return None };
@@ -161,8 +165,8 @@ mod tests {
         assert_eq!([github_label(&s("superci/os=windows")), github_label(&s("superci/os=macos")), github_label(&s("superci/arch=arm64")), github_label(&s("superci/cpu=8"))], ["windows-latest", "macos-latest", "ubuntu-24.04-arm", "ubuntu-latest"]);
         let from = |l: &str| from_github(l, "superci");
         // (`ubuntu-latest` is SuperCI's plain label: GitHub's standard machine for the repository, with no size said.)
-        assert_eq!([from("ubuntu-latest"), from("Ubuntu-24.04"), from("ubuntu-22.04"), from("ubuntu-24.04-arm"), from("ubuntu-22.04-arm"), from("windows-2025"), from("macos-15"), from("self-hosted")],
-            [Some("superci".into()), Some("superci".into()), Some("superci".into()), Some("superci/arch=arm64".into()), Some("superci/arch=arm64".into()), Some("superci/os=windows".into()), Some("superci/os=macos".into()), None]);
+        assert_eq!([from("ubuntu-latest"), from("ubuntu-26.04"), from("Ubuntu-24.04"), from("ubuntu-22.04"), from("ubuntu-26.04-arm"), from("ubuntu-24.04-arm"), from("ubuntu-22.04-arm"), from("windows-2025"), from("macos-15"), from("self-hosted")],
+            [Some("superci".into()), Some("superci/image=ubuntu26".into()), Some("superci/image=ubuntu24".into()), Some("superci/image=ubuntu24".into()), Some("superci/arch=arm64/image=ubuntu26".into()), Some("superci/arch=arm64/image=ubuntu24".into()), Some("superci/arch=arm64/image=ubuntu24".into()), Some("superci/os=windows".into()), Some("superci/os=macos".into()), None]);
     }
 
     const FILE: &str = "name: CI\non: push\njobs:\n  test:\n    runs-on: superci/cpu=8 # fast\n    steps:\n      - run: echo runs-on: x\n  # a comment\n  lint:\n    name: lint\n    runs-on: \"ubuntu-22.04\"\n    steps: []\n  gpu:\n    runs-on: superci/gpu=any\n  deploy:\n    environment: prod\n    runs-on: superci\n  many:\n    runs-on: [self-hosted, linux]\n  call:\n    uses: ./.github/workflows/x.yml\n  done:\n    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci/cpu=4' }}\n  old:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/old'] || 'ubuntu-latest' }}\n  older:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['superci/cpu=4'] || 'blacksmith-4vcpu-ubuntu-2404' }}\n  vendor:\n    runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['w.yml/jobs/b'] || 'blacksmith-4vcpu-ubuntu-2404' }}\nenv:\n  A: b\n";
@@ -174,7 +178,7 @@ mod tests {
         let r = |label: &str, fork: &str| Route::Routable { label: label.into(), fork: fork.into() };
         assert_eq!(got, [
             ("test", 4, &r("superci/cpu=8", "ubuntu-latest")),
-            ("lint", 10, &r("superci", "ubuntu-22.04")),
+            ("lint", 10, &r("superci/image=ubuntu24", "ubuntu-22.04")),
             // (A fork's GPU job on GitHub's closest: it fails there, never on SuperCI's machines.)
             ("gpu", 13, &r("superci/gpu=any", "ubuntu-latest")),
             ("deploy", 16, &r("superci", "ubuntu-latest")),

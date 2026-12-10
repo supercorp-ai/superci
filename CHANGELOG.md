@@ -2,6 +2,11 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.3
+- GitHub's own machines give a job that names no Ubuntu 26.04, as GitHub's `ubuntu-latest` has since 2026-11-19 (it was 24.04 there, while SuperCI's own machines gave 26.04); `ubuntu-26.04` is one of GitHub's machines now.
+- `superci workflows update` keeps a version of Ubuntu a job names: `ubuntu-26.04` becomes `superci/image=ubuntu26` (it was left as it was), `ubuntu-24.04` `superci/image=ubuntu24` (it was plain `superci`, which is 26.04 now).
+- The dashboard's Add on GitHub, with several workspaces on the computer, opens GitHub's page to commit the carrier (it opened a page asking which workspace, with no way on).
+
 ## 0.23.2 — 2026-12-10
 - A carried job runs on the runner service's own runner (its hooks and cache with it) also where that runner is the machine's home folder, as on some of Blacksmith's: the carrier no longer copies its own copy. 0.23.1 ran those jobs on GitHub's runner release instead. Run `superci repositories update` once more in each repository with a carrier.
 - GitHub's included minutes count only private repositories' minutes, as GitHub's own do: an organization with busy public repositories no longer shows GitHub's row as used up.
