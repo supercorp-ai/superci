@@ -4418,7 +4418,7 @@ impl Dashboard {
                         let repo = field("repo").trim().to_string();
                         if !valid_repo(&repo) { return Ok(message(400, "A repository is owner/name", "")) }
                         routing.carriers.retain(|r| !r.eq_ignore_ascii_case(&repo));
-                        if field("action") == "carrier_add" { routing.carriers.push(repo) }
+                        if field("action") == "carrier_add" && field("github") == "commit" { routing.carriers.push(repo) }
                     }
                     // A vendor's row (its machines reached by their labels): added at the end of the rows in the
                     // order, or taken out of it whole (nothing of it is anywhere else).
@@ -4596,8 +4596,9 @@ impl Dashboard {
                 // (A runner service connected or removed: back to Providers, where that is done.)
                 if ["vendor_add", "vendor_remove"].contains(&field("action").as_str()) { return Ok(Response::redirect("/?p=providers")) }
                 // (A repository routed or kept out on Repositories: back there.)
-                // (Added: on to GitHub's page that commits the carrier on the repository's default branch, filled in.)
-                if field("action") == "carrier_add" {
+                // (Added from the dashboard's button: on to GitHub's page that commits the carrier on the repository's
+                // default branch, filled in. `superci repositories update` pushed its branch already.)
+                if field("action") == "carrier_add" && field("github") == "commit" {
                     let repo = field("repo").trim().to_string();
                     return Ok(match cloudflare::plane_get(plane.url(), &self.status_key, &format!("/github/default-branch?repo={repo}")) {
                         Ok(b) => Response::redirect(&carrier_link(&repo, b["branch"].as_str().unwrap_or("main"))),
@@ -7512,7 +7513,7 @@ fn routed_card(v: &PlaneView) -> String {
     let rows: String = v.routing().carriers.iter().map(|repo| format!(r#"<div class="pick">{}<span><strong>{}</strong><small>Has SuperCI's carrier</small></span><span class="pick-end">{}</span></div>"#, logo("github", 32), esc(repo), form(repo, "carrier_remove", "Remove"))).collect();
     let rows = if rows.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else { format!(r#"<div class="picks">{rows}</div>"#) };
     // (GitHub's page for a new file on the default branch, with the carrier in it: one commit. `HEAD` is the default branch.)
-    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services' machines: each has SuperCI's carrier, a workflow it starts there to run the job. Add one here and commit it on GitHub's page that opens (filled in), or run `superci repositories update` in its checkout.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Commit on GitHub and add</button></form></section>"#)
+    format!(r#"<section class="card" style="margin-top:18px"><div class="card-head"><h2>Runner services</h2></div><p class="note">Repositories whose jobs can go to runner services' machines: each has SuperCI's carrier, a workflow it starts there to run the job. Add one here and commit it on GitHub's page that opens (filled in), or run `superci repositories update` in its checkout.</p>{rows}<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Commit on GitHub and add</button></form></section>"#)
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.

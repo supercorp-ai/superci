@@ -329,7 +329,7 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them: each job then runs where SuperCI places it"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
     let fork = "${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || ";
-    for line in [format!("    runs-on: {fork}'superci/cpu=8' }} # fast"), format!("    runs-on: {fork}'superci/gpu=any' }}"), format!("    runs-on: {fork}'superci' }}"), format!("    runs-on: {fork}'superci/cpu=4' }}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
+    for line in [format!("    runs-on: {fork}'superci/cpu=8' }}}} # fast"), format!("    runs-on: {fork}'superci/gpu=any' }}}}"), format!("    runs-on: {fork}'superci' }}}}"), format!("    runs-on: {fork}'superci/cpu=4' }}}}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
     // Again: nothing left to route, and each said routed.
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains("routed (superci/cpu=8; a fork's pull request on ubuntu-latest)"));
