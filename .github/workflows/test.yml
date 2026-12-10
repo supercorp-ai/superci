@@ -50,7 +50,7 @@ jobs:
   # Whether a pull request changes code: text alone (the Markdown files at the top) builds nothing, and its skipped
   # build counts as passed for main's protection.
   changes:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -76,7 +76,7 @@ jobs:
   build:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 45
     # What the program carries, built for the tests with quicker settings (a release ships with LTO and one codegen
     # unit, for small programs; the tests do not care how small).
@@ -144,7 +144,7 @@ jobs:
   # crates as crates.io would get them, the installer.
   release-checks:
     needs: build
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -180,7 +180,7 @@ jobs:
   test:
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -227,7 +227,7 @@ jobs:
   times:
     needs: test
     if: always() && needs.test.result != 'skipped' && inputs.only == ''
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -255,7 +255,7 @@ jobs:
   sweeps:
     needs: build
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -288,7 +288,7 @@ jobs:
   layers:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
