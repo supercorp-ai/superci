@@ -9470,9 +9470,11 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     refuse.set(false);
     billed.set(0.0);
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed"));
-    // Windows on GitHub's machine, in a queue that takes no fork's job: the check its runner makes, for Windows.
+    // Windows on GitHub's machine, its runner checking the job it is given: the check for Windows.
     let mut checked = config.clone();
-    checked.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into(), "cloudflare".into()], ..Default::default() }];
+    // (A queue that pins repositories: every queue's runners check their job, with no word from GitHub needed.)
+    checked.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into(), "cloudflare".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() },
+        superci_core::plane::Queue { name: "eu".into(), order: vec!["cloudflare".into()], pins: vec!["other/*".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
     let w = { run(&checked, labelled("queued", 28, "acme/app", None, "superci/os=windows")); dispatches(&clouds.0).pop().unwrap() };
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", w["inputs"]["nonce"].as_str().unwrap())]).unwrap();
     use base64::Engine;
@@ -9665,14 +9667,15 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
         superci_core::plane::Queue { name: "empty".into(), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
     let j = start(&empty, "superci/queue=empty", serde_json::json!({}));
     assert!(j["error"].as_str().unwrap_or_default().contains("the queue empty has no runners yet"), "{j}");
-    // The carrier gone from GitHub: said with how to put it back.
+    // The carrier gone from GitHub: passed over.
     let gone = With(FakeClouds::default(), |r: &Request, _: &str| (r.url.ends_with("/dispatches") || r.url.ends_with("/repos/acme/app")).then(|| Response::new(if r.url.ends_with("/dispatches") { 404 } else { 200 }, "application/json", r#"{"message":"Not Found"}"#.to_string())));
     let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
     let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
         .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
     let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
     let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["run_id"].as_u64() == run_id).unwrap_or_default();
-    assert!(j["error"].as_str().unwrap_or_default().contains("acme/app's carrier is not there"), "{j}");
+    // (Passed on: SuperCI's own runners take it, after its branch and the default branch were both tried.)
+    assert!(j["cloud"] != "groundbox" && gone.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count() == 2, "{j}");
 }
 
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
