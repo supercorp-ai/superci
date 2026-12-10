@@ -9349,6 +9349,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // GitHub as it answered (2026-12-03): an organization's plan, its Apps, the month's billing summary, a repository's
     // default branch; its carrier on its own branch, or (`on_main`) only on the default branch.
     let (plan, refuse, billed, on_main, nowhere) = (Cel::new("free"), Cell::new(false), Cell::new(0.0), Cell::new(false), Cell::new(false));
+    let public = Cell::new(false);
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
@@ -9362,6 +9363,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
             { "product": "actions", "sku": "Actions Linux", "quantity": billed.get(), "repositoryName": "app" }, { "product": "actions", "sku": "Actions macOS 3-core", "quantity": 1.0, "repositoryName": "app" },
             { "product": "actions", "sku": "Actions Windows", "quantity": 5.0, "repositoryName": "gone" }, { "product": "actions", "sku": "Actions storage", "quantity": 0.17, "repositoryName": "app" },
             { "product": "actions", "sku": "Actions Linux ARM", "quantity": 50.0, "repositoryName": "app" }, { "product": "actions", "sku": "Actions Linux", "quantity": 90_000.0, "repositoryName": "Site" }] })),
+        ("GET", "https://api.github.com/repos/acme/app") if public.get() => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main", "private": false })),
         ("GET", "https://api.github.com/repos/acme/app") => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main" })),
         ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
             let branch = serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default()["ref"].as_str().unwrap_or_default().to_string();
@@ -9396,11 +9398,12 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // No carrier in the repository: the runner services are passed over, and SuperCI's own runners take it.
     assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
     assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
-    // With it: Blacksmith's machine of 4 CPUs, its carrier started on its label, the job's runner kept for it.
+    // With it: Blacksmith's machine of 4 CPUs, its carrier started on its label, the job's runner kept for it (within
+    // its free minutes: it costs nothing).
     config.routing.carriers = vec!["acme/app".into()];
     run(&config, labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
     let j = job(9);
-    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["machine_type"].as_str(), j["usd_per_hour"].as_f64()), (Some("launched"), Some("blacksmith"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(0.48)), "{j}");
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["machine_type"].as_str(), j["usd_per_hour"].as_f64()), (Some("launched"), Some("blacksmith"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(0.0)), "{j}");
     let d = dispatches(&clouds.0).pop().unwrap();
     assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("superci"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", d["inputs"]["nonce"].as_str().unwrap())]).unwrap();
@@ -9473,6 +9476,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert_eq!(goes(&config, 20), "cloudflare");
     config.routing.order[0] = Pool { free: Some(false), monthly_usd: Some(5.0), ..Pool::of("blacksmith") };
     assert_eq!(goes(&config, 21), "blacksmith");
+    // (Past its free minutes: at its price.)
+    assert_eq!(job(21)["usd_per_hour"].as_f64(), Some(0.48));
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     let bs = &status["label_rows"]["owners"][0]["vendors"][0];
     assert!((bs["usd"].as_f64().unwrap() - 12.34).abs() < 1e-9 && (0.33..0.35).contains(&bs["past_usd"].as_f64().unwrap()), "{bs}");
@@ -9505,6 +9510,14 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
     assert_eq!(goes_as(&config, 27, "superci/cpu=2"), "cloudflare");
+    // Past them, with no limit set: GitHub's machine at its price; for a public repository, free (GitHub counts none
+    // of its minutes).
+    config.routing.order[0] = Pool { free: Some(false), ..Pool::of("github") };
+    assert_eq!((goes_as(&config, 28, "superci/cpu=2").as_str(), job(28)["usd_per_hour"].as_f64()), ("github", Some(0.36)));
+    public.set(true);
+    assert_eq!((goes_as(&config, 29, "superci/cpu=2").as_str(), job(29)["usd_per_hour"].as_f64()), ("github", Some(0.0)));
+    public.set(false);
+    config.routing.order[0] = Pool::of("github");
     // (Within the hour: nothing read again.)
     let asked = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
     let (billing, apps) = (asked("/settings/billing/"), asked("/orgs/acme/installations"));

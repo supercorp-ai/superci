@@ -302,16 +302,24 @@ impl<'a> ControlPlane<'a> {
         let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": format!("SuperCI: {workflow}"), "job": job.name });
         // On its own branch (`superci repositories update`), else on the repository's default branch (committed there
         // from the dashboard). Its configuration is given only to a carrier from the branch it was started on.
+        let repository = github::repository(self.http, &app.api(), &gh, &job.repo).await;
         let mut sent = Err(String::new());
         for branch in [Some(CARRIER_BRANCH.to_string()), None] {
-            let branch = match branch { Some(b) => b, None => github::repository(self.http, &app.api(), &gh, &job.repo).await?["default_branch"].as_str().unwrap_or("main").to_string() };
+            let branch = match branch { Some(b) => b, None => repository.clone()?["default_branch"].as_str().unwrap_or("main").to_string() };
             self.store.put_until(&format!("{CARRIER}{nonce}"), serde_json::json!({ "jit": jit, "check": check, "repo": job.repo, "branch": branch, "job": job.job_id }).to_string(), now + CARRIER_KEPT_MS).await?;
             sent = github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, &branch, inputs.clone()).await;
             if !sent.as_ref().is_err_and(|e| e.contains(": 404 ") || e.contains(": 422 ")) { break }
         }
         sent.map_err(|e| if e.contains(": 404 ") || e.contains(": 422 ") { format!("{}'s carrier is not there (.github/workflows/{CARRIER_FILE}, on its branch {CARRIER_BRANCH} or its default branch): `superci repositories update` in its checkout, or the dashboard's Runner services, puts it back", job.repo) } else { e })?;
         (job.cloud, job.state, job.error, job.launched_ms, job.machine_type) = (v.word.to_string(), "launched".into(), None, Some(now), Some(m.label.to_string()));
-        job.usd_per_hour = Some(m.usd_min * 60.0);
+        // What it costs: nothing on GitHub's own machines for a public repository (GitHub counts none of its minutes),
+        // nor within the vendor's free minutes this month (as used and running now); else the vendor's price.
+        let owner = job.repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
+        let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?;
+        let u = self.vendor_usage(&owner, v).await?;
+        let public = repository.as_ref().is_ok_and(|r| r["private"] == false);
+        let free = (v.word == "github" && public) || vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used + u.running).is_some_and(|left| left > 0.0);
+        job.usd_per_hour = Some(if free { 0.0 } else { m.usd_min * 60.0 });
         Ok(())
     }
 
