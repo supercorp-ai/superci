@@ -40,4 +40,4 @@ jobs:
         run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite -E "test(=an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_said)"
       - name: Orphan process cleanup
         if: success() || failure()
-        run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite -E "test(=a_wrangler_whose_port_was_taken_is_started_again_on_another)"
+        run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite -E "test(=worker::tests::a_wrangler_whose_port_was_taken_is_started_again_on_another)"
