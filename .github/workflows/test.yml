@@ -356,6 +356,8 @@ jobs:
           sudo systemctl restart systemd-resolved
           sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
           sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
+      - name: Install Wrangler before the Worker sweeps
+        run: npx -y wrangler@4.149.0 --version
       - name: Slice ${{ matrix.part }} of every sweep's faults
         run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --no-fail-fast -E 'binary(~sweep_) | test(~holds_with_each_call_and_store_operation_failing) | (package(superci-core) & binary(=plane) & test(every_test_here))'
 
