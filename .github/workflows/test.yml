@@ -225,6 +225,9 @@ jobs:
       # (The layer store's tests make EROFS files as the converter does, and serve them as root.)
       - name: mkfs.erofs
         run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
+      # Parallel Worker tests share npx's cache on this runner.
+      - name: Install Wrangler before the Worker tests
+        run: npx -y wrangler@4.149.0 --version
       - name: Part ${{ matrix.part }} of the tests
         env:
           ONLY: ${{ inputs.only }}
