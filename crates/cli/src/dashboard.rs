@@ -3804,9 +3804,9 @@ impl Dashboard {
                             let _ = cloudflare::plane_post(&url, &key, "/permissions/given", &serde_json::json!({ "cloud": "aws" }));
                             lock(&aws_missing).insert(plane.plane_id().to_string(), (Ok(vec![]), now_ms()));
                         }
-                        // The old version keeps answering for a few seconds after a deploy: wait for this one.
+                        // The old version can keep answering after a deploy: confirm this one before removing old settings.
                         step(steps.len() - 1);
-                        wait_for_version(&url, DASHBOARD_VERSION);
+                        wait_for_version(&url, DASHBOARD_VERSION)?;
                         // The old names, once the new version runs (it reads only the new ones).
                         for name in &drops { let _ = writer.drop(&plane, name); }
                         Ok(())
@@ -9492,9 +9492,12 @@ fn report_to_plane(plane_url: &str, report: &serde_json::Value) -> Result<()> {
     answered.unwrap_or_else(|| Err(format!("the role exists but the control plane could not use it yet: {last}")))
 }
 
-/// A new or updated control plane takes a few seconds to answer.
-/// Until the control plane answers as `version` (up to a minute).
-fn wait_for_version(url: &str, version: &str) { tries(60, 2000, || cloudflare::health(url).filter(|h| h["version"] == version)); }
+/// Confirms the version reported by the running control plane after an update.
+fn wait_for_version(url: &str, version: &str) -> Result<()> {
+    tries(60, 2000, || cloudflare::health(url).filter(|h| h["version"] == version))
+        .map(|_| ())
+        .ok_or_else(|| format!("Update sent. The control plane has yet to report version {version}. Check `superci planes list` in a moment."))
+}
 
 fn wait_online(url: &str) { tries(30, 2000, || cloudflare::health(url)); }
 

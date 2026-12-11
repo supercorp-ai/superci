@@ -308,7 +308,7 @@ fn a_cloudflare_control_planes_containers_are_set_and_cloudflare_and_modal_contr
     std::fs::write(&file, kept.to_string()).unwrap();
     let step = |name: &str| served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let run = |id: &str, args: &[&str]| {
-        let o = common::command(&home).args(args).env("SUPERCI_NEW_PLANE_ID", id).output().unwrap();
+        let o = common::command(&home).args(args).env("SUPERCI_NEW_PLANE_ID", id).env("SUPERCI_PAUSE_MS", "1").output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
     };
     step("01-deploy-cf");
@@ -332,6 +332,13 @@ fn a_cloudflare_control_planes_containers_are_set_and_cloudflare_and_modal_contr
     step("05-update-cf");
     let (ok, said) = run("", &["planes", "update", "cfplane00003", "--plane=cfplane00003"]);
     assert!(ok && said.contains(&format!("Updated to {}", env!("CARGO_PKG_VERSION"))), "{said}");
+    // The same successful upload can leave the old version answering for longer than the CLI waits.
+    cf.answer_as("0.23.3", &[]);
+    step("05-update-cf");
+    let (ok, said) = run("", &["planes", "update", "cfplane00003", "--plane=cfplane00003"]);
+    assert!(!ok && said.contains(&format!("Update sent. The control plane has yet to report version {}.", env!("CARGO_PKG_VERSION"))), "{said}");
+    assert!(!said.contains("Updated to"), "{said}");
+    cf.answer_as("", &[]);
     step("06-update-md");
     let (ok, said) = run("", &["planes", "update", "mdplane00003", "--plane=mdplane00003"]);
     assert!(ok && said.contains(&format!("Updated to {}", env!("CARGO_PKG_VERSION"))), "{said}");

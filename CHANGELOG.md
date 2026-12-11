@@ -2,9 +2,10 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.23.4 — 2026-12-11
+## 0.23.5 — 2026-12-11
 - GitHub Actions jobs start again on your computers with the Slim Ubuntu 26.04 image. Its disk now includes the ICU library the runner needs.
 - The Jobs page and `superci jobs list` clear the computer's name when a job moves to another runner after a failed start.
+- `superci planes update` confirms the new version is running before reporting success.
 
 ## 0.23.3 — 2026-12-10
 - GitHub's own machines give a job that names no Ubuntu 26.04, as GitHub's `ubuntu-latest` has since 2026-11-19 (it was 24.04 there, while SuperCI's own machines gave 26.04); `ubuntu-26.04` is one of GitHub's machines now.
