@@ -1283,14 +1283,24 @@ fn images() -> Vec<Route> {
         image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[4u8; 3000], GZIP)], false)].concat()
 }
 
+/// The builder VM and registry are stand-ins. Give their host a fixed amount of free space
+/// so unpacking the test archive on a small runner cannot change which disk requests fit.
+#[cfg(target_os = "linux")]
+fn disk_test_space() -> String {
+    let free = temp("disk-space").join("free");
+    std::fs::write(&free, "50").unwrap();
+    free.display().to_string()
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_said() {
+    let free = disk_test_space();
     let kit = failing_kit();
     let disk = |reg: &str, folder: &std::path::Path, args: &[&str]| {
         let (folder, kit) = (format!("--folder={}", folder.display()), format!("--kit={}", kit.display()));
         let args = [&["disk", folder.as_str(), kit.as_str()][..], args].concat();
-        ended(&args, &[("SUPERCI_HOST_REGISTRY", reg)])
+        ended(&args, &[("SUPERCI_HOST_REGISTRY", reg), ("SUPERCI_HOST_FREE", &free)])
     };
     let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
     // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
@@ -1376,8 +1386,9 @@ fn saying_kit(said: &str) -> std::path::PathBuf {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
+    let free = disk_test_space();
     let reg = registry(images(), None, "");
-    let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg)]);
+    let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free)]);
     let folder = temp("made");
     for d in ["disks/other.ext4", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
     std::fs::create_dir_all(folder.join("disks/other.build")).unwrap();
@@ -1404,6 +1415,7 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     sweep(&|envs| {
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_REGISTRY", &reg));
+        envs.push(("SUPERCI_HOST_FREE", &free));
         within(&["disk", &format!("--folder={}", temp("swept-made").display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
     });
 }
@@ -1455,11 +1467,13 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
 #[cfg(target_os = "linux")]
 #[test]
 fn every_step_of_an_images_disk_made_failing_is_said() {
+    let free = disk_test_space();
     let reg = registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#);
     let parts = kit_parts(|_| {});
     sweep(&|envs| {
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_REGISTRY", &reg));
+        envs.push(("SUPERCI_HOST_FREE", &free));
         envs.extend(parts.iter().map(|(k, v)| (*k, v.as_str())));
         within(&["disk", &format!("--folder={}", temp("swept-disk").display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
     });
@@ -1482,9 +1496,10 @@ fn kit_parts(change: impl Fn(&mut Route)) -> [(&'static str, String); 3] {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_kit_is_made_of_what_the_program_carries_and_what_it_fetches_checked_by_its_sha256() {
+    let free = disk_test_space();
     let reg = registry(images(), None, "");
     let disk = |folder: &std::path::Path, parts: &[(&'static str, String)]| {
-        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str())].into_iter().chain(parts.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str())].into_iter().chain(parts.iter().map(|(k, v)| (*k, v.as_str()))).collect();
         ended(&["disk", &format!("--folder={}", folder.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
     };
     // Made in the computer's folder, for this version: its VM (one that fails here) is started from it.
