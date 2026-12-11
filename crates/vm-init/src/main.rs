@@ -196,6 +196,19 @@ mod disks {
             // Docker's files on the job's own disk itself (its overlay2 cannot be on an overlay), as on a machine.
             for d in ["/upper/docker", "/newroot/var/lib/docker"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
             mount("/upper/docker", "/newroot/var/lib/docker", "", libc::MS_BIND, "")?;
+            // EROFS can mount image files directly from ext4. Give a fresh runner workspace the job's own disk.
+            // An image that provides its own workspace keeps its files and layout.
+            let home = Path::new("/newroot/home/runner");
+            let work = "/newroot/home/runner/work";
+            if let Ok(owner) = home.symlink_metadata() {
+                use std::os::unix::fs::MetadataExt;
+                if owner.is_dir() && Path::new(work).symlink_metadata().is_err() {
+                    let source = "/upper/workspace";
+                    std::fs::create_dir(source).step().map_err(|e| e.to_string())?;
+                    std::os::unix::fs::chown(source, Some(owner.uid()), Some(owner.gid())).step().map_err(|e| e.to_string())?;
+                    mount(source, work, "", libc::MS_BIND, "")?;
+                }
+            }
             std::env::set_current_dir("/newroot").step().map_err(|e| e.to_string())?;
             mount(".", "/", "", libc::MS_MOVE, "")?;
             // SAFETY: chroot(2) into the folder just moved to /.

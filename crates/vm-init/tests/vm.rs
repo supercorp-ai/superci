@@ -413,23 +413,26 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     assert!(debugfs(&image, "cat /etc/shadow").ends_with("runner:*:19000:0:99999:7:::\n"));
     assert_eq!(debugfs(&image, "cat /etc/sudoers.d/runner"), "runner ALL=(ALL) NOPASSWD:ALL\n");
     // The job's own disk: what it wrote (a system's own files, made as the job started), and Docker's folder.
-    assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "work/"]);
+    assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "work/", "workspace/"]);
     assert_eq!(debugfs(&own, "cat /data/etc/pam.d/runuser"), "session required pam_unix.so\n\nsession optional pam_env.so\n");
     assert!(names(&own, "/data/etc").contains(&"resolv.conf".to_string()));
 }
 
-/// A minimal image without PAM still boots and runs its job.
+/// Minimal and custom images keep their own layout, including an executable in an existing workspace.
 #[test]
-fn a_job_runs_in_an_image_without_pam() {
+fn jobs_run_in_images_without_pam_and_with_custom_runner_homes() {
     let Some(tool) = mke2fs() else { return };
-    let served = vec![("/1.tar.gz", layer(&[("sbin/tool", 'x', &std::fs::read(tool).unwrap())]))];
-    let Some((lines, _)) = make("no-pam", served, |at| {
-        let mut c = build(at, &["/1.tar.gz"]);
-        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb" });
-        c["run"] = serde_json::json!(["/sbin/tool", "-V"]);
-        c
-    }, vec![]) else { return };
-    assert!(said(&lines, "ended: exit status: 0"), "{lines:#?}");
+    let tool = std::fs::read(tool).unwrap();
+    for (name, path) in [("no-home", "sbin/tool"), ("home-file", "home/runner"), ("existing-workspace", "home/runner/work/tool")] {
+        let served = vec![("/1.tar.gz", layer(&[(path, 'x', &tool)]))];
+        let Some((lines, _)) = make(name, served, |at| {
+            let mut c = build(at, &["/1.tar.gz"]);
+            c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb" });
+            c["run"] = serde_json::json!([format!("/{path}"), "-V"]);
+            c
+        }, vec![]) else { return };
+        assert!(said(&lines, "ended: exit status: 0"), "{name}: {lines:#?}");
+    }
 }
 
 /// A VM making a disk from `layers` (served as `/1.tar.gz`, … in order, or at the paths `urls` say), or doing what
