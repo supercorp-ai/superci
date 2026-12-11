@@ -32,8 +32,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  VM_TESTS: (package(=superci-host) | package(=superci-init)) & binary(=vm)
   # What `./build.sh` makes that the tests need (the program crates carry it): kept between runs while the sources it
   # is built from are the same, so a run that changes tests alone does not build it again (as the Coverage workflow).
+  VM_TESTS: (package(=superci-host) | package(=superci-init)) & binary(=vm)
   PROGRAMS: |
     crates/plane-cloudflare/build
     crates/runners-cloudflare/build
@@ -50,7 +52,7 @@ jobs:
   # Whether a pull request changes code: text alone (the Markdown files at the top) builds nothing, and its skipped
   # build counts as passed for main's protection.
   changes:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -72,11 +74,12 @@ jobs:
           fi
 
   # Everything built once: the programs the binary carries (kept between runs while their sources stay) and the tests,
-  # compiled into one archive the test jobs run from without compiling again.
+  # compiled into one archive the test jobs run from without compiling again. Build against 24.04 so the archive
+  # runs on both GitHub's arm64 fallback and Ubuntu 26.04 on our computers.
   build:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64/image=ubuntu24' }}
     timeout-minutes: 45
     # What the program carries, built for the tests with quicker settings (a release ships with LTO and one codegen
     # unit, for small programs; the tests do not care how small).
@@ -86,7 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - id: key
-        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "programs=programs-3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: programs
         with:
@@ -139,12 +142,18 @@ jobs:
           path: |
             tests.tar.zst
             ${{ env.PROGRAMS }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: vm-programs-x64
+          retention-days: 1
+          path: target/vm/x86_64
 
   # What a release needs, checked beside the tests (from the programs the build made): the program for Windows, the
   # crates as crates.io would get them, the installer.
   release-checks:
     needs: build
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -180,7 +189,7 @@ jobs:
   test:
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -198,6 +207,7 @@ jobs:
       # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
         run: |
+          [ "$(ps -p 1 -o comm=)" = systemd ] || exit 0
           sudo mkdir -p /etc/systemd/resolved.conf.d && printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
           sudo systemctl restart systemd-resolved
           sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
@@ -205,14 +215,17 @@ jobs:
       # (The layer store's tests make EROFS files as the converter does, and serve them as root.)
       - name: mkfs.erofs
         run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
-      # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
-      - uses: ./.github/actions/vm-kit
       - name: Part ${{ matrix.part }} of the tests
         env:
           ONLY: ${{ inputs.only }}
         run: |
           set -- --profile ci --partition count:${{ matrix.part }}/4 --no-fail-fast
-          if [ -n "$ONLY" ]; then set -- "$@" -E "$ONLY"; fi
+          filter="not ($VM_TESTS)"
+          if [ -n "$ONLY" ]; then
+            filter="($filter) & ($ONLY)"
+            set -- "$@" --no-tests=pass
+          fi
+          set -- "$@" -E "$filter"
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@"
       # (Each test's time, for Coverage's parts: see `times`.)
       - uses: actions/upload-artifact@v4
@@ -222,12 +235,51 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 
+  # The host and init VM suites need KVM and the x64 VM kit. Compile those test binaries on x64, using the
+  # x64 guest programs already made by build.
+  test-vms:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: superci/arch=x64/image=ubuntu26
+    timeout-minutes: 30
+    env:
+      SUPERCI_NO_SKIPS: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: vm-programs-x64
+          path: target/vm/x86_64
+      - uses: ./.github/actions/vm-kit
+      - name: The VM tests
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          filter="$VM_TESTS"
+          set -- --profile ci --no-fail-fast
+          if [ -n "$ONLY" ]; then
+            filter="($filter) & ($ONLY)"
+            set -- "$@" --no-tests=pass
+          fi
+          cargo nextest run -p superci-host -p superci-init "$@" -E "$filter"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.only == ''
+        with:
+          name: junit-vms
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
   # Each test's time from this run, over the last kept, kept for the Coverage workflow to deal its parts by (newest
   # first, `.github/test-times.json` where none is kept): the parts stay of about the same length as tests come and go.
   times:
-    needs: test
+    needs: [test, test-vms]
     if: always() && needs.test.result != 'skipped' && inputs.only == ''
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -255,7 +307,7 @@ jobs:
   sweeps:
     needs: build
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -276,6 +328,7 @@ jobs:
       # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
         run: |
+          [ "$(ps -p 1 -o comm=)" = systemd ] || exit 0
           sudo mkdir -p /etc/systemd/resolved.conf.d && printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
           sudo systemctl restart systemd-resolved
           sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
@@ -288,7 +341,7 @@ jobs:
   layers:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -317,7 +370,7 @@ jobs:
   layers-docker:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04' || 'superci/arch=x64/image=ubuntu26' }}
     timeout-minutes: 30
     strategy:
       fail-fast: true
