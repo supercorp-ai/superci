@@ -202,6 +202,12 @@ mod disks {
             sys(unsafe { libc::chroot(c(".").as_ptr()) }, || "chroot".into())?;
             std::env::set_current_dir("/").step().map_err(|e| e.to_string())?;
             crate::linux::mounts();
+            // The runner starts through runuser. Load the image's /etc/environment for that user session.
+            let pam = Path::new("/etc/pam.d/runuser");
+            if pam.is_file() {
+                let mut session = std::fs::OpenOptions::new().append(true).open(pam).step().map_err(|e| e.to_string())?;
+                writeln!(session, "\nsession optional pam_env.so").step().map_err(|e| e.to_string())?;
+            }
             Ok::<(), String>(())
         })();
         Some(done.map(|_| format!("root: {base} under {own}")).map_err(|e| format!("root: {e}")))
