@@ -9,6 +9,8 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - Linux jobs on Macs get a writable workspace and temporary folder, DNS and support for more disk images. The VM cleans up orphaned processes.
 - GitHub Actions jobs start again on your computers with the Slim Ubuntu 26.04 image. Its disk now includes the ICU library the runner needs.
 - The Jobs page and `superci jobs list` clear the computer's name when a job moves to another runner after a failed start.
+- Host updates keep the previous executable and restore it if the operating system cannot start the new one.
+- Cloudflare updates stop before uploading if the Worker’s control plane ID cannot be verified.
 - `superci planes update` confirms the new version is running before reporting success.
 
 ## 0.23.3 — 2026-12-10

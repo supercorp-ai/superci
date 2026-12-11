@@ -3420,7 +3420,7 @@ impl Dashboard {
                 }
                 let (script, label) = ("superci".to_string(), "superci".to_string());
                 self.start_deploy("cloudflare", account_name.clone(), &cloudflare::DEPLOY_STEPS, vec![("account", account_id.clone())], move |step| {
-                    let deployed = cf.deploy_with(&account_id, &script, &label, false, step)?;
+                    let deployed = cf.deploy_with(&account_id, &script, &label, false, None, step)?;
                     step(2);
                     wait_online(&deployed.url);
                     Ok(Plane::Cloudflare { account_id, account_name, script, url: deployed.url, plane_id: deployed.plane_id, label })
@@ -3784,7 +3784,7 @@ impl Dashboard {
                     let result = (|| -> Result<()> {
                         for (name, value) in &puts { writer.put(&plane, name, value)? }
                         let url = match &deploying {
-                            Deploying::Cloudflare { account_id, script, label } => cf.as_ref().ok_or("Sign in with Cloudflare first.")?.deploy_with(account_id, script, label, containers, &step)?.url,
+                            Deploying::Cloudflare { account_id, script, label } => cf.as_ref().ok_or("Sign in with Cloudflare first.")?.deploy_with(account_id, script, label, containers, Some(plane.plane_id()), &step)?.url,
                             Deploying::Aws { creds, account_id, region, plane_id, label } => aws_plane::deploy_with(creds, account_id, region, plane_id, label, aws_runners, &step)?.url,
                             Deploying::Modal { session, plane_id, label, recreate } => modal::deploy_plane(session, plane_id, label, *recreate, &step)?,
                         };
@@ -4021,7 +4021,7 @@ impl Dashboard {
                     // A Cloudflare control plane starts the containers itself: its own Worker gets the runner image and
                     // the container application (each container sized per job), then containers are switched on.
                     Plane::Cloudflare { account_id, script, label, .. } if field("account").is_empty() || field("account") == *account_id => {
-                        cf.deploy(account_id, script, label, true)?;
+                        cf.deploy_with(account_id, script, label, true, Some(plane.plane_id()), &|_| {})?;
                         self.put_secret(&plane, "CONTAINERS", "on")?;
                         // A separate Cloudflare launcher from before is no longer needed.
                         let mut launchers: Vec<superci_core::plane::Launcher> = serde_json::from_value(status["launchers"].clone()).unwrap_or_default();
@@ -9355,7 +9355,7 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     if let (true, Some(cf)) = (comes("cloudflare"), &w.cf) {
         match to {
             Plane::Cloudflare { account_id, script, label, .. } => {
-                cf.deploy(account_id, script, label, true)?;
+                cf.deploy_with(account_id, script, label, true, Some(to.plane_id()), &|_| {})?;
                 w.put(to, "CONTAINERS", "on")?;
             }
             _ => {

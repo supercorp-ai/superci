@@ -900,7 +900,11 @@ fn serve(args: &Args) -> Result<()> {
                     Ok(()) => {
                         use std::os::unix::process::CommandExt;
                         let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
-                        println!("Not started again on {version}: {e}.");
+                        // exec returns only on failure. Restore the running binary for the next service start.
+                        let restored = std::fs::rename(exe.with_extension("previous"), exe)
+                            .map(|()| "Restored the previous version.".to_string())
+                            .unwrap_or_else(|why| format!("Could not restore the previous version: {why}"));
+                        println!("Not started again on {version}: {e}. {restored}");
                     }
                     Err(e) => println!("Not updated to {version}: {e}."),
                 }

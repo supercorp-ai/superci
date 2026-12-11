@@ -724,6 +724,14 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let asked = asked.join().unwrap();
     assert!(asked[0].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu}.sig ")) && asked[1].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu} ")), "{asked:?}");
 
+    // A rollback uses the same signed path, with the old release requested by the plane.
+    let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":"0.23.3"}"#))]);
+    let (releases, asked) = scripted(vec![Some((200, sum)), Some((200, new))]);
+    let (code, said, now) = run(&plane, &releases);
+    assert!(code == Some(0) && said.contains("Updating to 0.23.3, as the control plane."), "{said}");
+    assert_eq!(now, new.as_bytes());
+    assert!(asked.join().unwrap()[0].starts_with("GET /v0.23.3/"));
+
     // A file not signed with the release key (no signature, one of something else, or by another key): not put in
     // place, said once, and not asked for again soon.
     for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab"), (sum, "04a"), (sum, "a\u{e9}")] {
@@ -745,13 +753,14 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, "http://127.0.0.1:9");
     assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
-    // One signed that is no program: put in place, but not started; said.
+    // The OS refuses to start this signed file. The next service start must still run the old binary.
     let junk: &'static str = "#!/nowhere/sh\n";
     let junk_sum = signature(junk.as_bytes());
     let (plane, _) = scripted(vec![Some((200, hello)), Some((401, REMOVED))]);
     let (releases, _) = scripted(vec![Some((200, junk_sum)), Some((200, junk))]);
-    let (code, said, _) = run(&plane, &releases);
+    let (code, said, now) = run(&plane, &releases);
     assert!(code == Some(1) && said.contains("Not started again on 9.9.9: "), "{said}");
+    assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
 }
 
 /// A version is not moved to while the job image's disk is being made (a restart would cut it): here its VM's programs
