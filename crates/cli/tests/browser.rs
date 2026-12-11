@@ -11545,6 +11545,9 @@ mod runs_in_browser {
         let shows = |words: &str| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words));
         let on = |period: &str| format!(r#"document.querySelector('nav.seg-links a[aria-current="true"]') && document.querySelector('nav.seg-links a[aria-current="true"]').textContent === {}"#, serde_json::json!(period));
         b.goto(&link);
+        // The loading cards already have the period links. Wait for the finished run so the first
+        // response cannot replace a link between the mouse press and release.
+        b.wait(&shows("ci.yml"));
         b.wait(&shows("Usage"));
         // The period: 24 hours unless chosen; 7 days, then 30, each marked and kept in the address.
         b.wait(&on("24 hours"));

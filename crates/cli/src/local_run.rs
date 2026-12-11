@@ -918,6 +918,15 @@ mod tests {
         assert_eq!(carrier_parent(&dir, "refs/heads/draft").as_deref(), Some("release/1"));
         assert_eq!(carrier_parent(&dir, "refs/heads/release/1"), None);
         assert_eq!(carrier_parent(&dir, "refs/tags/v1"), None);
+        assert_eq!(carrier_parent(&dir, "refs/heads/missing"), None);
+        // No matching checkout, then an unborn HEAD, then a branch whose reflog expired.
+        run(&["branch", "unvisited", "HEAD"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/unvisited"), None);
+        run(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        run(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+        run(&["reflog", "expire", "--expire=all", "refs/heads/topic"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

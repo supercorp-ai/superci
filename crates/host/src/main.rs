@@ -1084,6 +1084,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("superci-status-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("console.log");
+        assert_eq!(assigned_title(&dir), None);
+        // A directory can be opened as a file on Unix but reading its bytes fails.
+        std::fs::create_dir(&log).unwrap();
+        assert_eq!(assigned_title(&dir), None);
+        std::fs::remove_dir(&log).unwrap();
         std::fs::write(&log, "2026-12-11 21:43:13Z: Running job: swe").unwrap();
         assert_eq!(assigned_title(&dir), None);
         std::fs::write(log, "connected\n2026-12-11 21:43:13Z: Running job: sweeps (4)\r\n").unwrap();
@@ -1101,6 +1106,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn one_job_gets_at_most_half_the_machine_and_no_more_than_requested() {
+        let args = Args::of(["--memory-gb=4".into()]);
+        let small = Give::of(&args, 3, 5930).unwrap();
+        assert_eq!((small.memory_mb, small.job_memory_mb), (2965, 2965));
+        let large = Give::of(&args, 8, 16384).unwrap();
+        assert_eq!((large.memory_mb, large.job_memory_mb), (8192, 4096));
+    }
 
     /// A serve reads `host.json` without the lock while a join or a delete beside it rewrites it: it never reads it
     /// half written (empty, it would take the computer as removed from every CI and stop).

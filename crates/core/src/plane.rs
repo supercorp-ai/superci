@@ -6863,8 +6863,14 @@ impl<'a> ControlPlane<'a> {
                         // A workflow_dispatch may sit in GitHub's queue longer than the ordinary startup
                         // timeout. Preserve the runner until that dispatch ends or its one-use config expires.
                         if let Some(run) = j.carrier_run_id.filter(|_| age < label_rows::CARRIER_KEPT_MS) {
-                            let finished = match &github {
-                                Some((app, t)) => github::carrier_finished(self.http, &app.api(), t, &j.repo, run).await,
+                            // A local run has no GitHub job. Look up the installation used for dispatch
+                            // only when we need to check its carrier, never to query the local job id.
+                            let auth = match &github {
+                                Some(pair) => Some(pair.clone()),
+                                None => self.app_for(&j.repo).await.ok(),
+                            };
+                            let finished = match auth {
+                                Some((app, t)) => github::carrier_finished(self.http, &app.api(), &t, &j.repo, run).await,
                                 None => false,
                             };
                             if !finished { active += 1; continue }

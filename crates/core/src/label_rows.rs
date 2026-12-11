@@ -278,7 +278,7 @@ impl<'a> ControlPlane<'a> {
     /// gives it, in a queue with rules) kept for the carrier, and the carrier started at GitHub on the service's label
     /// (the repository's `superci.yml`, on its own branch).
     /// The App of a repository's owner, and a token of its installation there.
-    async fn app_for(&self, repo: &str) -> Result<(&App, String)> {
+    pub(super) async fn app_for(&self, repo: &str) -> Result<(&App, String)> {
         let owner = repo.split('/').next().unwrap_or_default().to_string();
         let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(&owner)).ok_or(format!("no GitHub App of {owner}'s here to start its carrier with"))?;
         let installation = github::installations(self.http, app, self.clock.now_ms()).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or(format!("the App is not installed on {owner}"))?;

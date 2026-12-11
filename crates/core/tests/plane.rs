@@ -836,9 +836,11 @@ fn a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails() {
 #[test]
 fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires() {
     let status = std::cell::Cell::new("queued");
+    let can_read = std::cell::Cell::new(true);
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         let reply = |value: serde_json::Value| Some(Response::new(200, "application/json", value.to_string()));
         match (r.method.as_str(), r.url.as_str()) {
+            ("GET", "https://api.github.com/app/installations") if !can_read.get() => Some(Response::new(403, "application/json", r#"{"message":"Forbidden"}"#)),
             ("GET", "https://api.github.com/repos/acme/app") => reply(serde_json::json!({"private":false,"default_branch":"main"})),
             ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
                 let sent: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -870,6 +872,27 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     status.set("queued");
     later(31);
     assert_eq!(sent(), 3);
+
+    // A local run has no GitHub workflow job or installation id. Its carrier still belongs to the repository.
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let body = serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=2\n    steps:\n      - run: make test\n",
+        "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/topic" });
+    let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(body.to_string())));
+    assert_eq!(made.status, 200, "{}", made.body_text());
+    assert_eq!(sent(), 4);
+    let sweep = || { clock.0.set(clock.0.get() + 4 * 60_000); block_on(plane.alarm()).unwrap() };
+    sweep();
+    assert_eq!(sent(), 4);
+    status.set("completed");
+    // A failed lookup cannot establish that the previous carrier has stopped.
+    can_read.set(false);
+    sweep();
+    assert_eq!(sent(), 4);
+    can_read.set(true);
+    sweep();
+    assert_eq!(sent(), 5);
 }
 
 /// GitHub as it answers while its Actions hand out no jobs: job 7 still queued, and each runner of ours online and idle
