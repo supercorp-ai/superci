@@ -94,8 +94,12 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
         while served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] != 2) { assert!(std::time::Instant::now() < end, "no room said"); std::thread::sleep(std::time::Duration::from_millis(20)) }
     };
     room_for_two();
-    let room = &served.store.under("host:")[0].1["room"];
-    assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == 4096 && room["job_disk_gb"] == 60, "{room}");
+    let host = &served.store.under("host:")[0].1;
+    let room = &host["room"];
+    // Jobs share half the machine's memory. On a small runner that can be less than the requested 4 GB.
+    let available = host["machine"]["memory_mb"].as_u64().unwrap() / 2;
+    assert_eq!(room["memory_mb"], available);
+    assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == available.min(4096) && room["job_disk_gb"] == 60, "{room}");
 
     // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
     let label = if cfg!(target_arch = "aarch64") { "superci/arch=arm64" } else { "superci" };
