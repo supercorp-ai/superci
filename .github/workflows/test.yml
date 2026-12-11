@@ -1,21 +1,75 @@
-name: Host upgrade compatibility
+name: Shard three runner diagnostics
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: read
+env:
+  X64_TESTS: >-
+    ((package(=superci-host) | package(=superci-init)) & binary(=vm)) |
+    (package(=superci) & binary(=browser)) |
+    (package(=superci-layers) & (binary(=machine) | test(=a_layer_from_the_store_is_served_and_mounted_again_after_a_restart)))
 jobs:
-  upgrade:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    env:
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
+  test:
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [3]
+        runner: [ubuntu-24.04-arm, superci/arch=arm64/image=ubuntu24]
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check signed upgrades and jobs started by older hosts
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48867093589
+          name: tests
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48867093589
+          name: test-programs
+      - name: Extract the programs
+        run: tar -xf test-programs.tar && rm test-programs.tar
+      # (Public resolvers for the runner and Docker's containers and builds: GitHub's Ubuntu runners could not resolve
+      # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
+      - name: Public resolvers
         run: |
-          cargo test --locked -p superci-host --test serve -- --exact \
-            a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_its_signature \
-            the_kits_of_other_versions_go_once_no_job_running_uses_them \
-            the_npm_launcher_fetches_a_signed_program_once_and_runs_it \
-            a_folder_served_from_is_found_again_and_served_by_one_at_a_time
+          [ "$(ps -p 1 -o comm=)" = systemd ] || exit 0
+          sudo mkdir -p /etc/systemd/resolved.conf.d && printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
+          sudo systemctl restart systemd-resolved
+          sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
+          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
+      # (The layer store's tests make EROFS files as the converter does, and serve them as root.)
+      - name: mkfs.erofs
+        run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
+      # Parallel Worker tests share npx's cache on this runner.
+      - name: Install Wrangler before the Worker tests
+        run: npx -y wrangler@4.149.0 --version
+      - name: Part ${{ matrix.part }} of the tests
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          (
+            while true; do
+              date -u
+              df -h /tmp "$GITHUB_WORKSPACE"
+              free -m
+              cat /sys/fs/cgroup/memory.events || true
+              sleep 15
+            done
+          ) &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          set -- --profile ci --partition count:${{ matrix.part }}/4 --no-fail-fast
+          filter="not ($X64_TESTS)"
+          if [ -n "$ONLY" ]; then
+            filter="($filter) & ($ONLY)"
+            set -- "$@" --no-tests=pass
+          fi
+          set -- "$@" -E "$filter"
+          cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@"
