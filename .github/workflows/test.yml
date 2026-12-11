@@ -5,11 +5,13 @@ permissions:
   actions: read
 jobs:
   browser:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
         with:
@@ -19,4 +21,8 @@ jobs:
       - name: Extract the programs
         run: tar -xf test-programs.tar && rm test-programs.tar
       - name: Test the pre-rename Modal upgrade
-        run: cargo test --locked -p superci --test browser -- a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runners_given_nothing_unless_connected --exact
+        env:
+          SUPERCI_BUILT: ${{ github.workspace }}
+          SUPERCI_BROWSER_WAIT_S: "120"
+          SUPERCOV_SOURCE_ROOTS: crates/cli/src,crates/core/src
+        run: npx -y supercov@4.36.0 -- cargo test --locked -p superci --test browser -- a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runners_given_nothing_unless_connected --exact
