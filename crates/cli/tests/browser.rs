@@ -2489,8 +2489,13 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/06-update-md.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
-    let old_name = "DASHBOARD_KEY_4102444800_TEST";
-    served.aws.modal_settings.lock().unwrap().insert(old_name.into(), served.key.clone());
+    // Opening the dashboard renews the shared sign-in as a device key for each plane.
+    // The pre-rename plane receives this device's current key under both names.
+    let old_key = || served.aws.modal_settings.lock().unwrap().iter()
+        .find(|(name, value)| name.starts_with("DASHBOARD_KEY_") && !value.is_empty())
+        .map(|(name, value)| (name.clone(), value.clone()));
+    until("the old plane has its renewed device key", || old_key().is_some());
+    let (old_name, old_value) = old_key().unwrap();
     for (confirm, aws) in [(false, serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true })), (true, serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false }))] {
         *runners.lock().unwrap() = aws.clone();
         let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
@@ -2503,7 +2508,7 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
                 .contains(expected)
         });
         let settings = served.aws.modal_settings.lock().unwrap();
-        assert_eq!(settings[old_name], if confirm { "" } else { served.key.as_str() });
+        assert_eq!(settings[&old_name], if confirm { "" } else { old_value.as_str() });
     }
     assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("superci-runner") && s.contains("PutRolePolicy"))), "nothing given in AWS");
     let _ = child.kill();
