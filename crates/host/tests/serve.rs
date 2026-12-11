@@ -98,7 +98,8 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == 4096 && room["job_disk_gb"] == 60, "{room}");
 
     // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
-    let (id, q) = served.github.queue("build", "superci", served.now_ms());
+    let label = if cfg!(target_arch = "aarch64") { "superci/arch=arm64" } else { "superci" };
+    let (id, q) = served.github.queue("build", label, served.now_ms());
     served.webhook(q);
     let started = line_seen(&rx, "started.", &served);
     let name = started.trim_start_matches("Job ").trim_end_matches(" started.").to_string();
@@ -124,7 +125,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     // Another, whose VM ends by itself (once the computer says its room is back: a job placed before waits for the
     // next sweep).
     room_for_two();
-    let (id, q) = served.github.queue("lint", "superci", served.now_ms());
+    let (id, q) = served.github.queue("lint", label, served.now_ms());
     served.webhook(q);
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     std::fs::write(format!("{program}.{name}.done"), "").unwrap();
