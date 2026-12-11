@@ -311,7 +311,7 @@ fn online_only_public_documents_and_a_yes_no_health() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     for path in ["/", "/setup?token=x", "/api/status", "/github/start", "/aws/connect"] { assert_eq!(run(get(path)).status, 404, "{path}"); }
-    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": false, "gitlab": false, "installed": false, "aws": false, "runners": false, "version": superci_core::plane::VERSION }));
+    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": false, "gitlab": false, "installed": false, "aws": false, "runners": false, "version": superci_core::plane::VERSION, "build": superci_core::plane::BUILD }));
     assert_eq!(json(&run(get("/.well-known/openid-configuration")))["issuer"], PLANE_URL);
     // Runners without a cloud: a runner of your own computers, or a runner service's row (GitHub's own) in an order.
     let health = |config: &Config| json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(get("/health"))))["runners"].clone();
@@ -348,7 +348,7 @@ fn aws_connects_once_from_the_stack_then_jobs_run_on_spot_machines() {
     let ok = run(report("connect-token-0001", &role));
     assert_eq!((ok.status, json(&ok)["connected"].as_bool()), (200, Some(true)));
     assert_eq!(run(report("connect-token-0001", &role)).status, 409, "the token works once");
-    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": true, "gitlab": false, "installed": true, "aws": true, "runners": true, "version": superci_core::plane::VERSION }));
+    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": true, "gitlab": false, "installed": true, "aws": true, "runners": true, "version": superci_core::plane::VERSION, "build": superci_core::plane::BUILD }));
     let sts = clouds.calls.borrow().iter().find(|c| c.1.contains("sts.")).unwrap().1.clone();
     let token = url::Url::parse(&sts).unwrap().query_pairs().find(|(k, _)| k == "WebIdentityToken").unwrap().1.to_string();
     let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();

@@ -9492,11 +9492,26 @@ fn report_to_plane(plane_url: &str, report: &serde_json::Value) -> Result<()> {
     answered.unwrap_or_else(|| Err(format!("the role exists but the control plane could not use it yet: {last}")))
 }
 
+fn deployed(health: &Value, version: &str, build: Option<&str>) -> bool {
+    health["version"] == version && health["build"].as_str() == build
+}
+
+#[test]
+fn an_older_build_of_the_same_version_is_not_the_requested_update() {
+    let h = serde_json::json!({ "version": "0.23.5", "build": "first" });
+    assert!(deployed(&h, "0.23.5", Some("first")));
+    assert!(!deployed(&h, "0.23.5", Some("second")));
+    assert!(!deployed(&h, "0.23.5", None));
+    assert!(!deployed(&h, "0.23.6", Some("first")));
+    assert!(!deployed(&serde_json::json!({ "version": "0.23.5" }), "0.23.5", Some("first")));
+}
+
 /// Confirms the version reported by the running control plane after an update.
 fn wait_for_version(url: &str, version: &str, provider: &str) -> Result<()> {
     // Cloudflare defers updating active Durable Objects for up to five minutes by default.
     let checks = if provider == "cloudflare" { 180 } else { 60 };
-    tries(checks, 2000, || cloudflare::health(url).filter(|h| h["version"] == version))
+    let build = superci_core::plane::BUILD;
+    tries(checks, 2000, || cloudflare::health(url).filter(|h| deployed(h, version, build)))
         .map(|_| ())
         .ok_or_else(|| format!("Update sent. The control plane has yet to report version {version}. Check `superci planes list` in a moment."))
 }

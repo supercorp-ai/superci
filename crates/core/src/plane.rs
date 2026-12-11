@@ -118,6 +118,8 @@ pub struct Config {
 
 /// This control plane's version (SuperCI's): the dashboard offers an update when it is older than the dashboard.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Optional public revision for rehearsals that share a version. Set it for both the plane and CLI builds.
+pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 
 #[path = "label_rows.rs"]
 mod label_rows;
@@ -2046,7 +2048,7 @@ impl<'a> ControlPlane<'a> {
                 // (Runners: a cloud's, your own computers' or a runner service's row in an order: each can take a job.)
                 let runners = aws || !self.config.launchers.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
                 let moved_to = get_json::<String>(self.store, "moved_to").await?;
-                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
+                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
                 // Moved: another control plane took over (the dashboard shows it as not in use). Standby: taking over,
                 // not yet in use.
                 if let Some(to) = moved_to { health["moved_to"] = to.into() }
