@@ -37,7 +37,7 @@ const HELP: &[(&str, &str, &str)] = &[
     ("workflows", "  superci workflows list\n  superci workflows update [--dry-run]",
         "The workflows of the checkout here (.github/workflows), each job's runs-on read for routing through SuperCI:\nplaced job by job as it is queued, on your clouds or computers, or a runner service's machines (Blacksmith,\nGitHub's own, …) while it has room, in the order you set. A fork's pull request runs on GitHub's own runners.\n\nlist      Each job: routed, can be routed, or something else (a list of labels, an expression), with the command\n          that routes it.\nupdate    Rewrites each job that can be routed to\n          `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'LABEL' }}` (only that\n          line; GitHub's labels become SuperCI's: `ubuntu-latest` is plain `superci`, GitHub's standard machine for\n          the repository). Commit and push the files yourself."),
     ("repositories", "  superci repositories update [--repo=OWNER/NAME] [--dry-run]",
-        "update    Adds .github/workflows/superci.yml to this checkout and enables runner services for the repository.\n          Commit the file on the default branch and each branch using runner services. Existing files are kept.\n          An unpushed local branch can use its parent on GitHub when Git knows that branch."),
+        "update    Adds .github/workflows/superci.yml to this checkout and enables the carrier for the repository.\n          Commit the file on the default branch and each branch that uses the carrier. Existing files are kept.\n          An unpushed local branch can use its parent on GitHub when Git knows that branch."),
     ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm",
         "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays."),
     ("name", "  superci name retrieve\n  superci name update NAME",
@@ -1399,13 +1399,13 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if repo.starts_with("local/") { return usage("Say which GitHub repository: --repo=OWNER/NAME (its origin is not GitHub's).") }
             let mut d = signed_in();
             to_set(&mut d)?;
-            let would = format!("add .github/workflows/superci.yml to this checkout if missing and enable runner services for {repo}");
+            let would = format!("add .github/workflows/superci.yml to this checkout if missing and enable the carrier for {repo}");
             let fields = [field("action", "carrier_add"), field("repo", repo.clone())];
             if let Some(done) = dry(args, &would, "/routing", &fields) { return Ok(done) }
             let created = crate::local_run::write_carrier(&root)?;
             d.act("/routing", &fields)?;
             let action = if created { "Added" } else { "Kept" };
-            Ok(Done { said: vec![format!("{action} .github/workflows/superci.yml. Commit it on {repo}'s default branch and each branch using runner services.")],
+            Ok(Done { said: vec![format!("{action} .github/workflows/superci.yml. Commit it on {repo}'s default branch and each branch that uses the carrier.")],
                 data: json!({ "ok": true, "repo": repo, "path": ".github/workflows/superci.yml", "created": created }) })
         }
         ("workflows", "list" | "update") => {

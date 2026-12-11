@@ -1,5 +1,5 @@
-# SuperCI's carrier (superci.dev/docs/runner-services): runs one of SuperCI's jobs on the machine a runner
-# service gives this job. Commit this file on the default branch and each branch using runner services.
+# SuperCI's carrier runs one job on a provider's machine (superci.dev/docs/runner-services).
+# Commit this file on the default branch and each branch that uses the carrier.
 name: SuperCI
 run-name: ${{ inputs.workflow || 'SuperCI carrier' }} · ${{ inputs.job }}
 on:

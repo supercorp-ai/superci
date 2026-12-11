@@ -50,8 +50,8 @@ pub(super) const CARRIER_KEPT_MS: u64 = 30 * 60_000;
 /// without its own tokens (the carried job cannot reach them), and ends with the job. In a queue with rules, the
 /// runner checks the job GitHub gives it first, as SuperCI's own machines' do (`aws::check_hook`). A runner GitHub
 /// gives no job within 10 minutes (another runner took it) ends.
-pub const CARRIER_YML: &str = r#"# SuperCI's carrier (superci.dev/docs/runner-services): runs one of SuperCI's jobs on the machine a runner
-# service gives this job. Commit this file on the default branch and each branch using runner services.
+pub const CARRIER_YML: &str = r#"# SuperCI's carrier runs one job on a provider's machine (superci.dev/docs/runner-services).
+# Commit this file on the default branch and each branch that uses the carrier.
 name: SuperCI
 run-name: ${{ inputs.workflow || 'SuperCI carrier' }} · ${{ inputs.job }}
 on:
