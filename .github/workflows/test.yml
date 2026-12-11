@@ -236,7 +236,7 @@ jobs:
             set -- "$@" --no-tests=pass
           fi
           set -- "$@" -E "$filter"
-          cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@"
+          cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@"
       # (Each test's time, for Coverage's parts: see `times`.)
       - uses: actions/upload-artifact@v4
         if: always() && inputs.only == ''
@@ -354,7 +354,7 @@ jobs:
           sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
           sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
       - name: Slice ${{ matrix.part }} of every sweep's faults
-        run: cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --no-fail-fast -E 'binary(~sweep_) | test(~holds_with_each_call_and_store_operation_failing) | (package(superci-core) & binary(=plane) & test(every_test_here))'
+        run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --no-fail-fast -E 'binary(~sweep_) | test(~holds_with_each_call_and_store_operation_failing) | (package(superci-core) & binary(=plane) & test(every_test_here))'
 
   # superci-layers against containerd's own conformance suites for snapshotters and content stores (as root: the
   # snapshotter suite mounts overlays), directly and through containerd's metadata layer.
