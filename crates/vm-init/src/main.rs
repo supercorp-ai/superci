@@ -92,6 +92,8 @@ mod linux {
             let _ = std::os::unix::fs::symlink(to, link);
         }
         let _ = std::fs::create_dir_all("/etc");
+        // Full Ubuntu images link this into systemd-resolved’s runtime directory. The VM supplies its own DNS.
+        let _ = std::fs::remove_file("/etc/resolv.conf");
         let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {GATEWAY}\n"));
     }
 
