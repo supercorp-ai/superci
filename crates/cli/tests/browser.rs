@@ -2464,11 +2464,13 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     served.aws.modal_settings.lock().unwrap().insert("DEVICE_KEY_4102444800_TEST".into(), served.key.clone());
     // (It says it is of a version from before the new names, and AWS runners in an account, as set below.)
     let runners = std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+    let switched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let live = switched.clone();
     let r = runners.clone();
     let front = superci_testkit::front(&md.url, move |method, target, status, body| {
         let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) else { return (status, body) };
         match (method, target.split('?').next().unwrap_or_default()) {
-            ("GET", "/health") => v["version"] = "0.19.0".into(),
+            ("GET", "/health") if !live.load(std::sync::atomic::Ordering::SeqCst) => v["version"] = "0.19.0".into(),
             ("GET", "/status") => v["aws"] = r.lock().unwrap().clone(),
             _ => return (status, body),
         }
@@ -2485,14 +2487,21 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/06-update-md.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
-    for aws in [serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true }), serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false })] {
+    let old_name = "DASHBOARD_KEY_4102444800_TEST";
+    served.aws.modal_settings.lock().unwrap().insert(old_name.into(), served.key.clone());
+    for (confirm, aws) in [(false, serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true })), (true, serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false }))] {
         *runners.lock().unwrap() = aws.clone();
         let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
         assert!(status == 303, "{aws}: {status} {to} {}", common::words(&said));
-        until("update sent and the old version still answering", || {
+        // The second deployment becomes healthy after the update has been submitted.
+        switched.store(confirm, std::sync::atomic::Ordering::SeqCst);
+        let expected = if confirm { "Updated to" } else { "The control plane has yet to report version" };
+        until(expected, || {
             common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1)
-                .contains("The control plane has yet to report version")
+                .contains(expected)
         });
+        let settings = served.aws.modal_settings.lock().unwrap();
+        assert_eq!(settings[old_name], if confirm { "" } else { served.key.as_str() });
     }
     assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("superci-runner") && s.contains("PutRolePolicy"))), "nothing given in AWS");
     let _ = child.kill();
