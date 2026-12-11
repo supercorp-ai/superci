@@ -3806,7 +3806,7 @@ impl Dashboard {
                         }
                         // The old version can keep answering after a deploy: confirm this one before removing old settings.
                         step(steps.len() - 1);
-                        wait_for_version(&url, DASHBOARD_VERSION)?;
+                        wait_for_version(&url, DASHBOARD_VERSION, plane.cloud())?;
                         // The old names, once the new version runs (it reads only the new ones).
                         for name in &drops { let _ = writer.drop(&plane, name); }
                         Ok(())
@@ -9493,8 +9493,10 @@ fn report_to_plane(plane_url: &str, report: &serde_json::Value) -> Result<()> {
 }
 
 /// Confirms the version reported by the running control plane after an update.
-fn wait_for_version(url: &str, version: &str) -> Result<()> {
-    tries(60, 2000, || cloudflare::health(url).filter(|h| h["version"] == version))
+fn wait_for_version(url: &str, version: &str, provider: &str) -> Result<()> {
+    // Cloudflare defers updating active Durable Objects for up to five minutes by default.
+    let checks = if provider == "cloudflare" { 180 } else { 60 };
+    tries(checks, 2000, || cloudflare::health(url).filter(|h| h["version"] == version))
         .map(|_| ())
         .ok_or_else(|| format!("Update sent. The control plane has yet to report version {version}. Check `superci planes list` in a moment."))
 }
