@@ -5,7 +5,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 ## 0.23.5 — 2026-12-11
 - Before updating, commit `.github/workflows/superci.yml` on the default branch and each branch using runner services. `superci repositories update` adds the file locally and keeps existing files. It no longer pushes a branch. Keep any old carrier branch for rollback.
 - Carriers start on the run’s branch. An unpushed local branch can use its parent on GitHub. Without a carrier, SuperCI tries the next runner in the queue.
-- GitHub Actions shows the requested label and machine on carriers. The runner log names the job GitHub assigned.
+- GitHub Actions shows the requested label and machine on carriers. The runner log names the job GitHub assigned. The Mac app also uses the assigned job name once the runner announces it.
 - Linux jobs on Macs get a writable workspace and temporary folder, DNS and support for more disk images. The VM cleans up orphaned processes.
 - GitHub Actions jobs start again on your computers with the Slim Ubuntu 26.04 image. Its disk now includes the ICU library the runner needs.
 - The Jobs page and `superci jobs list` clear the computer's name when a job moves to another runner after a failed start.

@@ -6684,7 +6684,7 @@ fn a_cloudflare_control_planes_aws_runners_in_another_account_are_set_without_as
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     std::fs::write(&file, kept.to_string()).unwrap();
     // (Its account looked in, and its Worker updated later, as Cloudflare answered.)
-    served.aws.replaying(&[include_str!("../fixtures/update/05-update-cf.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl")].concat(), &[]);
+    served.aws.replaying(&[include_str!("../fixtures/update/05-update-cf.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl")].concat(), &[("cfplane00003", "cfplane00005")]);
     let (mut child, link) = common::dashboard(&home);
     let secret = |n: &str| served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == n).map(|(_, v)| v);
     // Its containers are its own: Cloudflare's row says added.

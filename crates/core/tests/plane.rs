@@ -9714,6 +9714,7 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
             Some(match body["ref"].as_str().unwrap() {
                 "draft" => Response::new(422, "application/json", r#"{"message":"No ref found for: draft"}"#),
                 "missing" => Response::new(404, "application/json", r#"{"message":"Not Found"}"#),
+                "invalid" => Response::new(422, "application/json", r#"{"message":"Workflow does not have workflow_dispatch trigger"}"#),
                 _ => Response::new(204, "application/json", ""),
             })
         }
@@ -9773,8 +9774,10 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let key = calls[before + 1]["inputs"]["nonce"].as_str().unwrap();
     assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/release/1"), key).status, 200);
     assert_eq!(local("refs/heads/missing")["cloud"], "cloudflare");
+    assert_eq!(local("refs/heads/invalid")["cloud"], "cloudflare");
     assert_eq!(local("refs/tags/v1")["cloud"], "cloudflare");
-    assert_eq!(refs().len(), before + 3);
+    assert_eq!(local("refs/heads/")["cloud"], "cloudflare");
+    assert_eq!(refs().len(), before + 4);
     // Groundbox out of room (its jobs waiting without starting): SuperCI's own runners.
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
     assert_eq!(start(&config, "superci/cpu=4", serde_json::json!({}))["cloud"], "cloudflare");

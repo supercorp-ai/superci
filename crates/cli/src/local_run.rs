@@ -190,11 +190,10 @@ pub fn write_carrier(root: &Path) -> Result<bool> {
     let dir = root.join(".github/workflows");
     let file = dir.join(superci_core::plane::CARRIER_FILE);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    match std::fs::File::create_new(&file) {
-        Ok(mut f) => f.write_all(superci_core::plane::CARRIER_YML.as_bytes()).map(|()| true).map_err(|e| format!("{}: {e}", file.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(format!("{}: {e}", file.display())),
-    }
+    if file.is_file() { return Ok(false) }
+    std::fs::File::create_new(&file).and_then(|mut f| f.write_all(superci_core::plane::CARRIER_YML.as_bytes()))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(true)
 }
 
 /// Git has no permanent parent-branch field. Use the creation record, verified against origin's tracking

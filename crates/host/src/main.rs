@@ -236,6 +236,17 @@ impl Give {
 /// and whether it is macOS.
 struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
 
+/// GitHub can assign a different job with the same label. Only use the runner's first complete announcement
+/// for display. Keep the runner name for stopping and adopting this VM.
+fn assigned_title(dir: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(dir.join("console.log")).ok()?.take(65536).read_to_end(&mut bytes).ok()?;
+    let log = String::from_utf8_lossy(&bytes);
+    let (complete, _) = log.rsplit_once('\n')?;
+    complete.lines().find_map(|line| line.split_once("Z: Running job: ").map(|(_, title)| title.to_owned()))
+}
+
 /// A job's key here, and its folder's name in `jobs`: the computer's id in its CI, then its runner's name (a CI names
 /// its jobs as it likes: another's of the same name is never this one).
 fn job_key(host: &str, name: &str) -> String { format!("{host}-{name}") }
@@ -901,9 +912,7 @@ fn serve(args: &Args) -> Result<()> {
                         use std::os::unix::process::CommandExt;
                         let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
                         // exec returns only on failure. Restore the running binary for the next service start.
-                        let restored = std::fs::rename(exe.with_extension("previous"), exe)
-                            .map(|()| "Restored the previous version.".to_string())
-                            .unwrap_or_else(|why| format!("Could not restore the previous version: {why}"));
+                        let restored = restore_host(exe);
                         println!("Not started again on {version}: {e}. {restored}");
                     }
                     Err(e) => println!("Not updated to {version}: {e}."),
@@ -912,7 +921,7 @@ fn serve(args: &Args) -> Result<()> {
             }
         }
         let joined = joins(&folder);
-        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.about.title, "started_ms": v.about.started_ms })).collect();
+        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.dir.as_deref().and_then(assigned_title).as_deref().unwrap_or(&v.about.title), "started_ms": v.about.started_ms })).collect();
         let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
@@ -921,6 +930,12 @@ fn serve(args: &Args) -> Result<()> {
     };
     // (Its jobs' VMs ended with the last CI it served.)
     Err(ended)
+}
+
+fn restore_host(exe: &Path) -> String {
+    std::fs::rename(exe.with_extension("previous"), exe)
+        .map(|()| "Restored the previous version.".to_string())
+        .unwrap_or_else(|why| format!("Could not restore the previous version: {why}"))
 }
 
 /// How long a version that could not be moved to is left before it is tried again: an hour (in a debug build,
@@ -1064,6 +1079,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_partial_announcement_waits_for_the_rest_and_a_missing_backup_is_reported() {
+        let dir = std::env::temp_dir().join(format!("superci-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("console.log");
+        std::fs::write(&log, "2026-12-11 21:43:13Z: Running job: swe").unwrap();
+        assert_eq!(assigned_title(&dir), None);
+        std::fs::write(log, "connected\n2026-12-11 21:43:13Z: Running job: sweeps (4)\r\n").unwrap();
+        assert_eq!(assigned_title(&dir).as_deref(), Some("sweeps (4)"));
+        assert!(restore_host(&dir.join("host")).contains("Could not restore"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// What the control plane is told of the image's Ubuntu: the community's by its tag, one's own either.
     #[test]
     fn an_images_ubuntu_is_said_by_its_tag() {

@@ -373,6 +373,9 @@ fn the_carrier_is_added_to_the_checkout_without_pushing_or_overwriting() {
     assert!(git(&remote, &["branch", "--list"]).is_empty());
     assert!(git(&dir, &["ls-files"]).is_empty());
     std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(!update().status.success());
+    std::fs::remove_dir(&file).unwrap();
     std::fs::remove_dir(file.parent().unwrap()).unwrap();
     std::fs::write(file.parent().unwrap(), "blocked").unwrap();
     assert!(!update().status.success());
