@@ -436,6 +436,43 @@ fn build(at: SocketAddrV4, paths: &[&str]) -> serde_json::Value {
     serde_json::json!({ "build": { "disk": "/dev/vda", "layers": paths.iter().map(|p| serde_json::json!({ "url": format!("http://{at}{p}") })).collect::<Vec<_>>() } })
 }
 
+/// A small image with an apt stand-in, so the builder's chroot, resolver, and package arguments are checked.
+#[test]
+fn the_builder_installs_packages_with_the_images_apt_and_puts_its_resolver_back() {
+    if kit().is_none() || mke2fs().is_none() { return }
+    let mut files = std::collections::BTreeMap::new();
+    for program in ["sh", "mktemp", "mv", "rm", "chmod", "mkdir"] {
+        let path = format!("/bin/{program}");
+        files.insert(format!("bin/{program}"), std::fs::read(&path).unwrap());
+        let libraries = Command::new("ldd").arg(&path).output().unwrap();
+        for lib in String::from_utf8_lossy(&libraries.stdout).split_whitespace().filter(|w| w.starts_with('/')) {
+            files.insert(lib.trim_start_matches('/').to_string(), std::fs::read(lib).unwrap());
+        }
+    }
+    let apt = br#"#!/bin/sh
+IFS= read -r dns < /etc/resolv.conf
+[ "$dns" = 'nameserver 10.0.2.2' ] || exit 6
+case "$*" in
+    *"update -qq") exit 0 ;;
+    *"libicu78") echo installed > /installed ;;
+    *) exit 7 ;;
+esac
+"#;
+    let mut entries: Vec<(&str, char, &[u8])> = files.iter().map(|(name, bytes)| (name.as_str(), 'x', bytes.as_slice())).collect();
+    entries.extend([("bin/apt-get", 'x', apt.as_slice()), ("etc/resolv.conf", 'f', b"original resolver\n".as_slice()), ("tmp/", 'd', b"".as_slice())]);
+    let image = layer(&entries);
+    for (name, package, expected) in [("apt-ok", "libicu78", "build: /dev/vda made"), ("apt-fails", "other", "apt: exit status: 7")] {
+        let (lines, disk) = make(name, vec![("/1.tar.gz", image.clone())], |at| {
+            let mut config = build(at, &["/1.tar.gz"]);
+            config["build"]["packages"] = serde_json::json!([package]);
+            config
+        }, vec![]).unwrap();
+        assert!(said(&lines, expected), "{lines:#?}");
+        assert_eq!(debugfs(&disk, "cat /etc/resolv.conf"), "original resolver\n");
+        if package == "libicu78" { assert_eq!(debugfs(&disk, "cat /installed"), "installed\n") }
+    }
+}
+
 /// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it
 /// was; one that keeps dropping, or is gone when asked again, is said.
 #[test]

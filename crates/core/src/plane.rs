@@ -3103,6 +3103,7 @@ impl<'a> ControlPlane<'a> {
         j.runner_id = None;
         j.machine_id = None;
         j.machine_type = None;
+        j.computer = None;
         // What its machine said (a spot machine taken back before it began anything) goes with the machine.
         (j.notice, j.interrupted) = (None, false);
         j.cloud = String::new();

@@ -104,8 +104,13 @@ pub fn size(reference: &str) -> Result<(String, u64), String> {
 const DISK_SETUP: u32 = 2;
 
 /// The name of the disk of these images (each one's digest and the folder taken from it), as `disk` keeps it.
-pub fn disk_name(images: &[(&str, &str)]) -> String {
-    format!("{:x}.ext4", Sha256::digest(format!("{DISK_SETUP} {}", images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" "))))
+pub fn disk_name(images: &[(&str, &str)], packages: &[&str]) -> String {
+    let mut setup = format!("{DISK_SETUP} {}", images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" "));
+    if !packages.is_empty() {
+        setup.push_str(" apt:");
+        setup.push_str(&packages.join(","));
+    }
+    format!("{:x}.ext4", Sha256::digest(setup))
 }
 
 /// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already
@@ -173,8 +178,8 @@ fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
 
 /// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image), kept
 /// in `disks` by their digests; one made already is reused. Its path.
-pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path) -> Result<PathBuf, String> {
-    let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>());
+pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path, packages: &[&str]) -> Result<PathBuf, String> {
+    let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>(), packages);
     let disk = disks.join(&name);
     if disk.exists() { return Ok(disk) }
     std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;
@@ -184,7 +189,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path)
     std::fs::File::create(&part).and_then(|f| f.set_len((size * 4).max(4 << 30).next_multiple_of(1 << 20))).step().map_err(|e| e.to_string())?;
     let at = serve_blobs(blobs.to_path_buf()).step().map_err(|e| e.to_string())?;
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only })).collect::<Vec<_>>()).collect();
-    let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers } }).to_string().into_bytes();
+    let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
     let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
     let _ = std::fs::remove_dir_all(&dir);

@@ -128,7 +128,7 @@ fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_e
     assert!(served.store.under("hwork:").is_empty());
     served.upkeep();
     let j = job(&served, again);
-    assert!(j["cloud"] == "cloudflare" && j["error"].is_null(), "{j}");
+    assert!(j["cloud"] == "cloudflare" && j["error"].is_null() && j["computer"].is_null(), "{j}");
 
     // Its only runner, whose computer takes it and does not run it three times (its VM ends at once each time): it
     // fails, saying why, rather than being placed there again for good.

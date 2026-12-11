@@ -7,7 +7,8 @@
 //!   a disk of the job's own (`own`, formatted now), one root through overlayfs, switched to before the job starts.
 //! - `"build": {"disk": "/dev/vda", "layers": [{"url": …, "only": "home/runner/"}]}`: the VM makes an image's disk:
 //!   `disk` formatted, each layer (a gzipped tar, read over HTTP from the computer, `only` the files under a folder
-//!   when said) unpacked on it in order as root, OCI's whiteouts applied. Then the job, if any, runs as before.
+//!   when said) unpacked on it in order as root, OCI's whiteouts applied. Optional `packages` are installed with the
+//!   image's apt. Then the job, if any, runs as before.
 //!
 //! `mke2fs` is beside it, at `/mke2fs` (a static build of e2fsprogs').
 
@@ -218,12 +219,52 @@ mod disks {
                 Ok::<u64, String>(n + got)
             })?;
             runner_user(Path::new("/image"))?;
+            let packages: Vec<&str> = said["packages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !packages.is_empty() { install_packages(&packages)? }
             Ok::<u64, String>(n)
         })();
         // (Made or not, the disk let go of: what was written is on it.)
         // SAFETY: sync(2) and umount(2).
         unsafe { libc::sync(); libc::umount(c("/image").as_ptr()) };
         Some(done.map(|n| format!("build: {disk} made, {n} files")).map_err(|e| format!("build: {e}")))
+    }
+
+    /// Installs the packages while the image is writable, using its own distribution's signed apt indexes.
+    fn install_packages(packages: &[&str]) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        mount("/dev", "/image/dev", "", libc::MS_BIND, "")?;
+        let root = c("/image");
+        let cwd = c("/");
+        let mut apt = std::process::Command::new("/bin/sh");
+        apt.args(["-ec", r#"
+state=$(mktemp -d)
+if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then
+    mv /etc/resolv.conf "$state/resolv.conf"
+fi
+trap 'rm -f /etc/resolv.conf; if [ -e "$state/resolv.conf" ] || [ -L "$state/resolv.conf" ]; then mv "$state/resolv.conf" /etc/resolv.conf; fi; rm -rf "$state"' EXIT
+printf 'nameserver 10.0.2.2\n' > /etc/resolv.conf
+chmod 755 "$state"
+mkdir "$state/lists"
+apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
+apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --no-install-recommends "$@"
+"#, "apt"]).args(packages).env_clear()
+            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("DEBIAN_FRONTEND", "noninteractive");
+        // SAFETY: in the child, using only syscalls with prebuilt C strings before exec.
+        unsafe {
+            apt.pre_exec(move || {
+                if libc::chroot(root.as_ptr()) != 0 || libc::chdir(cwd.as_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error())
+                }
+                Ok(())
+            });
+        }
+        let status = apt.status();
+        // SAFETY: umount(2) with a valid string. The child has exited before releasing the bind mount.
+        let unmounted = unsafe { libc::umount(c("/image/dev").as_ptr()) };
+        let status = status.map_err(|e| format!("apt: {e}"))?;
+        if !status.success() { return Err(format!("apt: {status}")) }
+        sys(unmounted, || "the image's /dev was not unmounted".into())
     }
 
     /// GitHub's `runner` account (uid and gid 1001, sudo without a password, as GitHub's runner image has it) in an

@@ -35,12 +35,16 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
-fn serving(plane: &str, folder: &Path, kit: Option<&Path>) -> (Child, Receiver<String>) { serving_disks(plane, folder, kit, 4) }
+fn serving(plane: &str, folder: &Path, kit: Option<&Path>) -> (Child, Receiver<String>) { serving_image(plane, folder, kit, 4, "ghcr.io/actions/actions-runner:latest") }
 
 /// The same, each job's disk `disk_gb`.
 fn serving_disks(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32) -> (Child, Receiver<String>) {
+    serving_image(plane, folder, kit, disk_gb, "ghcr.io/actions/actions-runner:latest")
+}
+
+fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), "--image=ghcr.io/actions/actions-runner:latest"])
+    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), &format!("--image={image}")])
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -158,10 +162,10 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
 #[test]
 fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_when_told() {
     let Some(kit) = kit() else { return };
-    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let (mut service, rx) = serving(&plane, &folder, Some(&kit));
+    let (mut service, rx) = serving_image(&plane, &folder, Some(&kit), 4, "slim");
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(420)), "The job image's disk is made.");
     assert_eq!(line_with(&rx, "Job a", Duration::from_secs(30)), "Job a started.");
     let dir = folder.join("jobs/habc-a");
@@ -175,7 +179,7 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let _ = service.wait();
     std::thread::sleep(Duration::from_secs(2));
     assert!(alive(pid), "the job's process ended with its service: {}", console());
-    let (mut service, rx) = serving(&plane, &folder, Some(&kit));
+    let (mut service, rx) = serving_image(&plane, &folder, Some(&kit), 4, "slim");
     assert_eq!(line_with(&rx, "taken on.", Duration::from_secs(30)), "Job a runs still: taken on.");
     assert!(alive(pid));
 

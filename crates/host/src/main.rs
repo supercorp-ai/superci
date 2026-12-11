@@ -577,8 +577,10 @@ fn disk(args: &Args) -> Result<()> {
     // smaller image in its place.)
     let (digest, size) = image::size(image).map_err(Fail::Failed).step()?;
     let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
+    // The Slim 26.04 base lacks the system ICU library GitHub's .NET runner needs.
+    let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
     let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _)| (d.as_str(), "home/runner/"))).collect();
-    if !folder.join("disks").join(image::disk_name(&parts)).exists() {
+    if !folder.join("disks").join(image::disk_name(&parts, packages)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
         let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);
@@ -598,7 +600,7 @@ fn disk(args: &Args) -> Result<()> {
     let mut images = vec![pull(image, "")?];
     if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
-    let made = image::disk(&kit, &images, &blobs, &folder.join("disks")).map_err(Fail::Failed).step()?;
+    let made = image::disk(&kit, &images, &blobs, &folder.join("disks"), packages).map_err(Fail::Failed).step()?;
     image::tidy(&made, &images, &blobs, &folder.join("jobs"));
     println!("{}", made.display());
     Ok(())
