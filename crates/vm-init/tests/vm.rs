@@ -337,7 +337,7 @@ fn debugfs(disk: &Path, command: &str) -> String {
 fn names(disk: &Path, folder: &str) -> Vec<String> {
     let mut names: Vec<String> = debugfs(disk, &format!("ls -p {folder}")).lines().filter_map(|l| {
         let f: Vec<&str> = l.split('/').collect();
-        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if f[2].trim_start_matches('0').starts_with("40") { "/" } else { "" }))
+        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if u32::from_str_radix(f[2], 8).is_ok_and(|mode| mode & libc::S_IFMT == libc::S_IFDIR) { "/" } else { "" }))
     }).collect();
     names.sort();
     names
