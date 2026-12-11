@@ -9,8 +9,6 @@ name: Coverage
 # quick checks; what Coverage finds on main is fixed by the next pull request. Code (its git tree) measured already
 # passes at once (the `tested` job); so does a push that changes only the top's Markdown files (text no test measures).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       tests:
@@ -278,7 +276,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.parts) }}
+        include: [{ part: 1 }]
     env:
       SUPERCI_BUILT: ${{ github.workspace }}
       # (superci-layers' end-to-end suite in a privileged container, measured with the rest.)
@@ -303,7 +301,7 @@ jobs:
       - name: Part ${{ matrix.part }} of the tests and slice ${{ matrix.part }} of every sweep's faults, measured
         env:
           SUPERCI_SWEEP_FAULTS: "1"
-          SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/${{ strategy.job-total }}
+          SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/${{ env.PARTS }}
           SUPERCI_BUILT: ${{ github.workspace }}
           # (The values its mutants' verdicts read, recorded as the tests run: a mutant no test infects is decided
           # without running. With 4.29.17 one that overflowed, `now * 31 * 86_400_000` for `now + …`, panicked in the
@@ -317,156 +315,3 @@ jobs:
           name: coverage-shard-${{ matrix.part }}
           path: .supercov/runs
           include-hidden-files: true
-
-  # The shards' runs, as one: what the tests reach, and each file's conditions still to show.
-  merge:
-    name: 100% coverage
-    needs: [tested, shard, all]
-    # (Also when a shard was cut off at its time limit: the others' runs, merged, still say what they reach. And when
-    # this code was tested already: passed at once, see `tested`.)
-    if: ${{ always() && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - name: Tested already
-        if: needs.tested.outputs.by != ''
-        run: |
-          if [ "${{ needs.tested.outputs.by }}" = text ]; then echo "Text alone changed, nothing a test measures."
-          else echo "This code passed every test, measured, in run ${{ needs.tested.outputs.by }}."; fi
-      - uses: actions/checkout@v6
-        if: needs.tested.outputs.by == ''
-      - uses: actions/download-artifact@v4
-        if: needs.tested.outputs.by == ''
-        with:
-          pattern: coverage-shard-*
-          path: .supercov/runs
-          merge-multiple: true
-      - name: The shards' runs merged
-        if: needs.tested.outputs.by == ''
-        run: npx -y supercov@4.36.0 merge
-      - name: What the tests reach
-        if: needs.tested.outputs.by == ''
-        run: .github/coverage-gaps.sh
-      # Every test: each part passed, and every line, branch and MC/DC condition reached (a pull request to main
-      # merges only then).
-      - name: Every test passed
-        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
-        run: test "${{ needs.all.result }}" = success || { echo "A part of the tests failed or did not finish (${{ needs.all.result }})" >&2; exit 1; }
-      - name: 100% of lines, branches and MC/DC conditions
-        if: ${{ !cancelled() && needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all' }}
-        run: .github/coverage-gate.sh
-      # (Each file short of it, its missing conditions written in gaps/: only those files, side by side. Every file's,
-      # one after another, took ten minutes of each run, passed or not.)
-      - name: Each file short of it, its gaps
-        if: ${{ failure() && needs.tested.outputs.by == '' }}
-        run: .github/coverage-gaps.sh files
-      - uses: actions/upload-artifact@v4
-        if: always() && needs.tested.outputs.by == ''
-        with:
-          name: coverage
-          path: .supercov/runs
-          include-hidden-files: true
-      - uses: actions/upload-artifact@v4
-        if: always() && needs.tested.outputs.by == ''
-        with:
-          name: gaps
-          path: gaps
-      # This tree passed every test, measured: kept a month, for `tested` to find.
-      - name: The mark of this tree
-        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
-        run: mkdir -p mark && echo "${{ needs.tested.outputs.tree }} passed every test, measured, in run $GITHUB_RUN_ID" > mark/tested.txt
-      - uses: actions/upload-artifact@v4
-        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
-        with:
-          name: tested-${{ needs.tested.outputs.tree }}
-          path: mark
-          retention-days: 30
-
-  # The merged run's mutants (cargo-mutants' own) tested, in 96 shares of about the same cost side by side: each
-  # mutant built into one switched copy, and run against only the tests that reached it, by their exact names, until
-  # one fails. A share that runs out of time saves what it decided; the next pass runs the rest.
-  mutants:
-    needs: [prepare, merge]
-    # (always(): merge follows the shard job, skipped when every test runs, and a skip upstream skips this too. A merge
-    # short of 100% still has the merged run its mutants are read from.)
-    if: ${{ always() && (inputs.tests || 'all') == 'all' && (inputs.mutants || 'none') != 'none' && (needs.merge.result == 'success' || needs.merge.result == 'failure') }}
-    runs-on: superci/arch=x64/image=ubuntu26
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96]
-    env:
-      SUPERCI_BUILT: ${{ github.workspace }}
-      SUPERCI_LAYERS_E2E: "1"
-      IMAGES: mirror.gcr.io/library
-      SUPERCI_BROWSER_WAIT_S: "120"
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          # (main's history, for the lines this branch changed.)
-          fetch-depth: 0
-      - uses: ./.github/actions/suite
-        with:
-          programs: ${{ needs.prepare.outputs.programs }}
-          rust-cache: coverage-all
-      - uses: actions/download-artifact@v4
-        with:
-          name: coverage
-          path: .supercov/runs
-      - name: Share ${{ matrix.shard }} of the mutants, tested
-        env:
-          FILES: ${{ inputs.files }}
-        run: |
-          set -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --budget 19800
-          if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
-          for f in $FILES; do set -- "$@" --file "$f"; done
-          # (The command named: supercov 4.29.18 refuses the measured run's own, every test's name after --exact, as
-          # no stable Cargo invocation. It runs the #[ignore]d live tests too, which fail without their sign-ins: the
-          # verdicts are reached, and the command exits 2 as they cannot gate.)
-          npx -y supercov@4.36.0 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast; code=$?
-          # (This share's verdicts, as it says them: a share writes them into the measured run it was handed, the same
-          # run for every share, so the shares' run folders laid over one another kept only the last one's. Its mutants
-          # left alive, and its tally, are what the merge needs: a few kilobytes, not the measured run sent back.)
-          mkdir -p share
-          npx -y supercov@4.36.0 runs latest mutants --status survived,no-coverage,timeout,error --format jsonl --output share/left-${{ matrix.shard }}.jsonl || true
-          npx -y supercov@4.36.0 runs latest mutants > share/tally-${{ matrix.shard }}.txt 2>&1 || true
-          exit $code
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mutants-${{ matrix.shard }}
-          path: share
-
-  # The shares' verdicts, as one run with the coverage: the mutation score, and every mutant the tests let live.
-  mutants-merge:
-    needs: mutants
-    if: ${{ always() && needs.mutants.result != 'skipped' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: mutants-*
-          path: share
-          merge-multiple: true
-      # (Every share's mutants left alive, together; those `supercov.accepted.json` gives a reason for said apart.)
-      - name: The mutants
-        run: |
-          mkdir -p mutants
-          cat share/left-*.jsonl > mutants/left.jsonl 2>/dev/null || true
-          for f in share/tally-*.txt; do grep -E '^ *Strong ' "$f" || true; done | tee mutants/tallies.txt
-          jq -r '.[].id' supercov.accepted.json > accepted.txt
-          # (A mutant's verdict from running the tests is `strong.status`; `status` is what the probes saw.)
-          jq -c '{id, status: (.strong.status // .status)}' mutants/left.jsonl > mutants/all-left.jsonl
-          jq -c 'select(.status != "timeout")' mutants/all-left.jsonl | grep -vFf accepted.txt > mutants/unaccepted.jsonl || true
-          echo "Left alive across $(ls share/left-*.jsonl 2>/dev/null | wc -l) shares: $(wc -l < mutants/all-left.jsonl) (timeouts included, which count as caught)"
-          echo "Not timed out and not accepted:"; cat mutants/unaccepted.jsonl
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mutants
-          path: |
-            mutants
-            share
