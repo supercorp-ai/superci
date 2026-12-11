@@ -223,7 +223,7 @@ jobs:
   shard:
     needs: prepare
     if: (inputs.tests || 'all') != 'all'
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=x64/image=ubuntu26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -273,7 +273,7 @@ jobs:
   all:
     needs: prepare
     if: (inputs.tests || 'all') == 'all'
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=x64/image=ubuntu26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -390,7 +390,7 @@ jobs:
     # (always(): merge follows the shard job, skipped when every test runs, and a skip upstream skips this too. A merge
     # short of 100% still has the merged run its mutants are read from.)
     if: ${{ always() && (inputs.tests || 'all') == 'all' && (inputs.mutants || 'none') != 'none' && (needs.merge.result == 'success' || needs.merge.result == 'failure') }}
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=x64/image=ubuntu26
     timeout-minutes: 350
     strategy:
       fail-fast: false
