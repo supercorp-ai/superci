@@ -244,7 +244,7 @@ fn assigned_title(dir: &Path) -> Option<String> {
     std::fs::File::open(dir.join("console.log")).ok()?.take(65536).read_to_end(&mut bytes).ok()?;
     let log = String::from_utf8_lossy(&bytes);
     let (complete, _) = log.rsplit_once('\n')?;
-    complete.lines().find_map(|line| line.split_once("Z: Running job: ").map(|(_, title)| title.to_owned()))
+    complete.lines().find_map(|line| line.split_once("Z: Running job: ").map(|(_, title)| title.trim_end_matches('\r').to_owned()))
 }
 
 /// A job's key here, and its folder's name in `jobs`: the computer's id in its CI, then its runner's name (a CI names
