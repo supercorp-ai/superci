@@ -4,26 +4,41 @@ permissions:
   contents: read
   actions: read
 jobs:
-  ubuntu:
-    runs-on: superci/arch=arm64/image=ubuntu24
-    timeout-minutes: 30
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v6
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build just the regression tests
+        run: |
+          cargo test --locked --no-run -p image-reader --test fuse --message-format=json > fuse.json
+          cargo test --locked --no-run -p superci-host --test serve --message-format=json > serve.json
+          cargo test --locked --no-run -p superci-testkit --lib --message-format=json > worker.json
+          mkdir regressions
+          for pair in fuse:fuse serve:serve worker:superci_testkit; do
+            bin=$(jq -r --arg name "${pair#*:}" 'select(.target.name == $name and .profile.test and .executable != null) | .executable' "${pair%:*}.json" | head -1)
+            cp "$bin" "regressions/${pair%:*}"
+          done
+          tar -cf regressions.tar regressions target/debug/image-reader target/debug/superci-host
+      - uses: actions/upload-artifact@v4
         with:
-          tool: cargo-nextest
+          name: regressions
+          path: regressions.tar
+  ubuntu:
+    needs: build
+    runs-on: superci/arch=arm64/image=ubuntu24
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
-          github-token: ${{ github.token }}
-          run-id: 48845177577
-          name: tests
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 48845177577
-          name: test-programs
-      - name: Extract the programs
-        run: tar -xf test-programs.tar && rm test-programs.tar
+          name: regressions
+      - run: tar -xf regressions.tar
       - name: Verify the Mac guest and job disk
         run: |
           test "$(cat /proc/1/comm)" = init || test "$(cat /proc/1/comm)" = superci-init
@@ -33,11 +48,12 @@ jobs:
           docker info >/dev/null
           df -h /tmp "$GITHUB_WORKSPACE"
       - name: SquashFS image mount
-        if: success() || failure()
-        run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite -E "test(=an_image_is_shown_from_its_pieces_and_mounted_as_a_machine_mounts_it)"
+        id: squashfs
+        run: regressions/fuse --exact an_image_is_shown_from_its_pieces_and_mounted_as_a_machine_mounts_it --nocapture
       - name: Disk-backed temporary files
-        if: success() || failure()
-        run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite -E "test(=an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_said)"
+        id: disk
+        if: success() || steps.squashfs.outcome == 'failure'
+        run: regressions/serve --exact an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_said --nocapture
       - name: Orphan process cleanup
-        if: success() || failure()
-        run: cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite -E "test(=worker::tests::a_wrangler_whose_port_was_taken_is_started_again_on_another)"
+        if: success() || steps.disk.outcome == 'failure' || steps.squashfs.outcome == 'failure'
+        run: regressions/worker --exact worker::tests::a_wrangler_whose_port_was_taken_is_started_again_on_another --nocapture
