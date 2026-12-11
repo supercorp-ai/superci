@@ -461,16 +461,27 @@ esac
     let mut entries: Vec<(&str, char, &[u8])> = files.iter().map(|(name, bytes)| (name.as_str(), 'x', bytes.as_slice())).collect();
     entries.extend([("bin/apt-get", 'x', apt.as_slice()), ("etc/resolv.conf", 'f', b"original resolver\n".as_slice()), ("tmp/", 'd', b"".as_slice())]);
     let image = layer(&entries);
-    for (name, package, expected) in [("apt-ok", "libicu78", "build: /dev/vda made"), ("apt-fails", "other", "apt: exit status: 7")] {
-        let (lines, disk) = make(name, vec![("/1.tar.gz", image.clone())], |at| {
-            let mut config = build(at, &["/1.tar.gz"]);
-            config["build"]["packages"] = serde_json::json!([package]);
-            config
-        }, vec![]).unwrap();
-        assert!(said(&lines, expected), "{lines:#?}");
-        assert_eq!(debugfs(&disk, "cat /etc/resolv.conf"), "original resolver\n");
-        if package == "libicu78" { assert_eq!(debugfs(&disk, "cat /installed"), "installed\n") }
-    }
+    let build_with = |name, bytes, package: &str, env| make(name, vec![("/1.tar.gz", bytes)], |at| {
+        let mut config = build(at, &["/1.tar.gz"]);
+        config["build"]["packages"] = serde_json::json!([package]);
+        config
+    }, env).unwrap();
+
+    let (lines, disk) = build_with("apt-ok", image.clone(), "libicu78", vec!["SUPERCI_INIT_FAULTS=1".into()]);
+    assert!(said(&lines, "build: /dev/vda made"), "{lines:#?}");
+    assert_eq!(debugfs(&disk, "cat /installed"), "installed\n");
+    assert_eq!(debugfs(&disk, "cat /etc/resolv.conf"), "original resolver\n");
+    // Its last step released the package install's /dev bind mount.
+    let unmount = mended(&lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, step)| step.to_string())).last().unwrap();
+    let (lines, _) = build_with("apt-unmount", image.clone(), "libicu78", vec![format!("SUPERCI_INIT_FAULT={unmount}")]);
+    assert!(said(&lines, "the image's /dev was not unmounted"), "{lines:#?}");
+
+    let (lines, disk) = build_with("apt-fails", image, "other", vec![]);
+    assert!(said(&lines, "apt: exit status: 7"), "{lines:#?}");
+    assert_eq!(debugfs(&disk, "cat /etc/resolv.conf"), "original resolver\n");
+
+    let (lines, _) = build_with("apt-no-shell", layer(&[]), "libicu78", vec![]);
+    assert!(said(&lines, "apt: No such file or directory"), "{lines:#?}");
 }
 
 /// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it

@@ -233,8 +233,6 @@ mod disks {
     fn install_packages(packages: &[&str]) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         mount("/dev", "/image/dev", "", libc::MS_BIND, "")?;
-        let root = c("/image");
-        let cwd = c("/");
         let mut apt = std::process::Command::new("/bin/sh");
         apt.args(["-ec", r#"
 state=$(mktemp -d)
@@ -250,15 +248,8 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
 "#, "apt"]).args(packages).env_clear()
             .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
             .env("DEBIAN_FRONTEND", "noninteractive");
-        // SAFETY: in the child, using only syscalls with prebuilt C strings before exec.
-        unsafe {
-            apt.pre_exec(move || {
-                if libc::chroot(root.as_ptr()) != 0 || libc::chdir(cwd.as_ptr()) != 0 {
-                    return Err(std::io::Error::last_os_error())
-                }
-                Ok(())
-            });
-        }
+        // SAFETY: in the child before exec, these use the literal paths with chroot(2) and chdir(2).
+        unsafe { apt.pre_exec(|| std::os::unix::fs::chroot("/image").and_then(|()| std::env::set_current_dir("/"))); }
         let status = apt.status();
         // SAFETY: umount(2) with a valid string. The child has exited before releasing the bind mount.
         let unmounted = unsafe { libc::umount(c("/image/dev").as_ptr()) };
