@@ -223,7 +223,7 @@ jobs:
   shard:
     needs: prepare
     if: (inputs.tests || 'all') != 'all'
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=x64/image=ubuntu26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -273,7 +273,7 @@ jobs:
   all:
     needs: prepare
     if: (inputs.tests || 'all') == 'all'
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=x64/image=ubuntu26
     timeout-minutes: 60
     strategy:
       fail-fast: false
