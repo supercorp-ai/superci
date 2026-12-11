@@ -414,7 +414,9 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     assert_eq!(debugfs(&image, "cat /etc/sudoers.d/runner"), "runner ALL=(ALL) NOPASSWD:ALL\n");
     // The job's own disk: what it wrote (a system's own files, made as the job started), and Docker's folder.
     assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "tmp/", "work/", "workspace/"]);
-    assert!(debugfs(&own, "stat /tmp").contains("Mode:  01777"));
+    let stat = debugfs(&own, "stat /tmp");
+    let mode = stat.split_once("Mode:").and_then(|(_, rest)| rest.split_whitespace().next());
+    assert_eq!(mode.map(|s| s.trim_start_matches('0')), Some("1777"), "{stat}");
     assert_eq!(debugfs(&own, "cat /data/etc/pam.d/runuser"), "session required pam_unix.so\n\nsession optional pam_env.so\n");
     assert!(names(&own, "/data/etc").contains(&"resolv.conf".to_string()));
 }
