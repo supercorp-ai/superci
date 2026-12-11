@@ -360,6 +360,8 @@ pub struct Job {
     /// to a vendor's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub api_only: bool,
     pub runner: Option<String>, pub runner_id: Option<u64>, pub installation_id: u64,
+    /// The workflow dispatch hosting this runner, separate from the run that requested it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub carrier_run_id: Option<u64>,
     /// The runner it ran on ("aws", "cloudflare", "modal", or a further one's word), the machine's id there, and its kind.
     pub cloud: String, pub machine_id: Option<String>, pub machine_type: Option<String>,
     /// The computer of your own it ran on, by its name (a runner of computers' job).
@@ -3103,6 +3105,7 @@ impl<'a> ControlPlane<'a> {
         if let (Some(id), Some(runner)) = (&j.machine_id, &j.runner) { let _ = self.store.delete(&format!("assign:{id}:{runner}")).await; }
         j.runner = None;
         j.runner_id = None;
+        j.carrier_run_id = None;
         j.machine_id = None;
         j.machine_type = None;
         j.computer = None;
@@ -4642,6 +4645,7 @@ impl<'a> ControlPlane<'a> {
             None => Err(format!("{label} is not this control plane's label")),
         };
         // Where it goes is decided again each time.
+        job.carrier_run_id = None;
         job.cloud = String::new();
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
@@ -5416,6 +5420,7 @@ impl<'a> ControlPlane<'a> {
                         let ended = (other.machine_id.is_some() && other.ended_ms.is_some()).then(|| other.clone());
                         other.runner = j.runner.clone();
                         other.runner_id = j.runner_id;
+                        other.carrier_run_id = j.carrier_run_id.take();
                         other.machine_id = j.machine_id.clone();
                         other.machine_type = j.machine_type.clone();
                         other.cloud = j.cloud.clone();
@@ -6855,6 +6860,15 @@ impl<'a> ControlPlane<'a> {
                         continue;
                     }
                     if late {
+                        // A workflow_dispatch may sit in GitHub's queue longer than the ordinary startup
+                        // timeout. Preserve the runner until that dispatch ends or its one-use config expires.
+                        if let Some(run) = j.carrier_run_id.filter(|_| age < label_rows::CARRIER_KEPT_MS) {
+                            let finished = match &github {
+                                Some((app, t)) => github::carrier_finished(self.http, &app.api(), t, &j.repo, run).await,
+                                None => false,
+                            };
+                            if !finished { active += 1; continue }
+                        }
                         // Its machine came up and its runner waits, and GitHub still has the job queued: GitHub has not
                         // handed the job out (as when its Actions are degraded), and another machine would wait the
                         // same. The machine is ended (it is paid while it waits) and the job held, with no machine,

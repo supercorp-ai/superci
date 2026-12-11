@@ -42,7 +42,7 @@ const LIVE_KEPT_MS: u64 = 2 * 86_400_000;
 pub const CARRIER_FILE: &str = "superci.yml";
 /// A carrier's runner configuration, kept for it (`carrier:<nonce>`) until it asks with GitHub's token, half an hour.
 const CARRIER: &str = "carrier:";
-const CARRIER_KEPT_MS: u64 = 30 * 60_000;
+pub(super) const CARRIER_KEPT_MS: u64 = 30 * 60_000;
 
 /// The carrier: a job of the repository's own on a vendor's label, started by the control plane (`workflow_dispatch`),
 /// that runs one of SuperCI's jobs there (one of the repository's own, or a run from a computer's). It asks the control plane for that job's runner configuration with
@@ -314,7 +314,10 @@ impl<'a> ControlPlane<'a> {
             let key = format!("{CARRIER}{nonce}");
             let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": format!("SuperCI: {}", job.workflow), "job": name });
             self.store.put_until(&key, serde_json::json!({ "jit": jit, "check": check, "repo": job.repo, "branch": branch, "job": job.job_id }).to_string(), now + CARRIER_KEPT_MS).await?;
-            let Err(error) = github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, &branch, inputs).await else { break };
+            let error = match github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, &branch, inputs).await {
+                Ok(id) => { job.carrier_run_id = id; break }
+                Err(error) => error,
+            };
             self.store.delete(&key).await?;
             // Only a missing ref permits a local run to use its parent. A missing workflow on an existing branch
             // must pass the job to the next row. Never issue a second dispatch after an uncertain network result.

@@ -832,6 +832,46 @@ fn a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails() {
     assert_eq!((starts(), job(&store, 7)["state"].as_str(), job(&store, 7)["error"].as_str()), (3, Some("failed"), Some("Cloudflare did not start a machine for it, three times")));
 }
 
+/// A slow hosted queue must not invalidate a carrier's registration or start a second paid machine.
+#[test]
+fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires() {
+    let status = std::cell::Cell::new("queued");
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        let reply = |value: serde_json::Value| Some(Response::new(200, "application/json", value.to_string()));
+        match (r.method.as_str(), r.url.as_str()) {
+            ("GET", "https://api.github.com/repos/acme/app") => reply(serde_json::json!({"private":false,"default_branch":"main"})),
+            ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
+                let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(sent["return_run_details"], true);
+                reply(serde_json::json!({"workflow_run_id": 78001, "run_url": "https://api.github.com/repos/acme/app/actions/runs/78001", "html_url": "https://github.com/acme/app/actions/runs/78001"}))
+            }
+            ("GET", "https://api.github.com/repos/acme/app/actions/runs/78001") => reply(serde_json::json!({"id":78001, "status":status.get()})),
+            ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78002") => reply(serde_json::json!({"id":78002,"status":"queued","runner_name":null})),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.routing.carriers = vec!["acme/app".into()];
+    config.routing.order = vec![Pool { free: Some(false), ..Pool::of("github") }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled_on("queued", 78002, "acme/app", None, "superci/cpu=2", Some("topic"))));
+    let sent = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count();
+    let later = |minutes: u64| { clock.0.set(clock.0.get() + minutes * 60_000); block_on(plane.alarm()).unwrap() };
+    assert_eq!(job(&store, 78002)["carrier_run_id"], 78001);
+    later(7);
+    assert_eq!(sent(), 1);
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")));
+    status.set("completed");
+    later(1);
+    assert_eq!(sent(), 2);
+    status.set("queued");
+    later(31);
+    assert_eq!(sent(), 3);
+}
+
 /// GitHub as it answers while its Actions hand out no jobs: job 7 still queued, and each runner of ours online and idle
 /// while `online` holds (else offline: its machine never came up).
 fn github_holding(online: &std::cell::Cell<bool>) -> impl Fn(&Request, &str) -> Option<Response> + '_ {
@@ -9874,6 +9914,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_network_or_an_image_aws_says_is_gone_is_looked_up_anew_for_the_next_job,
         a_cloudflare_control_plane_starts_containers_itself,
         a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails,
+        a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires,
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,
         a_job_whose_machine_never_starts_while_github_cannot_be_asked_fails_here_alone,
         a_start_cut_off_midway_is_placed_again_by_the_sweep,
