@@ -143,11 +143,14 @@ jobs:
           name: tests
           retention-days: 1
           path: tests.tar.zst
+      # GitHub's artifact ZIP drops executable bits. Keep them on the VM tools for the x64 tests.
+      - name: Archive the programs
+        run: printf '%s\n' "$PROGRAMS" | tar -cf test-programs.tar -T -
       - uses: actions/upload-artifact@v4
         with:
           name: test-programs
           retention-days: 1
-          path: ${{ env.PROGRAMS }}
+          path: test-programs.tar
 
   # What a release needs, checked beside the tests (from the programs the build made): the program for Windows, the
   # crates as crates.io would get them, the installer.
@@ -168,6 +171,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
+      - name: Extract the programs
+        run: tar -xf test-programs.tar && rm test-programs.tar
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
@@ -206,6 +211,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
+      - name: Extract the programs
+        run: tar -xf test-programs.tar && rm test-programs.tar
       # (Public resolvers for the runner and Docker's containers and builds: GitHub's Ubuntu runners could not resolve
       # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
@@ -257,6 +264,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
+      - name: Extract the programs
+        run: tar -xf test-programs.tar && rm test-programs.tar
       - uses: ./.github/actions/vm-kit
       - name: The kernel's EROFS
         run: sudo modprobe erofs && grep erofs /proc/filesystems
@@ -333,6 +342,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
+      - name: Extract the programs
+        run: tar -xf test-programs.tar && rm test-programs.tar
       # (Public resolvers for the runner and Docker's containers and builds: GitHub's Ubuntu runners could not resolve
       # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
