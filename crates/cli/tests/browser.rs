@@ -2484,6 +2484,8 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     k["planes_more"] = serde_json::json!([{ "Modal": { "workspace": "acmeorg", "url": "https://acmeorg--superci-plane-mdplane00003.modal.run", "plane_id": "mdplane00003", "label": "superci" } }]);
     k["key"]["planes"] = serde_json::json!([PLANE, "mdplane00003"]);
     std::fs::write(&file, k.to_string()).unwrap();
+    // Updating a pre-rename plane also uses Modal's Dict API to retire the old keys.
+    served.aws.replaying(include_str!("../fixtures/update/02-deploy-modal.jsonl"), &[]);
     served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/06-update-md.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
