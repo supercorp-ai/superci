@@ -471,10 +471,16 @@ esac
     assert!(said(&lines, "build: /dev/vda made"), "{lines:#?}");
     assert_eq!(debugfs(&disk, "cat /installed"), "installed\n");
     assert_eq!(debugfs(&disk, "cat /etc/resolv.conf"), "original resolver\n");
-    // Its last step released the package install's /dev bind mount.
-    let unmount = mended(&lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, step)| step.to_string())).last().unwrap();
-    let (lines, _) = build_with("apt-unmount", image.clone(), "libicu78", vec![format!("SUPERCI_INIT_FAULT={unmount}")]);
-    assert!(said(&lines, "the image's /dev was not unmounted"), "{lines:#?}");
+    // The last two recorded steps bind-mount and release /dev for the package install.
+    let steps: Vec<String> = mended(&lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, step)| step.to_string())).collect();
+    let [.., bind, unmount] = steps.as_slice() else { panic!("{lines:#?}") };
+    for (name, step, expected) in [
+        ("apt-bind", bind, "/dev not mounted at /image/dev"),
+        ("apt-unmount", unmount, "the image's /dev was not unmounted"),
+    ] {
+        let (lines, _) = build_with(name, image.clone(), "libicu78", vec![format!("SUPERCI_INIT_FAULT={step}")]);
+        assert!(said(&lines, expected), "{lines:#?}");
+    }
 
     let (lines, disk) = build_with("apt-fails", image, "other", vec![]);
     assert!(said(&lines, "apt: exit status: 7"), "{lines:#?}");
