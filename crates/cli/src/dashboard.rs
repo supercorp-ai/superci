@@ -4424,7 +4424,7 @@ impl Dashboard {
                         for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
                         routing.order = order;
                     }
-                    // A repository with the carrier (its branch pushed from a computer, or the file committed from the
+                    // A repository with the carrier (the file added from a checkout or committed from the
                     // dashboard's link): its jobs may go to runner services' machines; or taken off the list.
                     "carrier_add" | "carrier_remove" => {
                         let repo = field("repo").trim().to_string();
@@ -7557,7 +7557,7 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     };
     // (No list: a repository named, as before.)
     let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
-    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Add it where its jobs should go here: GitHub's page opens with the file filled in, to commit. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
+    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch using runner services. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.

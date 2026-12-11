@@ -1,12 +1,8 @@
 # SuperCI's carrier (superci.dev/docs/runner-services): runs one of SuperCI's jobs on the machine a runner
-# service gives this job. Written by `superci repositories update`; this branch holds nothing else.
+# service gives this job. Commit this file on the default branch and each branch using runner services.
 name: SuperCI
-run-name: ${{ inputs.workflow || 'SuperCI carrier' }}
-# (Its push runs nothing: GitHub starts a workflow by hand only once it knows it, and it knows one that lives on a
-# branch of its own from that branch's first push.)
+run-name: ${{ inputs.workflow || 'SuperCI carrier' }} · ${{ inputs.job }}
 on:
-  push:
-    branches: [superci]
   workflow_dispatch:
     inputs:
       runner: { required: true }
@@ -18,12 +14,11 @@ permissions:
   id-token: write
 jobs:
   carry:
-    if: github.event_name == 'workflow_dispatch'
     name: ${{ inputs.job }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     steps:
-      - name: Carry the job
+      - name: Start the runner and wait for its job
         if: runner.os != 'Windows'
         shell: bash
         env:
@@ -77,9 +72,12 @@ jobs:
           fi
           # (Given no job in 10 minutes, another runner took it: this one ends.)
           ( for i in $(seq 120); do sleep 5; grep -qs "Running job" "$log" && exit 0; done; echo "No job came in 10 minutes" >> "$log"; pkill -f "$dest/bin/Runner" ) >/dev/null 2>&1 &
+          echo "This machine runs one job. Follow its steps in the original workflow under the name after 'Running job'."
           ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
+          # GitHub can assign any waiting job with the requested label.
+          sed -n 's/^.*Running job: /    /p' "$log" | head -1 >> "$GITHUB_STEP_SUMMARY" || true
           grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
-      - name: Carry the job (Windows)
+      - name: Start the runner and wait for its job (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -108,4 +106,11 @@ jobs:
             [IO.File]::WriteAllText($check, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($given.check)))
             $env:ACTIONS_RUNNER_HOOK_JOB_STARTED = $check
           }
-          Set-Location $dest; & .\run.cmd --jitconfig $jit
+          Write-Host "This machine runs one job. Follow its steps in the original workflow under the name after 'Running job'."
+          Set-Location $dest
+          & .\run.cmd --jitconfig $jit 2>&1 | ForEach-Object {
+            Write-Host "  $_"
+            if ($_ -match 'Running job: (.+)') {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "    $($Matches[1])" -ErrorAction SilentlyContinue
+            }
+          }

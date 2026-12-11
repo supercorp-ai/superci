@@ -341,7 +341,7 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
 }
 
 #[test]
-fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
+fn the_carrier_is_added_to_the_checkout_without_pushing_or_overwriting() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
     let (dir, remote) = (home.join("checkout"), home.join("remote.git"));
@@ -350,9 +350,7 @@ fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
     git(&home, &["init", "-q", "--bare", remote.to_str().unwrap()]);
     git(&dir, &["init", "-q"]);
     let in_dir = |args: &[&str]| common::command(&home).current_dir(&dir).args(args).output().unwrap();
-    // No origin to push to: git's refusal said, nothing told to the control plane.
-    let o = in_dir(&["repositories", "update", "--repo=acme/app"]);
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("git push"), "{}", String::from_utf8_lossy(&o.stderr));
+    let file = dir.join(".github/workflows/superci.yml");
     git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
     // Its origin is not GitHub's: which repository is asked.
     let o = in_dir(&["repositories", "update"]);
@@ -362,30 +360,22 @@ fn a_repository_gets_its_carrier_on_a_branch_of_its_own() {
     let would: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(would["form"]["fields"]["action"], "carrier_add", "{would}");
     assert!(git(&remote, &["branch", "--list"]).is_empty());
-    let o = in_dir(&["repositories", "update", "--repo=acme/app"]);
-    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("acme/app has its carrier (branch superci)"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    // The branch holds the carrier alone; the checkout's own branches and files are as they were.
-    assert_eq!(git(&remote, &["ls-tree", "-r", "--name-only", "superci"]), ".github/workflows/superci.yml");
-    assert_eq!(git(&remote, &["show", "superci:.github/workflows/superci.yml"]), superci_core::plane::CARRIER_YML.trim_end());
-    assert!(std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).all(|e| e.file_name() == ".git"));
-    let first = git(&remote, &["rev-parse", "superci"]);
-    // Each step git refuses, and no folder for the carrier's file: said, the branch as it was.
-    let real = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
-    let bin = home.join("fake-git");
-    std::fs::create_dir_all(&bin).unwrap();
-    for step in ["hash-object", "update-index", "write-tree", "commit-tree", "push"] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(bin.join("git"), format!("#!/bin/sh\n[ \"$1\" = {step} ] && {{ echo \"refused {step}\" >&2; exit 1; }}\nexec {} \"$@\"\n", real.trim())).unwrap();
-        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let o = common::command(&home).current_dir(&dir).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).args(["repositories", "update", "--repo=acme/app"]).output().unwrap();
-        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(&format!("refused {step}")), "{step}: {}", String::from_utf8_lossy(&o.stderr));
-    }
-    let o = common::command(&home).current_dir(&dir).env("TMPDIR", home.join("no-such-folder")).args(["repositories", "update", "--repo=acme/app"]).output().unwrap();
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no-such-folder"), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(git(&remote, &["rev-parse", "superci"]), first);
-    // Again: the same commit.
-    assert!(in_dir(&["repositories", "update", "--repo=acme/app"]).status.success());
-    assert_eq!(git(&remote, &["rev-parse", "superci"]), first);
+    assert!(!file.exists());
+    let update = || in_dir(&["repositories", "update", "--repo=acme/app"]);
+    let o = update();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("default branch"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), superci_core::plane::CARRIER_YML);
+    assert!(update().status.success());
+    std::fs::write(&file, "# custom workflow").unwrap();
+    let o = update();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Kept"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# custom workflow");
+    assert!(git(&remote, &["branch", "--list"]).is_empty());
+    assert!(git(&dir, &["ls-files"]).is_empty());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_dir(file.parent().unwrap()).unwrap();
+    std::fs::write(file.parent().unwrap(), "blocked").unwrap();
+    assert!(!update().status.success());
     let routing = json(&home, &["status"]).1["status"]["routing"].clone();
     assert_eq!(routing["carriers"], serde_json::json!(["acme/app"]), "{routing}");
     // Not a checkout: said. --runners takes api alone.

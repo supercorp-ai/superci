@@ -68,18 +68,32 @@ mod linux {
 
     /// As PID 1 we inherit orphaned descendants. Reap them while waiting for the foreground job.
     fn wait_for_job(job: u32) -> std::io::Result<std::process::ExitStatus> {
-        use std::os::unix::process::ExitStatusExt;
-        loop {
+        reap_until(job, || {
             let mut status = 0;
             // SAFETY: status is writable and -1 waits for any child of this process.
             let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
-            if pid < 0 {
-                let error = std::io::Error::last_os_error();
-                if error.kind() == std::io::ErrorKind::Interrupted { continue }
-                return Err(error)
+            if pid < 0 { Err(std::io::Error::last_os_error()) } else { Ok((pid as u32, status)) }
+        })
+    }
+
+    fn reap_until(job: u32, mut wait: impl FnMut() -> std::io::Result<(u32, i32)>) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::unix::process::ExitStatusExt;
+        loop {
+            match wait() {
+                Ok((pid, status)) if pid == job => return Ok(std::process::ExitStatus::from_raw(status)),
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             }
-            if pid as u32 == job { return Ok(std::process::ExitStatus::from_raw(status)) }
         }
+    }
+
+    #[test]
+    fn only_the_foreground_jobs_exit_ends_the_wait() {
+        let mut events = [Ok((7, 0)), Err(std::io::Error::from_raw_os_error(libc::EINTR)), Ok((9, 3 << 8))].into_iter();
+        assert_eq!(reap_until(9, || events.next().unwrap()).unwrap().code(), Some(3));
+        // This init test process has no children.
+        assert_eq!(wait_for_job(9).unwrap_err().raw_os_error(), Some(libc::ECHILD));
     }
 
     /// The VM's console as this program's input and output, whatever it was given: a root that is no initramfs has no

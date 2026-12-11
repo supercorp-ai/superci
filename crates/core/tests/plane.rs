@@ -286,7 +286,11 @@ fn webhook(action: &str, runner: Option<&str>) -> Request { job_event(action, 7,
 fn job_event(action: &str, job: u64, repo: &str, runner: Option<&str>) -> Request { labelled(action, job, repo, runner, "superci") }
 
 fn labelled(action: &str, job: u64, repo: &str, runner: Option<&str>, label: &str) -> Request {
-    let payload = serde_json::json!({ "action": action, "workflow_job": { "id": job, "run_id": 3, "labels": [label], "runner_name": runner }, "repository": { "full_name": repo, "private": !repo.ends_with("-public") }, "installation": { "id": 42 } }).to_string();
+    labelled_on(action, job, repo, runner, label, None)
+}
+
+fn labelled_on(action: &str, job: u64, repo: &str, runner: Option<&str>, label: &str, branch: Option<&str>) -> Request {
+    let payload = serde_json::json!({ "action": action, "workflow_job": { "id": job, "head_branch": branch, "run_id": 3, "labels": [label], "runner_name": runner }, "repository": { "full_name": repo, "private": !repo.ends_with("-public") }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
     Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
 }
@@ -9361,8 +9365,9 @@ type Swept = (&'static str, fn());
 fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier() {
     use std::cell::{Cell, RefCell as Cel};
     // GitHub as it answered (2026-12-03): an organization's plan, its Apps, the month's billing summary, a repository's
-    // default branch; its carrier on its own branch, or (`on_main`) only on the default branch.
-    let (plan, refuse, billed, on_main, nowhere) = (Cel::new("free"), Cell::new(false), Cell::new(0.0), Cell::new(false), Cell::new(false));
+    // default branch and a dispatch to a missing ref.
+    let labelled = |action: &str, id, repo: &str, runner: Option<&str>, label: &str| labelled_on(action, id, repo, runner, label, Some("feature/CI"));
+    let (plan, refuse, billed, nowhere) = (Cel::new("free"), Cell::new(false), Cell::new(0.0), Cell::new(false));
     let public = Cell::new(false);
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
@@ -9383,7 +9388,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
         ("GET", "https://api.github.com/repos/acme/app") => answer(200, serde_json::json!({ "full_name": "acme/app", "default_branch": "main" })),
         ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
             let branch = serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default()["ref"].as_str().unwrap_or_default().to_string();
-            if nowhere.get() || (on_main.get() && branch == "superci") { answer(422, serde_json::json!({ "message": "No ref found for: superci" })) } else { Some(Response::new(204, "application/json", "")) }
+            if nowhere.get() { answer(422, serde_json::json!({ "message": format!("No ref found for: {branch}") })) } else { Some(Response::new(204, "application/json", "")) }
         }
         // (One already gone: GitHub's 404.)
         ("DELETE", u) if u.ends_with("/repos/acme/site/actions/variables/SUPERCI") => answer(404, serde_json::json!({ "message": "Not Found" })),
@@ -9421,9 +9426,10 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let j = job(9);
     assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["machine_type"].as_str(), j["usd_per_hour"].as_f64()), (Some("launched"), Some("blacksmith"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(0.0)), "{j}");
     let d = dispatches(&clouds.0).pop().unwrap();
-    assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("superci"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
+    assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("feature/CI"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
+    assert_eq!(d["inputs"]["job"], "superci/cpu=4 · blacksmith-4vcpu-ubuntu-2404");
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", d["inputs"]["nonce"].as_str().unwrap())]).unwrap();
-    assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("superci"), false, true), "the standard queue takes forks' jobs: nothing to check ({kept})");
+    assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("feature/CI"), false, true), "the standard queue takes forks' jobs: nothing to check ({kept})");
     // A machine no runner service in the order has (6 CPUs): never carried.
     let carried = dispatches(&clouds.0).len();
     run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
@@ -9589,20 +9595,18 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let l = { run(&checked, labelled("queued", 33, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
     let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", l["inputs"]["nonce"].as_str().unwrap())]).unwrap();
     assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().starts_with("#!/bin/bash"), "{kept}");
-    // The carrier only on the default branch (committed from the dashboard): started there, and only a carrier of
-    // that branch is given the job. On neither: passed on, after both were tried.
-    on_main.set(true);
-    assert_eq!(goes_as(&config, 29, "superci/cpu=2"), "github");
-    let d = dispatches(&clouds.0);
-    assert_eq!(d[d.len() - 2..].iter().map(|d| d["ref"].as_str().unwrap()).collect::<Vec<_>>(), ["superci", "main"]);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("carrier:{}", d[d.len() - 1]["inputs"]["nonce"].as_str().unwrap())]).unwrap()["branch"], "main");
-    on_main.set(false);
+    // No branch or a deleted branch: never try another branch for a GitHub job.
+    let before = dispatches(&clouds.0).len();
+    run(&config, labelled_on("queued", 29, "acme/app", None, "superci/cpu=2", None));
+    assert_eq!(dispatches(&clouds.0).len(), before);
     nowhere.set(true);
     let mut only = config.clone();
     only.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
     let before = dispatches(&clouds.0).len();
     run(&only, labelled("queued", 30, "acme/app", None, "superci/cpu=2"));
-    assert!(job(30)["cloud"] != "github" && dispatches(&clouds.0).len() == before + 2, "{}", job(30));
+    assert!(job(30)["cloud"] != "github" && dispatches(&clouds.0).len() == before + 1, "{}", job(30));
+    let failed = dispatches(&clouds.0).pop().unwrap();
+    assert!(!store.0.borrow().contains_key(&format!("carrier:{}", failed["inputs"]["nonce"].as_str().unwrap())));
     nowhere.set(false);
     // A queue that takes forks' jobs too: no check to make. A queue with rules: a job it refuses is never carried.
     let taken = { run(&only, labelled("queued", 31, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
@@ -9698,14 +9702,21 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
     let jwks = serde_json::json!({ "keys": [{ "kty": "RSA", "kid": "gh1", "n": b64(&key.to_public_key().n().to_bytes_be()), "e": b64(&key.to_public_key().e().to_bytes_be()) }] });
     let token_until = |workflow_ref: &str, exp: u64| {
-        let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "aud": "superci", "repository": "acme/app", "ref": "refs/heads/superci", "workflow_ref": workflow_ref, "exp": exp });
+        let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "aud": "superci", "repository": "acme/app", "ref": "refs/heads/dev/CI", "workflow_ref": workflow_ref, "exp": exp });
         let unsigned = format!("{}.{}", b64(serde_json::json!({ "alg": "RS256", "kid": "gh1" }).to_string().as_bytes()), b64(claims.to_string().as_bytes()));
         format!("{unsigned}.{}", b64(&rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone()).sign(unsigned.as_bytes()).to_vec()))
     };
     let token = |workflow_ref: &str| token_until(workflow_ref, 1_790_000_600);
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
         ("GET", "https://token.actions.githubusercontent.com/.well-known/jwks") => Some(Response::new(200, "application/json", jwks.to_string())),
-        ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => Some(Response::new(204, "application/json", "")),
+        ("POST", "https://api.github.com/repos/acme/app/actions/workflows/superci.yml/dispatches") => {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            Some(match body["ref"].as_str().unwrap() {
+                "draft" => Response::new(422, "application/json", r#"{"message":"No ref found for: draft"}"#),
+                "missing" => Response::new(404, "application/json", r#"{"message":"Not Found"}"#),
+                _ => Response::new(204, "application/json", ""),
+            })
+        }
         // (Gamma's App, by the App id in its token: installed on gamma, whose token GitHub refuses.)
         ("GET", "https://api.github.com/app/installations") if app_of(r) == Some(101) => Some(Response::new(200, "application/json", serde_json::json!([{ "id": 77, "account": { "login": "gamma" } }]).to_string())),
         _ => None,
@@ -9718,7 +9729,7 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     config.routing.order = vec![Pool::of("groundbox"), Pool::of("cloudflare")];
     let start = |config: &Config, runs_on: &str, more: serde_json::Value| {
         let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
-        let mut body = serde_json::json!({ "workflow": format!("jobs:\n  test:\n    runs-on: {runs_on}\n    steps:\n      - run: make test\n"), "path": ".github/workflows/ci.yml", "repository": "acme/app" });
+        let mut body = serde_json::json!({ "workflow": format!("jobs:\n  test:\n    runs-on: {runs_on}\n    steps:\n      - run: make test\n"), "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/dev/CI" });
         body.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
         let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(body.to_string())));
         assert_eq!(made.status, 200, "{}", made.body_text());
@@ -9734,23 +9745,36 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert_eq!((j["state"].as_str(), j["cloud"].as_str()), (Some("launched"), Some("groundbox")), "{j}");
     let dispatch = clouds.0.calls.borrow().iter().rev().find(|c| c.1.ends_with("/dispatches")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).unwrap();
     assert_eq!((dispatch["ref"].as_str(), dispatch["inputs"]["runner"].as_str(), dispatch["inputs"]["plane"].as_str(), dispatch["inputs"]["workflow"].as_str(), dispatch["inputs"]["job"].as_str()),
-        (Some("superci"), Some("groundbox-4vcpu-ubuntu-2404"), Some(PLANE_URL), Some("SuperCI: .github/workflows/ci.yml"), Some("test")));
+        (Some("dev/CI"), Some("groundbox-4vcpu-ubuntu-2404"), Some(PLANE_URL), Some("SuperCI: .github/workflows/ci.yml"), Some("test")));
     let nonce = dispatch["inputs"]["nonce"].as_str().unwrap().to_string();
     // (What it is handed kept half an hour: the store ends it then, taken or not.)
     assert_eq!(store.3.borrow().get(&format!("carrier:{nonce}")), Some(&(1_790_000_000_000 + 30 * 60_000)));
     // The carrier asks for it with GitHub's token for itself: another workflow's is refused; its own gets it, once.
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let ask = |t: &str, n: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body(serde_json::json!({ "token": t, "nonce": n }).to_string())));
-    assert_eq!(ask(&token("acme/app/.github/workflows/ci.yml@refs/heads/superci"), &nonce).status, 401);
+    assert_eq!(ask(&token("acme/app/.github/workflows/ci.yml@refs/heads/dev/CI"), &nonce).status, 401);
     assert_eq!(ask("not.a.token", &nonce).status, 401);
     assert_eq!(ask("x", "no-such-nonce").status, 404);
     // (Its own workflow's token, ended a moment ago: refused all the same.)
-    assert_eq!(ask(&token_until("acme/app/.github/workflows/superci.yml@refs/heads/superci", 1_789_999_990), &nonce).status, 401);
+    assert_eq!(ask(&token_until("acme/app/.github/workflows/superci.yml@refs/heads/dev/CI", 1_789_999_990), &nonce).status, 401);
     assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body("{}"))).status, 400);
-    let given = ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/superci"), &nonce);
+    let given = ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/dev/CI"), &nonce);
     assert_eq!(given.status, 200, "{}", given.body_text());
     assert!(json(&given)["jit"].as_str().is_some_and(|j| !j.is_empty()));
-    assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/superci"), &nonce).status, 404, "given once");
+    assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/dev/CI"), &nonce).status, 404, "given once");
+    // Only an unpushed local branch can use its known parent. The nonce follows the actual dispatch.
+    let refs = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).collect::<Vec<_>>();
+    let local = |branch: &str| start(&config, "superci/cpu=4", serde_json::json!({ "ref": branch, "carrier_parent": "release/1" }));
+    let before = refs().len();
+    assert_eq!(local("refs/heads/draft")["cloud"], "groundbox");
+    let calls = refs();
+    assert_eq!(calls[before]["ref"], "draft");
+    assert_eq!(calls[before + 1]["ref"], "release/1");
+    let key = calls[before + 1]["inputs"]["nonce"].as_str().unwrap();
+    assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/release/1"), key).status, 200);
+    assert_eq!(local("refs/heads/missing")["cloud"], "cloudflare");
+    assert_eq!(local("refs/tags/v1")["cloud"], "cloudflare");
+    assert_eq!(refs().len(), before + 3);
     // Groundbox out of room (its jobs waiting without starting): SuperCI's own runners.
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
     assert_eq!(start(&config, "superci/cpu=4", serde_json::json!({}))["cloud"], "cloudflare");
@@ -9800,11 +9824,11 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let gone = With(FakeClouds::default(), |r: &Request, _: &str| (r.url.ends_with("/dispatches") || r.url.ends_with("/repos/acme/app")).then(|| Response::new(if r.url.ends_with("/dispatches") { 404 } else { 200 }, "application/json", r#"{"message":"Not Found"}"#.to_string())));
     let plane = ControlPlane { store: &store, http: &gone, clock: &FixedClock, timer: &wakes, config: &more, cache: &cache, containers: None };
     let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
-        .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
+        .with_body(serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=4\n    steps:\n      - run: make test\n", "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/dev" }).to_string())));
     let run_id = json(&made)["run_id"].as_str().and_then(|r| r.parse::<u64>().ok());
     let j = store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["run_id"].as_u64() == run_id).unwrap_or_default();
-    // (Passed on: SuperCI's own runners take it, after its branch and the default branch were both tried.)
-    assert!(j["cloud"] != "groundbox" && gone.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count() == 2, "{j}");
+    // No carrier on the branch: the next row takes it.
+    assert!(j["cloud"] != "groundbox" && gone.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count() == 1, "{j}");
 }
 
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
