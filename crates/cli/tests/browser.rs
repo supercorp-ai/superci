@@ -2489,10 +2489,11 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
         *runners.lock().unwrap() = aws.clone();
         let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
         assert!(status == 303, "{aws}: {status} {to} {}", common::words(&said));
-        until("updated", || { let p = common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1); p.contains("Restarting with") || p.contains("Updated to") });
+        until("update sent and the old version still answering", || {
+            common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1)
+                .contains("The control plane has yet to report version")
+        });
     }
-    // (Still answering as before: read anew at each look, not shown from what was read.)
-    assert!(common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1).contains("Restarting with"));
     assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("superci-runner") && s.contains("PutRolePolicy"))), "nothing given in AWS");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
