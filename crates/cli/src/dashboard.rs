@@ -9492,7 +9492,7 @@ fn report_to_plane(plane_url: &str, report: &serde_json::Value) -> Result<()> {
     answered.unwrap_or_else(|| Err(format!("the role exists but the control plane could not use it yet: {last}")))
 }
 
-fn deployed(health: &Value, version: &str, build: Option<&str>) -> bool {
+fn deployed(health: &serde_json::Value, version: &str, build: Option<&str>) -> bool {
     health["version"] == version && health["build"].as_str() == build
 }
 
