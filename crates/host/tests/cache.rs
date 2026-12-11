@@ -74,7 +74,25 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
 #[test]
 fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_always_asked_of_docker_hub() {
     let dir = std::env::temp_dir().join(format!("superci-host-registry-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
-    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    // Docker Hub's alpine:3.20, recorded 2026-12-12. Only amd64, annotations removed and the
+    // manifest digest recomputed. The config bytes (whose digest the mirror checks) are unchanged.
+    use sha2::{Digest, Sha256};
+    let index_bytes = include_bytes!("fixtures/alpine/index.json");
+    let manifest_bytes = include_bytes!("fixtures/alpine/manifest.json");
+    let config_bytes = include_bytes!("fixtures/alpine/config.json");
+    let tag = "/v2/library/alpine/manifests/3.20";
+    let image_path = format!("/v2/library/alpine/manifests/sha256:{:x}", Sha256::digest(manifest_bytes));
+    let config_path = format!("/v2/library/alpine/blobs/sha256:{:x}", Sha256::digest(config_bytes));
+    let (asked, seen) = std::sync::mpsc::channel();
+    let registry = answering(move |path, _| {
+        asked.send(path.to_owned()).unwrap();
+        if path == tag { index_bytes.to_vec() }
+        else if path == image_path { manifest_bytes.to_vec() }
+        else if path == config_path { config_bytes.to_vec() }
+        else { Vec::new() }
+    });
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.join("cache").display()), &format!("--registry={}", dir.join("registry").display())])
+        .env("SUPERCI_HOST_REGISTRY", registry).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     let mut out = BufReader::new(node.0.stdout.take().unwrap());
     let (mut cache, mut at) = (String::new(), String::new());
     out.read_line(&mut cache).unwrap();
@@ -85,7 +103,11 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     assert_eq!(agent.get(&format!("{base}/v2/")).call().unwrap().status(), 200);
     // A tag's manifest, as Docker Hub says it (an index), then this computer's image's, then its config (a small blob).
     let accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
-    let manifest = |at: &str| -> serde_json::Value { agent.get(&format!("{base}/v2/library/alpine/manifests/{at}")).header("accept", accept).call().unwrap().body_mut().read_json().unwrap() };
+    let manifest = |at: &str| -> serde_json::Value {
+        let mut r = agent.get(&format!("{base}/v2/library/alpine/manifests/{at}")).header("accept", accept).call().unwrap();
+        assert_eq!(r.status(), 200, "manifest {at}");
+        r.body_mut().read_json().unwrap()
+    };
     let index = manifest("3.20");
     let amd64 = index["manifests"].as_array().unwrap().iter().find(|m| m["platform"]["architecture"] == "amd64").unwrap()["digest"].as_str().unwrap().to_string();
     let image = manifest(&amd64);
@@ -99,7 +121,9 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     // Again: from the computer (Docker Hub not asked: what is kept is given as it is).
     std::fs::write(&kept, b"what the computer keeps").unwrap();
     assert_eq!(blob(&config), (200, b"what the computer keeps".to_vec()));
-    assert!(!first.is_empty());
+    assert_eq!(first, config_bytes.as_slice());
+    assert_eq!(manifest("3.20"), index);
+    assert_eq!(seen.try_iter().collect::<Vec<_>>(), [tag.to_owned(), format!("/v2/library/alpine/manifests/{amd64}"), format!("/v2/library/alpine/blobs/{config}"), tag.to_owned()]);
     // Docker with containerd's image store says which registry it asks for: Docker Hub's is served, another's is not.
     assert_eq!(agent.get(&format!("{base}/v2/library/alpine/blobs/{config}?ns=docker.io")).call().unwrap().body_mut().read_to_vec().unwrap(), b"what the computer keeps");
     assert_eq!(agent.get(&format!("{base}/v2/library/alpine/blobs/{config}?ns=ghcr.io")).call().unwrap().status(), 404);
@@ -110,14 +134,15 @@ fn docker_hubs_layers_pulled_through_the_computer_are_kept_by_digest_and_names_a
     drop(node);
 }
 
-/// A control plane that answers each question with what it was sent (its body as it is): what a test sends is what
-/// the node is told.
-fn echoing() -> String {
+/// A local upstream for the cache node. Each reply depends on the request path and body.
+fn answering(mut answer: impl FnMut(&str, Vec<u8>) -> Vec<u8> + Send + 'static) -> String {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     std::thread::spawn(move || for mut c in l.incoming().flatten() {
         let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut request = String::new();
+        if r.read_line(&mut request).unwrap_or(0) == 0 { continue }
         let mut length = 0;
         loop {
             let mut h = String::new();
@@ -126,6 +151,7 @@ fn echoing() -> String {
         }
         let mut body = vec![0; length];
         let _ = r.read_exact(&mut body);
+        let body = answer(request.split_whitespace().nth(1).unwrap_or_default(), body);
         let _ = c.write_all(&[format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes(), body].concat());
     });
     url
@@ -149,7 +175,7 @@ fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_
     file("c/old/z.part-2", 1, 3600);
     file("c/big-older", 600 << 20, 7200);
     file("c/big-newer", 600 << 20, 60);
-    let plane = echoing();
+    let plane = answering(|_, body| body);
     let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", &format!("--plane={plane}"), &format!("--dir={}", dir.display()), "--most-gb=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     let mut at = String::new();
     BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
