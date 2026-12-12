@@ -58,24 +58,26 @@ env:
 jobs:
   # Whether a pull request changes code: text alone (the Markdown files at the top) builds nothing, and its skipped
   # build counts as passed for main's protection.
-  # Pick one native platform for the whole run. The Mac and GitHub both offer Ubuntu 26.04.
-  # Forks stay on GitHub. A manual x64 run uses the same jobs without doubling every PR.
+  # Keep the short gate on GitHub so a computer is free for the build when the jobs fan out.
   changes:
-    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'superci/arch=x64/image=ubuntu26' || 'superci/arch=arm64/image=ubuntu26' }}
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
       app: ${{ steps.diff.outputs.app }}
       updater: ${{ steps.diff.outputs.updater }}
     steps:
+      # A PR checkout is GitHub's merge commit. Its first parent is the base we compare with.
       - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request'
         with:
-          fetch-depth: 0
+          fetch-depth: 2
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
           changed=$(git diff --name-only "$BASE" HEAD)
           if grep -qE '^apps/mac/' <<< "$changed"; then echo "app=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(crates/host/src/(app_update|update)\.rs|\.github/check-mac-update\.sh)$' <<< "$changed"; then echo "updater=true" >> "$GITHUB_OUTPUT"; fi
@@ -111,7 +113,8 @@ jobs:
   build:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: *linux
+    # One native platform per run. Forks stay on GitHub. Manual runs can select x64.
+    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'superci/arch=x64/image=ubuntu26' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 45
     outputs:
       arch: ${{ steps.key.outputs.arch }}
@@ -132,7 +135,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      # On a computer, keep native dependencies in its own cache. Otherwise a cold VM can
+      # spend longer downloading GitHub's target directory than compiling from scratch.
+      - &cache-location
+        id: location
+        shell: bash
+        run: |
+          if [ -x /usr/local/bin/superci-cache ]; then echo "prefix=vm-rust" >> "$GITHUB_OUTPUT"; fi
+      - &rust-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ steps.location.outputs.prefix || 'v0-rust' }}
+          shared-key: ${{ startsWith(github.job, 'layers') && 'layers' || github.job }}
       # Restore once, after the Rust cache has cleaned target/. All programs have explicit targets.
       - uses: actions/cache/restore@v4
         id: programs
@@ -178,10 +192,16 @@ jobs:
           name: tests-${{ runner.arch }}
           retention-days: 1
           path: tests.tar.zst
+      # On PRs the release checks are the only consumer. Reuse this runner, toolchain and target
+      # directory instead of uploading programs and waiting for another machine and cache restore.
+      - uses: ./.github/actions/release-checks
+        if: github.event_name == 'pull_request'
       # GitHub's artifact ZIP drops executable bits. Keep them on the VM tools for the x64 tests.
       - name: Archive the programs
+        if: github.event_name != 'pull_request'
         run: printf '%s\n' "$PROGRAMS" | tar -cf test-programs.tar -T -
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: test-programs
           retention-days: 1
@@ -191,6 +211,7 @@ jobs:
   # crates as crates.io would get them, the installer.
   release-checks:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: *linux
     timeout-minutes: 30
     env:
@@ -201,7 +222,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@v2
+      - *cache-location
+      - *rust-cache
       # (After the Rust cache: what it restores of target/ would take the programs' place.)
       - uses: actions/download-artifact@v4
         with:
@@ -215,14 +237,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
-      - name: The program for Windows builds
-        run: cargo zigbuild --release --target x86_64-pc-windows-gnu -p superci
-      - name: The crates pack and build as crates.io would get them
-        run: ./scripts/crates-publish.sh --dry-run
-      - name: The installer installs the latest release
-        run: |
-          SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
-          "$RUNNER_TEMP/bin/superci" --version
+      - uses: ./.github/actions/release-checks
 
   # The tests, in four parts side by side, run from the build's archive (unpacked where it was built, so the paths
   # compiled into the tests are where they were). Each sweep's scenario runs once here.
@@ -400,7 +415,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - *cache-location
+      - *rust-cache
       - uses: actions/setup-go@v6
         with:
           go-version-file: crates/layers/conformance/go.mod
@@ -439,7 +455,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - *cache-location
+      - *rust-cache
       - name: superci-layers
         run: cargo build -p superci-layers
       - name: Public resolvers

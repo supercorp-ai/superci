@@ -169,16 +169,11 @@ jobs:
         if: (inputs.tests || 'all') != 'all'
         id: deal
         run: |
-          if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
-          cargo test -p superci "$@" -- --list --format terse | sed -n 's/: test$//p' | sort -u > tests.txt
-          wc -l < tests.txt
-          # (Dealt in turn, in an order that mixes the suites' long and short tests, the same for the same names.)
-          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import hashlib, json
-          names = sorted(open("tests.txt").read().split(), key=lambda n: hashlib.sha256(n.encode()).hexdigest())
-          shards = [{"shard": i + 1, "tests": " ".join(names[i::8])} for i in range(8)]
-          print("shards=" + json.dumps(shards))
-          EOF
+          list() { cargo test -p superci --test "$1" -- --list --format terse | sed -n 's/: test$//p' | sort -u; }
+          list browser > browser.txt
+          if [ "${{ inputs.tests }}" = e2e ]; then list '*' > tests.txt; else cp browser.txt tests.txt; fi
+          shards=$(python3 .github/test-times.py e2e .github/test-times.json tests.txt browser.txt)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
       # (Every test of every crate by its name, the sweeps apart: each part runs every test program, with its own names,
       # so that every part measures the same code; dealt as the end-to-end suites are.)
@@ -224,7 +219,8 @@ jobs:
   shard:
     needs: prepare
     if: (inputs.tests || 'all') != 'all'
-    runs-on: superci/arch=x64/image=ubuntu26
+    name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
+    runs-on: superci/arch=${{ matrix.arch }}/image=ubuntu26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -235,11 +231,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
-      # (One shard keeps the Rust cache; the others read it.)
+      # One writer per architecture.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: coverage-shard
-          save-if: ${{ matrix.shard == 1 }}
+          save-if: ${{ matrix.save }}
       # (After the Rust cache: restoring it takes away what else is in its target folder.)
       - uses: actions/cache/restore@v4
         with:
@@ -257,7 +253,8 @@ jobs:
           SUPERCI_SWEEP_FAULTS: "1"
         run: |
           # (Its tests skip themselves where there is no Chrome: a measure of skipped tests would say nothing.)
-          google-chrome --version || { echo "No Chrome on this runner: the browser suite would skip itself." >&2; exit 1; }
+          if [ "${{ matrix.arch }}" = x64 ]; then google-chrome --version; fi
+          test -n "$TESTS"
           if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
           # shellcheck disable=SC2086
           npx -y supercov@5.1.0 -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
@@ -349,6 +346,9 @@ jobs:
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
+      - name: Every CLI shard passed
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') != 'all'
+        run: test "${{ needs.shard.result }}" = success
       # Every test: each part passed, and every line, branch and MC/DC condition reached (a pull request to main
       # merges only then).
       - name: Every test passed

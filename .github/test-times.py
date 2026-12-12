@@ -2,6 +2,7 @@
 """Each test's time, kept to deal tests into parts of about the same length, and the dealing.
 
   test-times.py merge OLD.json JUNIT.xml...   each test's time (seconds) from nextest's JUnit reports, over OLD's
+  test-times.py e2e TIMES.json TESTS.txt BROWSER.txt   eight CLI shards, keeping Chrome on x64
   test-times.py deal TIMES.json TESTS.txt N   TESTS (a line each: its program, a tab, its name) dealt into N parts,
                                               longest first, each to the part with the least time so far, every part
                                               with a test of every program; JSON, a list of N lists of names
@@ -25,6 +26,44 @@ def merge(old_path, reports):
     times.update({k: round(v, 1) for k, v in fresh.items()})
     json.dump(dict(sorted(times.items())), sys.stdout, indent=0)
 
+def costs(names, times):
+    known = [times[x] for x in names if x in times]
+    average = sum(known) / len(known) if known else 1.0
+    # (A tenth of a second at least: the quick tests, most of them unit tests that take nothing, are spread over the
+    # parts as they come, not all dealt to whichever part is shortest when they come, as nothing would change it.)
+    return {x: max(times.get(x, average), 0.1) for x in names}
+
+def spread(names, cost, n):
+    parts, totals = [[] for _ in range(n)], [0.0] * n
+    for x in sorted(names, key=lambda x: (-cost[x], x)):
+        i = totals.index(min(totals))
+        parts[i].append(x)
+        totals[i] += cost[x]
+    return parts, totals
+
+def e2e(times_path, tests_path, browser_path):
+    names, browser = (set(open(path).read().split()) for path in (tests_path, browser_path))
+    if not browser or not browser <= names:
+        sys.exit("Missing browser tests in the CLI list")
+    # Cargo filters every binary by exact name. A name also in the browser suite must go to x64.
+    portable = names - browser
+    times = json.load(open(times_path))
+    cost = costs(sorted(names), times)
+    # Share the eight machines by measured time, then put each test on the least busy compatible one.
+    slots = min(8, len(names))
+    share = round(slots * sum(cost[x] for x in sorted(browser)) / sum(cost.values()))
+    # At least one machine per nonempty group, never more machines than tests.
+    least = max(1, slots - len(portable))
+    most = min(len(browser), slots - int(bool(portable)))
+    chrome = min(most, max(least, share))
+    shards = []
+    for group, count, arch in [(browser, chrome, "x64"), (portable, slots - chrome, "arm64")]:
+        parts, _ = spread(group, cost, count)
+        for i, part in enumerate(parts):
+            shards.append(dict(shard=len(shards) + 1, arch=arch, tests=" ".join(part), save=i == 0))
+    print(f"{len(browser)} browser names on {chrome} x64 shards, {len(portable)} other names on {slots - chrome} arm64 shards", file=sys.stderr)
+    json.dump(shards, sys.stdout)
+
 def deal(times_path, tests_path, n):
     try: times = json.load(open(times_path))
     except (OSError, ValueError): times = {}
@@ -32,16 +71,8 @@ def deal(times_path, tests_path, n):
     rows = [l.rstrip("\n").split("\t") for l in open(tests_path) if l.strip()]
     rows = [(r[0], r[1]) if len(r) > 1 else ("", r[0]) for r in rows]
     names = sorted({x for _, x in rows})
-    known = [times[x] for x in names if x in times]
-    average = sum(known) / len(known) if known else 1.0
-    # (A tenth of a second at least: the quick tests, most of them unit tests that take nothing, are spread over the
-    # parts as they come, not all dealt to whichever part is shortest when they come, as nothing would change it.)
-    cost = {x: max(times.get(x, average), 0.1) for x in names}
-    parts, totals = [[] for _ in range(n)], [0.0] * n
-    for x in sorted(names, key=lambda x: (-cost[x], x)):
-        i = totals.index(min(totals))
-        parts[i].append(x)
-        totals[i] += cost[x]
+    cost = costs(names, times)
+    parts, totals = spread(names, cost, n)
     # Every part runs at least one test of every test program (its quickest, again where need be): a part measures the
     # code of the programs it runs, and the parts' runs merge only when each measured the same.
     programs = {}
@@ -54,10 +85,11 @@ def deal(times_path, tests_path, n):
         quickest = min(tests, key=lambda x: (cost[x], x))
         for i, part in enumerate(parts):
             if not any(x in part for x in tests): part.append(quickest); totals[i] += cost[quickest]; added += 1
-    print(f"dealt {len(names)} tests ({len(known)} timed) into {n} parts of {min(totals):.0f}–{max(totals):.0f} s ({added} quickest tests again, for every program in every part)", file=sys.stderr)
+    print(f"dealt {len(names)} tests ({sum(x in times for x in names)} timed) into {n} parts of {min(totals):.0f}–{max(totals):.0f} s ({added} quickest tests again, for every program in every part)", file=sys.stderr)
     json.dump(parts, sys.stdout)
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["merge"]: merge(sys.argv[2], sys.argv[3:])
+    elif sys.argv[1:2] == ["e2e"]: e2e(*sys.argv[2:])
     elif sys.argv[1:2] == ["deal"]: deal(sys.argv[2], sys.argv[3], int(sys.argv[4]))
     else: sys.exit(__doc__)
