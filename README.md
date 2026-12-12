@@ -2,7 +2,7 @@
 
 # SuperCI
 
-OpenRouter for CI, and the cheapest way to run GitHub Actions: each job goes to the first cloud that can run it (AWS spot, Cloudflare, Modal, AWS on-demand when spot is full), in your own accounts at their prices with nothing added. On AWS spot, a 2 vCPU job costs $0.0008 a minute, against $0.006 on GitHub's runners. One command sets it up; there are no servers or Kubernetes to run. Free and open source (MIT), and an alternative to RunsOn, Blacksmith and Actions Runner Controller.
+The cheapest way to run GitHub Actions: each job goes to the first cloud that can run it (AWS spot, Cloudflare, Modal, AWS on-demand when spot is full), in your own accounts at their prices with nothing added. On AWS spot, a 2 vCPU job costs $0.0008 a minute, against $0.006 on GitHub's runners. One command sets it up; there are no servers or Kubernetes to run. Free and open source (MIT), and an alternative to RunsOn, Blacksmith and Actions Runner Controller.
 
 It also runs GitLab CI jobs.
 
@@ -45,6 +45,8 @@ To let a coding agent move a repository's jobs (from GitHub's runners, Blacksmit
 ```sh
 npx skills add supercorp-ai/superci
 ```
+
+A second skill in the same place, [`github-actions-cost`](skills/github-actions-cost/SKILL.md), works out what a repository's Actions jobs cost a month by runner, and what the same minutes would cost elsewhere, with nothing but `gh`.
 
 ## How it is put together
 
