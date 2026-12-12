@@ -9,8 +9,24 @@ binaryen=132
 case "$(uname -m)" in x86_64) b=x86_64-unknown-linux-musl; o=x86_64-linux ;; aarch64) b=aarch64-unknown-linux-musl; o=aarch64-linux ;; *) echo "No worker-build programs for $(uname -m)." >&2; exit 1 ;; esac
 dir="${RUNNER_TEMP:-/tmp}/worker-tools"
 mkdir -p "$dir"
-gh release download "$bindgen" -R wasm-bindgen/wasm-bindgen -p "wasm-bindgen-$bindgen-$b.tar.gz" -O - | tar xz -C "$dir"
-gh release download "version_$binaryen" -R WebAssembly/binaryen -p "binaryen-version_$binaryen-$o.tar.gz" -O - | tar xz -C "$dir"
+# A reset while streaming to tar left a partially unpacked tool on a runner.
+# Retry only the download, and extract once the complete gzip stream has been checked.
+archive=$(mktemp "$dir/download.XXXXXXXX")
+trap 'rm -f "$archive"' EXIT
+download_tool() {
+  local repo=$1 tag=$2 asset=$3 attempt
+  for attempt in 1 2 3; do
+    if gh release download "$tag" -R "$repo" -p "$asset" -O - > "$archive" && gzip -t "$archive"; then
+      tar xzf "$archive" -C "$dir"
+      return
+    fi
+    echo "Could not download $asset (attempt $attempt of 3)" >&2
+    if [ "$attempt" = 3 ]; then return 1; fi
+    sleep "$attempt"
+  done
+}
+download_tool wasm-bindgen/wasm-bindgen "$bindgen" "wasm-bindgen-$bindgen-$b.tar.gz"
+download_tool WebAssembly/binaryen "version_$binaryen" "binaryen-version_$binaryen-$o.tar.gz"
 "$dir/wasm-bindgen-$bindgen-$b/wasm-bindgen" --version
 "$dir/binaryen-version_$binaryen/bin/wasm-opt" --version
 echo "WASM_BINDGEN_BIN=$dir/wasm-bindgen-$bindgen-$b/wasm-bindgen" >> "$GITHUB_ENV"
