@@ -900,6 +900,8 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     // GitHub reports the handoff to the sweep before delivering the in_progress event.
     // The carrier still in GitHub's queue is the only one left for the other job.
     for last in [78004, 78005] {
+        // Each delivery order starts with its own GitHub runner registrations.
+        let clouds = With(FakeClouds::default(), &clouds.1);
         let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
         let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
         status.set("queued");
@@ -909,8 +911,6 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
         for id in 78003..=last { event("queued", id, None); }
         // In the three-way swap, runner 78004 was already waiting for job 78005.
         if last == 78005 { event("in_progress", 78004, Some(&format!("superci-{PLANE_ID}-78005"))); }
-        let withdrawals = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")).count();
-        let before = (withdrawals(), sent());
         let sweep = || { clock.0.set(clock.0.get() + 4 * 60_000); block_on(plane.alarm()).unwrap() };
         sweep();
         assert_eq!(job(&store, 78003)["state"], "launched");
@@ -922,7 +922,9 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
         event("in_progress", last, Some(&format!("superci-{PLANE_ID}-78003")));
         assert_eq!(job(&store, 78003)["ran"], last);
         assert_eq!(job(&store, 78004)["ran"], 78003);
-        assert_eq!((withdrawals(), sent()), before);
+        let calls = clouds.0.calls.borrow();
+        assert!(!calls.iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")));
+        assert_eq!(calls.iter().filter(|c| c.1.ends_with("/dispatches")).count() as u64, last - 78002);
     }
 }
 
