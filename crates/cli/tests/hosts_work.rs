@@ -87,7 +87,18 @@ fn github_sizes_fall_through_without_shrinking_and_a_finishing_vm_gets_one_heart
             assert_eq!(assigned["work"][0]["cpu"], if public { 4 } else { 2 });
         }
     }
-    for released in [true, false] {
+    // No suggestion that the computer was passed over when the first row was always Cloudflare.
+    let served = with_order(&["cloudflare", "computers"]);
+    let placed = job(&served, queued(&served, "superci"));
+    assert_eq!(placed["cloud"], "cloudflare");
+    assert!(placed["computer_note"].is_null(), "{placed}");
+
+    // Fail exactly the read of a stopping VM and the write of the waiting job. Neither may
+    // register an extra runner or lose the job. Find the operations by name on the first pass.
+    use superci_testkit::Fault;
+    let mut fail = [None; 4];
+    for pass in 0..4 {
+        let released = pass != 1;
         let served = with_order(&["computers", "cloudflare"]);
         let (key, _) = joined(&served, "x64");
         hello(&served, &key, room(1), &[]);
@@ -100,11 +111,22 @@ fn github_sizes_fall_through_without_shrinking_and_a_finishing_vm_gets_one_heart
         assert_eq!(hello(&served, &key, room(0), &[name])["stop"], json!([name]));
         let jits = || served.github.asked.lock().unwrap().iter().filter(|a| a.contains("generate-jitconfig")).count();
         let before = jits();
+        served.arm(fail[pass].map_or(Fault::None, Fault::Store));
         let next = queued(&served, "superci");
+        served.aws.faults.stop();
+        let ops = served.aws.faults.store_ops();
+        if pass == 0 {
+            let read = ops.iter().position(|op| op.starts_with("get_many hwork:")).unwrap_or_else(|| panic!("{ops:?}"));
+            let write = ops.iter().enumerate().skip(read + 1).find(|(_, op)| **op == format!("swap job:{next}")).unwrap_or_else(|| panic!("{ops:?}")).0;
+            fail[2] = Some(read + 1);
+            fail[3] = Some(write + 1);
+        } else if pass >= 2 {
+            assert_eq!(served.aws.faults.fired().len(), 1, "{ops:?}");
+        }
         let waiting = job(&served, next);
         assert_eq!(waiting["state"], "waiting", "{waiting}");
         assert_eq!(jits(), before);
-        served.later(3000);
+        served.later(if pass < 2 { 3000 } else { 21_000 });
         if released { hello(&served, &key, room(1), &[]); }
         served.upkeep();
         let placed = job(&served, next);

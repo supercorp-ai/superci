@@ -4662,6 +4662,8 @@ impl<'a> ControlPlane<'a> {
         let mut intrinsic = false;
         // Refused by its queue's rules, a GitLab job: cancelled there (GitLab cancels that one job).
         let mut refused_gitlab = false;
+        // A storage error while looking for a finishing VM is transient, before any provider is chosen.
+        let mut checking_room = false;
         let result: Result<()> = async {
             let spec = match spec { Ok(s) => s, Err(e) => { intrinsic = true; return Err(e) } };
             // Its queue (one there is none of fails every job with this label alike); its largest machine is the
@@ -4716,12 +4718,15 @@ impl<'a> ControlPlane<'a> {
             // Age bounds the wait even if a computer disappears or the timer fires early.
             if let Runner::Hosts(hosts) = &places[0].1 {
                 let remaining = crate::hosts::wait_left_ms(now, job.at_ms);
-                if remaining > 0
-                    && crate::hosts::finishing(self.store, hosts, &spec, now, public).await? {
-                    job.state = "waiting".into();
-                    job.error = Some(format!("waiting: a computer in {} is finishing its job", places[0].0));
-                    self.keep(&key, &*job).await?;
-                    return self.timer.wake_in(remaining).await;
+                if remaining > 0 {
+                    checking_room = true;
+                    if crate::hosts::finishing(self.store, hosts, &spec, now, public).await? {
+                        job.state = "waiting".into();
+                        job.error = Some(format!("waiting: a computer in {} is finishing its job", places[0].0));
+                        self.keep(&key, &*job).await?;
+                        return self.timer.wake_in(remaining).await;
+                    }
+                    checking_room = false;
                 }
             }
             // (AWS's first account's two runners are one word with `on_demand`, as jobs have always said; a further
@@ -5271,7 +5276,7 @@ impl<'a> ControlPlane<'a> {
             // A place was picked and starting the machine failed (Cloudflare "temporarily unavailable", a spot shortage):
             // tried again, twice; GitHub would otherwise keep the job queued for a day. No place for it: failed at once.
             // (Not what AWS's budget stopped: trying again changes nothing until the rule is lifted. Said at once.)
-            if !job.cloud.is_empty() && job.retries < 2 && !e.contains(BUDGET_STOPPED) {
+            if (checking_room || !job.cloud.is_empty()) && job.retries < 2 && !e.contains(BUDGET_STOPPED) {
                 job.retries += 1;
                 job.state = "waiting".into();
                 job.error = Some(format!("waiting: starting its machine failed, trying again ({})", e.chars().take(200).collect::<String>()));

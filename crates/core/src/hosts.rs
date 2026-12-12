@@ -622,6 +622,7 @@ mod tests {
             "key_hash":"","by":"","joined_ms":1,"last_ms":now,"running":["old"],"room":{"jobs":0,"cpus":4,"memory_mb":16384,"job_cpus":4,"job_memory_mb":16384,"job_disk_gb":20}
         })).unwrap();
         let finishing = |h: &super::Host| block_on(super::finishing(&store, std::slice::from_ref(h), &spec, now, Some(true))).unwrap();
+        assert!(!block_on(super::finishing(&store, &[], &spec, now, Some(true))).unwrap());
         assert!(!finishing(&host));
         store.0.borrow_mut().insert("hwork:a:old".into(), serde_json::json!({"name":"old","job":"job:1","work":{},"cpu":4,"ram_gb":16,"disk_gb":20,"at_ms":1,"taken_ms":2,"stop":true}).to_string());
         assert!(finishing(&host));
