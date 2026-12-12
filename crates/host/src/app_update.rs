@@ -58,9 +58,13 @@ fn swap(a: &Path, b: &Path) -> Result<(), String> {
 impl Installation {
     pub fn find(exe: &Path, folder: &Path) -> Option<Self> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
+        Self::find_in(exe, folder, &home, Path::new("/Applications"))
+    }
+
+    fn find_in(exe: &Path, folder: &Path, home: &Path, applications: &Path) -> Option<Self> {
         let data = home.join(".superci");
         if exe != data.join("bin/superci-host")
-            || !crate::service::serves(&home, folder)
+            || !crate::service::serves(home, folder)
             || unsafe { libc::getuid() } == 0
             || data.join("no-app-updates").exists()
         {
@@ -68,7 +72,7 @@ impl Installation {
         }
         let mut apps = [
             home.join("Applications/SuperCI.app"),
-            PathBuf::from("/Applications/SuperCI.app"),
+            applications.join("SuperCI.app"),
         ]
         .into_iter()
         .filter(|p| p.is_dir());
@@ -172,22 +176,40 @@ mod tests {
         let Some(root) = std::env::var_os("SUPERCI_SIGNED_APP_FIXTURES") else {
             return;
         };
-        let data = PathBuf::from(root);
-        let installed = Installation {
-            app: data.join("old/SuperCI.app"),
-            data,
-        };
-        let new = installed.data.join("new/SuperCI.app");
+        let root = PathBuf::from(root);
+        let home = root.join("home");
+        let data = home.join(".superci");
+        let folder = data.join("host");
+        let exe = data.join("bin/superci-host");
+        let apps = root.join("old");
+        let find = || Installation::find_in(&exe, &folder, &home, &apps);
+        assert!(find().is_none());
+        let agents = home.join("Library/LaunchAgents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(
+            agents.join("dev.superci.host.plist"),
+            format!("<string>--folder={}</string>", folder.display()),
+        )
+        .unwrap();
+        assert!(Installation::find_in(&home.join("bin/other"), &folder, &home, &apps).is_none());
+        assert!(Installation::find_in(&exe, &data, &home, &apps).is_none());
+        let second = home.join("Applications/SuperCI.app");
+        fs::create_dir_all(&second).unwrap();
+        assert!(find().is_none());
+        fs::remove_dir(second).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let installed = find().unwrap();
+        let new = root.join("new/SuperCI.app");
         assert_eq!(version(&installed.app).as_deref(), Some("0.22.0"));
         assert!(installed.install(&new, "0.23.6").is_err());
         assert!(
             installed
-                .install(&installed.data.join("tampered/SuperCI.app"), "0.23.5")
+                .install(&root.join("tampered/SuperCI.app"), "0.23.5")
                 .is_err()
         );
         assert_eq!(version(&installed.app).as_deref(), Some("0.22.0"));
         assert!(trusted(&installed.app) && trusted(&new));
-        let archive = installed.data.join("v0.23.5/SuperCI-mac.zip");
+        let archive = root.join("v0.23.5/SuperCI-mac.zip");
         let bytes = fs::read(&archive).unwrap();
         fs::write(&archive, b"tampered").unwrap();
         assert!(
@@ -198,6 +220,13 @@ mod tests {
         );
         assert_eq!(version(&installed.app).as_deref(), Some("0.22.0"));
         fs::write(&archive, bytes).unwrap();
+        let opt_out = installed.data.join("no-app-updates");
+        fs::write(&opt_out, "").unwrap();
+        assert!(find().is_none());
+        installed.update_to("0.23.5").unwrap();
+        assert_eq!(version(&installed.app).as_deref(), Some("0.22.0"));
+        assert!(!installed.backup().exists());
+        fs::remove_file(opt_out).unwrap();
         installed.update_to("0.23.5").unwrap();
         installed.update_to("0.23.5").unwrap();
         assert_eq!(version(&installed.app).as_deref(), Some("0.23.5"));

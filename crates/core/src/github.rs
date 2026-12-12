@@ -608,6 +608,21 @@ mod tests {
     const API: &str = "https://api.github.com";
 
     #[test]
+    fn only_a_later_run_can_supersede_the_current_one() {
+        assert_eq!(app_name("SuperCI", "abcdefghijklmno"), "SuperCI abcdefghijklmno");
+        let github = Answers(|r| {
+            if r.url.ends_with("/runs/3") {
+                answer(200, serde_json::json!({"status":"in_progress","workflow_id":2,"head_branch":"main","head_sha":"abc","event":"push"}))
+            } else {
+                answer(200, serde_json::json!({"workflow_runs":[
+                    {"id":3,"workflow_id":2,"head_branch":"main","head_sha":"def","status":"queued"},
+                    {"id":4,"workflow_id":2,"head_branch":"main","head_sha":"ghi","status":"queued"}]}))
+            }
+        });
+        assert_eq!(run(run_status(&github, API, "t", "acme/app", 3)).unwrap().2, Some(4));
+    }
+
+    #[test]
     fn what_github_answers_amiss_is_said_as_that() {
         use rsa::pkcs1::EncodeRsaPrivateKey;
         let app = |pem: String| App { id: 1, slug: "a".into(), pem, webhook_secret: "s".into(), owner: "acme".into(), owner_is_org: true, host: None };

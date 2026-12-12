@@ -257,6 +257,14 @@ struct Settings: Equatable {
         return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB))
     }
 
+    mutating func allowPublicJob(on machine: Resources) {
+        guard machine.cpus >= 4, machine.memoryGB >= 16 else { return }
+        total.cpus = max(4, total.cpus)
+        total.memoryGB = max(16, total.memoryGB)
+        cpus = max(4, cpus)
+        memoryGB = max(16, memoryGB)
+    }
+
     static var saved: Settings { load(.standard, machine: .machine) }
 
     static func load(_ d: UserDefaults, machine: Resources) -> Settings {

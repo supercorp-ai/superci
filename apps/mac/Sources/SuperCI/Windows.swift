@@ -43,13 +43,18 @@ struct SettingsView: View {
                 Text("Public · \(plan.githubJobs(publicRepo: true)) at 4 CPUs and 16 GB each")
                 Text("Private · \(plan.githubJobs(publicRepo: false)) at 2 CPUs and 8 GB each")
                 if plan.slots > 0 && plan.githubJobs(publicRepo: true) == 0 {
-                    Text("For public jobs, allow 4 CPUs and 16 GB in both the total and per-job limits. Otherwise SuperCI tries the next runner.")
-                        .foregroundStyle(.orange)
+                    if mac.cpus >= 4 && mac.memoryGB >= 16 {
+                        Button("Allow public jobs at 4 CPUs and 16 GB") { s.allowPublicJob(on: mac) }
+                            .buttonStyle(.link)
+                            .help("Raise the total and per-job limits as needed. Review them before saving.")
+                    } else {
+                        Text("Public jobs need more resources than this Mac has.").foregroundStyle(.orange)
+                    }
                 }
-                Text("All jobs can use up to \(peak.cpus) CPUs and \(peak.memoryGB) GB of memory.")
-                Text("Job disks grow as needed. Shared images and caches use separate space.")
+                Text("Jobs can use up to \(peak.cpus) CPUs and \(peak.memoryGB) GB of memory.")
+                Text("Disks grow as needed. Images and caches are separate.")
                 if let freeGB {
-                    Text("With 10 GB kept free, job disks can use up to \(min(s.totalDiskGB, max(0, freeGB - 10))) GB in total.")
+                    Text("With 10 GB kept free, disks can use up to \(min(s.totalDiskGB, max(0, freeGB - 10))) GB in total.")
                 }
                 if s.macosJobs > 0 {
                     Text("Each macOS job counts as 100 GB toward the disk limit.")
@@ -79,7 +84,7 @@ struct SettingsView: View {
                 Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!s.valid || (s == Settings.saved && host.0?.room?.github_sizing == true))
             }.padding().background(.bar)
         }
-        .frame(width: 510, height: min(680, (NSScreen.main?.visibleFrame.height ?? 800) - 60))
+        .frame(width: 510, height: min(775, (NSScreen.main?.visibleFrame.height ?? 800) - 60))
         .onChange(of: s) { _, _ in said = "" }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             host = HostProgram.status()
@@ -133,7 +138,7 @@ struct SettingsView: View {
                     Text("Slim, fewer tools · about 3 GB").tag(true)
                 }
             } footer: {
-                Text("macOS jobs need about 60 GB while their image is made; Apple allows two at once.").foregroundStyle(.secondary).font(.caption)
+                Text("Creating the macOS image needs about 60 GB. Apple allows two VMs.").foregroundStyle(.secondary).font(.caption)
             }
             Section {
                 Toggle("Update the app with the host", isOn: Binding(get: { autoUpdate }, set: { enabled in

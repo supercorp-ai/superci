@@ -794,6 +794,21 @@ mod answers {
         });
     }
 
+    #[test]
+    fn container_meter_adds_every_group_and_keeps_instances_separate() {
+        let at = clouds::serve(|_, _, _| {
+            let group = |id: &str| json!({"dimensions": {"instanceId": id}, "sum": {
+                "cpuTimeSec": 45.0, "allocatedMemory": 1.0e12, "allocatedDisk": 2.0e12, "txBytes": 1.0e8 }});
+            answer(200, &json!({"data":{"viewer":{"accounts":[{"g":[group("a"),group("b"),group("a")]}]}},"errors":null}).to_string())
+        });
+        with(&at, || {
+            let totals = Cloudflare::new("t").container_costs("a1", &["a".into(), "b".into()], 0, 1).unwrap();
+            let usd = superci_core::plane::cloudflare_measured_usd(45.0, 1.0e12, 2.0e12, 1.0e8);
+            assert_eq!(totals["a"], (2.0 * usd, 2.0e12 / 1_073_741_824.0));
+            assert_eq!(totals["b"], (usd, 1.0e12 / 1_073_741_824.0));
+        });
+    }
+
     /// A Worker at v2 whose container applications cannot be listed: its update stops there, for the control plane and
     /// for a launcher alike.
     #[test]

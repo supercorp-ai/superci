@@ -4715,12 +4715,13 @@ impl<'a> ControlPlane<'a> {
             // Before registering another runner, allow one heartbeat for a VM already told to stop.
             // Age bounds the wait even if a computer disappears or the timer fires early.
             if let Runner::Hosts(hosts) = &places[0].1 {
-                if now.saturating_sub(job.at_ms) < crate::hosts::ASK_S * 1000
+                let remaining = crate::hosts::wait_left_ms(now, job.at_ms);
+                if remaining > 0
                     && crate::hosts::finishing(self.store, hosts, &spec, now, public).await? {
                     job.state = "waiting".into();
                     job.error = Some(format!("waiting: a computer in {} is finishing its job", places[0].0));
                     self.keep(&key, &*job).await?;
-                    return self.timer.wake_in(crate::hosts::ASK_S * 1000).await;
+                    return self.timer.wake_in(remaining).await;
                 }
             }
             // (AWS's first account's two runners are one word with `on_demand`, as jobs have always said; a further

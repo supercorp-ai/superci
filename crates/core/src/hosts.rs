@@ -426,6 +426,11 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
+/// An early wake-up must not restart the entire heartbeat.
+pub fn wait_left_ms(now: u64, queued: u64) -> u64 {
+    (ASK_S * 1000).saturating_sub(now.saturating_sub(queued))
+}
+
 /// No delay for a free computer, an image still being made, or a busy VM that has not been told to stop.
 pub async fn finishing(store: &dyn Store, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> Result<bool> {
     let mut pending = Vec::new();
@@ -597,6 +602,10 @@ mod tests {
         use crate::plane::Job;
         let store = Mem::default();
         let now = 100_000;
+        assert_eq!(super::wait_left_ms(now, now), 3000);
+        assert_eq!(super::wait_left_ms(now, now - 2999), 1);
+        assert_eq!(super::wait_left_ms(now, now - 3000), 0);
+        assert_eq!(super::wait_left_ms(now, now - 3001), 0);
         let spec = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
         let mut host: super::Host = serde_json::from_value(serde_json::json!({ "id":"a","runner":"computers","machine":{"name":"A","os":"macos","arch":"arm64","cpus":8,"memory_mb":16384,"version":"0.23.5"},
             "key_hash":"","by":"","joined_ms":1,"last_ms":now,"running":["old"],"room":{"jobs":0,"cpus":4,"memory_mb":16384,"job_cpus":4,"job_memory_mb":16384,"job_disk_gb":20}

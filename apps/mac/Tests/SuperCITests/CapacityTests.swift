@@ -34,6 +34,21 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
     }
 
+    func testAllowPublicJobsRaisesOnlyTheLimitsThatNeedIt() {
+        var s = Settings(jobs: 16, cpus: 7, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac.half, totalDiskGB: 60)
+        let before = s
+        s.allowPublicJob(on: Resources(cpus: 8, memoryGB: 8))
+        XCTAssertEqual(s, before)
+        s.allowPublicJob(on: mac)
+        XCTAssertEqual(s.total, Resources(cpus: 7, memoryGB: 16))
+        XCTAssertEqual(s.cpus, 7)
+        XCTAssertEqual(s.memoryGB, 16)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 1)
+        XCTAssertEqual(s.totalDiskGB, 60)
+        XCTAssertEqual(s.diskGB, 20)
+        XCTAssertTrue(s.flags.contains("--jobs=1"))
+    }
+
     func testExistingSettingsKeepHalfUntilChanged() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
