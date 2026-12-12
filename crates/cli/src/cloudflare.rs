@@ -893,6 +893,15 @@ mod answers {
     }
 
     #[test]
+    fn only_a_browser_sign_in_has_a_refresh_token_to_revoke() {
+        let kept: Session = serde_json::from_value(json!({
+            "access": "old-access", "refresh": "kept-refresh", "expires_at_ms": 0
+        })).unwrap();
+        assert_eq!(kept.refresh_token(), Some("kept-refresh"));
+        assert_eq!(Session::from_token("given").refresh_token(), None);
+    }
+
+    #[test]
     fn a_sign_in_cloudflare_does_not_answer_or_answers_cut_off_is_an_error_and_not_ended() {
         let (_, p) = authorize();
         with(&clouds::closed(), || {
