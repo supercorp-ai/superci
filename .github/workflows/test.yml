@@ -66,6 +66,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       app: ${{ steps.diff.outputs.app }}
       updater: ${{ steps.diff.outputs.updater }}
+      carrier: ${{ steps.diff.outputs.carrier }}
     steps:
       # A PR checkout is GitHub's merge commit. Its first parent is the base we compare with.
       - uses: actions/checkout@v6
@@ -79,6 +80,7 @@ jobs:
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
           changed=$(git diff --name-only "$BASE" HEAD)
+          if grep -qE '^(crates/core/src/label_rows\.rs|\.github/workflows/superci\.yml)$' <<< "$changed"; then echo "carrier=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^apps/mac/' <<< "$changed"; then echo "app=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(crates/host/src/(app_update|update)\.rs|\.github/check-mac-update\.sh)$' <<< "$changed"; then echo "updater=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
@@ -186,6 +188,9 @@ jobs:
           key: ${{ steps.key.outputs.programs }}
       - name: The tests, compiled into one archive
         run: cargo nextest archive --workspace --archive-file tests.tar.zst
+      - name: Check that the generated carrier matches this workflow
+        if: needs.changes.outputs.carrier == 'true'
+        run: cargo nextest run --workspace -E 'package(=superci-core) & test(the_carrier_asks_with_its_token_and_drops_it_before_the_job)'
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:

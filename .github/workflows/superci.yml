@@ -27,13 +27,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${SUPERCI_CLEAN:-}" ]; then
+            echo "Requesting a GitHub identity token for this carrier."
             id=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=superci" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+            echo "Requesting a one-job runner from SuperCI."
             given=$(curl -fsS -X POST -H 'content-type: application/json' "$PLANE/carrier" -d "{\"token\":\"$id\",\"nonce\":\"$NONCE\"}")
             jit=$(printf %s "$given" | sed -n 's/.*"jit":"\([^"]*\)".*/\1/p')
             check=$(printf %s "$given" | sed -n 's/.*"check":"\([^"]*\)".*/\1/p')
             # (Again without this job's own tokens: no process of the carried job keeps them.)
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN -u GITHUB_TOKEN SUPERCI_CLEAN=1 JIT="$jit" CHECK="$check" bash -e "$0"
           fi
+          echo "Preparing the runner on this machine."
           exe=$(ps -axo args= | grep -o -m1 '/[^ ]*/bin/Runner.Listener' | head -1 || true)
           [ -z "$exe" ] && exe=$(ls -d /home/runner/actions-runner/cached/bin/Runner.Listener /home/runner/actions-runner/bin/Runner.Listener 2>/dev/null | head -1 || true)
           root=$([ -n "$exe" ] && dirname "$(dirname "$exe")" || true)
@@ -75,18 +78,20 @@ jobs:
           echo "Waiting for GitHub to assign one job to this machine. Provider time includes this wait."
           echo "Follow the job named after 'Running job' in the original workflow at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions"
           echo "This carrier runs the assigned job on the same machine. Its steps and result appear in the original workflow." >> "$GITHUB_STEP_SUMMARY" || true
+          SECONDS=0
           (
             while sleep 60 >/dev/null 2>&1; do
               if grep -qs "Running job:" "$log"; then
-                echo "Running on this machine. Follow the original workflow for step logs."
+                echo "Runner active for ${SECONDS}s. Follow the original workflow for step logs."
               else
-                echo "Still waiting for GitHub to assign a job."
+                echo "Still waiting for GitHub to assign a job after ${SECONDS}s."
               fi
             done
           ) &
           progress=$!
           trap 'kill "$progress" 2>/dev/null || true' EXIT
           ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
+          echo "Runner active for ${SECONDS}s including assignment and execution." >> "$GITHUB_STEP_SUMMARY" || true
           # GitHub can assign any waiting job with the requested label.
           sed -n 's/^.*Running job: /    /p' "$log" | head -1 >> "$GITHUB_STEP_SUMMARY" || true
           grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
@@ -97,10 +102,13 @@ jobs:
           PLANE: ${{ inputs.plane }}
           NONCE: ${{ inputs.nonce }}
         run: |
+          Write-Host "Requesting a GitHub identity token for this carrier."
           $id = (Invoke-RestMethod -Headers @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)&audience=superci").value
+          Write-Host "Requesting a one-job runner from SuperCI."
           $given = Invoke-RestMethod -Method Post -ContentType 'application/json' -Body (@{ token = $id; nonce = $env:NONCE } | ConvertTo-Json) "$env:PLANE/carrier"
           $jit = $given.jit
           foreach ($n in 'ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL','ACTIONS_RUNTIME_TOKEN','GITHUB_TOKEN') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+          Write-Host "Preparing the runner on this machine."
           $exe = (Get-Process Runner.Listener -ErrorAction SilentlyContinue | Select-Object -First 1).Path
           $root = if ($exe) { Split-Path (Split-Path $exe) } else { $null }
           $dest = Join-Path $env:RUNNER_TEMP 'carried'
@@ -122,10 +130,12 @@ jobs:
           Write-Host "Waiting for GitHub to assign one job to this machine. Provider time includes this wait."
           Write-Host "Follow the job named after 'Running job' at $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "This carrier runs the assigned job on the same machine. Its steps and result appear in the original workflow." -ErrorAction SilentlyContinue
+          $elapsed = [Diagnostics.Stopwatch]::StartNew()
           Set-Location $dest
           & .\run.cmd --jitconfig $jit 2>&1 | ForEach-Object {
             Write-Host "  $_"
             if ($_ -match 'Running job: (.+)') {
+              Write-Host "GitHub assigned this job after $([int]$elapsed.Elapsed.TotalSeconds)s."
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "    $($Matches[1])" -ErrorAction SilentlyContinue
             }
           }
