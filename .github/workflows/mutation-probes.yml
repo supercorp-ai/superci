@@ -1,4 +1,4 @@
-name: Check carrier timing and VM mutation detection
+name: Check disk reuse on upgrade with Supercov 5.1
 on:
   push:
     branches: [codex/mutation-probes-04276144]
@@ -7,15 +7,13 @@ permissions:
 jobs:
   probes:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - package: superci-init
-            file: crates/vm-init/src/main.rs
-          - package: superci-core
-            file: crates/core/src/plane.rs
+          - package: superci-host
+            file: crates/host/src/image.rs
     env:
       SUPERCI_BUILT: ${{ github.workspace }}
       SUPERCI_NO_SKIPS: "1"
@@ -27,25 +25,29 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/suite
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          programs: programs-3-Linux-c1d9ad0b3ae8759ccd7e119587699b1875ab74deb00835fdc3133773ab688c40
-          rust-cache: coverage-all
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage-all
+          save-if: false
       - name: Measure tests and check mutations
         run: |
           set -euo pipefail
           git diff --exit-code 042761443a8a40708ece10761e18b0062f730e08 HEAD -- 'crates/*/src'
           set -- cargo test --locked -p "$PACKAGE" --no-fail-fast
-          if [ "$PACKAGE" = superci-core ]; then set -- "$@" --test plane; fi
-          SUPERCOV_MUTANTS=1 npx -y supercov@5.1.0 -- "$@"
+          set -- "$@" --test serve
+          SUPERCOV_MUTANTS=1 npx -y supercov@5.1.0 -- "$@" -- --exact slim_rebuilds_an_old_disk_without_icu_and_full_keeps_its_disk
           out="$RUNNER_TEMP/results"
           mkdir -p "$out"
           code=0
-          npx -y supercov@5.1.0 runs latest mutants test --diff "$BASE" --file "$SOURCE" --budget 1050 --json -- "$@" > "$out/summary-$PACKAGE.json" || code=$?
+          npx -y supercov@5.1.0 runs latest mutants test --diff "$BASE" --file "$SOURCE" --budget 480 --json -- "$@" > "$out/summary-$PACKAGE.json" || code=$?
           jq '{summary,budget,result,reasons}' "$out/summary-$PACKAGE.json"
           npx -y supercov@5.1.0 runs latest mutants --diff "$BASE" --format jsonl --output "$RUNNER_TEMP/all.jsonl"
           jq -c 'select(.strong.status != null)' "$RUNNER_TEMP/all.jsonl" > "$out/records-$PACKAGE.jsonl"
           wc -l "$out/records-$PACKAGE.jsonl"
+          jq -se 'any(.[]; (.id | startswith("crates/host/src/image.rs:109:")) and .strong.status == "killed")' "$out/records-$PACKAGE.jsonl"
           exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
