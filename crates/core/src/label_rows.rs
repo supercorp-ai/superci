@@ -84,6 +84,8 @@ jobs:
           echo "Requesting a one-job runner from SuperCI."
           script="$RUNNER_TEMP/superci-carrier.sh"
           curl -fsS -X POST -H 'content-type: application/json' -o "$script" "$PLANE/carrier" -d "{\"token\":\"$id\",\"nonce\":\"$NONCE\",\"carrier\":2}"
+          # (A control plane from before 0.23.7 answers the configuration's parts, not a script.)
+          if [ "$(head -c 1 "$script")" = "{" ]; then echo "Update SuperCI's control plane (superci planes update): it sent no carrier script."; exit 1; fi
           # (Run without this job's own tokens: no process of the carried job keeps them.)
           exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN -u GITHUB_TOKEN bash -e "$script"
       - name: Run the assigned job on this machine (Windows)
@@ -98,6 +100,7 @@ jobs:
           Write-Host "Requesting a one-job runner from SuperCI."
           $script = Join-Path $env:RUNNER_TEMP 'superci-carrier.ps1'
           Invoke-WebRequest -UseBasicParsing -Method Post -ContentType 'application/json' -Body (@{ token = $id; nonce = $env:NONCE; carrier = 2 } | ConvertTo-Json) "$env:PLANE/carrier" -OutFile $script
+          if ((Get-Content -Raw $script).StartsWith('{')) { Write-Host "Update SuperCI's control plane (superci planes update): it sent no carrier script."; exit 1 }
           # (Run without this job's own tokens: no process of the carried job keeps them.)
           foreach ($n in 'ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL','ACTIONS_RUNTIME_TOKEN','GITHUB_TOKEN') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
           & $script
@@ -550,6 +553,7 @@ mod tests {
         assert!(CARRIER_YML.matches(r#"\"carrier\":2"#).count() == 1 && CARRIER_YML.contains("carrier = 2") && CARRIER_YML.contains(r#"GITHUB_TOKEN bash -e "$script""#) && CARRIER_YML.contains("& $script"));
         assert!(CARRIER_YML.find("'GITHUB_TOKEN') { Remove-Item").unwrap() < CARRIER_YML.find("& $script").unwrap());
         assert!(CARRIER_YML.lines().count() < 60 && !CARRIER_YML.contains("Runner.Listener"));
+        assert_eq!(CARRIER_YML.matches("it sent no carrier script").count(), 2, "an older control plane's answer is said, not run");
         for phase in ["Requesting a GitHub identity token", "Requesting a one-job runner"] { assert_eq!(CARRIER_YML.matches(phase).count(), 2) }
         assert_eq!(CARRIER_YML, include_str!("../../../.github/workflows/superci.yml"));
         assert!(crate::workflow::parse(CARRIER_YML).is_ok());
