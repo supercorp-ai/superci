@@ -94,8 +94,13 @@ jobs:
             exit 0
           fi
           # (A run of this workflow that passed and kept the mark of this tree: see the last step of "100% coverage".)
-          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$TREE&per_page=20" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); do
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.conclusion == "success" and .path == ".github/workflows/coverage.yml") | .id')" = "$run" ]; then
+          # Slim has curl and jq. Keep this check independent of the GitHub CLI.
+          actions_api() {
+            curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
+          }
+          runs=$(actions_api "artifacts?name=tested-$TREE&per_page=20" | jq -r '.artifacts[] | select(.expired | not) | .workflow_run.id')
+          for run in $runs; do
+            if actions_api "runs/$run" | jq -e --arg id "$run" '(.id | tostring) == $id and .conclusion == "success" and .path == ".github/workflows/coverage.yml"' >/dev/null; then
               echo "Tested already, every test measured: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
               echo "by=$run" >> "$GITHUB_OUTPUT"
               exit 0

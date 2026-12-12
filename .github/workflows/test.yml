@@ -151,7 +151,10 @@ jobs:
           tool: cargo-zigbuild,cargo-nextest
       - name: worker-build
         if: steps.programs.outputs.cache-hit != 'true'
-        run: cargo install --locked worker-build@0.8.7
+        run: |
+          # Slim lacks the GitHub CLI used by worker-tools.sh.
+          command -v gh >/dev/null || sudo sh crates/layers/e2e/apt-install.sh gh
+          cargo install --locked worker-build@0.8.7
       - name: worker-build's programs, fetched with this run's token
         if: steps.programs.outputs.cache-hit != 'true'
         env:
@@ -410,11 +413,13 @@ jobs:
           go test -c -o conformance.test .
           sudo SUPERCI_LAYERS="$GITHUB_WORKSPACE/target/debug/superci-layers" ./conformance.test -test.count=1 -test.v
       # One job failed: the rest of the run is cancelled, so a failure is known at once.
-      - name: Stop the run
+      - &stop-run
+        name: Stop the run
         if: failure()
-        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Docker with superci-layers against Docker as it comes, on the machines' versions and the newest: the same work
   # both ways, the same results (crates/layers/e2e/docker.sh).
@@ -445,11 +450,7 @@ jobs:
           docker volume create e2e-lib
           docker run --rm --privileged -e IMAGES=mirror.gcr.io/library -v "$PWD/target/debug/superci-layers:/superci-layers:ro" -v e2e-lib:/var/lib e2e
       # One job failed: the rest of the run is cancelled, so a failure is known at once.
-      - name: Stop the run
-        if: failure()
-        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - *stop-run
 
   # Your own computer when it is a Mac: Apple's Virtualization framework needs a Mac with Apple silicon that runs
   # nested VMs, which GitHub's Mac runners do not. That Mac is a self-hosted runner labeled superci-mac, started for one
