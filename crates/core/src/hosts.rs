@@ -594,6 +594,17 @@ mod tests {
         assert!(size(&h, Some(true)).is_err());
         h.room.job_cpus = 1;
         assert!(size(&h, Some(false)).is_err());
+
+        // The reason for falling back should come from the matching computer.
+        let mac = crate::spec::Spec::parse("superci/os=macos/cpu=4", "superci").unwrap().unwrap();
+        let mut linux = h.clone();
+        linux.room.job_cpus = 4;
+        h.room.macos_jobs = Some(1);
+        let mut intel = h.clone();
+        intel.machine.arch = "x64".into();
+        intel.room.job_cpus = 4;
+        assert_eq!(super::fit(&[linux, intel, h], &mac, 2, Some(true)).unwrap_err(),
+            (false, "runs at most 1 CPU".into()));
     }
 
     #[test]
