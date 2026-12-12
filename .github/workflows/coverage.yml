@@ -64,7 +64,7 @@ jobs:
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   tested:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -266,6 +266,7 @@ jobs:
   # Every test of every crate, in parts side by side (PARTS): each its share of the tests (dealt by name) and its slice of
   # every sweep's faults, one run merged with the others'. Ubuntu 26.04, as SuperCI's machines that keep Docker's
   # images: its kernel mounts EROFS files, so the layer store's setup is measured switching Docker over.
+  # Every measured part includes every test program, including the x64 VM and Chrome suites.
   all:
     needs: prepare
     if: (inputs.tests || 'all') == 'all'
@@ -381,6 +382,7 @@ jobs:
   # The merged run's mutants (cargo-mutants' own) tested, in 96 shares of about the same cost side by side: each
   # mutant built into one switched copy, and run against only the tests that reached it, by their exact names, until
   # one fails. A share that runs out of time saves what it decided; the next pass runs the rest.
+  # Each share can select any test reached in that measured run, including the VM tests.
   mutants:
     needs: [prepare, merge]
     # (always(): merge follows the shard job, skipped when every test runs, and a skip upstream skips this too. A merge
@@ -438,7 +440,7 @@ jobs:
   mutants-merge:
     needs: mutants
     if: ${{ always() && needs.mutants.result != 'skipped' }}
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=arm64/image=ubuntu26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6

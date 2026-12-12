@@ -11,6 +11,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      arch:
+        description: Linux architecture for the build and portable tests
+        type: choice
+        options: [arm64, x64]
+        default: arm64
       only:
         description: A nextest filter (test(=name) | test(=other)); empty, every test and sweep
         type: string
@@ -53,8 +58,10 @@ env:
 jobs:
   # Whether a pull request changes code: text alone (the Markdown files at the top) builds nothing, and its skipped
   # build counts as passed for main's protection.
+  # Pick one native platform for the whole run. The Mac and GitHub both offer Ubuntu 26.04.
+  # Forks stay on GitHub. A manual x64 run uses the same jobs without doubling every PR.
   changes:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
+    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'superci/arch=x64/image=ubuntu26' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -99,22 +106,29 @@ jobs:
         run: bash .github/check-mac-update.sh
 
   # Everything built once: the programs the binary carries (kept between runs while their sources stay) and the tests,
-  # compiled into one archive the test jobs run from without compiling again. Build against 24.04 so the archive
-  # runs on both GitHub's arm64 fallback and Ubuntu 26.04 on our computers.
+  # compiled into one archive. Only consumers on the build's architecture can download that archive.
+  # The separate test-programs tarball contains explicit build targets for both architectures.
   build:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64/image=ubuntu24' }}
+    runs-on: *linux
     timeout-minutes: 45
+    outputs:
+      arch: ${{ steps.key.outputs.arch }}
     # What the program carries, built for the tests with quicker settings (a release ships with LTO and one codegen
     # unit, for small programs; the tests do not care how small).
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Keep the archive and temporary build files small on a job's disk. Debug assertions stay on.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_INCREMENTAL: "false"
     steps:
       - uses: actions/checkout@v6
       - id: key
-        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "arch=$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+          echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
@@ -158,7 +172,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
-          name: tests
+          name: tests-${{ runner.arch }}
           retention-days: 1
           path: tests.tar.zst
       # GitHub's artifact ZIP drops executable bits. Keep them on the VM tools for the x64 tests.
@@ -174,7 +188,7 @@ jobs:
   # crates as crates.io would get them, the installer.
   release-checks:
     needs: build
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
+    runs-on: *linux
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -212,7 +226,7 @@ jobs:
   test:
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
+    runs-on: *linux
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -225,21 +239,14 @@ jobs:
           tool: cargo-nextest
       - uses: actions/download-artifact@v4
         with:
-          name: tests
+          name: tests-${{ runner.arch }}
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
       - name: Extract the programs
         run: tar -xf test-programs.tar && rm test-programs.tar
-      # (Public resolvers for the runner and Docker's containers and builds: GitHub's Ubuntu runners could not resolve
-      # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
-        run: |
-          [ "$(ps -p 1 -o comm=)" = systemd ] || exit 0
-          sudo mkdir -p /etc/systemd/resolved.conf.d && printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
-          sudo systemctl restart systemd-resolved
-          sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
-          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
+        run: bash .github/public-resolvers.sh
       # (The layer store's tests make EROFS files as the converter does, and serve them as root.)
       - name: mkfs.erofs
         run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
@@ -267,7 +274,7 @@ jobs:
           if-no-files-found: ignore
 
   # The VM and layer-mount suites need KVM or EROFS, and the browser suite needs Chrome. Use the x64 runner
-  # for those tests and compile their native test binaries there.
+  # for those tests. Only compile again when the archive was built on Arm.
   test-x64:
     needs: build
     if: github.event_name != 'pull_request'
@@ -278,7 +285,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.build.outputs.arch != 'X64'
       - uses: Swatinem/rust-cache@v2
+        if: needs.build.outputs.arch != 'X64'
+      - uses: actions/download-artifact@v4
+        if: needs.build.outputs.arch == 'X64'
+        with:
+          name: tests-${{ runner.arch }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -300,7 +313,11 @@ jobs:
             filter="($filter) & ($ONLY)"
             set -- "$@" --no-tests=pass
           fi
-          cargo nextest run -p superci-host -p superci-init -p superci -p superci-layers "$@" -E "$filter"
+          if [ "${{ needs.build.outputs.arch }}" = X64 ]; then
+            cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@" -E "$filter"
+          else
+            cargo nextest run -p superci-host -p superci-init -p superci -p superci-layers "$@" -E "$filter"
+          fi
       - uses: actions/upload-artifact@v4
         if: always() && inputs.only == ''
         with:
@@ -313,7 +330,7 @@ jobs:
   times:
     needs: [test, test-x64]
     if: always() && needs.test.result != 'skipped' && inputs.only == ''
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
+    runs-on: *linux
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -341,7 +358,7 @@ jobs:
   sweeps:
     needs: build
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
+    runs-on: *linux
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -357,21 +374,14 @@ jobs:
           tool: cargo-nextest
       - uses: actions/download-artifact@v4
         with:
-          name: tests
+          name: tests-${{ runner.arch }}
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
       - name: Extract the programs
         run: tar -xf test-programs.tar && rm test-programs.tar
-      # (Public resolvers for the runner and Docker's containers and builds: GitHub's Ubuntu runners could not resolve
-      # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
-        run: |
-          [ "$(ps -p 1 -o comm=)" = systemd ] || exit 0
-          sudo mkdir -p /etc/systemd/resolved.conf.d && printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
-          sudo systemctl restart systemd-resolved
-          sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
-          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
+        run: bash .github/public-resolvers.sh
       - name: Install Wrangler before the Worker sweeps
         run: npx -y wrangler@4.149.0 --version
       - name: Slice ${{ matrix.part }} of every sweep's faults
@@ -382,7 +392,7 @@ jobs:
   layers:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04-arm' || 'superci/arch=arm64' }}
+    runs-on: *linux
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -411,7 +421,7 @@ jobs:
   layers-docker:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04' || 'superci/arch=x64/image=ubuntu26' }}
+    runs-on: *linux
     timeout-minutes: 30
     strategy:
       fail-fast: true
@@ -427,14 +437,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: superci-layers
         run: cargo build -p superci-layers
-      # (Public resolvers for the runner and Docker's containers and builds: GitHub's Ubuntu runners could not resolve
-      # Ubuntu's archive through their own, 2026-11-11. Kept beside what the runner sets.)
       - name: Public resolvers
-        run: |
-          sudo mkdir -p /etc/systemd/resolved.conf.d && printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
-          sudo systemctl restart systemd-resolved
-          sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
-          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
+        run: bash .github/public-resolvers.sh
       - name: Docker ${{ matrix.docker }} with containerd ${{ matrix.containerd }}
         run: |
           docker build --progress=plain --build-arg DOCKER='${{ matrix.docker }}' --build-arg CONTAINERD='${{ matrix.containerd }}' -t e2e crates/layers/e2e
