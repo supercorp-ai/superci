@@ -4655,21 +4655,27 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
         assert!(!common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("The update stopped"), "{}", common::words(&common::part(&link, "/?p=planes&fragment=1").1));
     }
     // Each deleted from its menu: gone from the list, and from its cloud.
-    for (step, row) in [("update/07-delete-cf", "superci.acme.workers.dev"), ("update/08-delete-md", "modal.run")] {
+    for (step, row, id) in [("update/07-delete-cf", "superci.acme.workers.dev", "cfplane00003"), ("update/08-delete-md", "modal.run", "mdplane00003")] {
         served.aws.replaying(&fixture(step), &[]);
         b.goto(&format!("{link}&p=planes"));
-        b.wait(&shows(row));
-        b.eval(&format!("[...document.querySelectorAll('details.menu')].find(m => m.closest('.pick, .row, li, div') && m.parentElement.closest('div').innerText.includes({row:?}) && m.querySelector('.menu-pop').textContent.includes('Delete')).querySelector('summary').click(); true"));
+        let address = format!("main .pick.act a.addr[href*='{row}']");
+        b.wait(&format!("document.querySelector({address:?})"));
+        b.click(&format!("main .pick.act:has(a.addr[href*='{row}']) details.menu summary"), "");
         b.click("details.menu[open] .menu-pop button", "Delete…");
-        b.wait("document.querySelector('dialog[open]') !== null");
-        b.click("dialog[open] button.danger", "");
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
-        loop {
-            let planes = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
-            if !planes.contains(&format!("{row} Move here")) { break }
-            assert!(std::time::Instant::now() < end, "{row} deleted: {planes}\n{}", b.text("body"));
-            std::thread::sleep(std::time::Duration::from_millis(500))
-        }
+        let dialog = format!("dialog[open] form[action='/plane/delete']:has(input[name=plane][value='{id}'])");
+        b.wait(&format!("document.querySelector({dialog:?})"));
+        let before = served.aws.asked.lock().unwrap().len();
+        b.click(&format!("{dialog} button.danger"), "Delete");
+        // The server can already have removed the plane while the browser is still following
+        // the redirect. Wait for the new list before changing recordings or opening another menu.
+        b.wait(&format!("document.querySelector('main .pick.act.current a.addr') && !document.querySelector('dialog[open]') && !document.querySelector({address:?}) && !document.body.classList.contains('busy')"));
+        let planes = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+        assert!(!planes.contains(&format!("{row} Move here")), "{row} deleted: {planes}");
+        assert!(served.aws.asked.lock().unwrap()[before..].iter().any(|a| {
+            let url = a["url"].as_str().unwrap_or_default();
+            if step.ends_with("-cf") { a["method"] == "DELETE" && url.ends_with("/workers/scripts/superci?force=true") }
+            else { url.ends_with("/SandboxCreate") }
+        }), "{row} deletion reached its provider");
         // Looked for in Cloudflare again (its sign-in changed by another process) while its list still has the one
         // deleted, as one read a moment after the delete may: not taken back.
         if step.ends_with("-cf") {
