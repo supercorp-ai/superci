@@ -5158,6 +5158,26 @@ fn the_spot_pools_left_when_the_best_has_no_machine_are_asked_in_one_request() {
     assert_eq!((calls_of(&clouds.0, "CreateLaunchTemplate").len(), launches(&clouds.0).len(), told.template_left.is_some()), (1, 1, true));
     assert_eq!(told.asked.iter().map(|a| (a.0.as_str(), a.2.as_str(), a.4)).collect::<Vec<_>>(), [("m8a.8xlarge", "InsufficientInstanceCapacity", 0), ("", "InsufficientInstanceCapacity", 11), ("r7a.8xlarge", "started", 12)]);
 
+    // Throttling the fleet must not change its pools or make a second template. Use a known jitter
+    // to check the delay independently of the clock.
+    let refused = std::cell::Cell::new(0);
+    let throttled = With(FakeClouds::default(), |request: &Request, body: &str| {
+        if body.contains("Action=CreateFleet") && refused.get() < 2 {
+            refused.set(refused.get() + 1);
+            return Some(aws_refuses("RequestLimitExceeded"))
+        }
+        (clouds.1)(request, body)
+    });
+    let timer = Wakes::default();
+    let mut retried = Told::default();
+    let with_timer = Launch { timer: Some(&timer), jitter_ms: 37, ..launch };
+    let result = block_on(run_instance(&throttled, &creds, &with_timer, 1_790_000_000_000, &mut retried));
+    assert_eq!(result.map(|m| (m.kind, m.zone)), machine);
+    assert_eq!(&*timer.1.borrow(), &[587, 837]);
+    let attempts = calls_of(&throttled.0, "CreateFleet");
+    assert_eq!(attempts, [&fleets[0], &fleets[0], &fleets[0], &fleets[1]].map(Clone::clone));
+    assert_eq!(calls_of(&throttled.0, "CreateLaunchTemplate").len(), 1);
+
     // Pools to ask last (one took a machine back a moment ago): not in a request beside the others, where AWS might
     // choose them again, but in one of their own after all the rest; here the older types have a machine before it.
     let zones: Vec<(String, String)> = network.subnets.iter().map(|(zone, _)| ("r8a.8xlarge".to_string(), zone.clone())).collect();
@@ -9685,6 +9705,25 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // another version of SuperCI. (When it was read, as 0.23.2 kept it, a key an hour: gone.)
     let now = 1_790_000_000_000u64;
     let read_at = |at: u64, version: &str| { store.0.borrow_mut().insert("vendor-read:acme".into(), serde_json::json!([at, version]).to_string()); };
+    // Exactly a fifth left still uses the hourly interval. One minute less switches to five
+    // minutes, including the boundary. Removing GitHub from the order restores the hourly check.
+    let billed_key = format!("vendor-billed:acme:{}", superci_core::plane::month_of(now));
+    let check = |config: &Config, used: u64, elapsed: u64, reads: usize| {
+        store.0.borrow_mut().insert(billed_key.clone(), used.to_string());
+        read_at(now - elapsed, superci_core::plane::VERSION);
+        // The billing endpoint is independently gated on GitHub being in the order. The
+        // installations read tells us whether an unnecessary refresh ran at all.
+        let before = (asked("/settings/billing/"), asked("/orgs/acme/installations"));
+        let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm());
+        assert_eq!((asked("/settings/billing/"), asked("/orgs/acme/installations")), (before.0 + reads, before.1 + reads), "{used} minutes used, {elapsed} ms elapsed");
+    };
+    check(&config, 2400, 300_000, 0);
+    check(&config, 2401, 299_999, 0);
+    check(&config, 2401, 300_000, 1);
+    let mut without_github = config.clone();
+    without_github.routing.order = vec![Pool::of("blacksmith")];
+    check(&without_github, 3000, 300_000, 0);
+    let billing = asked("/settings/billing/");
     read_at(now - 6 * 60_000, superci_core::plane::VERSION);
     store.0.borrow_mut().insert("vendor-read:acme:497222".into(), now.to_string());
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());

@@ -203,7 +203,10 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
     py.answers.insert("migrate".into(), json!({ "error": "the old Dict is not there" }));
     py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
-    eprintln!("asked: {:?}", py.ops());
+    // The bridge must send these to plane.py, even when the caller ignores the result.
+    assert!(py.asked.iter().any(|q| q["op"] == "put_if_absent" && q["key"].is_string() && q["value"].is_string()), "{:?}", py.ops());
+    assert!(py.asked.iter().any(|q| q["op"] == "delete" && q["key"].is_string()), "{:?}", py.ops());
+    assert!(py.asked.iter().any(|q| q["op"] == "wake" && q["at_ms"].is_u64()), "{:?}", py.ops());
     // Its upkeep, as the schedule calls it.
     let done = py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
     assert_eq!(done, json!({ "type": "done", "error": null }));
