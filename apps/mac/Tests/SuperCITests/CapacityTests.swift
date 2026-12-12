@@ -13,6 +13,9 @@ final class CapacityTests: XCTestCase {
         defaults.set(8, forKey: "memoryGB")
         defaults.set(20, forKey: "diskGB")
         var s = Settings.load(defaults, machine: mac)
+        XCTAssertEqual(s.totalDiskGB, 140)
+        s.totalDiskGB = 60
+        XCTAssertTrue(s.flags.contains("--total-disk-gb=60"))
         XCTAssertEqual(s.total, Resources(cpus: 7, memoryGB: 12))
         XCTAssertEqual(s.capacity(freeGB: 151).jobs, 1)
         s.total = mac
@@ -34,10 +37,20 @@ final class CapacityTests: XCTestCase {
     }
 
     func testDiskReserveAndJobCountLimitThePreview() {
-        var s = Settings(jobs: 16, cpus: 4, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac)
+        var s = Settings(jobs: 16, cpus: 4, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac, totalDiskGB: 120)
         XCTAssertEqual(s.capacity(freeGB: 29).jobs, 0)
         XCTAssertEqual(s.capacity(freeGB: 50).jobs, 2)
         XCTAssertEqual(s.capacity(freeGB: nil).jobs, 3)
+        s.totalDiskGB = 14
+        XCTAssertTrue(s.valid)
+        XCTAssertTrue(s.flags.contains("--disk-gb=14"))
+        XCTAssertEqual(s.capacity(freeGB: 24).jobs, 1)
+        s.totalDiskGB = 13
+        XCTAssertFalse(s.valid)
+        s.totalDiskGB = 39
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 1)
+        s.totalDiskGB = 40
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 2)
         s.jobs = 1
         XCTAssertEqual(s.capacity(freeGB: 151).peak, Resources(cpus: 4, memoryGB: 8))
         s.total.cpus = 3

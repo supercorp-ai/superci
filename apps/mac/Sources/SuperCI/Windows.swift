@@ -10,7 +10,8 @@ struct SettingsView: View {
     @State var leaving = false
 
     private let mac = Resources.machine
-    @State private var freeGB = HostProgram.status().0?.room?.free_disk_gb
+    @State private var host = HostProgram.status()
+    private var freeGB: Int? { host.1 ? host.0?.room?.free_disk_gb : nil }
 
     private func budget(_ label: String, _ amount: Binding<Int>, _ range: ClosedRange<Int>, unit: String = "") -> some View {
         let n = amount.wrappedValue
@@ -29,16 +30,26 @@ struct SettingsView: View {
         let plan = s.capacity(freeGB: freeGB)
         let peak = plan.peak
         return VStack(alignment: .leading, spacing: 5) {
-            if !s.valid {
-                Label("Raise the total or lower the limit per job before saving.", systemImage: "exclamationmark.triangle")
+            if !(14...16000).contains(s.totalDiskGB) {
+                Label("Choose between 14 and 16,000 GB for job disks.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else if !s.valid {
+                Label("Raise the total or lower the per-job limit in Advanced limits.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             } else {
-                Text("\(plan.jobs) default \(plan.jobs == 1 ? "job" : "jobs") at once · \(plan.standard.cpus) CPUs and \(plan.standard.memoryGB) GB per job")
+                Text("\(plan.jobs) default Linux \(plan.jobs == 1 ? "job" : "jobs") at once · \(plan.standard.cpus) CPUs and \(plan.standard.memoryGB) GB per job")
                     .fontWeight(.medium).foregroundStyle(.primary)
-                Text("At this size · \(plan.jobs * plan.standard.cpus) CPUs, \(plan.jobs * plan.standard.memoryGB) GB memory, \(plan.jobs * s.diskGB) GB disk")
-                Text("At most · \(peak.cpus) CPUs, \(peak.memoryGB) GB memory, \(plan.slots * s.diskGB) GB disk across all jobs")
+                Text("At this size · \(plan.jobs * plan.standard.cpus) CPUs, \(plan.jobs * plan.standard.memoryGB) GB memory, \(plan.jobs * min(60, s.linuxDiskGB)) GB disk")
+                Text("Job disks grow as needed. Shared images and caches use separate space.")
+                if let freeGB {
+                    Text("With 10 GB kept free, job disks can use up to \(min(s.totalDiskGB, max(0, freeGB - 10))) GB in total.")
+                }
+                if s.macosJobs > 0 {
+                    Text("Each macOS job counts as 100 GB toward the disk limit.")
+                        .foregroundStyle(s.totalDiskGB < 100 ? Color.orange : Color.secondary)
+                }
                 if plan.slots == 0 {
-                    Text("Free at least \(s.diskGB + 10) GB to start a job.").foregroundStyle(.orange)
+                    Text("Free at least \(s.linuxDiskGB + 10) GB to start a Linux job.").foregroundStyle(.orange)
                 }
                 if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB {
                     Label("Using all CPUs or memory can slow down this Mac and its jobs.", systemImage: "exclamationmark.triangle")
@@ -59,15 +70,15 @@ struct SettingsView: View {
             settings
             Divider()
             HStack {
-                Text(said).foregroundStyle(.secondary).font(.caption).lineLimit(3)
+                Text(said.isEmpty ? versions(host: host.1 ? host.0?.version : nil) : said).foregroundStyle(.secondary).font(.caption).lineLimit(3)
                 Spacer()
                 Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!s.valid || s == Settings.saved)
             }.padding().background(.bar)
         }
-        .frame(width: 510, height: min(750, (NSScreen.main?.visibleFrame.height ?? 800) - 60))
+        .frame(width: 510, height: min(680, (NSScreen.main?.visibleFrame.height ?? 800) - 60))
         .onChange(of: s) { _, _ in said = "" }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
-            freeGB = HostProgram.status().0?.room?.free_disk_gb
+            host = HostProgram.status()
         }
         .confirmationDialog("Leave this CI?", isPresented: $leaving) {
             Button("Leave", role: .destructive) {
@@ -81,19 +92,31 @@ struct SettingsView: View {
 
     private var settings: some View {
         Form {
-            Section("All jobs together") {
+            Section {
                 budget("CPUs", $s.total.cpus, 1...mac.cpus)
                 budget("Memory", $s.total.memoryGB, 2...mac.memoryGB, unit: " GB")
-                Stepper("Jobs at once: \(s.jobs)", value: $s.jobs, in: 1...16)
-            }
-            Section {
-                Stepper("CPUs: \(s.cpus)", value: $s.cpus, in: 1...mac.cpus)
-                Stepper("Memory: \(s.memoryGB) GB", value: $s.memoryGB, in: 2...mac.memoryGB)
-                Stepper("Disk: \(s.diskGB) GB", value: $s.diskGB, in: 20...1000, step: 10)
+                Stepper(value: $s.totalDiskGB, in: 14...16000, step: 10) {
+                    HStack {
+                        Text("Disk for jobs")
+                        Spacer()
+                        if let freeGB { Text("\(freeGB) GB free").foregroundStyle(.secondary) }
+                        TextField("Disk for jobs in GB", value: $s.totalDiskGB, format: .number.grouping(.never))
+                            .labelsHidden().multilineTextAlignment(.trailing).frame(width: 65).textFieldStyle(.roundedBorder)
+                        Text("GB")
+                    }
+                }
             } header: {
-                Text("Maximum per job")
+                Text("All jobs together")
             } footer: {
                 preview
+            }
+            Section {
+                DisclosureGroup("Advanced limits") {
+                    Stepper("Jobs at once: \(s.jobs)", value: $s.jobs, in: 1...16)
+                    Stepper("CPUs per job: \(s.cpus)", value: $s.cpus, in: 1...mac.cpus)
+                    Stepper("Memory per job: \(s.memoryGB) GB", value: $s.memoryGB, in: 2...mac.memoryGB)
+                    Stepper("Linux disk per job: \(s.diskGB) GB", value: $s.diskGB, in: 14...1000)
+                }
             }
             Section {
                 Picker("macOS jobs", selection: $s.macosJobs) {

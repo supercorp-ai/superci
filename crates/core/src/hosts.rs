@@ -116,12 +116,24 @@ pub struct Join {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Approval { pub runner: String, pub by: String, pub at_ms: u64 }
 
+/// Space still available for new VM disks. macOS clones a fixed-size disk.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct DiskBudget { pub left_gb: u64, pub macos_gb: u64 }
+
+impl DiskBudget {
+    fn after(self, size: Size, macos: bool) -> Option<Self> {
+        let gb = if macos { self.macos_gb } else { u64::from(size.disk_gb) };
+        self.left_gb.checked_sub(gb).map(|left_gb| Self { left_gb, ..self })
+    }
+}
+
 /// The room a computer has for jobs, as it says it: free now (jobs, CPUs, memory), and the most one job is given.
 /// (A job's disk is given whole: a computer keeps `DISK_KEPT_GB` free besides.)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus: u32, pub job_memory_mb: u64, pub job_disk_gb: u32,
     /// Its free disk where its jobs' disks go (GB), when it says it: why it has no room, when that is too little.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub free_disk_gb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub disk_budget: Option<DiskBudget>,
     /// On a Mac with its macOS jobs' image made: how many further macOS jobs it takes now (Apple's limit is two
     /// macOS VMs at once on a Mac); none said, it takes no macOS jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub macos_jobs: Option<u32>,
@@ -144,10 +156,13 @@ impl Room {
     }
     /// Whether a machine of `size` starts in it now (a macOS one: a macOS VM's room too).
     fn takes(&self, size: Size, macos: bool) -> bool {
-        self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024 && if macos { self.macos_jobs.unwrap_or(0) >= 1 } else { self.linux_jobs.is_none_or(|l| l >= 1) }
+        self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024
+            && self.disk_budget.is_none_or(|d| d.after(size, macos).is_some())
+            && if macos { self.macos_jobs.unwrap_or(0) >= 1 } else { self.linux_jobs.is_none_or(|l| l >= 1) }
     }
     /// What is left once a machine of `size` is in it.
     fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, macos_jobs: self.macos_jobs.map(|m| m - macos as u32),
+        disk_budget: self.disk_budget.and_then(|d| d.after(size, macos)),
         linux_jobs: self.linux_jobs.map(|l| l - !macos as u32), ..self.clone() } }
 }
 
@@ -485,6 +500,23 @@ mod tests {
         }
         async fn delete(&self, k: &str) -> Result<()> { self.0.borrow_mut().remove(k); Ok(()) }
         async fn list(&self, p: &str) -> Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
+    }
+
+    #[test]
+    fn shared_disk_is_reserved_across_simultaneous_linux_and_mac_offers() {
+        let mut room = super::Room::of(&serde_json::json!({
+            "jobs": 4, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 8192,
+            "job_disk_gb": 60, "macos_jobs": 2, "disk_budget": {"left_gb": 120, "macos_gb": 100}
+        })).unwrap();
+        let size = crate::spec::Size { cpu: 2, ram_gb: 4, disk_gb: 20, gpu: None };
+        assert!(room.takes(size, true));
+        room = room.less(size, true);
+        assert!(!room.takes(size, true));
+        assert!(room.takes(size, false));
+        room = room.less(size, false);
+        assert!(!room.takes(size, false));
+        room.disk_budget = None;
+        assert!(room.takes(size, false));
     }
 
     /// A run's jobs come at once: one whose room on a computer another took a moment before is offered there again,

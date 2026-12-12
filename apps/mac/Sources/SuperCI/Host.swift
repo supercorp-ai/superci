@@ -102,6 +102,7 @@ struct CI: Decodable {
 /// `status.json`: where superci-host stands (it writes it every few seconds while it serves): on, paused, off (no
 /// control plane answers) or removed, for the CIs it joined.
 struct Status: Decodable {
+    let version: String?
     let state: String
     let at_ms: Int?
     let joins: [CI]?
@@ -118,6 +119,12 @@ struct Joining: Decodable {
     let code: String?
     let said: String?
     let at_ms: Int?
+}
+
+func versions(app: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, host: String?) -> String {
+    let name = "SuperCI \(app ?? "Development")"
+    guard let host, host != app else { return name }
+    return "\(name) · Host \(host)"
 }
 
 enum HostProgram {
@@ -224,12 +231,15 @@ struct Settings: Equatable {
     var slim: Bool
 
     var total: Resources
+    var totalDiskGB: Int
 
-    var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB }
+    var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
+    var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
 
     func capacity(freeGB: Int?) -> Capacity {
         // Like Give::room, keep 10 GB free beyond the job disks.
-        let slots = freeGB.map { min(jobs, max(0, $0 - 10) / diskGB) } ?? jobs
+        let space = min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)
+        let slots = min(jobs, max(0, space) / linuxDiskGB)
         // Even a custom request needs at least one CPU and one GB per VM.
         return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB))
     }
@@ -240,14 +250,21 @@ struct Settings: Equatable {
         func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
         let total = Resources(cpus: min(machine.cpus, max(1, int("totalCPUs", machine.half.cpus))),
                               memoryGB: min(machine.memoryGB, max(2, int("totalMemoryGB", machine.half.memoryGB))))
-        return Settings(jobs: min(16, max(1, int("jobs", 2))),
+        let jobs = min(16, max(1, int("jobs", 2)))
+        let disk = min(1000, max(14, int("diskGB", 60)))
+        let macos = min(2, max(0, int("macosJobs", 1)))
+        // Preserve the old maximum across all possible concurrent VMs on first use.
+        let slots = min(jobs, total.cpus, total.memoryGB)
+        let shared = slots * disk + min(slots, macos) * max(0, 100 - disk)
+        return Settings(jobs: jobs,
                         cpus: min(total.cpus, max(1, int("cpus", 4))),
                         memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
-                        diskGB: min(1000, max(20, int("diskGB", 60))),
-                        macosJobs: min(2, max(0, int("macosJobs", 1))), slim: d.bool(forKey: "slim"), total: total)
+                        diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
+                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))))
     }
 
     func save(_ d: UserDefaults = .standard) {
+        d.set(totalDiskGB, forKey: "totalDiskGB")
         d.set(total.cpus, forKey: "totalCPUs")
         d.set(total.memoryGB, forKey: "totalMemoryGB")
         d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim")
@@ -255,6 +272,6 @@ struct Settings: Equatable {
 
     var flags: [String] {
         ["--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
-         "--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(diskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
+         "--total-disk-gb=\(totalDiskGB)", "--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
     }
 }

@@ -114,9 +114,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add(HostProgram.paused ? "Resume" : "Pause", #selector(pause))
             add("Add this Mac to another CI…", #selector(openJoin))
         }
+        add("Recent Jobs…", #selector(openHistory))
         add("Settings…", #selector(openSettings), key: ",")
         add("Show log", #selector(showLog))
         menu.addItem(.separator())
+        line(versions(host: fresh ? s?.version : nil))
         let quit = add("Quit SuperCI", #selector(quit), key: "q")
         if HostProgram.joined { quit.toolTip = "Jobs go on: superci-host serves without the app." }
     }
@@ -207,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func showLog() { NSWorkspace.shared.open(hostFolder.appendingPathComponent("serve.log")) }
     @objc func quit() { NSApp.terminate(nil) }
+    @objc func openHistory() { open("history") }
     @objc func openSettings() { open("settings") }
     @objc func openJoin() { open("join") }
 
@@ -221,11 +224,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A window of its own: Settings or joining (one each, brought forward when open).
     func open(_ which: String) {
         if let w = windows[which] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
-        let view: AnyView = which == "join"
-            ? AnyView(JoinView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }))
-            : AnyView(SettingsView())
+        let view: AnyView
+        let title: String
+        switch which {
+        case "join":
+            view = AnyView(JoinView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }))
+            title = HostProgram.joined ? "Add this Mac to another CI" : "Add this Mac to a CI"
+        case "history":
+            view = AnyView(RecentJobsView())
+            title = "Recent Jobs"
+        default:
+            view = AnyView(SettingsView())
+            title = "SuperCI Settings"
+        }
         let w = NSWindow(contentViewController: NSHostingController(rootView: view))
-        w.title = which == "join" ? (HostProgram.joined ? "Add this Mac to another CI" : "Add this Mac to a CI") : "SuperCI Settings"
+        w.title = title
         w.styleMask = [.titled, .closable]
         w.isReleasedWhenClosed = false
         w.center()

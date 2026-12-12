@@ -235,9 +235,53 @@ fn the_host_reports_the_shared_budget_and_caps_each_job_at_it() {
 }
 
 #[test]
+fn shared_disk_counts_running_jobs_before_they_write_and_releases_their_space() {
+    let folder = temp("disk-budget");
+    let forever = vm(&folder, false);
+    let (plane, asked) = scripted(vec![
+        Some((200, r#"{"work":[{"name":"linux","disk_gb":20,"work":{}},{"name":"mac","work":{"os":"macos"}},{"name":"extra","disk_gb":1,"work":{}}]}"#)),
+        Some((200, r#"{"stop":["linux"]}"#)),
+        Some((200, r#"{"stop":["mac"]}"#)),
+        Some((401, REMOVED))]);
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let free = folder.join("free");
+    std::fs::write(&free, "180").unwrap();
+    let (_, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=8", "--disk-gb=20", "--total-disk-gb=120"],
+        &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+    assert!(said.contains("Job extra not started") && !said.contains("Job extra started"), "{said}");
+    let rooms = asked.join().unwrap().into_iter().map(|r| {
+        let body: serde_json::Value = serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let room = &body["room"];
+        (room["disk_budget"]["left_gb"].as_u64().unwrap(), room["jobs"].as_u64().unwrap())
+    }).collect::<Vec<_>>();
+    assert_eq!(rooms, [(120, 6), (0, 0), (20, 1), (120, 6)]);
+}
+
+#[test]
+fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version() {
+    let folder = temp("disk-adopt");
+    let (plane, asked) = scripted(vec![Some((401, REMOVED))]);
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let mut children = vec![];
+    for (name, macos) in [("linux", false), ("mac", true)] {
+        let dir = folder.join("jobs").join(format!("habc-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = locked_job(&dir);
+        std::fs::write(dir.join("state.json"), serde_json::json!({ "name": name, "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 4102444800000u64, "version": "0.23.5", "macos": macos }).to_string()).unwrap();
+        std::fs::write(dir.join("job.json"), r#"{"disk_gb":20}"#).unwrap();
+        children.push(job);
+    }
+    let _ = ended(&["serve", &format!("--folder={}", folder.display()), "--total-disk-gb=135"], &[("SUPERCI_HOST_VM", "/nowhere")]);
+    for mut child in children { let _ = child.kill(); let _ = child.wait(); }
+    let requests = asked.join().unwrap();
+    let hello: serde_json::Value = serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(hello["room"]["disk_budget"]["left_gb"], 15, "{hello}");
+}
+
+#[test]
 fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     let folder = temp("give");
-    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x"] {
+    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x", "--total-disk-gb=0"] {
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=https://a.example", &format!("--folder={}", folder.display()), flag]).output().unwrap();
         let name = flag.trim_start_matches("--").split('=').next().unwrap();
         assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(&format!("--{name} is a number from 1 to")), "{o:?}");
