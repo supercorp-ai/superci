@@ -5482,7 +5482,9 @@ impl<'a> ControlPlane<'a> {
                 if let Some(mut other) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? {
                     // (Active: one that is not took this runner's machine above.)
                     let coming = !other.seen_in_progress;
-                    if coming { other.for_job = Some(j.for_job.unwrap_or(j.job_id)) }
+                    // The sweep may already have recorded this handoff. The runner has since
+                    // cleared its own for_job, so a delayed webhook must preserve the first target.
+                    if coming { other.for_job.get_or_insert(j.for_job.unwrap_or(j.job_id)); }
                     if coming || !other.began {
                         other.began = true;
                         self.keep(&format!("job:{job_id}"), &other).await?;
@@ -6792,7 +6794,16 @@ impl<'a> ControlPlane<'a> {
                         (gone, waits_there) = (status.as_deref().is_some_and(|s| s != "pending"), status.as_deref() == Some("pending"));
                     } else if !gone {
                         if let Some((app, t)) = &github {
-                            if let Ok((status, runner)) = github::job_state(self.http, &app.api(), &t, &j.repo, wanted).await { (gone, on_runner, waits_there) = (status != "queued", runner, status == "queued") }
+                            if let Ok((status, runner)) = github::job_state(self.http, &app.api(), &t, &j.repo, wanted).await {
+                                // GitHub can assign this job to another runner before the webhook arrives.
+                                // Record the swap now. The other job still needs this queued carrier.
+                                if let ("in_progress", Some(name), Some(_), false) = (status.as_str(), runner.as_deref(), j.carrier_run_id, elsewhere) {
+                                    self.started(&plane_url, wanted, Some(name)).await?;
+                                    active += 1;
+                                    continue;
+                                }
+                                (gone, on_runner, waits_there) = (status != "queued", runner, status == "queued")
+                            }
                         }
                     }
                     if gone && j.provider.is_empty() {
