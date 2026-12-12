@@ -1,110 +1,58 @@
-name: Supercov 5.1 release changes
+name: Check carrier lifetime mutations against the expiry test
 on:
   push:
     branches: [codex/mutations-04276144]
 permissions:
   contents: read
-  actions: read
-env:
-  BASE: '4a34b9f6d7d4b0edabf619c8ee52f456c45a4912'
-  REVISION: '042761443a8a40708ece10761e18b0062f730e08'
-  SUPERCOV_VERSION: '5.1.0'
 jobs:
-  plan:
+  probes:
     runs-on: ubuntu-26.04
-    timeout-minutes: 12
-    outputs:
-      workers: ${{ steps.plan.outputs.workers }}
-      count: ${{ steps.plan.outputs.count }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ env.REVISION }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: coverage
-          run-id: 48915074058
-          github-token: ${{ github.token }}
-          path: .supercov/runs
-      - name: Plan mutations on the release diff
-        id: plan
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          git merge-base --is-ancestor "$BASE" HEAD
-          npx -y supercov@"$SUPERCOV_VERSION" --version
-          plan="$RUNNER_TEMP/plan.json"
-          make_plan() {
-            npx -y supercov@"$SUPERCOV_VERSION" runs latest mutants test --diff "$BASE" --plan --json --plan-shards "$1" -- cargo test --workspace --no-fail-fast > "$plan"
-          }
-          make_plan 6
-          jq -e '.summary.mutants > 0 and (.shardPlan.owners | length) == .summary.mutants' "$plan"
-          count=$(jq '[1, ([((.summary.toRun + 19) / 20 | floor), 8] | min)] | max' "$plan")
-          if [ "$count" != 6 ]; then make_plan "$count"; fi
-          jq '{run,summary,files:([.shardPlan.owners|keys[]|split(":")[0]]|group_by(.)|map([.[0],length]))}' "$plan"
-          echo "workers=$(jq -c '[.shardPlan.owners[]]|unique' "$plan")" >> "$GITHUB_OUTPUT"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: shared-plan
-          path: ${{ runner.temp }}/plan.json
-          retention-days: 7
-  mutation:
-    needs: plan
-    runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        worker: ${{ fromJSON(needs.plan.outputs.workers) }}
+        include:
+          - package: superci-core
+            file: crates/core/src/label_rows.rs
     env:
       SUPERCI_BUILT: ${{ github.workspace }}
       SUPERCI_NO_SKIPS: "1"
-      SUPERCI_LAYERS_E2E: "1"
-      IMAGES: mirror.gcr.io/library
-      SUPERCI_BROWSER_WAIT_S: "120"
-      WORKER: ${{ matrix.worker }}
-      COUNT: ${{ needs.plan.outputs.count }}
+      PACKAGE: ${{ matrix.package }}
+      SOURCE: ${{ matrix.file }}
+      BASE: '4a34b9f6d7d4b0edabf619c8ee52f456c45a4912'
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.REVISION }}
+          ref: 042761443a8a40708ece10761e18b0062f730e08
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/suite
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          programs: programs-3-Linux-c1d9ad0b3ae8759ccd7e119587699b1875ab74deb00835fdc3133773ab688c40
-          rust-cache: coverage-all
-      - uses: actions/download-artifact@v4
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: shared-plan
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: coverage
-          run-id: 48915074058
-          github-token: ${{ github.token }}
-          path: .supercov/runs
-      - name: Test assigned mutations and save completed verdicts
+          shared-key: coverage-all
+          save-if: false
+      - name: Measure tests and check mutations
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
+          git diff --exit-code 042761443a8a40708ece10761e18b0062f730e08 HEAD -- 'crates/*/src'
+          set -- cargo test --locked -p "$PACKAGE" --no-fail-fast
+          set -- "$@" --test plane
+          SUPERCOV_MUTANTS=1 npx -y supercov@5.1.0 -- "$@" -- --exact a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires
           out="$RUNNER_TEMP/results"
           mkdir -p "$out"
           code=0
-          npx -y supercov@"$SUPERCOV_VERSION" runs latest mutants test --diff "$BASE" --shard-plan "$RUNNER_TEMP/plan.json" --shard "$WORKER/$COUNT" --budget 2160 --json -- cargo test --workspace --no-fail-fast > "$out/summary-$WORKER.json" || code=$?
-          jq '{summary,budget,result,reasons}' "$out/summary-$WORKER.json"
-          find .supercov/runs -name strong-mutation.json -exec cp {} "$out/strong-$WORKER.json" \;
-          npx -y supercov@"$SUPERCOV_VERSION" runs latest mutants --diff "$BASE" --format jsonl --output "$RUNNER_TEMP/all.jsonl"
-          jq -c 'select(.strong.status != null)' "$RUNNER_TEMP/all.jsonl" > "$out/records-$WORKER.jsonl"
-          wc -l "$out/records-$WORKER.jsonl"
+          npx -y supercov@5.1.0 runs latest mutants test --diff "$BASE" --file "$SOURCE" --budget 480 --json -- "$@" > "$out/summary-$PACKAGE.json" || code=$?
+          jq '{summary,budget,result,reasons}' "$out/summary-$PACKAGE.json"
+          npx -y supercov@5.1.0 runs latest mutants --diff "$BASE" --format jsonl --output "$RUNNER_TEMP/all.jsonl"
+          jq -c 'select(.strong.status != null)' "$RUNNER_TEMP/all.jsonl" > "$out/records-$PACKAGE.jsonl"
+          wc -l "$out/records-$PACKAGE.jsonl"
+          jq -s '[.[]|select(.id|startswith("crates/core/src/label_rows.rs:45:"))|[.id,.strong.status]]' "$out/records-$PACKAGE.jsonl"
           exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-${{ matrix.worker }}
+          name: results-${{ matrix.package }}
           path: ${{ runner.temp }}/results
-          if-no-files-found: error
           retention-days: 7
