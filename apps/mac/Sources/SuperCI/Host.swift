@@ -75,8 +75,20 @@ struct Room: Decodable {
     let jobs: Int
     let linux_jobs: Int?
     let macos_jobs: Int?
+    let cpus: Int
+    let memory_mb: Int
+    let job_cpus: Int
+    let job_memory_mb: Int
     let free_disk_gb: Int?
     let notes: [String]?
+
+    // The host has already taken running VMs, free disk and the slot limit into account.
+    private var capacity: Capacity {
+        Capacity(slots: jobs, available: Resources(cpus: cpus, memoryGB: memory_mb / 1024),
+                 perJob: Resources(cpus: job_cpus, memoryGB: job_memory_mb / 1024))
+    }
+    var linuxCount: Int { min(linux_jobs ?? jobs, capacity.jobs) }
+    var macCount: Int? { macos_jobs.map { min($0, capacity.jobs) } }
 }
 
 /// A CI this Mac joined: its control plane, this Mac's id and runner there, and whether it answers (on, off).
@@ -175,6 +187,33 @@ enum HostProgram {
     static func serve(_ s: Settings) -> (Bool, String) { run(["service", "create"] + s.flags) }
 }
 
+struct Resources: Equatable {
+    var cpus: Int
+    var memoryGB: Int
+
+    static let machine = Resources(cpus: ProcessInfo.processInfo.activeProcessorCount,
+                                   memoryGB: Int(ProcessInfo.processInfo.physicalMemory >> 30))
+    var half: Resources { Resources(cpus: max(1, cpus / 2), memoryGB: max(2, memoryGB / 2)) }
+}
+
+struct Capacity {
+    let slots: Int
+    let available: Resources
+    let perJob: Resources
+
+    // Match Host::capacity in crates/core/src/hosts.rs. Never divide the budget among all slots.
+    var standard: Resources { Resources(cpus: min(4, perJob.cpus), memoryGB: min(16, perJob.memoryGB)) }
+    var jobs: Int {
+        guard standard.cpus > 0, standard.memoryGB > 0 else { return 0 }
+        return min(slots, available.cpus / standard.cpus, available.memoryGB / standard.memoryGB)
+    }
+    // Upper bounds for jobs with explicit resource requests, which can differ in size.
+    var peak: Resources {
+        Resources(cpus: min(available.cpus, slots * perJob.cpus),
+                  memoryGB: min(available.memoryGB, slots * perJob.memoryGB))
+    }
+}
+
 /// What this Mac gives jobs: superci-host serve's flags, kept in the app's defaults.
 struct Settings: Equatable {
     var jobs: Int
@@ -184,22 +223,38 @@ struct Settings: Equatable {
     var macosJobs: Int
     var slim: Bool
 
-    /// Half this Mac's CPUs and memory: what all jobs together use at most.
-    static let halfCPUs = max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
-    static let halfMemoryGB = max(2, Int(ProcessInfo.processInfo.physicalMemory >> 30) / 2)
+    var total: Resources
 
-    static var saved: Settings {
-        let d = UserDefaults.standard
-        func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
-        return Settings(jobs: int("jobs", 2), cpus: int("cpus", min(4, halfCPUs)), memoryGB: int("memoryGB", min(16, halfMemoryGB)), diskGB: int("diskGB", 60), macosJobs: int("macosJobs", 1), slim: d.bool(forKey: "slim"))
+    var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB }
+
+    func capacity(freeGB: Int?) -> Capacity {
+        // Like Give::room, keep 10 GB free beyond the job disks.
+        let slots = freeGB.map { min(jobs, max(0, $0 - 10) / diskGB) } ?? jobs
+        // Even a custom request needs at least one CPU and one GB per VM.
+        return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB))
     }
 
-    func save() {
-        let d = UserDefaults.standard
+    static var saved: Settings { load(.standard, machine: .machine) }
+
+    static func load(_ d: UserDefaults, machine: Resources) -> Settings {
+        func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
+        let total = Resources(cpus: min(machine.cpus, max(1, int("totalCPUs", machine.half.cpus))),
+                              memoryGB: min(machine.memoryGB, max(2, int("totalMemoryGB", machine.half.memoryGB))))
+        return Settings(jobs: min(16, max(1, int("jobs", 2))),
+                        cpus: min(total.cpus, max(1, int("cpus", 4))),
+                        memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
+                        diskGB: min(1000, max(20, int("diskGB", 60))),
+                        macosJobs: min(2, max(0, int("macosJobs", 1))), slim: d.bool(forKey: "slim"), total: total)
+    }
+
+    func save(_ d: UserDefaults = .standard) {
+        d.set(total.cpus, forKey: "totalCPUs")
+        d.set(total.memoryGB, forKey: "totalMemoryGB")
         d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim")
     }
 
     var flags: [String] {
-        ["--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(diskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
+        ["--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
+         "--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(diskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
     }
 }

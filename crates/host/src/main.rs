@@ -22,7 +22,8 @@ mod macos;
 
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
-  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
+  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N]
+                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
@@ -32,8 +33,9 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in. With another --plane,
         it joins that CI too: it then runs the jobs of each, keeping each one's caches and jobs apart.
-        --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
-        together use half of this computer's CPUs and memory at most.
+        --jobs limits jobs at once (2). --cpus, --memory-gb and --disk-gb limit each job (4, 16, 60).
+        --total-cpus and --total-memory-gb limit all jobs together. Each defaults to half this computer's
+        capacity. Using all of it can slow down this computer and its jobs.
         --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
@@ -186,8 +188,7 @@ fn macos_ready(folder: &Path) -> Option<PathBuf> {
 /// What this computer keeps free on its disk besides its jobs' disks.
 pub(crate) const DISK_KEPT_GB: u64 = 10;
 
-/// The room this computer gives jobs: how many at once, the most one job is given, and the most all are (half of
-/// its CPUs and memory).
+/// Limits on concurrent jobs, each VM and all VMs together.
 #[derive(Clone, Debug, PartialEq)]
 struct Give { jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, cpus: u32, memory_mb: u64, macos_jobs: u32 }
 
@@ -197,7 +198,12 @@ impl Give {
             None => Ok(default),
             Some(v) => v.parse::<u64>().ok().filter(|n| (1..=most).contains(n)).ok_or_else(|| Fail::Usage(format!("--{flag} is a number from 1 to {most}."))),
         };
-        let (cpus, memory_mb) = ((cpus / 2).max(1), memory_mb / 2);
+        let cpus = number("total-cpus", u64::from((cpus / 2).max(1)), 1024).step()?.min(cpus as u64) as u32;
+        // Keep the old half in MB when no limit was given, even on a machine with an odd number of GB.
+        let memory_mb = match number("total-memory-gb", 0, 16_384).step()? {
+            0 => memory_mb / 2,
+            gb => (gb * 1024).min(memory_mb),
+        };
         Ok(Give { jobs: number("jobs", 2, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
             job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()? })
     }
@@ -1108,12 +1114,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_job_gets_at_most_half_the_machine_and_no_more_than_requested() {
+    fn jobs_share_half_the_machine_by_default_and_can_use_all_of_it_when_requested() {
         let args = Args::of(["--memory-gb=4".into()]);
         let small = Give::of(&args, 3, 5930).unwrap();
         assert_eq!((small.memory_mb, small.job_memory_mb), (2965, 2965));
         let large = Give::of(&args, 8, 16384).unwrap();
         assert_eq!((large.memory_mb, large.job_memory_mb), (8192, 4096));
+        let defaults = Give::of(&Args::of([]), 15, 24576).unwrap();
+        assert_eq!((defaults.cpus, defaults.memory_mb, defaults.job_cpus), (7, 12288, 4));
+        let all = Give::of(&Args::of(["--total-cpus=15".into(), "--total-memory-gb=24".into()]), 15, 24576).unwrap();
+        assert_eq!((all.cpus, all.memory_mb, all.job_cpus, all.job_memory_mb), (15, 24576, 4, 16384));
+        let moved = Give::of(&Args::of(["--total-cpus=15".into(), "--total-memory-gb=24".into(), "--cpus=15".into()]), 8, 8192).unwrap();
+        assert_eq!((moved.cpus, moved.memory_mb, moved.job_cpus, moved.job_memory_mb), (8, 8192, 8, 8192));
     }
 
     /// A serve reads `host.json` without the lock while a join or a delete beside it rewrites it: it never reads it

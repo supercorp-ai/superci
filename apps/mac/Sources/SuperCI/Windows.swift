@@ -9,15 +9,91 @@ struct SettingsView: View {
     @State var atLogin = SMAppService.mainApp.status == .enabled
     @State var leaving = false
 
+    private let mac = Resources.machine
+    @State private var freeGB = HostProgram.status().0?.room?.free_disk_gb
+
+    private func budget(_ label: String, _ amount: Binding<Int>, _ range: ClosedRange<Int>, unit: String = "") -> some View {
+        let n = amount.wrappedValue
+        let limit = range.upperBound
+        return Stepper(value: amount, in: range) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text("\(n) of \(limit)\(unit)").monospacedDigit()
+                Text("\((n * 100 + limit / 2) / limit)%").foregroundStyle(.secondary).monospacedDigit().frame(width: 46, alignment: .trailing)
+            }
+        }
+    }
+
+    private var preview: some View {
+        let plan = s.capacity(freeGB: freeGB)
+        let peak = plan.peak
+        return VStack(alignment: .leading, spacing: 5) {
+            if !s.valid {
+                Label("Raise the total or lower the limit per job before saving.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else {
+                Text("\(plan.jobs) default \(plan.jobs == 1 ? "job" : "jobs") at once · \(plan.standard.cpus) CPUs and \(plan.standard.memoryGB) GB per job")
+                    .fontWeight(.medium).foregroundStyle(.primary)
+                Text("At this size · \(plan.jobs * plan.standard.cpus) CPUs, \(plan.jobs * plan.standard.memoryGB) GB memory, \(plan.jobs * s.diskGB) GB disk")
+                Text("At most · \(peak.cpus) CPUs, \(peak.memoryGB) GB memory, \(plan.slots * s.diskGB) GB disk across all jobs")
+                if plan.slots == 0 {
+                    Text("Free at least \(s.diskGB + 10) GB to start a job.").foregroundStyle(.orange)
+                }
+                if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB {
+                    Label("Using all CPUs or memory can slow down this Mac and its jobs.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("At least \(mac.cpus - peak.cpus) CPUs and \(mac.memoryGB - peak.memoryGB) GB left for this Mac.")
+                }
+                if s.cpus < 4 {
+                    Text("Default jobs will run with fewer than 4 CPUs.").foregroundStyle(.orange)
+                }
+            }
+        }
+        .font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            settings
+            Divider()
+            HStack {
+                Text(said).foregroundStyle(.secondary).font(.caption).lineLimit(3)
+                Spacer()
+                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!s.valid || s == Settings.saved)
+            }.padding().background(.bar)
+        }
+        .frame(width: 510, height: min(750, (NSScreen.main?.visibleFrame.height ?? 800) - 60))
+        .onChange(of: s) { _, _ in said = "" }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
+            freeGB = HostProgram.status().0?.room?.free_disk_gb
+        }
+        .confirmationDialog("Leave this CI?", isPresented: $leaving) {
+            Button("Leave", role: .destructive) {
+                let (ok, out) = HostProgram.run(["delete", "--confirm"])
+                said = ok ? "This Mac left its CI. Its images and caches were removed." : out
+            }
+        } message: {
+            Text("Its jobs stop and this Mac's key, images and caches are removed.")
+        }
+    }
+
+    private var settings: some View {
         Form {
-            Section {
+            Section("All jobs together") {
+                budget("CPUs", $s.total.cpus, 1...mac.cpus)
+                budget("Memory", $s.total.memoryGB, 2...mac.memoryGB, unit: " GB")
                 Stepper("Jobs at once: \(s.jobs)", value: $s.jobs, in: 1...16)
-                Stepper("A job's CPUs: \(s.cpus)", value: $s.cpus, in: 1...Settings.halfCPUs)
-                Stepper("A job's memory: \(s.memoryGB) GB", value: $s.memoryGB, in: 2...Settings.halfMemoryGB)
-                Stepper("A job's disk: \(s.diskGB) GB", value: $s.diskGB, in: 20...1000, step: 10)
+            }
+            Section {
+                Stepper("CPUs: \(s.cpus)", value: $s.cpus, in: 1...mac.cpus)
+                Stepper("Memory: \(s.memoryGB) GB", value: $s.memoryGB, in: 2...mac.memoryGB)
+                Stepper("Disk: \(s.diskGB) GB", value: $s.diskGB, in: 20...1000, step: 10)
+            } header: {
+                Text("Maximum per job")
             } footer: {
-                Text("All jobs together use at most half this Mac's CPUs and memory.").foregroundStyle(.secondary).font(.caption)
+                preview
             }
             Section {
                 Picker("macOS jobs", selection: $s.macosJobs) {
@@ -40,31 +116,19 @@ struct SettingsView: View {
                     Button("Leave this CI…", role: .destructive) { leaving = true }
                 }
             }
-            HStack {
-                Text(said).foregroundStyle(.secondary).font(.caption).lineLimit(3)
-                Spacer()
-                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(s == Settings.saved)
-            }
         }
         .formStyle(.grouped)
-        .scrollDisabled(true)
-        .frame(width: 460, height: 500)
-        .confirmationDialog("Leave this CI?", isPresented: $leaving) {
-            Button("Leave", role: .destructive) {
-                let (ok, out) = HostProgram.run(["delete", "--confirm"])
-                said = ok ? "This Mac left its CI: its images and caches are removed." : out
-            }
-        } message: {
-            Text("Its jobs stop, and this Mac's key, images and caches are removed.")
-        }
     }
 
     /// Saved; when it serves already, serving again with them (jobs running go on).
     func save() {
+        guard s.valid else { return }
+        if HostProgram.joined {
+            let (ok, out) = HostProgram.serve(s)
+            guard ok else { said = out; return }
+        }
         s.save()
-        guard HostProgram.joined else { said = "Saved: used once this Mac joins a CI."; return }
-        let (ok, out) = HostProgram.serve(s)
-        said = ok ? "Saved: running jobs go on; the next ones get these." : out
+        said = "Saved. The new limits apply to future jobs."
     }
 }
 

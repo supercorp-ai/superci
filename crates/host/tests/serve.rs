@@ -222,9 +222,22 @@ fn a_computer_in_two_cis_keeps_each_ones_jobs_and_caches_apart() {
 }
 
 #[test]
+fn the_host_reports_the_shared_budget_and_caps_each_job_at_it() {
+    let folder = temp("shared-budget");
+    let (plane, asked) = scripted(vec![Some((401, REMOVED))]);
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--total-cpus=1", "--total-memory-gb=1", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", "/nowhere/vm")]);
+    assert!(code == Some(1) && said.contains("removed from the CI"), "{said}");
+    let requests = asked.join().unwrap();
+    let hello: serde_json::Value = serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let room = &hello["room"];
+    assert!(room["cpus"] == 1 && room["job_cpus"] == 1 && room["memory_mb"] == 1024 && room["job_memory_mb"] == 1024, "{room}");
+}
+
+#[test]
 fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     let folder = temp("give");
-    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0"] {
+    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x"] {
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=https://a.example", &format!("--folder={}", folder.display()), flag]).output().unwrap();
         let name = flag.trim_start_matches("--").split('=').next().unwrap();
         assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(&format!("--{name} is a number from 1 to")), "{o:?}");

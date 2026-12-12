@@ -440,6 +440,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+      - name: Mac app settings and capacity
+        if: inputs.only == ''
+        run: swift test --package-path apps/mac
       # What superci-host carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs, and the kernel
       # (built in Docker once per version and config, kept on that Mac).
       - name: The VM's programs
