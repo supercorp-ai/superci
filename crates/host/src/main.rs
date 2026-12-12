@@ -816,6 +816,11 @@ fn newest<'a>(versions: impl Iterator<Item = &'a String>) -> Option<&'a String> 
     versions.max_by(|a, b| key(a).cmp(&key(b)).then(a.cmp(b)))
 }
 
+/// Swapping the host executable must wait for both the VM images and the menu application.
+fn ready_to_update(version: &str, images_ready: bool, menu_ready: bool) -> bool {
+    version != env!("CARGO_PKG_VERSION") && images_ready && menu_ready
+}
+
 /// `serve`: joins the CI given, if not yet, then stays: asks each CI joined for its jobs, until removed from all.
 fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
@@ -958,7 +963,7 @@ fn serve(args: &Args) -> Result<()> {
             let menu_ready = menu_task.as_ref().is_none_or(|t| t.is_finished());
             #[cfg(not(target_os = "macos"))]
             let menu_ready = true;
-            if version != env!("CARGO_PKG_VERSION") && vms.quiet() && menu_ready {
+            if ready_to_update(&version, vms.quiet(), menu_ready) {
                 println!("Updating to {version}, as {}.", if joined.len() > 1 { "the newest of its control planes" } else { "the control plane" });
                 match update::fetch(&version, exe) {
                     Ok(()) => {
@@ -1165,6 +1170,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn host_waits_for_the_menu_swap_and_images_before_switching_versions() {
+        assert!(!ready_to_update(env!("CARGO_PKG_VERSION"), true, true));
+        for target in ["0.23.5", "9.9.9"] {
+            assert!(!ready_to_update(target, false, true));
+            assert!(!ready_to_update(target, true, false));
+            assert!(ready_to_update(target, true, true));
+        }
+    }
 
     #[test]
     fn history_keeps_the_allocation_and_both_logs_in_order() {

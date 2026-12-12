@@ -74,9 +74,6 @@ runs:
         sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json && sudo systemctl restart docker
     # (The layer store's tests make EROFS files as the converter does, and serve them as root; containerd's own suites
     # are run against it with Go.)
-    - name: mkfs.erofs
-      shell: bash
-      run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
     - uses: actions/setup-go@v6
       with:
         go-version-file: crates/layers/conformance/go.mod

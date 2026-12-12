@@ -266,6 +266,7 @@ mod tests {
         assert_eq!(gh.carrier_machine(&arm, true).map(|m| (m.label, m.cpu, m.ram_gb)), Some(("ubuntu-26.04-arm", 4, 16)));
         assert_eq!(gh.carrier_machine(&arm, false), None);
         assert!(gh.carrier_machine(&spec("superci/ram=17"), true).is_none());
+        assert!(gh.carrier_machine(&spec("superci/region=us-east-1"), true).is_none());
         assert!(gh.carrier_machine(&spec("superci/cpu=8"), true).is_none());
         assert_eq!(gh.carrier_machine(&spec("superci/cpu=2"), true).unwrap().cpu, 4);
         assert_eq!(gh.carrier_machine(&spec("superci"), false).unwrap().ram_gb, 8);

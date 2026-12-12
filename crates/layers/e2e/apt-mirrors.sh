@@ -13,6 +13,18 @@ if [ "$(dpkg --print-architecture)" = amd64 ]; then
 else
   printf '%s\tpriority:%s\n' http://azure.ports.ubuntu.com/ubuntu-ports/ 1 http://ports.ubuntu.com/ubuntu-ports/ 2 > /etc/apt/superci-mirrors.txt
 fi
+ubuntu_sources() {
+  . /etc/os-release
+  printf 'Types: deb\nURIs: mirror+file:/etc/apt/superci-mirrors.txt\nSuites: %s %s-updates %s-backports %s-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+    "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" > "$1"
+}
+
+# CI installs only Ubuntu packages. Give apt a dedicated source outside sources.list.d so unrelated
+# repositories on a hosted runner cannot block setup. Docker images still use the normal source list.
+if [ "${1:-}" = --ubuntu-only ]; then
+  ubuntu_sources /etc/apt/superci-ubuntu.sources
+  exit 0
+fi
 for f in /etc/apt/sources.list.d/*.sources; do
   [ -f "$f" ] && sed -i -E 's#^URIs: (https?://(archive|security|azure\.archive)\.ubuntu\.com/ubuntu/?|https?://(azure\.)?ports\.ubuntu\.com/ubuntu-ports/?|mirror\+file:/etc/apt/apt-mirrors\.txt)$#URIs: mirror+file:/etc/apt/superci-mirrors.txt#' "$f"
 done
@@ -20,7 +32,5 @@ done
 # ubuntu.sources nor lines in sources.list on 2026-12-10, while others of the same image had them): the release's own,
 # from the same mirrors.
 if ! grep -qs 'superci-mirrors.txt' /etc/apt/sources.list.d/*.sources; then
-  . /etc/os-release
-  printf 'Types: deb\nURIs: mirror+file:/etc/apt/superci-mirrors.txt\nSuites: %s %s-updates %s-backports %s-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
-    "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" > /etc/apt/sources.list.d/superci-ubuntu.sources
+  ubuntu_sources /etc/apt/sources.list.d/superci-ubuntu.sources
 fi
