@@ -19,13 +19,16 @@ let superciHome: URL = {
 }()
 
 /// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app in SuperCI's
-/// folder (it updates itself to its control plane's version, which it could not inside the signed app), copied again
-/// when the app's is newer.
+/// folder (it updates itself to its control plane's version, which it could not inside the signed app), installed once. A joined host follows the control plane, including a rollback.
+func installHost(current: [Int], bundled: [Int], joined: Bool) -> Bool {
+    current.isEmpty || (!joined && current.lexicographicallyPrecedes(bundled))
+}
+
 let hostProgram: URL? = {
     if let p = ProcessInfo.processInfo.environment["SUPERCI_HOST_PROGRAM"], !p.isEmpty { return URL(fileURLWithPath: p) }
     guard let inside = Bundle.main.url(forResource: "superci-host", withExtension: nil) else { return nil }
     let copy = superciHome.appendingPathComponent("bin/superci-host")
-    if version(of: copy).lexicographicallyPrecedes(version(of: inside)) {
+    if installHost(current: version(of: copy), bundled: version(of: inside), joined: HostProgram.joined) {
         let fm = FileManager.default
         try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
         let part = copy.appendingPathExtension("part")
@@ -75,8 +78,24 @@ struct Room: Decodable {
     let jobs: Int
     let linux_jobs: Int?
     let macos_jobs: Int?
+    let cpus: Int
+    let memory_mb: Int
+    let job_cpus: Int
+    let job_memory_mb: Int
+    let github_sizing: Bool?
     let free_disk_gb: Int?
     let notes: [String]?
+
+    // The host has already taken running VMs, free disk and the slot limit into account.
+    private var capacity: Capacity {
+        Capacity(slots: jobs, available: Resources(cpus: cpus, memoryGB: memory_mb / 1024),
+                 perJob: Resources(cpus: job_cpus, memoryGB: job_memory_mb / 1024))
+    }
+    var linuxCount: Int { min(linux_jobs ?? jobs, capacity.jobs) }
+    func githubCount(publicRepo: Bool) -> Int {
+        min(linux_jobs ?? jobs, capacity.githubJobs(publicRepo: publicRepo))
+    }
+    var macCount: Int? { macos_jobs.map { min($0, capacity.jobs) } }
 }
 
 /// A CI this Mac joined: its control plane, this Mac's id and runner there, and whether it answers (on, off).
@@ -90,6 +109,7 @@ struct CI: Decodable {
 /// `status.json`: where superci-host stands (it writes it every few seconds while it serves): on, paused, off (no
 /// control plane answers) or removed, for the CIs it joined.
 struct Status: Decodable {
+    let version: String?
     let state: String
     let at_ms: Int?
     let joins: [CI]?
@@ -106,6 +126,12 @@ struct Joining: Decodable {
     let code: String?
     let said: String?
     let at_ms: Int?
+}
+
+func versions(app: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, host: String?) -> String {
+    let name = "SuperCI \(app ?? "Development")"
+    guard let host, host != app else { return name }
+    return "\(name) · Host \(host)"
 }
 
 enum HostProgram {
@@ -175,6 +201,39 @@ enum HostProgram {
     static func serve(_ s: Settings) -> (Bool, String) { run(["service", "create"] + s.flags) }
 }
 
+struct Resources: Equatable {
+    var cpus: Int
+    var memoryGB: Int
+
+    static let machine = Resources(cpus: ProcessInfo.processInfo.activeProcessorCount,
+                                   memoryGB: Int(ProcessInfo.processInfo.physicalMemory >> 30))
+    var half: Resources { Resources(cpus: max(1, cpus / 2), memoryGB: max(2, memoryGB / 2)) }
+}
+
+struct Capacity {
+    let slots: Int
+    let available: Resources
+    let perJob: Resources
+
+    // Match Host::capacity in crates/core/src/hosts.rs. Never divide the budget among all slots.
+    var standard: Resources { Resources(cpus: min(4, perJob.cpus), memoryGB: min(16, perJob.memoryGB)) }
+    var jobs: Int {
+        guard standard.cpus > 0, standard.memoryGB > 0 else { return 0 }
+        return min(slots, available.cpus / standard.cpus, available.memoryGB / standard.memoryGB)
+    }
+    func githubJobs(publicRepo: Bool) -> Int {
+        let cpu = publicRepo ? 4 : 2
+        let ram = 4 * cpu
+        guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
+        return min(slots, available.cpus / cpu, available.memoryGB / ram)
+    }
+    // Upper bounds for jobs with explicit resource requests, which can differ in size.
+    var peak: Resources {
+        Resources(cpus: min(available.cpus, slots * perJob.cpus),
+                  memoryGB: min(available.memoryGB, slots * perJob.memoryGB))
+    }
+}
+
 /// What this Mac gives jobs: superci-host serve's flags, kept in the app's defaults.
 struct Settings: Equatable {
     var jobs: Int
@@ -184,22 +243,63 @@ struct Settings: Equatable {
     var macosJobs: Int
     var slim: Bool
 
-    /// Half this Mac's CPUs and memory: what all jobs together use at most.
-    static let halfCPUs = max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
-    static let halfMemoryGB = max(2, Int(ProcessInfo.processInfo.physicalMemory >> 30) / 2)
+    var total: Resources
+    var totalDiskGB: Int
 
-    static var saved: Settings {
-        let d = UserDefaults.standard
-        func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
-        return Settings(jobs: int("jobs", 2), cpus: int("cpus", min(4, halfCPUs)), memoryGB: int("memoryGB", min(16, halfMemoryGB)), diskGB: int("diskGB", 60), macosJobs: int("macosJobs", 1), slim: d.bool(forKey: "slim"))
+    var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
+    var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
+
+    func capacity(freeGB: Int?) -> Capacity {
+        // Like Give::room, keep 10 GB free beyond the job disks.
+        let space = min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)
+        let slots = min(jobs, max(0, space) / linuxDiskGB)
+        // Even a custom request needs at least one CPU and one GB per VM.
+        return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB))
     }
 
-    func save() {
-        let d = UserDefaults.standard
+    mutating func allowPublicJob(on machine: Resources) {
+        guard machine.cpus >= 4, machine.memoryGB >= 16 else { return }
+        total.cpus = max(4, total.cpus)
+        total.memoryGB = max(16, total.memoryGB)
+        cpus = max(4, cpus)
+        memoryGB = max(16, memoryGB)
+    }
+
+    static var saved: Settings { load(.standard, machine: .machine) }
+
+    static func load(_ d: UserDefaults, machine: Resources) -> Settings {
+        func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
+        let total = Resources(cpus: min(machine.cpus, max(1, int("totalCPUs", machine.half.cpus))),
+                              memoryGB: min(machine.memoryGB, max(2, int("totalMemoryGB", machine.half.memoryGB))))
+        let jobs = min(16, max(1, int("jobs", 2)))
+        let disk = min(1000, max(14, int("diskGB", 60)))
+        let macos = min(2, max(0, int("macosJobs", 1)))
+        // Preserve the old maximum across all possible concurrent VMs on first use.
+        let slots = min(jobs, total.cpus, total.memoryGB)
+        let shared = slots * disk + min(slots, macos) * max(0, 100 - disk)
+        return Settings(jobs: jobs,
+                        cpus: min(total.cpus, max(1, int("cpus", 4))),
+                        memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
+                        diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
+                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))))
+    }
+
+    func save(_ d: UserDefaults = .standard) {
+        d.set(totalDiskGB, forKey: "totalDiskGB")
+        d.set(total.cpus, forKey: "totalCPUs")
+        d.set(total.memoryGB, forKey: "totalMemoryGB")
         d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim")
     }
 
     var flags: [String] {
-        ["--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(diskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
+        // A service rolled back before shared limits ignores the newer flags. Its legacy slot count
+        // must be safe even when every job uses its largest allowed CPU, memory and disk allocation.
+        let macSlots = min(macosJobs, totalDiskGB / 100)
+        let disk = max(linuxDiskGB, macSlots > 0 ? 100 : 0)
+        let legacy = max(1, min(jobs, total.cpus / cpus, total.memoryGB / memoryGB, totalDiskGB / disk))
+        return ["--github-sizing=true", "--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
+                "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(jobs)",
+                "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)",
+                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"]
     }
 }

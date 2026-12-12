@@ -1,0 +1,120 @@
+import XCTest
+@testable import SuperCI
+
+final class CapacityTests: XCTestCase {
+    let mac = Resources(cpus: 15, memoryGB: 24)
+
+    func testRollbackKeepsTheJoinedHostAndRestoresMissingPrograms() {
+        XCTAssertFalse(installHost(current: [0,23,5], bundled: [0,23,6], joined: true))
+        XCTAssertTrue(installHost(current: [], bundled: [0,23,6], joined: true))
+        XCTAssertTrue(installHost(current: [0,23,5], bundled: [0,23,6], joined: false))
+        XCTAssertFalse(installHost(current: [0,23,7], bundled: [0,23,6], joined: false))
+    }
+
+    func testGithubDefaultsRespectSharedLimitsAndExplicitCaps() {
+        var s = Settings(jobs: 16, cpus: 7, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac.half, totalDiskGB: 120)
+        XCTAssertTrue(s.flags.contains("--github-sizing=true"))
+        XCTAssertTrue(s.flags.contains("--shared-jobs=16"))
+        XCTAssertTrue(s.flags.contains("--jobs=1"))
+        s.macosJobs = 2
+        XCTAssertTrue(s.flags.contains("--macos-jobs=1"))
+        s.totalDiskGB = 99
+        XCTAssertTrue(s.flags.contains("--macos-jobs=0"))
+        s.totalDiskGB = 120
+        s.macosJobs = 0
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 1)
+        s.total = mac
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 3)
+        s.memoryGB = 16
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 1)
+        XCTAssertEqual(s.capacity(freeGB: 29).githubJobs(publicRepo: false), 0)
+        s.cpus = 3
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
+    }
+
+    func testAllowPublicJobsRaisesOnlyTheLimitsThatNeedIt() {
+        var s = Settings(jobs: 16, cpus: 7, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac.half, totalDiskGB: 60)
+        let before = s
+        s.allowPublicJob(on: Resources(cpus: 8, memoryGB: 8))
+        XCTAssertEqual(s, before)
+        s.allowPublicJob(on: mac)
+        XCTAssertEqual(s.total, Resources(cpus: 7, memoryGB: 16))
+        XCTAssertEqual(s.cpus, 7)
+        XCTAssertEqual(s.memoryGB, 16)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 1)
+        XCTAssertEqual(s.totalDiskGB, 60)
+        XCTAssertEqual(s.diskGB, 20)
+        XCTAssertTrue(s.flags.contains("--jobs=1"))
+    }
+
+    func testExistingSettingsKeepHalfUntilChanged() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(16, forKey: "jobs")
+        defaults.set(7, forKey: "cpus")
+        defaults.set(8, forKey: "memoryGB")
+        defaults.set(20, forKey: "diskGB")
+        // One 100 GB macOS VM and six 20 GB Linux VMs, or seven Linux VMs on their own.
+        XCTAssertEqual(Settings.load(defaults, machine: mac).totalDiskGB, 220)
+        defaults.set(0, forKey: "macosJobs")
+        var s = Settings.load(defaults, machine: mac)
+        XCTAssertEqual(s.totalDiskGB, 140)
+        s.totalDiskGB = 60
+        XCTAssertTrue(s.flags.contains("--total-disk-gb=60"))
+        XCTAssertEqual(s.total, Resources(cpus: 7, memoryGB: 12))
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 1)
+        s.total = mac
+        let full = s.capacity(freeGB: 151)
+        XCTAssertEqual(full.jobs, 3)
+        XCTAssertEqual(full.standard, Resources(cpus: 4, memoryGB: 8))
+        XCTAssertEqual(full.peak, mac)
+        XCTAssertTrue(s.flags.contains("--total-cpus=15"))
+        XCTAssertTrue(s.flags.contains("--total-memory-gb=24"))
+        s.save(defaults)
+        XCTAssertEqual(Settings.load(defaults, machine: mac), s)
+        s.memoryGB = 16
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 1)
+        s.cpus = 15
+        s.memoryGB = 24
+        XCTAssertEqual(s.capacity(freeGB: 151).standard, Resources(cpus: 4, memoryGB: 16))
+        XCTAssertTrue(s.flags.contains("--cpus=15"))
+        XCTAssertTrue(s.flags.contains("--memory-gb=24"))
+    }
+
+    func testDiskReserveAndJobCountLimitThePreview() {
+        var s = Settings(jobs: 16, cpus: 4, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac, totalDiskGB: 120)
+        XCTAssertEqual(s.capacity(freeGB: 29).jobs, 0)
+        XCTAssertEqual(s.capacity(freeGB: 50).jobs, 2)
+        XCTAssertEqual(s.capacity(freeGB: nil).jobs, 3)
+        s.totalDiskGB = 14
+        XCTAssertTrue(s.valid)
+        XCTAssertTrue(s.flags.contains("--disk-gb=14"))
+        XCTAssertEqual(s.capacity(freeGB: 24).jobs, 1)
+        s.totalDiskGB = 13
+        XCTAssertFalse(s.valid)
+        s.totalDiskGB = 39
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 1)
+        s.totalDiskGB = 40
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 2)
+        s.jobs = 1
+        XCTAssertEqual(s.capacity(freeGB: 151).peak, Resources(cpus: 4, memoryGB: 8))
+        s.total.cpus = 3
+        XCTAssertFalse(s.valid)
+    }
+
+    func testMenuUsesRemainingResourcesAndImageReadiness() throws {
+        func room(_ cpu: Int, _ mb: Int, linux: Int = 7) throws -> Room {
+            let json = #"{"jobs":7,"cpus":\#(cpu),"memory_mb":\#(mb),"job_cpus":7,"job_memory_mb":8192,"linux_jobs":\#(linux),"macos_jobs":2}"#
+            return try JSONDecoder().decode(Room.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try room(7, 12288).linuxCount, 1)
+        XCTAssertEqual(try room(3, 12288).linuxCount, 0)
+        XCTAssertEqual(try room(7, 4096).linuxCount, 0)
+        XCTAssertEqual(try room(15, 24576, linux: 0).linuxCount, 0)
+        XCTAssertEqual(try room(15, 24576).macCount, 2)
+        XCTAssertEqual(try room(7, 12288).macCount, 1)
+    }
+}

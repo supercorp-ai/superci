@@ -1644,7 +1644,27 @@ exit 1
 /// Its runner is started with runuser, not sudo (GitHub's runner image gives root no sudo), and the VM's name is known
 /// to itself (sudo in a job's steps asks for it).
 pub fn vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
-    Ok(runner_user_data(work, max_minutes)?.replace(START_DOCKER, VM_DOCKER).replacen(DOCKER_GROUP, &format!("{VM_NAME}\n{DOCKER_GROUP}"), 1).replace(RUN_AS_RUNNER, "runuser -u runner -- "))
+    let mut script = runner_user_data(work, max_minutes)?.replace(START_DOCKER, VM_DOCKER).replacen(DOCKER_GROUP, &format!("{VM_NAME}\n{DOCKER_GROUP}"), 1).replace(RUN_AS_RUNNER, "runuser -u runner -- ");
+    if let crate::io::Work::GitHub { check, .. } = work {
+        // Only the assigned runner knows the real run. Keep the queue check first and mandatory.
+        // Reading the marker as runner, bounded in size and time, avoids following guest paths as root.
+        let check_first = if check.is_some() { "/tmp/superci-check.sh || exit 1\n" } else { "" };
+        let hook = format!(r#"cat >/tmp/superci-history.sh <<'SUPERCI_HISTORY'
+#!/bin/bash
+{check_first}if [ -n "$GITHUB_RUN_ID" ]; then
+  private=$(jq -r '.repository.private | select(type == "boolean")' "$GITHUB_EVENT_PATH" 2>/dev/null || :)
+  printf 'SuperCI run %s %s %s %s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$(printf %s "$GITHUB_WORKFLOW" | base64 -w0)" "$private" > /home/runner/.superci-run
+fi
+exit 0
+SUPERCI_HISTORY
+chmod 755 /tmp/superci-history.sh
+"#);
+        script = script.replace("cd /home/runner && ", &format!("{hook}cd /home/runner && "))
+            .replace("env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh", "./run.sh")
+            .replace("./run.sh --jitconfig", "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-history.sh ./run.sh --jitconfig")
+            .replace("\npoweroff\n", "\nrunuser -u runner -- timeout 1 head -c 2048 /home/runner/.superci-run 2>/dev/null || :\npoweroff\n");
+    }
+    Ok(script)
 }
 
 /// How an AWS machine starts its runner as the runner's user, and how a VM does (`vm_script`).
@@ -2121,6 +2141,13 @@ mod tests {
     #[test]
     fn a_job_vm_on_ones_own_computer_runs_what_it_can_and_refuses_the_rest() {
         use crate::io::Work;
+        for check in [None, Some("https://example.com/check".to_string())] {
+            let vm = vm_script(&Work::GitHub { jit: "abc".into(), check: check.clone() }, 10).unwrap();
+            assert!(vm.contains("SuperCI run %s") && vm.contains("/tmp/superci-history.sh ./run.sh --jitconfig abc"));
+            assert_eq!(vm.contains("/tmp/superci-check.sh || exit 1"), check.is_some());
+            assert!(vm.contains("timeout 1 head -c 2048"));
+            assert!(with_cache(vm, "http://host/cache").unwrap().contains("superci-history.sh"));
+        }
         let mac = mac_vm_script(&Work::Fail { jit: "abc".into(), why: "eA==".into() }, 10).unwrap();
         assert!(with_cache_macos(mac.clone(), "http://x/c'").unwrap_err().to_string().contains("invalid cache link"));
         assert!(with_cache_macos("#!/bin/bash\n".into(), "http://x/c").unwrap_err().to_string().contains("no runner"));

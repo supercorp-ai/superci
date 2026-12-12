@@ -324,6 +324,9 @@ jobs:
           [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key superci-host carries." >&2; exit 1; }
           grep -q "\"$carried\"" npm-host/bin/superci-host.js || { echo "@superci/host carries another key than superci-host." >&2; exit 1; }
           openssl dgst -sha256 -sign "$k" host/${{ matrix.file }} | base64 | tr -d '\n' > host/${{ matrix.file }}.sig
+          if [ -f host/SuperCI-mac.zip ]; then
+            openssl dgst -sha256 -sign "$k" host/SuperCI-mac.zip | base64 | tr -d '\n' > host/SuperCI-mac.zip.sig
+          fi
           rm "$k"
       - uses: actions/upload-artifact@v4
         with:

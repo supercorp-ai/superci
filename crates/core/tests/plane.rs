@@ -850,6 +850,7 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
             ("GET", "https://api.github.com/repos/acme/app/actions/runs/78001") => reply(serde_json::json!({"id":78001, "status":status.get()})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78002") => reply(serde_json::json!({"id":78002,"status":"queued","runner_name":null})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78003") => reply(serde_json::json!({"id":78003,"status":"in_progress","runner_name":format!("superci-{PLANE_ID}-78004")})),
+            ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78006") => reply(serde_json::json!({"id":78006,"status":"in_progress","runner_name":format!("superci-{PLANE_ID}-78004")})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78004") => reply(serde_json::json!({"id":78004,"status":"queued","runner_name":null})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78005") => reply(serde_json::json!({"id":78005,"status":"queued","runner_name":null})),
             _ => None,
@@ -873,7 +874,10 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     later(1);
     assert_eq!(sent(), 2);
     status.set("queued");
-    later(31);
+    later(29);
+    assert_eq!(sent(), 2);
+    assert_eq!(wakes.0.borrow().last(), Some(&60_000));
+    later(1);
     assert_eq!(sent(), 3);
 
     // A local run has no GitHub workflow job or installation id. Its carrier still belongs to the repository.
@@ -896,6 +900,20 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     can_read.set(true);
     sweep();
     assert_eq!(sent(), 5);
+
+    // One job, with an in-progress event still on its way. The next sweep must run
+    // in a minute even when no other machine keeps the control plane awake.
+    {
+        let clouds = With(FakeClouds::default(), &clouds.1);
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        status.set("queued");
+        block_on(plane.handle(labelled_on("queued", 78006, "acme/app", None, "superci/cpu=2", Some("topic"))));
+        clock.0.set(clock.0.get() + 4 * 60_000);
+        block_on(plane.alarm()).unwrap();
+        assert_eq!(job(&store, 78006)["began"], true);
+        assert_eq!(wakes.0.borrow().last(), Some(&60_000));
+    }
 
     // GitHub reports the handoff to the sweep before delivering the in_progress event.
     // The carrier still in GitHub's queue is the only one left for the other job.
@@ -7239,8 +7257,10 @@ fn the_pools_asked_together_first_are_those_near_the_best_price_for_a_job_and_no
     let creds = creds.unwrap();
     let network = six_zones();
     let tags = vec![("superci-plane".to_string(), PLANE_ID.to_string()), ("superci-job".to_string(), "7".to_string())];
+    // A pool exactly at the on-demand ceiling is eligible. Only prices above it are excluded.
+    let ceiling = superci_core::aws::on_demand_estimate("c8a.16xlarge").unwrap();
     let prices = [("m7a.16xlarge", "us-east-1a", 0.73), ("m7a.16xlarge", "us-east-1b", 0.80), ("c8a.16xlarge", "us-east-1a", 0.97), ("c8a.16xlarge", "us-east-1b", 1.00),
-        ("m8a.16xlarge", "us-east-1a", 1.13), ("r8a.16xlarge", "us-east-1a", 2.83), ("r8a.16xlarge", "us-east-1b", 2.90), ("r7a.16xlarge", "us-east-1a", 3.50)];
+        ("m8a.16xlarge", "us-east-1a", 1.13), ("r8a.16xlarge", "us-east-1a", 2.83), ("r8a.16xlarge", "us-east-1b", ceiling), ("r7a.16xlarge", "us-east-1a", 3.50)];
     let none: &'static str = Box::leak(include_str!("fixtures/aws/fleet/none.xml").to_string().into_boxed_str());
     let clouds = With(FakeClouds::default(), move |_: &Request, body: &str| {
         let xml = |s: String| Some(Response::new(200, "text/xml", s));
@@ -9599,6 +9619,15 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     let bs = &status["label_rows"]["owners"][0]["vendors"][0];
     assert!((bs["usd"].as_f64().unwrap() - 12.34).abs() < 1e-9 && (0.33..0.35).contains(&bs["past_usd"].as_f64().unwrap()), "{bs}");
+    // A 4-CPU machine still running reserves $0.48. Count it once against the monthly limit.
+    store.0.borrow_mut().insert("vendor-live:acme:blacksmith:900".into(), serde_json::json!({
+        "queued_ms": 1_790_000_000_000u64 - 10 * 60_000, "factor": 2.0, "usd_min": 0.008
+    }).to_string());
+    config.routing.order[0].monthly_usd = Some(0.80);
+    assert_eq!(goes(&config, 78011), "cloudflare");
+    config.routing.order[0].monthly_usd = Some(0.85);
+    assert_eq!(goes(&config, 78012), "blacksmith");
+    config.routing.order[0].monthly_usd = Some(5.0);
     // Its jobs stalling: passed over, budget or not.
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
     assert_eq!(goes(&config, 22), "cloudflare");

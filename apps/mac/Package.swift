@@ -5,5 +5,8 @@ import PackageDescription
 let package = Package(
     name: "SuperCI",
     platforms: [.macOS(.v14)],
-    targets: [.executableTarget(name: "SuperCI", path: "Sources/SuperCI")]
+    targets: [
+        .executableTarget(name: "SuperCI", path: "Sources/SuperCI"),
+        .testTarget(name: "SuperCITests", dependencies: ["SuperCI"])
+    ]
 )

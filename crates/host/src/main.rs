@@ -15,6 +15,8 @@ mod cache;
 mod job;
 mod mirror;
 mod update;
+#[cfg(target_os = "macos")]
+mod app_update;
 mod service;
 mod vm;
 #[cfg(target_os = "macos")]
@@ -22,7 +24,8 @@ mod macos;
 
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
-  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
+  superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N] [--total-disk-gb=N]
+                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
@@ -32,8 +35,12 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in. With another --plane,
         it joins that CI too: it then runs the jobs of each, keeping each one's caches and jobs apart.
-        --jobs: at once (2); --cpus, --memory-gb, --disk-gb: one job's most (4, 16, 60). All jobs
-        together use half of this computer's CPUs and memory at most.
+        --jobs limits jobs at once (2). --cpus, --memory-gb and --disk-gb limit each job (4, 16, 60).
+        --total-cpus and --total-memory-gb limit all jobs together. Each defaults to half this computer's
+        capacity. Using all of it can slow down this computer and its jobs.
+        --total-disk-gb limits the combined virtual size of running job disks. Shared images and caches
+        use separate space. Without this flag only free disk space and the per-job limits apply.
+        --github-sizing=true uses GitHub's standard Linux sizes for public and private jobs.
         --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
@@ -185,11 +192,12 @@ fn macos_ready(folder: &Path) -> Option<PathBuf> {
 
 /// What this computer keeps free on its disk besides its jobs' disks.
 pub(crate) const DISK_KEPT_GB: u64 = 10;
+/// A macOS VM gets a clone of the whole macOS disk.
+const MACOS_DISK_GB: u64 = 100;
 
-/// The room this computer gives jobs: how many at once, the most one job is given, and the most all are (half of
-/// its CPUs and memory).
+/// Limits on concurrent jobs, each VM and all VMs together.
 #[derive(Clone, Debug, PartialEq)]
-struct Give { jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, cpus: u32, memory_mb: u64, macos_jobs: u32 }
+struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32 }
 
 impl Give {
     fn of(args: &Args, cpus: u32, memory_mb: u64) -> Result<Give> {
@@ -197,9 +205,19 @@ impl Give {
             None => Ok(default),
             Some(v) => v.parse::<u64>().ok().filter(|n| (1..=most).contains(n)).ok_or_else(|| Fail::Usage(format!("--{flag} is a number from 1 to {most}."))),
         };
-        let (cpus, memory_mb) = ((cpus / 2).max(1), memory_mb / 2);
-        Ok(Give { jobs: number("jobs", 2, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
+        let cpus = number("total-cpus", u64::from((cpus / 2).max(1)), 1024).step()?.min(cpus as u64) as u32;
+        // Keep the old half in MB when no limit was given, even on a machine with an odd number of GB.
+        let memory_mb = match number("total-memory-gb", 0, 16_384).step()? {
+            0 => memory_mb / 2,
+            gb => (gb * 1024).min(memory_mb),
+        };
+        let total_disk_gb = args.get("total-disk-gb").map(|_| number("total-disk-gb", 0, 1_024_000)).transpose().step()?;
+        Ok(Give { github_sizing: args.get("github-sizing") == Some("true"), total_disk_gb, jobs: number("shared-jobs", number("jobs", 2, 64).step()?, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
             job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()? })
+    }
+    // Sparse disks can fill up later. Charge their entire size until the VM ends.
+    fn disk_left(&self, vms: &Vms) -> Option<u64> {
+        self.total_disk_gb.map(|total| vms.running.values().fold(total, |left, vm| left.saturating_sub(vm.disk_gb)))
     }
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
@@ -210,10 +228,16 @@ impl Give {
         let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
         // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
         let free = vms.free_gb();
-        let fit = free.map_or(u32::MAX, |free| (free.saturating_sub(DISK_KEPT_GB) / self.job_disk_gb.max(1) as u64) as u32);
+        let left = self.disk_left(vms);
+        let space = free.map_or(u64::MAX, |gb| gb.saturating_sub(DISK_KEPT_GB)).min(left.unwrap_or(u64::MAX));
+        let fit = (space / u64::from(self.job_disk_gb)).min(u64::from(jobs)) as u32;
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
+        if self.github_sizing { room["github_sizing"] = true.into() }
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
+        if left.is_some() {
+            room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
+        }
         let notes = vms.notes(self.macos_jobs);
         if !notes.is_empty() { room["notes"] = notes.into() }
         if !vms.ready() { room["linux_jobs"] = 0.into() }
@@ -221,7 +245,8 @@ impl Give {
         // the jobs it takes. An image that could not be made: no macOS jobs.)
         if self.macos_jobs > 0 && image != Some(false) {
             let running = vms.running.values().filter(|v| v.macos).count() as u32;
-            room["macos_jobs"] = if macos { self.macos_jobs.saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32) } else { 0 }.into();
+            let places = self.macos_jobs.saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32);
+            room["macos_jobs"] = if macos { u64::from(places).min(space / MACOS_DISK_GB) } else { 0 }.into();
         }
         room
     }
@@ -234,7 +259,7 @@ impl Give {
 
 /// A job's VM running here: its process, its size, its folder (none for a stand-in's), when it ends at the latest,
 /// and whether it is macOS.
-struct Vm { proc: Proc, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
+struct Vm { proc: Proc, disk_gb: u64, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
 
 /// GitHub can assign a different job with the same label. Only use the runner's first complete announcement
 /// for display. Keep the runner name for stopping and adopting this VM.
@@ -342,13 +367,16 @@ impl Vms {
 
     /// Starts a job's VM of the CI `k`, with its work; why not, when it could not. Its process is in a process group of
     /// its own, so it outlives this service (updated, or started again), and ends with its VM.
-    fn start(&mut self, job: &Value, k: &Kept) -> std::result::Result<String, String> {
+    fn start(&mut self, job: &Value, k: &Kept, disk_left: Option<u64>) -> std::result::Result<String, String> {
         use std::os::unix::process::CommandExt;
         let name = job["name"].as_str().unwrap_or_default().to_string();
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
         let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
         let minutes = job["work"]["max_minutes"].as_u64().unwrap_or(360);
         let macos = job["work"]["os"] == "macos";
+        let disk_gb = if macos { MACOS_DISK_GB } else { job["disk_gb"].as_u64().unwrap_or(60) };
+        // Recheck each offer, including batches from older control planes and other joined CIs.
+        if disk_left.is_some_and(|left| disk_gb > left) { return Err("the disk limit for all jobs would be exceeded".into()) }
         let about = About { repo: job["work"]["repo"].as_str().unwrap_or_default().into(), title: job["work"]["title"].as_str().unwrap_or_default().into(), started_ms: now_ms() };
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
         let (child, dir) = match stand_in() {
@@ -366,12 +394,12 @@ impl Vms {
                 let folder = self.jobs.parent().unwrap_or(&self.jobs);
                 let (cache, registry) = (own(folder, "cache", &k.host), own(folder, "registry", &k.host));
                 let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB }) }
-                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": job["disk_gb"].as_u64().unwrap_or(60), "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB, "registry": registry }) };
+                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB, "registry": registry }) };
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
                 self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?
             }
         };
-        self.running.insert(job_key(&k.host, &name), Vm { proc: Proc::Started(child), cpu, memory_mb, dir, until, macos, about, host: k.host.clone(), name: name.clone() });
+        self.running.insert(job_key(&k.host, &name), Vm { proc: Proc::Started(child), disk_gb, cpu, memory_mb, dir, until, macos, about, host: k.host.clone(), name: name.clone() });
         Ok(name)
     }
 
@@ -405,7 +433,13 @@ impl Vms {
                 Some(s) if s.pid > 0 && held(&dir) => {
                     let until = std::time::Instant::now() + Duration::from_millis(s.until_ms.saturating_sub(now_ms()));
                     taken.push(s.name.clone());
-                    self.running.insert(job_key(&s.host, &s.name), Vm { proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about, host: s.host, name: s.name });
+                    // job.json survives service restarts, including upgrades from before the shared limit.
+                    // An unreadable size leaves no budget for more jobs while this one runs.
+                    let disk_gb = if s.macos { MACOS_DISK_GB } else {
+                        std::fs::read(dir.join("job.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                            .and_then(|j| j["disk_gb"].as_u64()).unwrap_or(u64::MAX)
+                    };
+                    self.running.insert(job_key(&s.host, &s.name), Vm { disk_gb, proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about, host: s.host, name: s.name });
                 }
                 _ => { let _ = std::fs::remove_dir_all(&dir); }
             }
@@ -429,7 +463,7 @@ impl Vms {
                 libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
             },
         }
-        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), key, d); let _ = std::fs::remove_dir_all(d); }
+        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), key, d, (vm.cpu, vm.memory_mb, vm.disk_gb)); let _ = std::fs::remove_dir_all(d); }
         true
     }
 
@@ -447,13 +481,14 @@ impl Vms {
 const LOGS_KEPT: usize = 20;
 
 /// An ended job's console, kept in `logs` (for why a job did not run, once its VM and folder are gone).
-fn keep_console(logs: &Path, name: &str, dir: &Path) {
+fn keep_console(logs: &Path, name: &str, dir: &Path, (cpu, memory_mb, disk_gb): (u32, u64, u64)) {
     // The VM's console (a Linux job's), then what its process said (a macOS job's has no other).
     let said: Vec<u8> = ["console.log", "job.log"].iter().filter_map(|f| std::fs::read(dir.join(f)).ok()).collect::<Vec<_>>().concat();
     if said.is_empty() { return }
     // (Not kept where it cannot be: nothing else depends on it.)
     let _ = std::fs::create_dir_all(logs);
-    let _ = std::fs::write(logs.join(format!("{name}.log")), said);
+    let header = format!("SuperCI allocation {cpu} {memory_mb} {disk_gb}\n");
+    let _ = std::fs::write(logs.join(format!("{name}.log")), [header.as_bytes(), &said].concat());
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| e.metadata().and_then(|m| m.modified()).ok().map(|t| (t, e.path()))).collect();
     kept.sort_by_key(|k| std::cmp::Reverse(k.0));
     for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(p); }
@@ -815,6 +850,10 @@ fn serve(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().ok();
     // (Versions that could not be moved to, and when.)
     let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
+    #[cfg(target_os = "macos")]
+    let mut menu_check = None::<std::time::Instant>;
+    #[cfg(target_os = "macos")]
+    let mut menu_task = None::<std::thread::JoinHandle<()>>;
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
     let (mut disk_short, mut macos_short) = (None, None);
@@ -882,7 +921,7 @@ fn serve(args: &Args) -> Result<()> {
                     }
                     for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(&job_key(&k.host, name)) { println!("Job {name} stopped.") } }
                     for job in said["work"].as_array().into_iter().flatten() {
-                        match vms.start(job, k) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
+                        match vms.start(job, k, give.disk_left(&vms)) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
                     }
                     if let Some(v) = said["version"].as_str() { versions.push(v.to_string()) }
                 }
@@ -902,13 +941,33 @@ fn serve(args: &Args) -> Result<()> {
             break Fail::Failed("This computer was removed from its CIs: no key is kept here. `superci-host serve --plane=…` joins one again.".into())
         }
         // The newest version its CIs' control plane run, at a quiet moment (no disk being made): none older for one CI
-        // when another runs a newer. A version that failed is tried again after an hour, the others meanwhile.
+        // when another runs a newer. A failed update backs off for an hour. It must not cause a downgrade to another CI.
         tried.retain(|_, at| at.elapsed() <= retry());
-        if let (Some(version), Some(exe)) = (newest(versions.iter().filter(|v| !tried.contains_key(*v))).cloned(), exe.as_ref()) {
-            if version != env!("CARGO_PKG_VERSION") && vms.quiet() {
+        if let (Some(version), Some(exe)) = (newest(versions.iter()).filter(|v| !tried.contains_key(*v)).cloned(), exe.as_ref()) {
+            #[cfg(target_os = "macos")]
+            if version == env!("CARGO_PKG_VERSION") && vms.quiet() && vms.running.is_empty()
+                && menu_check.is_none_or(|t| t.elapsed() >= retry()) {
+                menu_check = Some(std::time::Instant::now());
+                if let Some(app) = app_update::Installation::find(exe, &folder) {
+                    menu_task = Some(std::thread::spawn(move || {
+                        if let Err(e) = app.update() { println!("SuperCI for Mac could not update: {e}") }
+                    }));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            let menu_ready = menu_task.as_ref().is_none_or(|t| t.is_finished());
+            #[cfg(not(target_os = "macos"))]
+            let menu_ready = true;
+            if version != env!("CARGO_PKG_VERSION") && vms.quiet() && menu_ready {
                 println!("Updating to {version}, as {}.", if joined.len() > 1 { "the newest of its control planes" } else { "the control plane" });
                 match update::fetch(&version, exe) {
                     Ok(()) => {
+                        #[cfg(target_os = "macos")]
+                        if newest([&version, &env!("CARGO_PKG_VERSION").to_owned()].into_iter()) != Some(&version) {
+                            if let Some(app) = app_update::Installation::find(exe, &folder) {
+                                if let Err(e) = app.rollback(env!("CARGO_PKG_VERSION"), &version) { println!("SuperCI for Mac could not roll back: {e}") }
+                            }
+                        }
                         use std::os::unix::process::CommandExt;
                         let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
                         // exec returns only on failure. Restore the running binary for the next service start.
@@ -1108,12 +1167,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_job_gets_at_most_half_the_machine_and_no_more_than_requested() {
+    fn history_keeps_the_allocation_and_both_logs_in_order() {
+        let dir = std::env::temp_dir().join(format!("superci-console-{}", std::process::id()));
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        keep_console(&logs, "empty", &dir, (4, 16384, 20));
+        assert!(!logs.exists());
+        std::fs::write(dir.join("console.log"), "assigned\n").unwrap();
+        std::fs::write(dir.join("job.log"), "finished\n").unwrap();
+        keep_console(&logs, "runner", &dir, (4, 16384, 20));
+        assert_eq!(std::fs::read_to_string(logs.join("runner.log")).unwrap(), "SuperCI allocation 4 16384 20\nassigned\nfinished\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn jobs_share_half_the_machine_by_default_and_can_use_all_of_it_when_requested() {
         let args = Args::of(["--memory-gb=4".into()]);
+        let restored = Give::of(&Args::of(["--jobs=1".into(), "--shared-jobs=16".into()]), 15, 24576).unwrap();
+        assert_eq!(restored.jobs, 16);
         let small = Give::of(&args, 3, 5930).unwrap();
         assert_eq!((small.memory_mb, small.job_memory_mb), (2965, 2965));
         let large = Give::of(&args, 8, 16384).unwrap();
         assert_eq!((large.memory_mb, large.job_memory_mb), (8192, 4096));
+        let defaults = Give::of(&Args::of([]), 15, 24576).unwrap();
+        assert_eq!((defaults.cpus, defaults.memory_mb, defaults.job_cpus), (7, 12288, 4));
+        let all = Give::of(&Args::of(["--total-cpus=15".into(), "--total-memory-gb=24".into()]), 15, 24576).unwrap();
+        assert_eq!((all.cpus, all.memory_mb, all.job_cpus, all.job_memory_mb), (15, 24576, 4, 16384));
+        let moved = Give::of(&Args::of(["--total-cpus=15".into(), "--total-memory-gb=24".into(), "--cpus=15".into()]), 8, 8192).unwrap();
+        assert_eq!((moved.cpus, moved.memory_mb, moved.job_cpus, moved.job_memory_mb), (8, 8192, 8, 8192));
     }
 
     /// A serve reads `host.json` without the lock while a join or a delete beside it rewrites it: it never reads it

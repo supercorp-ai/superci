@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// GitHub's runner the image carries (it updates itself when GitHub asks for a newer one), and its SHA-256.
 const RUNNER: (&str, &str) = ("2.338.2", "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388");
 /// The image's disk: macOS and its tools take about 25 GB of it; the rest is the jobs' (sparse, cloned per job).
-const DISK_GB: u64 = 100;
+const DISK_GB: u64 = crate::MACOS_DISK_GB;
 /// What making the image takes on the disk at most: Apple's download (deleted after) and the installed disk beside it.
 const MAKING_GB: u64 = 60;
 /// The size the image is made at (Setup Assistant's own minimum is lower).

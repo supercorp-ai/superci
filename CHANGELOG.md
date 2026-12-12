@@ -2,6 +2,13 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.6 — 2026-12-12
+- SuperCI for Mac shows the app and host versions, available jobs and recent jobs with their logs. New Linux jobs link to their assigned GitHub run when the runner records it.
+- Set CPU, memory and disk limits for all jobs together. Saving enables GitHub’s standard Linux sizes for public and private jobs. Existing settings stay in effect until you save.
+- The Mac host can update a signed, user-owned copy of SuperCI in Applications and keep the previous app for rollback. Reopen the app to use the new version. Turn this off in Settings.
+- SuperCI gives a computer finishing a job one more check before moving on. Between eligible computers with comparable job history it prefers the faster one. The order of runners stays the same.
+- The job list explains when computers had no room. Carriers show that the assigned job runs on the same machine and where to follow it in GitHub Actions.
+
 ## 0.23.5 — 2026-12-12
 - If you use the carrier, commit `.github/workflows/superci.yml` on the default branch and each branch that uses it before updating. `superci repositories update` adds missing files locally and leaves existing files alone. Keep the old carrier branch for rollback.
 - Carriers start on the run’s branch. An unpushed local branch can use its parent on GitHub when Git still has the branch history. Without a carrier, SuperCI tries the next runner in the queue.

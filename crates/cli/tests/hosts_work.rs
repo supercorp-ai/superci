@@ -67,6 +67,54 @@ fn queued(served: &Served, label: &str) -> u64 {
 }
 
 #[test]
+fn github_sizes_fall_through_without_shrinking_and_a_finishing_vm_gets_one_heartbeat() {
+    for (public, memory, expected) in [(true, 16384, "4cpu-16gb"), (false, 8192, "2cpu-8gb"), (true, 8192, "")] {
+        let served = with_order_and(&["computers", "cloudflare"], |c| c.routing.public_repos = vec!["acme/app".into()]);
+        served.github.set_public(public);
+        let (key, _) = joined_as(&served, "macos", "x64");
+        let mut r = room(1);
+        r["github_sizing"] = true.into();
+        r["job_memory_mb"] = memory.into();
+        hello(&served, &key, r.clone(), &[]);
+        let j = job(&served, queued(&served, "superci"));
+        if expected.is_empty() {
+            assert_eq!(j["cloud"], "cloudflare", "{j}");
+            assert!(j["computer_note"].as_str().unwrap().contains("at most 8 GB memory"), "{j}");
+            assert!(served.store.under("hwork:").is_empty());
+        } else {
+            assert_eq!(j["machine_type"], expected, "{j}");
+            let assigned = hello(&served, &key, r, &[]);
+            assert_eq!(assigned["work"][0]["cpu"], if public { 4 } else { 2 });
+        }
+    }
+    for released in [true, false] {
+        let served = with_order(&["computers", "cloudflare"]);
+        let (key, _) = joined(&served, "x64");
+        hello(&served, &key, room(1), &[]);
+        let first = queued(&served, "superci");
+        let given = hello(&served, &key, room(1), &[]);
+        let name = given["work"][0]["name"].as_str().unwrap();
+        hello(&served, &key, room(0), &[name]);
+        served.webhook(served.github.start(first));
+        served.webhook(served.github.finish(first, "success", "done", served.now_ms()));
+        assert_eq!(hello(&served, &key, room(0), &[name])["stop"], json!([name]));
+        let jits = || served.github.asked.lock().unwrap().iter().filter(|a| a.contains("generate-jitconfig")).count();
+        let before = jits();
+        let next = queued(&served, "superci");
+        let waiting = job(&served, next);
+        assert_eq!(waiting["state"], "waiting", "{waiting}");
+        assert_eq!(jits(), before);
+        served.later(3000);
+        if released { hello(&served, &key, room(1), &[]); }
+        served.upkeep();
+        let placed = job(&served, next);
+        assert_eq!(placed["cloud"], if released { "computers" } else { "cloudflare" }, "{placed}");
+        assert_eq!(placed["computer_note"].is_null(), released);
+        assert_eq!(jits(), before + 1);
+    }
+}
+
+#[test]
 fn a_job_goes_to_a_computer_with_room_which_takes_it_once_and_stops_it_when_it_ends() {
     let served = with_order(&["computers", "cloudflare"]);
     let (key, host) = joined(&served, "x64");

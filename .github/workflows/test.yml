@@ -58,6 +58,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      app: ${{ steps.diff.outputs.app }}
+      updater: ${{ steps.diff.outputs.updater }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,12 +70,33 @@ jobs:
         run: |
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           changed=$(git diff --name-only "$BASE" HEAD)
+          if grep -qE '^apps/mac/' <<< "$changed"; then echo "app=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qE '^(crates/host/src/(app_update|update)\.rs|\.github/check-mac-update\.sh)$' <<< "$changed"; then echo "updater=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
             echo "Text alone ($(echo $changed)): nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
+
+  # Only changes to the menu or its updater need an Apple runner. All installation paths here are temporary.
+  mac-app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.updater == 'true'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift test --package-path apps/mac
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.updater == 'true'
+      - name: Install and roll back signed copies of SuperCI for Mac
+        if: needs.changes.outputs.updater == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/check-mac-update.sh
 
   # Everything built once: the programs the binary carries (kept between runs while their sources stay) and the tests,
   # compiled into one archive the test jobs run from without compiling again. Build against 24.04 so the archive
@@ -91,19 +114,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - id: key
-        run: echo "programs=programs-3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: programs
-        with:
-          path: ${{ env.PROGRAMS }}
-          key: ${{ steps.key.outputs.programs }}
+        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # (Again after the Rust cache: one restored from an older key first empties target/ of what it did not keep.)
+      # Restore once, after the Rust cache has cleaned target/. All programs have explicit targets.
       - uses: actions/cache/restore@v4
-        if: steps.programs.outputs.cache-hit == 'true'
+        id: programs
         with:
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
@@ -440,6 +458,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+      - name: Mac app settings and capacity
+        if: inputs.only == ''
+        run: swift test --package-path apps/mac
       # What superci-host carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs, and the kernel
       # (built in Docker once per version and config, kept on that Mac).
       - name: The VM's programs
