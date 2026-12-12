@@ -118,7 +118,7 @@ jobs:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
     # One native platform per run. Forks stay on GitHub. Manual runs can select x64.
-    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'superci/arch=x64/image=ubuntu26' || 'superci/arch=arm64/image=ubuntu26' }}
+    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 45
     outputs:
       arch: ${{ steps.key.outputs.arch }}
@@ -307,7 +307,8 @@ jobs:
   test-x64:
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: superci/arch=x64/image=ubuntu26
+    # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       SUPERCI_NO_SKIPS: "1"

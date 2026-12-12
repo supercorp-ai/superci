@@ -226,7 +226,8 @@ jobs:
     needs: prepare
     if: (inputs.tests || 'all') != 'all'
     name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
-    runs-on: superci/arch=${{ matrix.arch }}/image=ubuntu26
+    # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -281,7 +282,8 @@ jobs:
     needs: prepare
     if: (inputs.tests || 'all') == 'all'
     name: all (${{ matrix.part }}, ${{ matrix.arch }})
-    runs-on: superci/arch=${{ matrix.arch }}/image=ubuntu26
+    # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
