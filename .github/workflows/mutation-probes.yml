@@ -1,0 +1,55 @@
+name: Check carrier timing and VM mutation detection
+on:
+  push:
+    branches: [codex/mutation-probes-04276144]
+permissions:
+  contents: read
+jobs:
+  probes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: superci-init
+            file: crates/vm-init/src/main.rs
+          - package: superci-core
+            file: crates/core/src/plane.rs
+    env:
+      SUPERCI_BUILT: ${{ github.workspace }}
+      SUPERCI_NO_SKIPS: "1"
+      PACKAGE: ${{ matrix.package }}
+      SOURCE: ${{ matrix.file }}
+      BASE: '4a34b9f6d7d4b0edabf619c8ee52f456c45a4912'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/suite
+        with:
+          programs: programs-3-Linux-c1d9ad0b3ae8759ccd7e119587699b1875ab74deb00835fdc3133773ab688c40
+          rust-cache: coverage-all
+      - name: Measure tests and check mutations
+        run: |
+          set -euo pipefail
+          git diff --exit-code 042761443a8a40708ece10761e18b0062f730e08 HEAD -- 'crates/*/src'
+          set -- cargo test --locked -p "$PACKAGE" --no-fail-fast
+          if [ "$PACKAGE" = superci-core ]; then set -- "$@" --test plane; fi
+          SUPERCOV_MUTANTS=1 npx -y supercov@5.1.0 -- "$@"
+          out="$RUNNER_TEMP/results"
+          mkdir -p "$out"
+          code=0
+          npx -y supercov@5.1.0 runs latest mutants test --diff "$BASE" --file "$SOURCE" --budget 1050 --json -- "$@" > "$out/summary-$PACKAGE.json" || code=$?
+          jq '{summary,budget,result,reasons}' "$out/summary-$PACKAGE.json"
+          npx -y supercov@5.1.0 runs latest mutants --diff "$BASE" --format jsonl --output "$RUNNER_TEMP/all.jsonl"
+          jq -c 'select(.strong.status != null)' "$RUNNER_TEMP/all.jsonl" > "$out/records-$PACKAGE.jsonl"
+          wc -l "$out/records-$PACKAGE.jsonl"
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.package }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7

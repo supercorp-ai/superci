@@ -850,6 +850,7 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
             ("GET", "https://api.github.com/repos/acme/app/actions/runs/78001") => reply(serde_json::json!({"id":78001, "status":status.get()})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78002") => reply(serde_json::json!({"id":78002,"status":"queued","runner_name":null})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78003") => reply(serde_json::json!({"id":78003,"status":"in_progress","runner_name":format!("superci-{PLANE_ID}-78004")})),
+            ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78006") => reply(serde_json::json!({"id":78006,"status":"in_progress","runner_name":format!("superci-{PLANE_ID}-78004")})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78004") => reply(serde_json::json!({"id":78004,"status":"queued","runner_name":null})),
             ("GET", "https://api.github.com/repos/acme/app/actions/jobs/78005") => reply(serde_json::json!({"id":78005,"status":"queued","runner_name":null})),
             _ => None,
@@ -873,7 +874,10 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     later(1);
     assert_eq!(sent(), 2);
     status.set("queued");
-    later(31);
+    later(29);
+    assert_eq!(sent(), 2);
+    assert_eq!(wakes.0.borrow().last(), Some(&60_000));
+    later(1);
     assert_eq!(sent(), 3);
 
     // A local run has no GitHub workflow job or installation id. Its carrier still belongs to the repository.
@@ -896,6 +900,20 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     can_read.set(true);
     sweep();
     assert_eq!(sent(), 5);
+
+    // One job, with an in-progress event still on its way. The next sweep must run
+    // in a minute even when no other machine keeps the control plane awake.
+    {
+        let clouds = With(FakeClouds::default(), &clouds.1);
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        status.set("queued");
+        block_on(plane.handle(labelled_on("queued", 78006, "acme/app", None, "superci/cpu=2", Some("topic"))));
+        clock.0.set(clock.0.get() + 4 * 60_000);
+        block_on(plane.alarm()).unwrap();
+        assert_eq!(job(&store, 78006)["began"], true);
+        assert_eq!(wakes.0.borrow().last(), Some(&60_000));
+    }
 
     // GitHub reports the handoff to the sweep before delivering the in_progress event.
     // The carrier still in GitHub's queue is the only one left for the other job.
