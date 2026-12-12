@@ -92,6 +92,19 @@ struct RecentJob: Identifiable {
         (id, name, started, seconds, result) = (log, title, start, elapsed, outcome)
     }
 
+    // Use completion time. Two jobs can finish in the opposite order from their starts.
+    static func lastFinished(_ jobs: [RecentJob]) -> RecentJob? {
+        jobs.filter { $0.result != .unknown }.max { $0.finished < $1.finished }
+    }
+
+    private var finished: Date { started.addingTimeInterval(Double(seconds ?? 0)) }
+
+    func menuText(now: Date) -> String {
+        let time = RelativeDateTimeFormatter().localizedString(for: finished, relativeTo: now)
+        let short = name.count > 36 ? String(name.prefix(35)) + "…" : name
+        return "Last job · \(short) · \(result.rawValue) \(time)"
+    }
+
     static func read(from folder: URL) -> [RecentJob] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])) ?? []
         return files.compactMap { file -> RecentJob? in
