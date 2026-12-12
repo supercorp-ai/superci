@@ -64,7 +64,7 @@ jobs:
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   tested:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -94,8 +94,13 @@ jobs:
             exit 0
           fi
           # (A run of this workflow that passed and kept the mark of this tree: see the last step of "100% coverage".)
-          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$TREE&per_page=20" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); do
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.conclusion == "success" and .path == ".github/workflows/coverage.yml") | .id')" = "$run" ]; then
+          # Slim has curl and jq. Keep this check independent of the GitHub CLI.
+          actions_api() {
+            curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
+          }
+          runs=$(actions_api "artifacts?name=tested-$TREE&per_page=20" | jq -r '.artifacts[] | select(.expired | not) | .workflow_run.id')
+          for run in $runs; do
+            if actions_api "runs/$run" | jq -e --arg id "$run" '(.id | tostring) == $id and .conclusion == "success" and .path == ".github/workflows/coverage.yml"' >/dev/null; then
               echo "Tested already, every test measured: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
               echo "by=$run" >> "$GITHUB_OUTPUT"
               exit 0
@@ -164,16 +169,11 @@ jobs:
         if: (inputs.tests || 'all') != 'all'
         id: deal
         run: |
-          if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
-          cargo test -p superci "$@" -- --list --format terse | sed -n 's/: test$//p' | sort -u > tests.txt
-          wc -l < tests.txt
-          # (Dealt in turn, in an order that mixes the suites' long and short tests, the same for the same names.)
-          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import hashlib, json
-          names = sorted(open("tests.txt").read().split(), key=lambda n: hashlib.sha256(n.encode()).hexdigest())
-          shards = [{"shard": i + 1, "tests": " ".join(names[i::8])} for i in range(8)]
-          print("shards=" + json.dumps(shards))
-          EOF
+          list() { cargo test -p superci --test "$1" -- --list --format terse | sed -n 's/: test$//p' | sort -u; }
+          list browser > browser.txt
+          if [ "${{ inputs.tests }}" = e2e ]; then list '*' > tests.txt; else cp browser.txt tests.txt; fi
+          shards=$(python3 .github/test-times.py e2e .github/test-times.json tests.txt browser.txt)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
       # (Every test of every crate by its name, the sweeps apart: each part runs every test program, with its own names,
       # so that every part measures the same code; dealt as the end-to-end suites are.)
@@ -219,7 +219,8 @@ jobs:
   shard:
     needs: prepare
     if: (inputs.tests || 'all') != 'all'
-    runs-on: superci/arch=x64/image=ubuntu26
+    name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
+    runs-on: superci/arch=${{ matrix.arch }}/image=ubuntu26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -230,11 +231,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
-      # (One shard keeps the Rust cache; the others read it.)
+      # One writer per architecture.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: coverage-shard
-          save-if: ${{ matrix.shard == 1 }}
+          save-if: ${{ matrix.save }}
       # (After the Rust cache: restoring it takes away what else is in its target folder.)
       - uses: actions/cache/restore@v4
         with:
@@ -252,7 +253,8 @@ jobs:
           SUPERCI_SWEEP_FAULTS: "1"
         run: |
           # (Its tests skip themselves where there is no Chrome: a measure of skipped tests would say nothing.)
-          google-chrome --version || { echo "No Chrome on this runner: the browser suite would skip itself." >&2; exit 1; }
+          if [ "${{ matrix.arch }}" = x64 ]; then google-chrome --version; fi
+          test -n "$TESTS"
           if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
           # shellcheck disable=SC2086
           npx -y supercov@5.1.0 -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
@@ -266,6 +268,7 @@ jobs:
   # Every test of every crate, in parts side by side (PARTS): each its share of the tests (dealt by name) and its slice of
   # every sweep's faults, one run merged with the others'. Ubuntu 26.04, as SuperCI's machines that keep Docker's
   # images: its kernel mounts EROFS files, so the layer store's setup is measured switching Docker over.
+  # Every measured part includes every test program, including the x64 VM and Chrome suites.
   all:
     needs: prepare
     if: (inputs.tests || 'all') == 'all'
@@ -343,6 +346,9 @@ jobs:
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
+      - name: Every CLI shard passed
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') != 'all'
+        run: test "${{ needs.shard.result }}" = success
       # Every test: each part passed, and every line, branch and MC/DC condition reached (a pull request to main
       # merges only then).
       - name: Every test passed
@@ -381,6 +387,7 @@ jobs:
   # The merged run's mutants (cargo-mutants' own) tested, in 96 shares of about the same cost side by side: each
   # mutant built into one switched copy, and run against only the tests that reached it, by their exact names, until
   # one fails. A share that runs out of time saves what it decided; the next pass runs the rest.
+  # Each share can select any test reached in that measured run, including the VM tests.
   mutants:
     needs: [prepare, merge]
     # (always(): merge follows the shard job, skipped when every test runs, and a skip upstream skips this too. A merge
@@ -438,7 +445,7 @@ jobs:
   mutants-merge:
     needs: mutants
     if: ${{ always() && needs.mutants.result != 'skipped' }}
-    runs-on: ubuntu-26.04
+    runs-on: superci/arch=arm64/image=ubuntu26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
