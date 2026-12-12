@@ -1,0 +1,177 @@
+//! Relay jobs at the control plane: a job whose label is a SuperCI label with `/relay` after it (`superci/cpu=8/relay`,
+//! as `.github/workflows/relay.yml` gives it from its `runs-on` input) routes the job after it. The control plane
+//! registers a just-in-time runner for it, takes the job as that runner (see `crate::relay`), decides where the routed
+//! job goes by the order, as it would its own job, and ends the relay with the label in its `runner` output:
+//! a runner service's own label (GitHub's `ubuntu-24.04`, a vendor's), so that it starts there directly with no
+//! carrier; or SuperCI's label, for a machine the control plane starts.
+use super::*;
+use crate::relay;
+use serde_json::Value;
+
+/// A relay job as the control plane keeps it (`relay:<job id>`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Relay {
+    pub job_id: u64,
+    #[serde(default)] pub run_id: u64,
+    pub repo: String,
+    pub installation_id: u64,
+    #[serde(default)] pub app_id: Option<u64>,
+    #[serde(default)] pub public: bool,
+    /// Its own label (`superci/relay`), its runner's.
+    pub label: String,
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub workflow: String,
+    /// queued, taking, routed, failed.
+    pub state: String,
+    pub at_ms: u64,
+    /// When GitHub made the job, and when the relay ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub queued_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub ended_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub runner_id: Option<u64>,
+    /// What it routed: the label asked for (`SUPERCI_RUNS_ON`), the one it gave, the row that will run it, and why
+    /// it gave the label asked for when no row took it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub asked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub routed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub place: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String>,
+    /// Each step's time (ms from `at_ms`), for how long a relay takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub steps: Vec<(String, u64)>,
+}
+
+/// How long the relay's runner waits for GitHub to hand it a job.
+const RELAY_WAIT_MS: u64 = 20_000;
+/// How long the latest runner version is kept, once read.
+const VERSION_KEPT_MS: u64 = 6 * 3_600_000;
+
+impl<'a> ControlPlane<'a> {
+    /// Whether a label is one of this control plane's relay labels: one of its labels, then `/relay`.
+    pub(super) fn is_relay(&self, label: &str) -> bool { self.relayed(label).is_some() }
+
+    /// The label a relay label routes (`superci/cpu=8` of `superci/cpu=8/relay`).
+    pub(super) fn relayed(&self, label: &str) -> Option<String> {
+        let l = label.to_ascii_lowercase();
+        let asked = l.strip_suffix("/relay")?;
+        self.config.labels().iter().any(|b| asked == b.as_str() || asked.starts_with(&format!("{b}/"))).then(|| asked.to_string())
+    }
+
+    pub(super) async fn relay_queued(&self, ev: &github::JobEvent, app: &App) -> Result<()> {
+        let key = format!("relay:{}", ev.job_id);
+        let r = Relay { job_id: ev.job_id, run_id: ev.run_id, repo: ev.repo.clone(), installation_id: ev.installation_id, app_id: Some(app.id), public: ev.public,
+            label: ev.label.clone(), name: ev.name.clone(), workflow: ev.workflow.clone(), state: "queued".into(), at_ms: self.clock.now_ms(), queued_ms: ev.created_ms, ..Default::default() };
+        // (Once, however many deliveries of the event come.)
+        if !self.store.put_if_absent(&key, crate::io::json(&r)).await? { return Ok(()) }
+        if self.timer.later(&format!("relay {}", ev.job_id)) { return Ok(()) }
+        self.relay(&key).await
+    }
+
+    pub(super) async fn relay_completed(&self, ev: &github::JobEvent) -> Result<()> {
+        let key = format!("relay:{}", ev.job_id);
+        let Some(mut r) = get_json::<Relay>(self.store, &key).await? else { return Ok(()) };
+        // (A relay job cancelled before its runner took it: its runner is taken out.)
+        if r.state == "queued" || r.state == "taking" {
+            r.state = "failed".into();
+            r.error.get_or_insert_with(|| format!("ended at GitHub ({}) before the relay took it", ev.conclusion.as_deref().unwrap_or("cancelled")));
+            r.ended_ms = Some(self.clock.now_ms());
+            put_json(self.store, &key, &r).await?;
+        }
+        Ok(())
+    }
+
+    fn relay_step(&self, r: &mut Relay, what: &str) { r.steps.push((what.to_string(), self.clock.now_ms().saturating_sub(r.at_ms))) }
+
+    /// Takes a relay job and routes it (see the module's note).
+    pub(super) async fn relay(&self, key: &str) -> Result<()> {
+        let Some(mut r) = get_json::<Relay>(self.store, key).await? else { return Ok(()) };
+        if r.state != "queued" { return Ok(()) }
+        r.state = "taking".into();
+        put_json(self.store, key, &r).await?;
+        let app = match r.app_id.and_then(|id| self.config.apps().find(|a| a.id == id)).or(self.config.app.as_ref()) { Some(a) => a, None => return Ok(()) };
+        let owner = Self::owner_of(app);
+        let taken: Result<()> = async {
+            let token = self.installation_token(app, r.installation_id).await?;
+            let name = format!("{}-relay-{}", runner_prefix(self.config.name(), &self.config.plane_id), r.job_id);
+            let (jit, runner_id) = github::jit_config(self.http, &app.api(), &token, &owner, &r.repo, &name, &[&r.label], "/home/runner/work").await?;
+            r.runner_id = Some(runner_id);
+            self.relay_step(&mut r, "registered");
+            self.relay_take(&jit, &mut r, &app.api()).await
+        }.await;
+        if let Err(e) = taken {
+            r.state = "failed".into();
+            r.error = Some(e);
+            // (Its runner, if it took no job, is taken out: GitHub keeps an idle just-in-time runner.)
+            if let Some(id) = r.runner_id {
+                if let Ok(token) = self.installation_token(app, r.installation_id).await { let _ = github::delete_runner(self.http, &app.api(), &token, &owner, &r.repo, id).await; }
+            }
+        }
+        r.ended_ms = Some(self.clock.now_ms());
+        put_json(self.store, key, &r).await
+    }
+
+    async fn runner_version(&self, api: &str) -> String {
+        let now = self.clock.now_ms();
+        if let Ok(Some((v, at))) = get_json::<(String, u64)>(self.store, "relay_version").await { if now.saturating_sub(at) < VERSION_KEPT_MS { return v } }
+        match relay::latest_version(self.http, api).await {
+            Some(v) => { let _ = put_json(self.store, "relay_version", &(v.clone(), now)).await; v }
+            None => relay::RUNNER_VERSION.to_string(),
+        }
+    }
+
+    async fn relay_take(&self, encoded: &str, r: &mut Relay, api: &str) -> Result<()> {
+        let jit = relay::decode(encoded)?;
+        let version = self.runner_version(api).await;
+        let token = relay::token(self.http, &jit, self.clock.now_ms() / 1000).await?;
+        self.relay_step(r, "token");
+        let mut broker = jit.broker.clone();
+        let session = relay::session(self.http, &jit, &token, &version).await?;
+        self.relay_step(r, "session");
+        let done: Result<()> = async {
+            let until = self.clock.now_ms() + RELAY_WAIT_MS;
+            let req = loop {
+                if let Some(req) = relay::message(self.http, &mut broker, &token, &session, &version).await? { break req }
+                if self.clock.now_ms() >= until { return Err(format!("GitHub handed the relay's runner no job in {} s", RELAY_WAIT_MS / 1000)) }
+            };
+            self.relay_step(r, "message");
+            if let Err(e) = relay::acknowledge(self.http, &broker, &token, &session, &version, &req).await { r.note = Some(format!("acknowledge: {e}")) }
+            let job = relay::acquire(self.http, &token, &req).await?;
+            self.relay_step(r, "acquired");
+            // (GitHub may hand the runner another relay job with the same label: the one it got is routed, by its own
+            // repository and env.)
+            let github = relay::plain(&job["contextData"]["github"]);
+            let repo = github["repository"].as_str().map(str::to_string).unwrap_or_else(|| r.repo.clone());
+            let public = match &github["event"]["repository"]["private"] { Value::Bool(p) => !p, _ => r.public };
+            let (asked, routed, place, note) = self.relay_route(&r.label.clone(), &repo, public).await;
+            relay::complete(self.http, &token, &req, &job, &[("runner", &routed)], true).await?;
+            self.relay_step(r, "completed");
+            r.state = "routed".into();
+            (r.asked, r.routed, r.place, r.note) = (Some(asked), Some(routed), place, note.or(r.note.take()));
+            Ok(())
+        }.await;
+        let _ = relay::end_session(self.http, &broker, &token, &session).await;
+        done
+    }
+
+    /// Where the job a relay routes goes: the label asked for, the label given, its row, and why the label asked for
+    /// is given when no row took the job here.
+    async fn relay_route(&self, relay_label: &str, repo: &str, public: bool) -> (String, String, Option<String>, Option<String>) {
+        let asked = self.relayed(relay_label).unwrap_or_else(|| self.config.label.clone());
+        let same = |note: String| (asked.clone(), asked.clone(), None, Some(note));
+        let spec = match self.config.parse(&asked) {
+            Some(Ok(s)) => self.config.machine_for(&s),
+            Some(Err(e)) => return same(e),
+            None => return same(format!("{asked} is not this control plane's label")),
+        };
+        let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return same(e) };
+        // (A queue that checks each job: its runner checks it, as for any job with its label.)
+        if queue.allow.has_rules() || !queue.allow.forks || self.config.queues().iter().any(|q| !q.pins.is_empty()) { return same("its queue checks each job's run: SuperCI's runner takes it".into()) }
+        match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
+            Ok(Placement::Run(p, _)) => match &p[0].1 {
+                Runner::Carrier(_, m) => (asked.clone(), m.label.to_string(), Some(p[0].0.clone()), None),
+                _ => (asked.clone(), asked.clone(), Some(p[0].0.clone()), None),
+            },
+            Ok(Placement::Wait(w)) => same(w),
+            Ok(Placement::Fail(f)) => same(f),
+            Err(e) => same(e),
+        }
+    }
+}

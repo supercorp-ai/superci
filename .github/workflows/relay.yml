@@ -1,0 +1,41 @@
+# SuperCI relay: asks SuperCI's control plane where the next job runs, by the same label `runs-on` takes.
+#
+#   jobs:
+#     build-superci:
+#       uses: supercorp-ai/superci/.github/workflows/relay.yml@main
+#       with: { runs-on: superci/cpu=8 }
+#     build:
+#       needs: build-superci
+#       runs-on: ${{ needs.build-superci.outputs.runner }}
+#
+# The control plane answers the relay job itself, as a runner with no machine: nothing runs and no minutes are
+# billed. It routes the label by your runners' order: a runner service's own label (GitHub's, Blacksmith's), so the
+# job starts there directly, or the label itself, for a machine SuperCI starts.
+name: SuperCI relay
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: The SuperCI label the job would have in its runs-on, such as superci or superci/cpu=8.
+        type: string
+        default: superci
+    outputs:
+      runner:
+        description: The label to put in the job's runs-on.
+        value: ${{ jobs.relay.outputs.runner }}
+
+jobs:
+  relay:
+    name: SuperCI
+    runs-on: ${{ format('{0}/relay', inputs.runs-on) }}
+    # (Whoever answers the job is handed its token: it gets no rights.)
+    permissions: {}
+    outputs:
+      runner: ${{ steps.route.outputs.runner }}
+    steps:
+      # Runs only if an ordinary runner took this job: SuperCI's control plane answers it without running it.
+      - id: route
+        run: |
+          echo "::error title=SuperCI did not answer this relay::A runner other than SuperCI's control plane took this job. Update the control plane (superci planes update), and keep labels ending in /relay off your own runners."
+          exit 1
