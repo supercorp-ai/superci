@@ -96,19 +96,26 @@ def rows(repo, run, routes, carriers):
         # GitHub can assign a different job from the one that prompted a dispatch.
         # Runner names and labels alone do not identify the provider.
         record = routes.get((run, job["id"]), {})
-        provider = record.get("runner") or ("GitHub direct" if job["runner_name"].startswith("GitHub Actions ") else "unknown")
+        hosted = (job.get("runner_name") or "").startswith("GitHub Actions ")
+        provider = record.get("runner") or ("GitHub direct" if hosted else "unknown")
         start = record.get("start") or {}
         steps = start.get("steps") or []
         # A composite action's internal steps are not broken out by the Actions API.
-        cache = sum(seconds(s["started_at"], s["completed_at"]) for s in job["steps"]
-                    if s["conclusion"] == "success" and s["name"].startswith(("Run Swatinem/rust-cache@", "Run actions/cache/restore@")))
+        def duration(*prefixes):
+            elapsed = [seconds(s["started_at"], s["completed_at"]) for s in job["steps"]
+                       if s["conclusion"] == "success" and s["name"].startswith(prefixes)]
+            return sum(elapsed) if elapsed else None
+        cache = duration("Run Swatinem/rust-cache@", "Run actions/cache/restore@")
+        suite = duration("Run ./.github/actions/suite")
+        measure = duration("Measure part ", "Part ")
         elapsed = seconds(job["started_at"], job["completed_at"])
         name = job["name"]
         if name.lstrip().startswith(("=", "+", "-", "@")):
             name = "'" + name
         yield [run, job["id"], name, provider, seconds(job["created_at"], job["started_at"]),
                start.get("ms"), json.dumps({s["what"]: s["ms"] for s in steps}, ensure_ascii=False),
-               cache, elapsed - cache, elapsed, job["html_url"], *linked]
+               cache, suite, measure, elapsed - (cache or 0) - (suite or 0) - (measure or 0),
+               elapsed, job["html_url"], *linked]
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -122,6 +129,8 @@ if __name__ == "__main__":
     routing = routes(args.cli, args.workspace, args.repo, runs)
     writer = csv.writer(sys.stdout)
     writer.writerow(["run", "job_id", "job", "provider", "queue_to_start_s", "superci_start_ms",
-                     "superci_start_detail_ms", "explicit_cache_restore_s", "other_steps_and_overhead_s", "job_s", "log", "carrier", "carrier_wait_s", "carrier_setup_to_pickup_s"])
+                     "superci_start_detail_ms", "explicit_cache_restore_s", "suite_setup_including_cache_s",
+                     "measurement_s", "other_steps_and_overhead_s", "job_s", "log", "carrier",
+                     "carrier_wait_s", "carrier_setup_to_pickup_s"])
     for run in sorted(runs):
         writer.writerows(rows(args.repo, run, routing, args.carriers))

@@ -3,13 +3,13 @@
 
   test-times.py merge OLD.json JUNIT.xml...   each test's time (seconds) from nextest's JUnit reports, over OLD's
   test-times.py e2e TIMES.json TESTS.txt BROWSER.txt   eight CLI shards, keeping Chrome on x64
-  test-times.py deal TIMES.json TESTS.txt N   TESTS (a line each: its program, a tab, its name) dealt into N parts,
+  test-times.py deal TIMES.json TESTS.txt N [ARM]   TESTS (a line each: its program, a tab, its name) dealt into N parts,
                                               longest first, each to the part with the least time so far, every part
-                                              with a test of every program; JSON, a list of N lists of names
+                                              with a test of each compatible program. ARM parts come last.
 
 A test's name is the one `cargo test -- --list` says (`dashboard::tests::x`, or `x` in an integration test); one in
 several programs counts its longest time. A test not timed yet counts the average, so a new one is dealt somewhere
-and timed by the next run. Sweeps are not dealt here: each part runs every sweep, with its slice of the faults.
+and timed by the next run. The x64 parts split the fault sweeps, including the Docker machine sweep.
 """
 import json, sys, xml.etree.ElementTree as ET
 
@@ -33,10 +33,11 @@ def costs(names, times):
     # parts as they come, not all dealt to whichever part is shortest when they come, as nothing would change it.)
     return {x: max(times.get(x, average), 0.1) for x in names}
 
-def spread(names, cost, n):
+def spread(names, cost, n, x64_only=(), arm=0):
     parts, totals = [[] for _ in range(n)], [0.0] * n
     for x in sorted(names, key=lambda x: (-cost[x], x)):
-        i = totals.index(min(totals))
+        eligible = totals[:n-arm] if x in x64_only else totals
+        i = totals.index(min(eligible))
         parts[i].append(x)
         totals[i] += cost[x]
     return parts, totals
@@ -64,7 +65,7 @@ def e2e(times_path, tests_path, browser_path):
     print(f"{len(browser)} browser names on {chrome} x64 shards, {len(portable)} other names on {slots - chrome} arm64 shards", file=sys.stderr)
     json.dump(shards, sys.stdout)
 
-def deal(times_path, tests_path, n):
+def deal(times_path, tests_path, n, arm=0):
     try: times = json.load(open(times_path))
     except (OSError, ValueError): times = {}
     # Each line: the test program, a tab, the test's name (or the name alone).
@@ -72,9 +73,19 @@ def deal(times_path, tests_path, n):
     rows = [(r[0], r[1]) if len(r) > 1 else ("", r[0]) for r in rows]
     names = sorted({x for _, x in rows})
     cost = costs(names, times)
-    parts, totals = spread(names, cost, n)
-    # Every part runs at least one test of every test program (its quickest, again where need be): a part measures the
-    # code of the programs it runs, and the parts' runs merge only when each measured the same.
+    if not 0 <= arm < n:
+        sys.exit("At least one x64 part must run the VM tests and fault sweeps")
+    # Cargo prints a program as (target/debug/deps/browser-<hash>). An exact name selects
+    # every test of that name, even in a different binary. Pin the whole name to x64.
+    def binary(path):
+        return path.rsplit("/", 1)[-1].rsplit("-", 1)[0]
+    special = {"vm", "browser", "machine"}
+    if arm and not special <= {binary(prog) for prog, _ in rows}:
+        sys.exit("Could not identify all x64 test programs")
+    x64 = {x for prog, x in rows if binary(prog) in special}
+    x64.add("a_layer_from_the_store_is_served_and_mounted_again_after_a_restart")
+    parts, totals = spread(names, cost, n, x64, arm)
+    # Keep one test per compatible program so each part measures the same sources.
     programs = {}
     for prog, x in rows: programs.setdefault(prog, []).append(x)
     # (Every test under no program, or one: the programs were not read from cargo's list, and the parts would measure
@@ -82,14 +93,21 @@ def deal(times_path, tests_path, n):
     if len(programs) < 2 or "" in programs: sys.exit(f"the tests' programs were not read ({len(programs)} found): list them with `cargo test --color never -- --list`")
     added = 0
     for prog, tests in sorted(programs.items()):
-        quickest = min(tests, key=lambda x: (cost[x], x))
+        compatible = [x for x in tests if x not in x64]
         for i, part in enumerate(parts):
+            choices = compatible if i >= n - arm else tests
+            if not choices: continue
+            quickest = min(choices, key=lambda x: (cost[x], x))
             if not any(x in part for x in tests): part.append(quickest); totals[i] += cost[quickest]; added += 1
-    print(f"dealt {len(names)} tests ({sum(x in times for x in names)} timed) into {n} parts of {min(totals):.0f}–{max(totals):.0f} s ({added} quickest tests again, for every program in every part)", file=sys.stderr)
+    if any(not p for p in parts) or set().union(*parts) != set(names):
+        sys.exit("Empty part or missing test")
+    if any(x64.intersection(p) for p in parts[n-arm:]):
+        sys.exit("An x64 test was assigned to ARM")
+    print(f"dealt {len(names)} tests ({sum(x in times for x in names)} timed) into {n} parts of {min(totals):.0f}–{max(totals):.0f} s ({added} quickest tests again, for each compatible program)", file=sys.stderr)
     json.dump(parts, sys.stdout)
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["merge"]: merge(sys.argv[2], sys.argv[3:])
     elif sys.argv[1:2] == ["e2e"]: e2e(*sys.argv[2:])
-    elif sys.argv[1:2] == ["deal"]: deal(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    elif sys.argv[1:2] == ["deal"]: deal(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:]))
     else: sys.exit(__doc__)
