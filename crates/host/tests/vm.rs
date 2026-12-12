@@ -162,7 +162,7 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
 #[test]
 fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_when_told() {
     let Some(kit) = kit() else { return };
-    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && echo '2026-12-11 21:43:13Z: Running job: sweeps (4)' && sleep 600", "title": "test (2)", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving_image(&plane, &folder, Some(&kit), 4, "slim");
@@ -182,6 +182,10 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
     let (mut service, rx) = serving_image(&plane, &folder, Some(&kit), 4, "slim");
     assert_eq!(line_with(&rx, "taken on.", Duration::from_secs(30)), "Job a runs still: taken on.");
     assert!(alive(pid));
+
+    // GitHub gave it another job with the same label. The app should show that job even after adoption.
+    let status = || std::fs::read_to_string(folder.join("status.json")).unwrap_or_default();
+    until(Duration::from_secs(10), "the assigned job was not shown", || serde_json::from_str::<serde_json::Value>(&status()).unwrap_or_default()["running"][0]["title"] == "sweeps (4)", status);
 
     // Told to stop: its VM ended, its folder (its own disk) gone.
     stop.store(true, std::sync::atomic::Ordering::SeqCst);

@@ -38,7 +38,7 @@ mod linux {
     pub fn run() {
         let started = Instant::now();
         let say = |what: &str| println!("superci-init [{:.3}s] {what}", started.elapsed().as_secs_f64());
-        mounts();
+        mounts(true);
         console();
         let network = network();
         say(&format!("network: {network}"));
@@ -53,7 +53,7 @@ mod linux {
                 say(&format!("running {}", argv[0]));
                 let env = config.as_ref().and_then(|c| c["env"].as_object().cloned()).unwrap_or_default();
                 std::process::Command::new(&argv[0]).args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
-                    .status().map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
+                    .spawn().and_then(|job| wait_for_job(job.id())).map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
             }
             None if failed => "no job: its disk was not made".to_string(),
             None => format!("no job: {}", config.map_or("no config".into(), |c| c.to_string())),
@@ -66,6 +66,36 @@ mod linux {
         unsafe { (libc::tcdrain(2), libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
     }
 
+    /// As PID 1 we inherit orphaned descendants. Reap them while waiting for the foreground job.
+    fn wait_for_job(job: u32) -> std::io::Result<std::process::ExitStatus> {
+        reap_until(job, || {
+            let mut status = 0;
+            // SAFETY: status is writable and -1 waits for any child of this process.
+            let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
+            if pid < 0 { Err(std::io::Error::last_os_error()) } else { Ok((pid as u32, status)) }
+        })
+    }
+
+    fn reap_until(job: u32, mut wait: impl FnMut() -> std::io::Result<(u32, i32)>) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::unix::process::ExitStatusExt;
+        loop {
+            match wait() {
+                Ok((pid, status)) if pid == job => return Ok(std::process::ExitStatus::from_raw(status)),
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_foreground_jobs_exit_ends_the_wait() {
+        let mut events = [Ok((7, 0)), Err(std::io::Error::from_raw_os_error(libc::EINTR)), Ok((9, 3 << 8))].into_iter();
+        assert_eq!(reap_until(9, || events.next().unwrap()).unwrap().code(), Some(3));
+        // This init test process has no children.
+        assert_eq!(wait_for_job(9).unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    }
+
     /// The VM's console as this program's input and output, whatever it was given: a root that is no initramfs has no
     /// /dev/console until devtmpfs is mounted.
     fn console() {
@@ -76,11 +106,12 @@ mod linux {
         });
     }
 
-    pub fn mounts() {
+    pub fn mounts(ram_tmp: bool) {
         // (As a system's own start makes them: terminals, shared memory, and the links to a process's own files
         // that shells use for `<(…)`.)
         for (what, at, kind, data) in [("proc", "/proc", "proc", ""), ("sysfs", "/sys", "sysfs", ""), ("devtmpfs", "/dev", "devtmpfs", ""), ("devpts", "/dev/pts", "devpts", "newinstance,ptmxmode=0666,mode=0620,gid=5"),
             ("tmpfs", "/dev/shm", "tmpfs", "mode=1777"), ("tmpfs", "/run", "tmpfs", "mode=0755"), ("tmpfs", "/tmp", "tmpfs", "mode=1777"), ("cgroup2", "/sys/fs/cgroup", "cgroup2", "")] {
+            if at == "/tmp" && !ram_tmp { continue }
             let _ = std::fs::create_dir_all(at);
             let c = |s: &str| CString::new(s).unwrap_or_default();
             // SAFETY: mount(2) with valid strings.
@@ -92,6 +123,8 @@ mod linux {
             let _ = std::os::unix::fs::symlink(to, link);
         }
         let _ = std::fs::create_dir_all("/etc");
+        // Full Ubuntu images link this into systemd-resolved’s runtime directory. The VM supplies its own DNS.
+        let _ = std::fs::remove_file("/etc/resolv.conf");
         let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {GATEWAY}\n"));
     }
 
@@ -191,15 +224,39 @@ mod disks {
             mount(own, "/upper", "ext4", 0, "")?;
             for d in ["/upper/data", "/upper/work"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
             mount("overlay", "/newroot", "overlay", 0, "lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work")?;
+            // The job's temporary files share its disk budget with the checkout.
+            std::fs::create_dir("/upper/tmp").step().map_err(|e| e.to_string())?;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions("/upper/tmp", std::fs::Permissions::from_mode(0o1777)).step().map_err(|e| e.to_string())?;
+            mount("/upper/tmp", "/newroot/tmp", "", libc::MS_BIND, "")?;
             // Docker's files on the job's own disk itself (its overlay2 cannot be on an overlay), as on a machine.
             for d in ["/upper/docker", "/newroot/var/lib/docker"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
             mount("/upper/docker", "/newroot/var/lib/docker", "", libc::MS_BIND, "")?;
+            // EROFS can mount image files directly from ext4. Give a fresh runner workspace the job's own disk.
+            // An image that provides its own workspace keeps its files and layout.
+            let home = Path::new("/newroot/home/runner");
+            let work = "/newroot/home/runner/work";
+            if let Ok(owner) = home.symlink_metadata() {
+                use std::os::unix::fs::MetadataExt;
+                if owner.is_dir() && Path::new(work).symlink_metadata().is_err() {
+                    let source = "/upper/workspace";
+                    std::fs::create_dir(source).step().map_err(|e| e.to_string())?;
+                    std::os::unix::fs::chown(source, Some(owner.uid()), Some(owner.gid())).step().map_err(|e| e.to_string())?;
+                    mount(source, work, "", libc::MS_BIND, "")?;
+                }
+            }
             std::env::set_current_dir("/newroot").step().map_err(|e| e.to_string())?;
             mount(".", "/", "", libc::MS_MOVE, "")?;
             // SAFETY: chroot(2) into the folder just moved to /.
             sys(unsafe { libc::chroot(c(".").as_ptr()) }, || "chroot".into())?;
             std::env::set_current_dir("/").step().map_err(|e| e.to_string())?;
-            crate::linux::mounts();
+            crate::linux::mounts(false);
+            // The runner starts through runuser. Load the image's /etc/environment for that user session.
+            let pam = Path::new("/etc/pam.d/runuser");
+            if pam.is_file() {
+                let mut session = std::fs::OpenOptions::new().append(true).open(pam).step().map_err(|e| e.to_string())?;
+                writeln!(session, "\nsession optional pam_env.so").step().map_err(|e| e.to_string())?;
+            }
             Ok::<(), String>(())
         })();
         Some(done.map(|_| format!("root: {base} under {own}")).map_err(|e| format!("root: {e}")))

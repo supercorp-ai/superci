@@ -184,8 +184,16 @@ pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Res
 }
 
 /// A workflow started by hand (`workflow_dispatch`) on a branch, with its inputs: needs Actions (write).
-pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workflow: &str, branch: &str, inputs: serde_json::Value) -> Result<()> {
-    gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token, Some(serde_json::json!({ "ref": branch, "inputs": inputs }))).await.map(|_| ())
+pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workflow: &str, branch: &str, inputs: serde_json::Value) -> Result<Option<u64>> {
+    let reply = gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token,
+        Some(serde_json::json!({ "ref": branch, "inputs": inputs, "return_run_details": true }))).await?;
+    // Older GitHub installations can still return 204.
+    Ok(reply["workflow_run_id"].as_u64())
+}
+
+/// A slow queue or an unavailable API is not evidence that the carrier is finished.
+pub async fn carrier_finished(http: &dyn Http, api: &str, token: &str, repo: &str, run_id: u64) -> bool {
+    gh(http, api, "GET", &format!("/repos/{repo}/actions/runs/{run_id}"), token, None).await.is_ok_and(|r| r["status"] == "completed")
 }
 
 /// The repositories an installation can see: name, GitHub's id, and whether private (ten pages at most: a thousand).

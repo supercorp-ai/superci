@@ -337,7 +337,7 @@ fn debugfs(disk: &Path, command: &str) -> String {
 fn names(disk: &Path, folder: &str) -> Vec<String> {
     let mut names: Vec<String> = debugfs(disk, &format!("ls -p {folder}")).lines().filter_map(|l| {
         let f: Vec<&str> = l.split('/').collect();
-        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if f[2].trim_start_matches('0').starts_with("40") { "/" } else { "" }))
+        (f.len() > 5 && f[5] != "." && f[5] != "..").then(|| format!("{}{}", f[5], if u32::from_str_radix(f[2], 8).is_ok_and(|mode| mode & libc::S_IFMT == libc::S_IFDIR) { "/" } else { "" }))
     }).collect();
     names.sort();
     names
@@ -350,6 +350,7 @@ fn image_layers(tool: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("/1.tar.gz", layer(&[
             ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"),
+            ("etc/pam.d/runuser", 'f', b"session required pam_unix.so\n"),
             ("etc/shadow", 'f', b"root:*:19000:0:99999:7:::\n"), ("etc/sudoers.d/", 'd', b""), ("sbin/", 'd', b""), ("sbin/tool", 'x', tool),
             ("a/", 'd', b""), ("a/keep", 'f', b"keep"), ("a/gone", 'f', b"gone"), ("a/sub/", 'd', b""), ("a/sub/x", 'f', b"x"),
             ("o/", 'd', b""), ("o/old", 'f', b"old"), ("f", 'f', b"a file"), ("g/", 'd', b""), ("g/x", 'f', b"x"),
@@ -394,7 +395,7 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![] });
     network.stack.stop();
-    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 25 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
+    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 26 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
 
@@ -412,8 +413,29 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     assert!(debugfs(&image, "cat /etc/shadow").ends_with("runner:*:19000:0:99999:7:::\n"));
     assert_eq!(debugfs(&image, "cat /etc/sudoers.d/runner"), "runner ALL=(ALL) NOPASSWD:ALL\n");
     // The job's own disk: what it wrote (a system's own files, made as the job started), and Docker's folder.
-    assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "work/"]);
+    assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "tmp/", "work/", "workspace/"]);
+    let stat = debugfs(&own, "stat /tmp");
+    let mode = stat.split_once("Mode:").and_then(|(_, rest)| rest.split_whitespace().next());
+    assert_eq!(mode.map(|s| s.trim_start_matches('0')), Some("1777"), "{stat}");
+    assert_eq!(debugfs(&own, "cat /data/etc/pam.d/runuser"), "session required pam_unix.so\n\nsession optional pam_env.so\n");
     assert!(names(&own, "/data/etc").contains(&"resolv.conf".to_string()));
+}
+
+/// Minimal and custom images keep their own layout, including an executable in an existing workspace.
+#[test]
+fn jobs_run_in_images_without_pam_and_with_custom_runner_homes() {
+    let Some(tool) = mke2fs() else { return };
+    let tool = std::fs::read(tool).unwrap();
+    for (name, path) in [("no-home", "sbin/tool"), ("home-file", "home/runner"), ("existing-workspace", "home/runner/work/tool")] {
+        let served = vec![("/1.tar.gz", layer(&[(path, 'x', &tool)]))];
+        let Some((lines, _)) = make(name, served, |at| {
+            let mut c = build(at, &["/1.tar.gz"]);
+            c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb" });
+            c["run"] = serde_json::json!([format!("/{path}"), "-V"]);
+            c
+        }, vec![]) else { return };
+        assert!(said(&lines, "ended: exit status: 0"), "{name}: {lines:#?}");
+    }
 }
 
 /// A VM making a disk from `layers` (served as `/1.tar.gz`, … in order, or at the paths `urls` say), or doing what

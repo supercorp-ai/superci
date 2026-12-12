@@ -94,11 +94,16 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
         while served.store.under("host:").first().is_none_or(|(_, h)| h["room"]["jobs"] != 2) { assert!(std::time::Instant::now() < end, "no room said"); std::thread::sleep(std::time::Duration::from_millis(20)) }
     };
     room_for_two();
-    let room = &served.store.under("host:")[0].1["room"];
-    assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == 4096 && room["job_disk_gb"] == 60, "{room}");
+    let host = &served.store.under("host:")[0].1;
+    let room = &host["room"];
+    // Jobs share half the machine's memory. On a small runner that can be less than the requested 4 GB.
+    let available = host["machine"]["memory_mb"].as_u64().unwrap() / 2;
+    assert_eq!(room["memory_mb"], available);
+    assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == available.min(4096) && room["job_disk_gb"] == 60, "{room}");
 
     // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
-    let (id, q) = served.github.queue("build", "superci", served.now_ms());
+    let label = if cfg!(target_arch = "aarch64") { "superci/arch=arm64" } else { "superci" };
+    let (id, q) = served.github.queue("build", label, served.now_ms());
     served.webhook(q);
     let started = line_seen(&rx, "started.", &served);
     let name = started.trim_start_matches("Job ").trim_end_matches(" started.").to_string();
@@ -124,7 +129,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     // Another, whose VM ends by itself (once the computer says its room is back: a job placed before waits for the
     // next sweep).
     room_for_two();
-    let (id, q) = served.github.queue("lint", "superci", served.now_ms());
+    let (id, q) = served.github.queue("lint", label, served.now_ms());
     served.webhook(q);
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     std::fs::write(format!("{program}.{name}.done"), "").unwrap();
@@ -723,6 +728,14 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let asked = asked.join().unwrap();
     assert!(asked[0].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu}.sig ")) && asked[1].starts_with(&format!("GET /v9.9.9/superci-host-{os}-{cpu} ")), "{asked:?}");
 
+    // A rollback uses the same signed path, with the old release requested by the plane.
+    let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":"0.23.3"}"#))]);
+    let (releases, asked) = scripted(vec![Some((200, sum)), Some((200, new))]);
+    let (code, said, now) = run(&plane, &releases);
+    assert!(code == Some(0) && said.contains("Updating to 0.23.3, as the control plane."), "{said}");
+    assert_eq!(now, new.as_bytes());
+    assert!(asked.join().unwrap()[0].starts_with("GET /v0.23.3/"));
+
     // A file not signed with the release key (no signature, one of something else, or by another key): not put in
     // place, said once, and not asked for again soon.
     for (sig, signed_by) in [("!!", signer()), ("AAAA", signer()), (signature(b"another file"), signer()), (sum, "04ab"), (sum, "04a"), (sum, "a\u{e9}")] {
@@ -744,13 +757,14 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, "http://127.0.0.1:9");
     assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
-    // One signed that is no program: put in place, but not started; said.
+    // The OS refuses to start this signed file. The next service start must still run the old binary.
     let junk: &'static str = "#!/nowhere/sh\n";
     let junk_sum = signature(junk.as_bytes());
     let (plane, _) = scripted(vec![Some((200, hello)), Some((401, REMOVED))]);
     let (releases, _) = scripted(vec![Some((200, junk_sum)), Some((200, junk))]);
-    let (code, said, _) = run(&plane, &releases);
+    let (code, said, now) = run(&plane, &releases);
     assert!(code == Some(1) && said.contains("Not started again on 9.9.9: "), "{said}");
+    assert_eq!(now, std::fs::read(env!("CARGO_BIN_EXE_superci-host")).unwrap());
 }
 
 /// A version is not moved to while the job image's disk is being made (a restart would cut it): here its VM's programs
@@ -1282,14 +1296,24 @@ fn images() -> Vec<Route> {
         image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[4u8; 3000], GZIP)], false)].concat()
 }
 
+/// The builder VM and registry are stand-ins. Give their host a fixed amount of free space
+/// so unpacking the test archive on a small runner cannot change which disk requests fit.
+#[cfg(target_os = "linux")]
+fn disk_test_space() -> String {
+    let free = temp("disk-space").join("free");
+    std::fs::write(&free, "50").unwrap();
+    free.display().to_string()
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_said() {
+    let free = disk_test_space();
     let kit = failing_kit();
     let disk = |reg: &str, folder: &std::path::Path, args: &[&str]| {
         let (folder, kit) = (format!("--folder={}", folder.display()), format!("--kit={}", kit.display()));
         let args = [&["disk", folder.as_str(), kit.as_str()][..], args].concat();
-        ended(&args, &[("SUPERCI_HOST_REGISTRY", reg)])
+        ended(&args, &[("SUPERCI_HOST_REGISTRY", reg), ("SUPERCI_HOST_FREE", &free)])
     };
     let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
     // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
@@ -1375,8 +1399,9 @@ fn saying_kit(said: &str) -> std::path::PathBuf {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
+    let free = disk_test_space();
     let reg = registry(images(), None, "");
-    let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg)]);
+    let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free)]);
     let folder = temp("made");
     for d in ["disks/other.ext4", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
     std::fs::create_dir_all(folder.join("disks/other.build")).unwrap();
@@ -1403,6 +1428,7 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     sweep(&|envs| {
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_REGISTRY", &reg));
+        envs.push(("SUPERCI_HOST_FREE", &free));
         within(&["disk", &format!("--folder={}", temp("swept-made").display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
     });
 }
@@ -1454,11 +1480,13 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
 #[cfg(target_os = "linux")]
 #[test]
 fn every_step_of_an_images_disk_made_failing_is_said() {
+    let free = disk_test_space();
     let reg = registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#);
     let parts = kit_parts(|_| {});
     sweep(&|envs| {
         let mut envs = envs.to_vec();
         envs.push(("SUPERCI_HOST_REGISTRY", &reg));
+        envs.push(("SUPERCI_HOST_FREE", &free));
         envs.extend(parts.iter().map(|(k, v)| (*k, v.as_str())));
         within(&["disk", &format!("--folder={}", temp("swept-disk").display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs, std::time::Duration::from_secs(20))
     });
@@ -1481,9 +1509,10 @@ fn kit_parts(change: impl Fn(&mut Route)) -> [(&'static str, String); 3] {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_kit_is_made_of_what_the_program_carries_and_what_it_fetches_checked_by_its_sha256() {
+    let free = disk_test_space();
     let reg = registry(images(), None, "");
     let disk = |folder: &std::path::Path, parts: &[(&'static str, String)]| {
-        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str())].into_iter().chain(parts.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str())].into_iter().chain(parts.iter().map(|(k, v)| (*k, v.as_str()))).collect();
         ended(&["disk", &format!("--folder={}", folder.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
     };
     // Made in the computer's folder, for this version: its VM (one that fails here) is started from it.

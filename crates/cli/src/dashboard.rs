@@ -3420,7 +3420,7 @@ impl Dashboard {
                 }
                 let (script, label) = ("superci".to_string(), "superci".to_string());
                 self.start_deploy("cloudflare", account_name.clone(), &cloudflare::DEPLOY_STEPS, vec![("account", account_id.clone())], move |step| {
-                    let deployed = cf.deploy_with(&account_id, &script, &label, false, step)?;
+                    let deployed = cf.deploy_with(&account_id, &script, &label, false, None, step)?;
                     step(2);
                     wait_online(&deployed.url);
                     Ok(Plane::Cloudflare { account_id, account_name, script, url: deployed.url, plane_id: deployed.plane_id, label })
@@ -3784,7 +3784,7 @@ impl Dashboard {
                     let result = (|| -> Result<()> {
                         for (name, value) in &puts { writer.put(&plane, name, value)? }
                         let url = match &deploying {
-                            Deploying::Cloudflare { account_id, script, label } => cf.as_ref().ok_or("Sign in with Cloudflare first.")?.deploy_with(account_id, script, label, containers, &step)?.url,
+                            Deploying::Cloudflare { account_id, script, label } => cf.as_ref().ok_or("Sign in with Cloudflare first.")?.deploy_with(account_id, script, label, containers, Some(plane.plane_id()), &step)?.url,
                             Deploying::Aws { creds, account_id, region, plane_id, label } => aws_plane::deploy_with(creds, account_id, region, plane_id, label, aws_runners, &step)?.url,
                             Deploying::Modal { session, plane_id, label, recreate } => modal::deploy_plane(session, plane_id, label, *recreate, &step)?,
                         };
@@ -3804,9 +3804,9 @@ impl Dashboard {
                             let _ = cloudflare::plane_post(&url, &key, "/permissions/given", &serde_json::json!({ "cloud": "aws" }));
                             lock(&aws_missing).insert(plane.plane_id().to_string(), (Ok(vec![]), now_ms()));
                         }
-                        // The old version keeps answering for a few seconds after a deploy: wait for this one.
+                        // The old version can keep answering after a deploy: confirm this one before removing old settings.
                         step(steps.len() - 1);
-                        wait_for_version(&url, DASHBOARD_VERSION);
+                        wait_for_version(&url, DASHBOARD_VERSION, plane.cloud())?;
                         // The old names, once the new version runs (it reads only the new ones).
                         for name in &drops { let _ = writer.drop(&plane, name); }
                         Ok(())
@@ -4021,7 +4021,7 @@ impl Dashboard {
                     // A Cloudflare control plane starts the containers itself: its own Worker gets the runner image and
                     // the container application (each container sized per job), then containers are switched on.
                     Plane::Cloudflare { account_id, script, label, .. } if field("account").is_empty() || field("account") == *account_id => {
-                        cf.deploy(account_id, script, label, true)?;
+                        cf.deploy_with(account_id, script, label, true, Some(plane.plane_id()), &|_| {})?;
                         self.put_secret(&plane, "CONTAINERS", "on")?;
                         // A separate Cloudflare launcher from before is no longer needed.
                         let mut launchers: Vec<superci_core::plane::Launcher> = serde_json::from_value(status["launchers"].clone()).unwrap_or_default();
@@ -4424,7 +4424,7 @@ impl Dashboard {
                         for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
                         routing.order = order;
                     }
-                    // A repository with the carrier (its branch pushed from a computer, or the file committed from the
+                    // A repository with the carrier (the file added from a checkout or committed from the
                     // dashboard's link): its jobs may go to runner services' machines; or taken off the list.
                     "carrier_add" | "carrier_remove" => {
                         let repo = field("repo").trim().to_string();
@@ -7557,7 +7557,7 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     };
     // (No list: a repository named, as before.)
     let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
-    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Add it where its jobs should go here: GitHub's page opens with the file filled in, to commit. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
+    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
@@ -9355,7 +9355,7 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     if let (true, Some(cf)) = (comes("cloudflare"), &w.cf) {
         match to {
             Plane::Cloudflare { account_id, script, label, .. } => {
-                cf.deploy(account_id, script, label, true)?;
+                cf.deploy_with(account_id, script, label, true, Some(to.plane_id()), &|_| {})?;
                 w.put(to, "CONTAINERS", "on")?;
             }
             _ => {
@@ -9492,9 +9492,29 @@ fn report_to_plane(plane_url: &str, report: &serde_json::Value) -> Result<()> {
     answered.unwrap_or_else(|| Err(format!("the role exists but the control plane could not use it yet: {last}")))
 }
 
-/// A new or updated control plane takes a few seconds to answer.
-/// Until the control plane answers as `version` (up to a minute).
-fn wait_for_version(url: &str, version: &str) { tries(60, 2000, || cloudflare::health(url).filter(|h| h["version"] == version)); }
+fn deployed(health: &serde_json::Value, version: &str, build: Option<&str>) -> bool {
+    health["version"] == version && health["build"].as_str() == build
+}
+
+#[test]
+fn an_older_build_of_the_same_version_is_not_the_requested_update() {
+    let h = serde_json::json!({ "version": "0.23.5", "build": "first" });
+    assert!(deployed(&h, "0.23.5", Some("first")));
+    assert!(!deployed(&h, "0.23.5", Some("second")));
+    assert!(!deployed(&h, "0.23.5", None));
+    assert!(!deployed(&h, "0.23.6", Some("first")));
+    assert!(!deployed(&serde_json::json!({ "version": "0.23.5" }), "0.23.5", Some("first")));
+}
+
+/// Confirms the version reported by the running control plane after an update.
+fn wait_for_version(url: &str, version: &str, provider: &str) -> Result<()> {
+    // Cloudflare defers updating active Durable Objects for up to five minutes by default.
+    let checks = if provider == "cloudflare" { 180 } else { 60 };
+    let build = superci_core::plane::BUILD;
+    tries(checks, 2000, || cloudflare::health(url).filter(|h| deployed(h, version, build)))
+        .map(|_| ())
+        .ok_or_else(|| format!("Update sent. The control plane has yet to report version {version}. Check `superci planes list` in a moment."))
+}
 
 fn wait_online(url: &str) { tries(30, 2000, || cloudflare::health(url)); }
 

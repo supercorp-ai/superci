@@ -38,12 +38,11 @@ const VENDOR_APPS: &str = "vendor-apps:";
 /// How long a live record is kept without news (a job GitHub never told the end of).
 const LIVE_KEPT_MS: u64 = 2 * 86_400_000;
 
-/// The branch the carrier is on, alone (an orphan: nothing of the repository's code), and its file.
-pub const CARRIER_BRANCH: &str = "superci";
+/// The carrier workflow on each participating branch.
 pub const CARRIER_FILE: &str = "superci.yml";
 /// A carrier's runner configuration, kept for it (`carrier:<nonce>`) until it asks with GitHub's token, half an hour.
 const CARRIER: &str = "carrier:";
-const CARRIER_KEPT_MS: u64 = 30 * 60_000;
+pub(super) const CARRIER_KEPT_MS: u64 = 30 * 60_000;
 
 /// The carrier: a job of the repository's own on a vendor's label, started by the control plane (`workflow_dispatch`),
 /// that runs one of SuperCI's jobs there (one of the repository's own, or a run from a computer's). It asks the control plane for that job's runner configuration with
@@ -51,15 +50,11 @@ const CARRIER_KEPT_MS: u64 = 30 * 60_000;
 /// without its own tokens (the carried job cannot reach them), and ends with the job. In a queue with rules, the
 /// runner checks the job GitHub gives it first, as SuperCI's own machines' do (`aws::check_hook`). A runner GitHub
 /// gives no job within 10 minutes (another runner took it) ends.
-pub const CARRIER_YML: &str = r#"# SuperCI's carrier (superci.dev/docs/runner-services): runs one of SuperCI's jobs on the machine a runner
-# service gives this job. Written by `superci repositories update`; this branch holds nothing else.
+pub const CARRIER_YML: &str = r#"# SuperCI's carrier runs one job on a provider's machine (superci.dev/docs/runner-services).
+# Commit this file on the default branch and each branch that uses the carrier.
 name: SuperCI
-run-name: ${{ inputs.workflow || 'SuperCI carrier' }}
-# (Its push runs nothing: GitHub starts a workflow by hand only once it knows it, and it knows one that lives on a
-# branch of its own from that branch's first push.)
+run-name: ${{ inputs.workflow || 'SuperCI carrier' }} · ${{ inputs.job }}
 on:
-  push:
-    branches: [superci]
   workflow_dispatch:
     inputs:
       runner: { required: true }
@@ -71,12 +66,11 @@ permissions:
   id-token: write
 jobs:
   carry:
-    if: github.event_name == 'workflow_dispatch'
     name: ${{ inputs.job }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     steps:
-      - name: Carry the job
+      - name: Start the runner and wait for its job
         if: runner.os != 'Windows'
         shell: bash
         env:
@@ -130,9 +124,12 @@ jobs:
           fi
           # (Given no job in 10 minutes, another runner took it: this one ends.)
           ( for i in $(seq 120); do sleep 5; grep -qs "Running job" "$log" && exit 0; done; echo "No job came in 10 minutes" >> "$log"; pkill -f "$dest/bin/Runner" ) >/dev/null 2>&1 &
+          echo "This machine runs one job. Follow its steps in the original workflow under the name after 'Running job'."
           ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
+          # GitHub can assign any waiting job with the requested label.
+          sed -n 's/^.*Running job: /    /p' "$log" | head -1 >> "$GITHUB_STEP_SUMMARY" || true
           grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
-      - name: Carry the job (Windows)
+      - name: Start the runner and wait for its job (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -161,14 +158,21 @@ jobs:
             [IO.File]::WriteAllText($check, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($given.check)))
             $env:ACTIONS_RUNNER_HOOK_JOB_STARTED = $check
           }
-          Set-Location $dest; & .\run.cmd --jitconfig $jit
+          Write-Host "This machine runs one job. Follow its steps in the original workflow under the name after 'Running job'."
+          Set-Location $dest
+          & .\run.cmd --jitconfig $jit 2>&1 | ForEach-Object {
+            Write-Host "  $_"
+            if ($_ -match 'Running job: (.+)') {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "    $($Matches[1])" -ErrorAction SilentlyContinue
+            }
+          }
 "#;
 
-/// Whether GitHub's token is a carrier's of this repository: for SuperCI, from its `superci.yml` on the branch it was
-/// started on (its own, or the repository's default branch where the dashboard had it committed).
+/// The repository name is case-insensitive. The workflow path and Git branch must match exactly.
 pub fn carrier_claims(c: &serde_json::Value, repo: &str, branch: &str) -> bool {
-    let workflow = format!("{}/.github/workflows/{CARRIER_FILE}@refs/heads/{}", repo.to_ascii_lowercase(), branch.to_ascii_lowercase());
-    c["iss"] == "https://token.actions.githubusercontent.com" && c["aud"] == AUDIENCE && c["workflow_ref"].as_str().is_some_and(|w| w.to_ascii_lowercase() == workflow)
+    let suffix = format!("/.github/workflows/{CARRIER_FILE}@refs/heads/{branch}");
+    c["iss"] == "https://token.actions.githubusercontent.com" && c["aud"] == AUDIENCE
+        && c["workflow_ref"].as_str().and_then(|w| w.strip_suffix(&suffix)).is_some_and(|r| r.eq_ignore_ascii_case(repo))
 }
 
 /// Each of these awaited in turn, their outputs in order.
@@ -274,7 +278,7 @@ impl<'a> ControlPlane<'a> {
     /// gives it, in a queue with rules) kept for the carrier, and the carrier started at GitHub on the service's label
     /// (the repository's `superci.yml`, on its own branch).
     /// The App of a repository's owner, and a token of its installation there.
-    async fn app_for(&self, repo: &str) -> Result<(&App, String)> {
+    pub(super) async fn app_for(&self, repo: &str) -> Result<(&App, String)> {
         let owner = repo.split('/').next().unwrap_or_default().to_string();
         let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(&owner)).ok_or(format!("no GitHub App of {owner}'s here to start its carrier with"))?;
         let installation = github::installations(self.http, app, self.clock.now_ms()).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(&owner)).ok_or(format!("the App is not installed on {owner}"))?;
@@ -294,23 +298,37 @@ impl<'a> ControlPlane<'a> {
         let (app, gh) = self.app_for(&job.repo).await?;
         let now = self.clock.now_ms();
         let check = check.map(|link| if m.os == "windows" { crate::aws::check_hook_windows(link) } else { crate::aws::check_hook(link) }).transpose()?;
-        let nonce = crate::crypto::random_token(24);
-        let workflow = match job.provider.as_str() {
-            "local" => get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.and_then(|r| r["path"].as_str().map(str::to_string)).unwrap_or_default(),
-            _ => job.workflow.clone(),
+        // A local run has its own runner. GitHub may give any waiting job with the same label to a GitHub runner.
+        let (branch, parent, name) = if job.provider == "local" {
+            let run = get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.unwrap_or_default();
+            (run["ref"].as_str().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned),
+                run["carrier_parent"].as_str().map(str::to_owned), job.name.clone())
+        } else {
+            (job.branch.clone(), None, format!("{} · {}", job.label, m.label))
         };
-        let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": format!("SuperCI: {workflow}"), "job": job.name });
-        // On its own branch (`superci repositories update`), else on the repository's default branch (committed there
-        // from the dashboard). Its configuration is given only to a carrier from the branch it was started on.
+        let mut branch = branch.filter(|b| !b.is_empty()).ok_or("A carrier needs a branch")?;
+        let mut parent = parent;
         let repository = github::repository(self.http, &app.api(), &gh, &job.repo).await;
-        let mut sent = Err(String::new());
-        for branch in [Some(CARRIER_BRANCH.to_string()), None] {
-            let branch = match branch { Some(b) => b, None => repository.clone()?["default_branch"].as_str().unwrap_or("main").to_string() };
-            self.store.put_until(&format!("{CARRIER}{nonce}"), serde_json::json!({ "jit": jit, "check": check, "repo": job.repo, "branch": branch, "job": job.job_id }).to_string(), now + CARRIER_KEPT_MS).await?;
-            sent = github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, &branch, inputs.clone()).await;
-            if !sent.as_ref().is_err_and(|e| e.contains(": 404 ") || e.contains(": 422 ")) { break }
+        loop {
+            let nonce = crate::crypto::random_token(24);
+            let key = format!("{CARRIER}{nonce}");
+            let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": format!("SuperCI: {}", job.workflow), "job": name });
+            self.store.put_until(&key, serde_json::json!({ "jit": jit, "check": check, "repo": job.repo, "branch": branch, "job": job.job_id }).to_string(), now + CARRIER_KEPT_MS).await?;
+            let error = match github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, &branch, inputs).await {
+                Ok(id) => { job.carrier_run_id = id; break }
+                Err(error) => error,
+            };
+            self.store.delete(&key).await?;
+            // Only a missing ref permits a local run to use its parent. A missing workflow on an existing branch
+            // must pass the job to the next row. Never issue a second dispatch after an uncertain network result.
+            if error.contains(": 422 ") && error.contains("No ref found for: ") {
+                if let Some(base) = parent.take() { branch = base; continue }
+            }
+            if error.contains(": 404 ") || error.contains(": 422 ") {
+                return Err(format!("{} needs .github/workflows/{CARRIER_FILE} on {branch} and its default branch. Run `superci repositories update` and commit the file.", job.repo))
+            }
+            return Err(error)
         }
-        sent.map_err(|e| if e.contains(": 404 ") || e.contains(": 422 ") { format!("{}'s carrier is not there (.github/workflows/{CARRIER_FILE}, on its branch {CARRIER_BRANCH} or its default branch): `superci repositories update` in its checkout, or the dashboard's Runner services, puts it back", job.repo) } else { e })?;
         (job.cloud, job.state, job.error, job.launched_ms, job.machine_type) = (v.word.to_string(), "launched".into(), None, Some(now), Some(m.label.to_string()));
         // What it costs: nothing on GitHub's own machines for a public repository (GitHub counts none of its minutes),
         // nor within the vendor's free minutes this month (as used and running now); else the vendor's price.
@@ -324,7 +342,7 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// `POST /carrier`: a carrier's job asks for the runner configuration kept for it, with GitHub's token for itself.
-    /// Given once, to a token GitHub signed for the same repository's `superci.yml` on its branch `superci`.
+    /// Given once, to a token GitHub signed for the same repository's `superci.yml` on the dispatched branch.
     pub(super) async fn carrier_config(&self, req: &Request) -> Result<Response> {
         #[derive(Deserialize)]
         struct Asked { token: String, nonce: String }
@@ -337,7 +355,8 @@ impl<'a> ControlPlane<'a> {
         let Some(kid) = kid else { return Ok(Response::text(401, "not GitHub's token")) };
         let now = self.clock.now_ms();
         let keys = self.github_keys(&kid, now).await?;
-        let (repo, branch) = (kept["repo"].as_str().unwrap_or_default(), kept["branch"].as_str().unwrap_or(CARRIER_BRANCH));
+        // Only pre-upgrade, in-flight nonces may lack a branch. No new dispatch uses this default.
+        let (repo, branch) = (kept["repo"].as_str().unwrap_or_default(), kept["branch"].as_str().unwrap_or("superci"));
         if !crate::crypto::verify_rs256_jwt(&a.token, &keys, now / 1000).is_ok_and(|c| carrier_claims(&c, repo, branch)) { return Ok(Response::text(401, "not this repository's carrier")) }
         self.store.delete(&key).await?;
         Ok(Response::json(&serde_json::json!({ "jit": kept["jit"], "check": kept["check"] })))
@@ -466,6 +485,7 @@ mod tests {
         // (Only from the branch it was started on: its default branch's, where it was started there.)
         let main = "acme/app/.github/workflows/superci.yml@refs/heads/main";
         assert!(!carrier_claims(&c(gh, "superci", main), "acme/app", "superci") && carrier_claims(&c(gh, "superci", main), "acme/app", "main"));
+        assert!(!carrier_claims(&c(gh, "superci", ours), "acme/app", "SuperCI"));
         assert!(!carrier_claims(&c(gh, "superci", ours), "acme/other", "superci"));
         assert!(!carrier_claims(&serde_json::json!({ "iss": gh, "aud": "superci" }), "acme/app", "superci"));
         assert_eq!(month_of(1_790_000_000_000), "2026-09");
@@ -478,8 +498,8 @@ mod tests {
         let ask = CARRIER_YML.find("/carrier").unwrap();
         let drop = CARRIER_YML.find("-u ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap();
         assert!(ask < drop && CARRIER_YML.contains("audience=superci") && CARRIER_YML.contains("id-token: write") && CARRIER_YML.contains("runs-on: ${{ inputs.runner }}"));
-        // (Known to GitHub from its branch's first push, which runs nothing: it can be started by hand from then on.)
-        assert!(CARRIER_YML.contains("push:\n    branches: [superci]") && CARRIER_YML.contains("if: github.event_name == 'workflow_dispatch'"));
+        assert!(!CARRIER_YML.contains("  push:") && CARRIER_YML.contains("  workflow_dispatch:"));
+        assert_eq!(CARRIER_YML, include_str!("../../../.github/workflows/superci.yml"));
         // The whole runner copied (GitHub's own machines keep its parts in versioned folders), its own output read.
         assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$log""#) && CARRIER_YML.contains(r#"dest="$HOME/.superci-carried/$GITHUB_RUN_ID""#) && !CARRIER_YML.contains("$RUNNER_TEMP/carried") && CARRIER_YML.contains("sudo -n mkdir -p /home/runner/work")
             && CARRIER_YML.contains(r#"tar -xf - $late -C "$dest"; then"#) && CARRIER_YML.contains("echo --delay-directory-restore")

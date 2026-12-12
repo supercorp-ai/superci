@@ -184,14 +184,18 @@ impl Cloudflare {
 
     /// Deploys the control plane, or updates it: an existing control plane keeps its id, its state (Durable Object) and its secrets.
     /// With Cloudflare runners (`runners`), its jobs' containers come along: their image and their container application.
-    pub fn deploy(&self, a: &str, name: &str, label: &str, runners: bool) -> Result<Deployed> { self.deploy_with(a, name, label, runners, &|_| {}) }
-
-    /// The same, telling `step` which of [`DEPLOY_STEPS`] it has started (0, then 1).
-    pub fn deploy_with(&self, a: &str, name: &str, label: &str, runners: bool, step: &dyn Fn(usize)) -> Result<Deployed> {
+    /// On updates verify the existing binding before uploading. Only a new installation may allocate an id.
+    pub fn deploy_with(&self, a: &str, name: &str, label: &str, runners: bool, expected: Option<&str>, step: &dyn Fn(usize)) -> Result<Deployed> {
         step(0);
-        let existing = self.call("GET", &format!("/accounts/{a}/workers/scripts/{name}/settings"), None).ok();
-        let old_id = existing.as_ref().and_then(|s| s["bindings"].as_array().and_then(|bs| bs.iter().find(|b| b["name"] == "PLANE_ID").and_then(|b| b["text"].as_str().map(str::to_string))));
-        let plane_id = old_id.clone().unwrap_or_else(new_plane_id);
+        let existing = self.call("GET", &format!("/accounts/{a}/workers/scripts/{name}/settings"), None);
+        let old_id = existing.as_ref().ok().and_then(|s| s["bindings"].as_array()).and_then(|bs| bs.iter().find(|b| b["name"] == "PLANE_ID")).and_then(|b| b["text"].as_str());
+        if let Some(id) = expected {
+            if old_id != Some(id) {
+                let why = existing.err().unwrap_or_else(|| "Cloudflare returned a missing or different PLANE_ID".into());
+                return Err(format!("Could not verify control plane {id}. No Worker uploaded. {why}"))
+            }
+        }
+        let plane_id = old_id.map(str::to_owned).unwrap_or_else(new_plane_id);
         let image = if runners { Some(self.runner_image(a)?) } else { None };
         let mut metadata = json!({
             "main_module": "index.js",
@@ -207,7 +211,7 @@ impl Cloudflare {
         });
         if let Some(image) = &image { metadata["containers"] = json!([{ "name": jobs_app(name), "class_name": "JobRunner", "images": { "runner": image } }]) }
         let tag = self.migration_tag(a, name);
-        if let Some(m) = migration(existing.is_some(), tag.as_deref(), &["PlaneObject"]) { metadata["migrations"] = m }
+        if let Some(m) = migration(existing.is_ok(), tag.as_deref(), &["PlaneObject"]) { metadata["migrations"] = m }
         // Containers of one size from before: their application goes (its class stays, empty).
         if tag.as_deref() == Some("v2") { self.delete_app(a, &format!("{name}-runners"))? }
         let (content_type, body) = script_upload(&metadata);
@@ -807,7 +811,7 @@ mod answers {
         });
         with(&at, || {
             let c = Cloudflare::new("t");
-            assert!(c.deploy("acc", "superci", "superci", false).err().unwrap().contains("Applications are not available"));
+            assert!(c.deploy_with("acc", "superci", "superci", false, None, &|_| {}).err().unwrap().contains("Applications are not available"));
             assert!(c.deploy_runners("acc", "https://plane.acme.workers.dev", "p1").unwrap_err().contains("Applications are not available"));
         });
     }

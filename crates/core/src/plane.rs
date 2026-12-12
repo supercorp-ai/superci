@@ -118,10 +118,12 @@ pub struct Config {
 
 /// This control plane's version (SuperCI's): the dashboard offers an update when it is older than the dashboard.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Optional public revision for rehearsals that share a version. Set it for both the plane and CLI builds.
+pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 
 #[path = "label_rows.rs"]
 mod label_rows;
-pub use label_rows::{month_of, Usage, CARRIER_BRANCH, CARRIER_FILE, CARRIER_YML, MARGIN_MIN, STALL_MS};
+pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_YML, MARGIN_MIN, STALL_MS};
 
 impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
@@ -358,6 +360,8 @@ pub struct Job {
     /// to a vendor's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub api_only: bool,
     pub runner: Option<String>, pub runner_id: Option<u64>, pub installation_id: u64,
+    /// The workflow dispatch hosting this runner, separate from the run that requested it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub carrier_run_id: Option<u64>,
     /// The runner it ran on ("aws", "cloudflare", "modal", or a further one's word), the machine's id there, and its kind.
     pub cloud: String, pub machine_id: Option<String>, pub machine_type: Option<String>,
     /// The computer of your own it ran on, by its name (a runner of computers' job).
@@ -1247,7 +1251,7 @@ pub struct Routing {
     /// in place of GitHub's runner image, with a repository's tools in it already.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, RunnerImage>,
-    /// Repositories with the carrier (`superci repositories update`: the branch `superci` with `superci.yml`), whose
+    /// Repositories with the carrier (`superci repositories update`: commit `superci.yml` on participating branches), whose
     /// jobs can run on runner services' machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carriers: Vec<String>,
@@ -2046,7 +2050,7 @@ impl<'a> ControlPlane<'a> {
                 // (Runners: a cloud's, your own computers' or a runner service's row in an order: each can take a job.)
                 let runners = aws || !self.config.launchers.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
                 let moved_to = get_json::<String>(self.store, "moved_to").await?;
-                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
+                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
                 // Moved: another control plane took over (the dashboard shows it as not in use). Standby: taking over,
                 // not yet in use.
                 if let Some(to) = moved_to { health["moved_to"] = to.into() }
@@ -3101,6 +3105,7 @@ impl<'a> ControlPlane<'a> {
         if let (Some(id), Some(runner)) = (&j.machine_id, &j.runner) { let _ = self.store.delete(&format!("assign:{id}:{runner}")).await; }
         j.runner = None;
         j.runner_id = None;
+        j.carrier_run_id = None;
         j.machine_id = None;
         j.machine_type = None;
         j.computer = None;
@@ -3921,7 +3926,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(v) = crate::vendors::vendor(cloud) {
                 let Some((repo, public)) = carry else { never.push(format!("{} takes only GitHub's jobs, in a queue without rules", v.name)); continue };
                 let Some(m) = v.machine(spec, false).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
-                if !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, once)", v.name)); continue }
+                if !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 if let Some(max) = pool.and_then(|p| p.max_jobs).filter(|&max| jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 >= max) { later.push(format!("{} runs {max} at once", v.name)); continue }
                 // (GitHub's own machines for a public repository: free, whatever its minutes.)
                 if !(public && v.word == "github") && !self.vendor_has_room(repo, v).await? { never.push(format!("{} has no room left this month (its free minutes or budget)", v.name)); continue }
@@ -4640,6 +4645,7 @@ impl<'a> ControlPlane<'a> {
             None => Err(format!("{label} is not this control plane's label")),
         };
         // Where it goes is decided again each time.
+        job.carrier_run_id = None;
         job.cloud = String::new();
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
@@ -5414,6 +5420,7 @@ impl<'a> ControlPlane<'a> {
                         let ended = (other.machine_id.is_some() && other.ended_ms.is_some()).then(|| other.clone());
                         other.runner = j.runner.clone();
                         other.runner_id = j.runner_id;
+                        other.carrier_run_id = j.carrier_run_id.take();
                         other.machine_id = j.machine_id.clone();
                         other.machine_type = j.machine_type.clone();
                         other.cloud = j.cloud.clone();
@@ -5818,7 +5825,7 @@ impl<'a> ControlPlane<'a> {
     /// With `--job`, that job and the jobs it needs.
     async fn create_run(&self, req: &Request, plane_url: &str, key: Option<RunKey>) -> Result<Response> {
         #[derive(Deserialize)]
-        struct NewRun { workflow: String, path: String, #[serde(default)] job: Option<String>, repository: String, #[serde(default, rename = "ref")] reference: String,
+        struct NewRun { #[serde(default)] carrier_parent: Option<String>, workflow: String, path: String, #[serde(default)] job: Option<String>, repository: String, #[serde(default, rename = "ref")] reference: String,
             #[serde(default)] sha: String, #[serde(default)] actor: String, #[serde(default)] event_name: String, #[serde(default)] secrets: Vec<(String, String)>,
             #[serde(default)] vars: Vec<(String, String)>, #[serde(default)] tree: Option<String>, #[serde(default)] parts: u32, #[serde(default)] layered: bool,
             /// The workflows its jobs call (`uses: ./.github/workflows/x.yml`), by path, as the working tree has them.
@@ -5877,7 +5884,7 @@ impl<'a> ControlPlane<'a> {
         let (ns, default_branch) = match self.repository_of(&r.repository).await { Some((id, default)) => (format!("gh{id}"), default), None => (cache::local_ns(&r.repository), "main".to_string()) };
         // (Its name, for the cache's list: a repository GitHub does not know here has no other.)
         if ns.starts_with("local-") && !r.repository.is_empty() { let _ = self.store.put_if_absent(&format!("cachename:{ns}"), r.repository.clone()).await; }
-        let run = serde_json::json!({ "at_ms": now, "workflow": r.workflow, "path": r.path, "repository": r.repository, "ref": r.reference, "sha": r.sha, "actor": r.actor,
+        let run = serde_json::json!({ "at_ms": now, "workflow": r.workflow, "path": r.path, "repository": r.repository, "ref": r.reference, "carrier_parent": r.carrier_parent, "sha": r.sha, "actor": r.actor,
             "event_name": r.event_name, "event": if r.event.is_object() { r.event } else { serde_json::json!({}) }, "inputs": if r.inputs.is_object() { r.inputs } else { serde_json::json!({}) }, "secrets": r.secrets, "stored": stored, "vars": r.vars, "tree": r.tree, "parts": r.parts, "layered": r.layered, "by": key.as_ref().map(|k| k.name.clone()), "jobs": instances, "called": r.called,
             "cache": { "ns": ns, "default_branch": default_branch }, "runners": r.runners });
         put_json(self.store, &format!("run:{run_id}"), &run).await?;
@@ -6853,6 +6860,21 @@ impl<'a> ControlPlane<'a> {
                         continue;
                     }
                     if late {
+                        // A workflow_dispatch may sit in GitHub's queue longer than the ordinary startup
+                        // timeout. Preserve the runner until that dispatch ends or its one-use config expires.
+                        if let Some(run) = j.carrier_run_id.filter(|_| age < label_rows::CARRIER_KEPT_MS) {
+                            // A local run has no GitHub job. Look up the installation used for dispatch
+                            // only when we need to check its carrier, never to query the local job id.
+                            let auth = match &github {
+                                Some(pair) => Some(pair.clone()),
+                                None => self.app_for(&j.repo).await.ok(),
+                            };
+                            let finished = match auth {
+                                Some((app, t)) => github::carrier_finished(self.http, &app.api(), &t, &j.repo, run).await,
+                                None => false,
+                            };
+                            if !finished { active += 1; continue }
+                        }
                         // Its machine came up and its runner waits, and GitHub still has the job queued: GitHub has not
                         // handed the job out (as when its Actions are degraded), and another machine would wait the
                         // same. The machine is ended (it is paid while it waits) and the job held, with no machine,

@@ -2,9 +2,17 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.23.4 — 2026-12-11
+## 0.23.5 — 2026-12-12
+- If you use the carrier, commit `.github/workflows/superci.yml` on the default branch and each branch that uses it before updating. `superci repositories update` adds missing files locally and leaves existing files alone. Keep the old carrier branch for rollback.
+- Carriers start on the run’s branch. An unpushed local branch can use its parent on GitHub when Git still has the branch history. Without a carrier, SuperCI tries the next runner in the queue.
+- When GitHub returns a carrier run ID, SuperCI waits for that run to finish or its registration to expire before requesting another machine.
+- GitHub Actions shows the requested label and machine on carriers. The runner log names the job GitHub assigned. The Mac app also uses the assigned job name once the runner announces it.
+- Linux jobs on Macs get a writable workspace and temporary folder, DNS and support for more disk images. The VM cleans up orphaned processes.
 - GitHub Actions jobs start again on your computers with the Slim Ubuntu 26.04 image. Its disk now includes the ICU library the runner needs.
 - The Jobs page and `superci jobs list` clear the computer's name when a job moves to another runner after a failed start.
+- Host updates keep the previous executable and restore it if the operating system cannot start the new one.
+- Cloudflare updates stop before uploading if the Worker’s control plane ID cannot be verified.
+- `superci planes update` confirms the new version is running before reporting success.
 
 ## 0.23.3 — 2026-12-10
 - GitHub's own machines give a job that names no Ubuntu 26.04, as GitHub's `ubuntu-latest` has since 2026-11-19 (it was 24.04 there, while SuperCI's own machines gave 26.04); `ubuntu-26.04` is one of GitHub's machines now.

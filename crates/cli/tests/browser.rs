@@ -2464,11 +2464,13 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     served.aws.modal_settings.lock().unwrap().insert("DEVICE_KEY_4102444800_TEST".into(), served.key.clone());
     // (It says it is of a version from before the new names, and AWS runners in an account, as set below.)
     let runners = std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+    let switched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let live = switched.clone();
     let r = runners.clone();
     let front = superci_testkit::front(&md.url, move |method, target, status, body| {
         let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) else { return (status, body) };
         match (method, target.split('?').next().unwrap_or_default()) {
-            ("GET", "/health") => v["version"] = "0.19.0".into(),
+            ("GET", "/health") if !live.load(std::sync::atomic::Ordering::SeqCst) => v["version"] = "0.19.0".into(),
             ("GET", "/status") => v["aws"] = r.lock().unwrap().clone(),
             _ => return (status, body),
         }
@@ -2482,17 +2484,32 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     k["planes_more"] = serde_json::json!([{ "Modal": { "workspace": "acmeorg", "url": "https://acmeorg--superci-plane-mdplane00003.modal.run", "plane_id": "mdplane00003", "label": "superci" } }]);
     k["key"]["planes"] = serde_json::json!([PLANE, "mdplane00003"]);
     std::fs::write(&file, k.to_string()).unwrap();
+    // Updating a pre-rename plane also uses Modal's Dict API to retire the old keys.
+    served.aws.replaying(include_str!("../fixtures/update/02-deploy-modal.jsonl"), &[]);
     served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/06-update-md.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
-    for aws in [serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true }), serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false })] {
+    // Opening the dashboard renews the shared sign-in as a device key for each plane.
+    // The pre-rename plane receives this device's current key under both names.
+    let old_key = || served.aws.modal_settings.lock().unwrap().iter()
+        .find(|(name, value)| name.starts_with("DASHBOARD_KEY_") && !value.is_empty())
+        .map(|(name, value)| (name.clone(), value.clone()));
+    until("the old plane has its renewed device key", || old_key().is_some());
+    let (old_name, old_value) = old_key().unwrap();
+    for (confirm, aws) in [(false, serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true })), (true, serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false }))] {
         *runners.lock().unwrap() = aws.clone();
         let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
         assert!(status == 303, "{aws}: {status} {to} {}", common::words(&said));
-        until("updated", || { let p = common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1); p.contains("Restarting with") || p.contains("Updated to") });
+        // The second deployment becomes healthy after the update has been submitted.
+        switched.store(confirm, std::sync::atomic::Ordering::SeqCst);
+        let expected = if confirm { "Updated to" } else { "The control plane has yet to report version" };
+        until(expected, || {
+            common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1)
+                .contains(expected)
+        });
+        let settings = served.aws.modal_settings.lock().unwrap();
+        assert_eq!(settings[&old_name], if confirm { "" } else { old_value.as_str() });
     }
-    // (Still answering as before: read anew at each look, not shown from what was read.)
-    assert!(common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1).contains("Restarting with"));
     assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.contains("superci-runner") && s.contains("PutRolePolicy"))), "nothing given in AWS");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -6667,7 +6684,7 @@ fn a_cloudflare_control_planes_aws_runners_in_another_account_are_set_without_as
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     std::fs::write(&file, kept.to_string()).unwrap();
     // (Its account looked in, and its Worker updated later, as Cloudflare answered.)
-    served.aws.replaying(&[include_str!("../fixtures/update/05-update-cf.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl")].concat(), &[]);
+    served.aws.replaying(&[include_str!("../fixtures/update/05-update-cf.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl")].concat(), &[("cfplane00003", "cfplane00005")]);
     let (mut child, link) = common::dashboard(&home);
     let secret = |n: &str| served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == n).map(|(_, v)| v);
     // Its containers are its own: Cloudflare's row says added.
@@ -11528,6 +11545,9 @@ mod runs_in_browser {
         let shows = |words: &str| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words));
         let on = |period: &str| format!(r#"document.querySelector('nav.seg-links a[aria-current="true"]') && document.querySelector('nav.seg-links a[aria-current="true"]').textContent === {}"#, serde_json::json!(period));
         b.goto(&link);
+        // The loading cards already have the period links. Wait for the finished run so the first
+        // response cannot replace a link between the mouse press and release.
+        b.wait(&shows("ci.yml"));
         b.wait(&shows("Usage"));
         // The period: 24 hours unless chosen; 7 days, then 30, each marked and kept in the address.
         b.wait(&on("24 hours"));

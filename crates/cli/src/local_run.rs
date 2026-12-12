@@ -31,11 +31,8 @@ pub fn new_enough(version: Option<&str>) -> Result<()> {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> { git_in(dir, args, &[]) }
-
-/// git in `dir`, with these variables set: what it printed, or what it said when it failed.
-fn git_in(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String> {
-    let out = Command::new("git").current_dir(dir).args(args).envs(envs.iter().copied()).output().map_err(|e| format!("git: {e}"))?;
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git").current_dir(dir).args(args).output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() { return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -188,27 +185,33 @@ pub fn checkout_root(why: &str) -> Result<std::path::PathBuf> {
     Ok(std::path::PathBuf::from(git(&here, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("Run it in a git checkout: {why}."))?))
 }
 
-/// The carrier pushed to the checkout's `origin`: the branch `superci` with `.github/workflows/superci.yml` alone (made
-/// with git's own plumbing and an index of its own: the working tree and branches here are not touched), with the
-/// person's own git login. The same file makes the same commit (its dates and author fixed), so pushing it again
-/// changes nothing.
-pub fn push_carrier(root: &Path) -> Result<String> {
-    let at = std::env::temp_dir().join(format!("superci-carrier-{}", std::process::id()));
-    let (file, index) = (at.with_extension("yml"), at.with_extension("index"));
-    std::fs::write(&file, superci_core::plane::CARRIER_YML).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (file_s, index_s) = (file.display().to_string(), index.display().to_string());
-    let env = [("GIT_INDEX_FILE", index_s.as_str()), ("GIT_AUTHOR_NAME", "SuperCI"), ("GIT_AUTHOR_EMAIL", "carrier@superci.dev"), ("GIT_COMMITTER_NAME", "SuperCI"),
-        ("GIT_COMMITTER_EMAIL", "carrier@superci.dev"), ("GIT_AUTHOR_DATE", "1767225600 +0000"), ("GIT_COMMITTER_DATE", "1767225600 +0000")];
-    let made = (|| -> Result<String> {
-        let blob = git_in(root, &["hash-object", "-w", &file_s], &env)?;
-        git_in(root, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},.github/workflows/{}", superci_core::plane::CARRIER_FILE)], &env)?;
-        let tree = git_in(root, &["write-tree"], &env)?;
-        git_in(root, &["commit-tree", &tree, "-m", "SuperCI's carrier for runs from a computer"], &env)
-    })();
-    let _ = (std::fs::remove_file(&file), std::fs::remove_file(&index));
-    let commit = made?;
-    git(root, &["push", "--force", "origin", &format!("{commit}:refs/heads/{}", superci_core::plane::CARRIER_BRANCH)])?;
-    Ok(commit)
+/// Leave the checkout's index, branches and any existing workflow alone.
+pub fn write_carrier(root: &Path) -> Result<bool> {
+    let dir = root.join(".github/workflows");
+    let file = dir.join(superci_core::plane::CARRIER_FILE);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if file.is_file() { return Ok(false) }
+    std::fs::File::create_new(&file).and_then(|mut f| f.write_all(superci_core::plane::CARRIER_YML.as_bytes()))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(true)
+}
+
+/// Git has no permanent parent-branch field. Use the creation record, verified against origin's tracking
+/// branch, without fetching or pushing. If the record has expired, do not guess the default branch.
+fn carrier_parent(root: &Path, reference: &str) -> Option<String> {
+    let branch = reference.strip_prefix("refs/heads/")?;
+    let history = git(root, &["reflog", "show", "--format=%gs", reference]).ok()?;
+    let source = history.lines().last()?.strip_prefix("branch: Created from ")?;
+    let parent = match source {
+        "HEAD" => {
+            let suffix = format!(" to {branch}");
+            git(root, &["reflog", "show", "--format=%gs", "HEAD"]).ok()?.lines().rev()
+                .find_map(|s| s.strip_prefix("checkout: moving from ")?.strip_suffix(&suffix))?.to_owned()
+        }
+        other => other.strip_prefix("origin/").unwrap_or(other).to_owned(),
+    };
+    git(root, &["merge-base", "HEAD", &format!("refs/remotes/origin/{parent}")]).ok()?;
+    Some(parent)
 }
 
 /// How a run is followed: `quiet`, its jobs' lines are not printed (each step's result is, and the end of a failed
@@ -281,7 +284,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
     let file = here.join(workflow);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{workflow}: {e}"))?;
     let path = file.canonicalize().ok().and_then(|f| f.strip_prefix(root.canonicalize().ok()?).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).unwrap_or_else(|| workflow.to_string());
-    let reference = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_else(|_| "refs/heads/main".into());
+    let reference = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
     let (sha, actor) = (git(&root, &["rev-parse", "HEAD"]).unwrap_or_default(), git(&root, &["config", "user.name"]).unwrap_or_else(|_| "superci".into()));
     let (payload, inputs) = event_payload(&root, &text, event, &reference, &sha, &actor)?;
     new_enough(crate::cloudflare::health(plane).as_ref().and_then(|h| h["version"].as_str()))?;
@@ -377,7 +380,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
             called.insert(p.to_string(), t.into());
         }
     }
-    let body = json!({ "workflow": text, "path": path, "job": job, "repository": repository(&root, event.repo.as_deref()), "ref": reference, "sha": sha,
+    let body = json!({ "workflow": text, "path": path, "job": job, "repository": repository(&root, event.repo.as_deref()), "ref": reference, "carrier_parent": carrier_parent(&root, &reference), "sha": sha,
         "actor": actor, "event_name": event.name, "event": payload, "inputs": inputs, "secrets": secrets, "vars": vars, "tree": tree, "parts": parts, "layered": layered, "called": called, "runners": event.runners });
     let made = call("POST", "/runs", body.to_string().into_bytes())?;
     let run = made["run_id"].as_str().unwrap_or_default().to_string();
@@ -899,6 +902,33 @@ fn without_time(line: &str) -> &str { crate::log_view::split_time(line).1 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_remote_parent_can_carry_an_unpushed_branch() {
+        let dir = std::env::temp_dir().join(format!("superci-parent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| git(&dir, args).unwrap();
+        run(&["init", "-b", "release/1"]);
+        run(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "base"]);
+        run(&["checkout", "-b", "topic"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        run(&["update-ref", "refs/remotes/origin/release/1", "HEAD"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic").as_deref(), Some("release/1"));
+        run(&["branch", "draft", "origin/release/1"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/draft").as_deref(), Some("release/1"));
+        assert_eq!(carrier_parent(&dir, "refs/heads/release/1"), None);
+        assert_eq!(carrier_parent(&dir, "refs/tags/v1"), None);
+        assert_eq!(carrier_parent(&dir, "refs/heads/missing"), None);
+        // No matching checkout, then an unborn HEAD, then a branch whose reflog expired.
+        run(&["branch", "unvisited", "HEAD"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/unvisited"), None);
+        run(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        run(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+        run(&["reflog", "expire", "--expire=all", "refs/heads/topic"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_failed_steps_last_lines_are_each_slots_own() {
