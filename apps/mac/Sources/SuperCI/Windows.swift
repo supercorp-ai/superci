@@ -8,6 +8,8 @@ struct SettingsView: View {
     @State var said = ""
     @State var atLogin = SMAppService.mainApp.status == .enabled
     @State var leaving = false
+    private static let optOut = superciHome.appendingPathComponent("no-app-updates")
+    @State private var autoUpdate = !FileManager.default.fileExists(atPath: SettingsView.optOut.path)
 
     private let mac = Resources.machine
     @State private var host = HostProgram.status()
@@ -37,9 +39,14 @@ struct SettingsView: View {
                 Label("Raise the total or lower the per-job limit in Advanced limits.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             } else {
-                Text("\(plan.jobs) default Linux \(plan.jobs == 1 ? "job" : "jobs") at once · \(plan.standard.cpus) CPUs and \(plan.standard.memoryGB) GB per job")
-                    .fontWeight(.medium).foregroundStyle(.primary)
-                Text("At this size · \(plan.jobs * plan.standard.cpus) CPUs, \(plan.jobs * plan.standard.memoryGB) GB memory, \(plan.jobs * min(60, s.linuxDiskGB)) GB disk")
+                Text("GitHub Linux jobs at once after saving").fontWeight(.medium).foregroundStyle(.primary)
+                Text("Public · \(plan.githubJobs(publicRepo: true)) at 4 CPUs and 16 GB each")
+                Text("Private · \(plan.githubJobs(publicRepo: false)) at 2 CPUs and 8 GB each")
+                if plan.slots > 0 && plan.githubJobs(publicRepo: true) == 0 {
+                    Text("For public jobs, allow 4 CPUs and 16 GB in both the total and per-job limits. Otherwise SuperCI tries the next runner.")
+                        .foregroundStyle(.orange)
+                }
+                Text("All jobs can use up to \(peak.cpus) CPUs and \(peak.memoryGB) GB of memory.")
                 Text("Job disks grow as needed. Shared images and caches use separate space.")
                 if let freeGB {
                     Text("With 10 GB kept free, job disks can use up to \(min(s.totalDiskGB, max(0, freeGB - 10))) GB in total.")
@@ -57,9 +64,6 @@ struct SettingsView: View {
                 } else {
                     Text("At least \(mac.cpus - peak.cpus) CPUs and \(mac.memoryGB - peak.memoryGB) GB left for this Mac.")
                 }
-                if s.cpus < 4 {
-                    Text("Default jobs will run with fewer than 4 CPUs.").foregroundStyle(.orange)
-                }
             }
         }
         .font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
@@ -72,7 +76,7 @@ struct SettingsView: View {
             HStack {
                 Text(said.isEmpty ? versions(host: host.1 ? host.0?.version : nil) : said).foregroundStyle(.secondary).font(.caption).lineLimit(3)
                 Spacer()
-                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!s.valid || s == Settings.saved)
+                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!s.valid || (s == Settings.saved && host.0?.room?.github_sizing == true))
             }.padding().background(.bar)
         }
         .frame(width: 510, height: min(680, (NSScreen.main?.visibleFrame.height ?? 800) - 60))
@@ -132,6 +136,16 @@ struct SettingsView: View {
                 Text("macOS jobs need about 60 GB while their image is made; Apple allows two at once.").foregroundStyle(.secondary).font(.caption)
             }
             Section {
+                Toggle("Update the app with the host", isOn: Binding(get: { autoUpdate }, set: { enabled in
+                    do {
+                        if enabled { try FileManager.default.removeItem(at: Self.optOut) }
+                        else {
+                            try FileManager.default.createDirectory(at: superciHome, withIntermediateDirectories: true)
+                            try Data().write(to: Self.optOut, options: .atomic)
+                        }
+                        autoUpdate = enabled
+                    } catch { said = error.localizedDescription }
+                }))
                 Toggle("Open SuperCI when you log in", isOn: $atLogin).onChange(of: atLogin) { _, on in
                     do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { said = error.localizedDescription }
                 }

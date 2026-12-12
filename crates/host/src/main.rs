@@ -15,6 +15,8 @@ mod cache;
 mod job;
 mod mirror;
 mod update;
+#[cfg(target_os = "macos")]
+mod app_update;
 mod service;
 mod vm;
 #[cfg(target_os = "macos")]
@@ -38,6 +40,7 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         capacity. Using all of it can slow down this computer and its jobs.
         --total-disk-gb limits the combined virtual size of running job disks. Shared images and caches
         use separate space. Without this flag only free disk space and the per-job limits apply.
+        --github-sizing=true uses GitHub's standard Linux sizes for public and private jobs.
         --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
@@ -194,7 +197,7 @@ const MACOS_DISK_GB: u64 = 100;
 
 /// Limits on concurrent jobs, each VM and all VMs together.
 #[derive(Clone, Debug, PartialEq)]
-struct Give { jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32 }
+struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32 }
 
 impl Give {
     fn of(args: &Args, cpus: u32, memory_mb: u64) -> Result<Give> {
@@ -209,7 +212,7 @@ impl Give {
             gb => (gb * 1024).min(memory_mb),
         };
         let total_disk_gb = args.get("total-disk-gb").map(|_| number("total-disk-gb", 0, 1_024_000)).transpose().step()?;
-        Ok(Give { total_disk_gb, jobs: number("jobs", 2, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
+        Ok(Give { github_sizing: args.get("github-sizing") == Some("true"), total_disk_gb, jobs: number("shared-jobs", number("jobs", 2, 64).step()?, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
             job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()? })
     }
     // Sparse disks can fill up later. Charge their entire size until the VM ends.
@@ -230,6 +233,7 @@ impl Give {
         let fit = (space / u64::from(self.job_disk_gb)).min(u64::from(jobs)) as u32;
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
+        if self.github_sizing { room["github_sizing"] = true.into() }
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
         if left.is_some() {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
@@ -459,7 +463,7 @@ impl Vms {
                 libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
             },
         }
-        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), key, d); let _ = std::fs::remove_dir_all(d); }
+        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), key, d, (vm.cpu, vm.memory_mb, vm.disk_gb)); let _ = std::fs::remove_dir_all(d); }
         true
     }
 
@@ -477,13 +481,14 @@ impl Vms {
 const LOGS_KEPT: usize = 20;
 
 /// An ended job's console, kept in `logs` (for why a job did not run, once its VM and folder are gone).
-fn keep_console(logs: &Path, name: &str, dir: &Path) {
+fn keep_console(logs: &Path, name: &str, dir: &Path, (cpu, memory_mb, disk_gb): (u32, u64, u64)) {
     // The VM's console (a Linux job's), then what its process said (a macOS job's has no other).
     let said: Vec<u8> = ["console.log", "job.log"].iter().filter_map(|f| std::fs::read(dir.join(f)).ok()).collect::<Vec<_>>().concat();
     if said.is_empty() { return }
     // (Not kept where it cannot be: nothing else depends on it.)
     let _ = std::fs::create_dir_all(logs);
-    let _ = std::fs::write(logs.join(format!("{name}.log")), said);
+    let header = format!("SuperCI allocation {cpu} {memory_mb} {disk_gb}\n");
+    let _ = std::fs::write(logs.join(format!("{name}.log")), [header.as_bytes(), &said].concat());
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| e.metadata().and_then(|m| m.modified()).ok().map(|t| (t, e.path()))).collect();
     kept.sort_by_key(|k| std::cmp::Reverse(k.0));
     for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(p); }
@@ -845,6 +850,10 @@ fn serve(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().ok();
     // (Versions that could not be moved to, and when.)
     let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
+    #[cfg(target_os = "macos")]
+    let mut menu_check = None::<std::time::Instant>;
+    #[cfg(target_os = "macos")]
+    let mut menu_task = None::<std::thread::JoinHandle<()>>;
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
     let (mut disk_short, mut macos_short) = (None, None);
@@ -932,13 +941,33 @@ fn serve(args: &Args) -> Result<()> {
             break Fail::Failed("This computer was removed from its CIs: no key is kept here. `superci-host serve --plane=…` joins one again.".into())
         }
         // The newest version its CIs' control plane run, at a quiet moment (no disk being made): none older for one CI
-        // when another runs a newer. A version that failed is tried again after an hour, the others meanwhile.
+        // when another runs a newer. A failed update backs off for an hour. It must not cause a downgrade to another CI.
         tried.retain(|_, at| at.elapsed() <= retry());
-        if let (Some(version), Some(exe)) = (newest(versions.iter().filter(|v| !tried.contains_key(*v))).cloned(), exe.as_ref()) {
-            if version != env!("CARGO_PKG_VERSION") && vms.quiet() {
+        if let (Some(version), Some(exe)) = (newest(versions.iter()).filter(|v| !tried.contains_key(*v)).cloned(), exe.as_ref()) {
+            #[cfg(target_os = "macos")]
+            if version == env!("CARGO_PKG_VERSION") && vms.quiet() && vms.running.is_empty()
+                && menu_check.is_none_or(|t| t.elapsed() >= retry()) {
+                menu_check = Some(std::time::Instant::now());
+                if let Some(app) = app_update::Installation::find(exe, &folder) {
+                    menu_task = Some(std::thread::spawn(move || {
+                        if let Err(e) = app.update() { println!("SuperCI for Mac could not update: {e}") }
+                    }));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            let menu_ready = menu_task.as_ref().is_none_or(|t| t.is_finished());
+            #[cfg(not(target_os = "macos"))]
+            let menu_ready = true;
+            if version != env!("CARGO_PKG_VERSION") && vms.quiet() && menu_ready {
                 println!("Updating to {version}, as {}.", if joined.len() > 1 { "the newest of its control planes" } else { "the control plane" });
                 match update::fetch(&version, exe) {
                     Ok(()) => {
+                        #[cfg(target_os = "macos")]
+                        if newest([&version, &env!("CARGO_PKG_VERSION").to_owned()].into_iter()) != Some(&version) {
+                            if let Some(app) = app_update::Installation::find(exe, &folder) {
+                                if let Err(e) = app.rollback(env!("CARGO_PKG_VERSION"), &version) { println!("SuperCI for Mac could not roll back: {e}") }
+                            }
+                        }
                         use std::os::unix::process::CommandExt;
                         let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
                         // exec returns only on failure. Restore the running binary for the next service start.
@@ -1138,8 +1167,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_keeps_the_allocation_and_both_logs_in_order() {
+        let dir = std::env::temp_dir().join(format!("superci-console-{}", std::process::id()));
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        keep_console(&logs, "empty", &dir, (4, 16384, 20));
+        assert!(!logs.exists());
+        std::fs::write(dir.join("console.log"), "assigned\n").unwrap();
+        std::fs::write(dir.join("job.log"), "finished\n").unwrap();
+        keep_console(&logs, "runner", &dir, (4, 16384, 20));
+        assert_eq!(std::fs::read_to_string(logs.join("runner.log")).unwrap(), "SuperCI allocation 4 16384 20\nassigned\nfinished\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn jobs_share_half_the_machine_by_default_and_can_use_all_of_it_when_requested() {
         let args = Args::of(["--memory-gb=4".into()]);
+        let restored = Give::of(&Args::of(["--jobs=1".into(), "--shared-jobs=16".into()]), 15, 24576).unwrap();
+        assert_eq!(restored.jobs, 16);
         let small = Give::of(&args, 3, 5930).unwrap();
         assert_eq!((small.memory_mb, small.job_memory_mb), (2965, 2965));
         let large = Give::of(&args, 8, 16384).unwrap();

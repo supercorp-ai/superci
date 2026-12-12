@@ -121,19 +121,20 @@ jobs:
       - id: key
         run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
-        id: programs
+        id: lookup
         with:
+          lookup-only: true
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ steps.programs.outputs.cache-hit != 'true' && 'aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown' || '' }}
+          targets: ${{ steps.lookup.outputs.cache-hit != 'true' && 'aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: coverage-prepare
-      # (Again after the Rust cache: one restored from an older key first empties target/ of what it did not keep.)
+      # Restore once, after the Rust cache has cleaned target/. All programs have explicit targets.
       - uses: actions/cache/restore@v4
-        if: steps.programs.outputs.cache-hit == 'true'
+        id: programs
         with:
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
@@ -259,7 +260,7 @@ jobs:
           google-chrome --version || { echo "No Chrome on this runner: the browser suite would skip itself." >&2; exit 1; }
           if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
           # shellcheck disable=SC2086
-          npx -y supercov@4.36.0 -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
+          npx -y supercov@5.1.0 -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -310,7 +311,7 @@ jobs:
           # code under test.)
           SUPERCOV_MUTANTS: "1"
         # shellcheck disable=SC2046
-        run: npx -y supercov@4.36.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $(cat "$RUNNER_TEMP/parts/${{ matrix.part }}.txt" "$RUNNER_TEMP/parts/sweeps.txt")
+        run: npx -y supercov@5.1.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $(cat "$RUNNER_TEMP/parts/${{ matrix.part }}.txt" "$RUNNER_TEMP/parts/sweeps.txt")
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -343,7 +344,7 @@ jobs:
           merge-multiple: true
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
-        run: npx -y supercov@4.36.0 merge
+        run: npx -y supercov@5.1.0 merge
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
@@ -424,13 +425,13 @@ jobs:
           # (The command named: supercov 4.29.18 refuses the measured run's own, every test's name after --exact, as
           # no stable Cargo invocation. It runs the #[ignore]d live tests too, which fail without their sign-ins: the
           # verdicts are reached, and the command exits 2 as they cannot gate.)
-          npx -y supercov@4.36.0 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast; code=$?
+          npx -y supercov@5.1.0 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast; code=$?
           # (This share's verdicts, as it says them: a share writes them into the measured run it was handed, the same
           # run for every share, so the shares' run folders laid over one another kept only the last one's. Its mutants
           # left alive, and its tally, are what the merge needs: a few kilobytes, not the measured run sent back.)
           mkdir -p share
-          npx -y supercov@4.36.0 runs latest mutants --status survived,no-coverage,timeout,error --format jsonl --output share/left-${{ matrix.shard }}.jsonl || true
-          npx -y supercov@4.36.0 runs latest mutants > share/tally-${{ matrix.shard }}.txt 2>&1 || true
+          npx -y supercov@5.1.0 runs latest mutants --status survived,no-coverage,timeout,error --format jsonl --output share/left-${{ matrix.shard }}.jsonl || true
+          npx -y supercov@5.1.0 runs latest mutants > share/tally-${{ matrix.shard }}.txt 2>&1 || true
           exit $code
       - uses: actions/upload-artifact@v4
         if: always()

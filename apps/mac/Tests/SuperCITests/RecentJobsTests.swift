@@ -18,6 +18,29 @@ final class RecentJobsTests: XCTestCase {
         XCTAssertNil(RecentJob(log: log, console: end))
     }
 
+    func testHistoryLinksOnlyToTheAssignedGithubRun() throws {
+        let start = "SuperCI allocation 4 16384 20\n2026-12-12 04:12:10Z: Running job: build\n"
+        let job = try XCTUnwrap(RecentJob(log: log, console: start + "SuperCI run acme/tools 42 VGVzdA==\n"))
+        XCTAssertEqual(job.source, "acme/tools · Test")
+        XCTAssertEqual(job.run?.absoluteString, "https://github.com/acme/tools/actions/runs/42")
+        XCTAssertEqual(job.allocation, "4 CPUs · 16 GB memory · 20 GB disk limit")
+        for bad in ["acme/.. 12", "https://example.org 1", "acme/tools 0", "a/b/c 12", "a/b nope"] {
+            XCTAssertNil(RecentJob(log: log, console: start + "SuperCI run " + bad)?.run)
+        }
+    }
+
+    func testOnlyKnownPrivateStandardJobsGetAnEstimate() {
+        let start = "SuperCI allocation 2 8192 20\n2026-12-12 04:12:10Z: Running job: build\n"
+        let done = "2026-12-12 04:13:11Z: Job build completed with result: Succeeded\n"
+        let run = "SuperCI run acme/tools 42 VGVzdA=="
+        let record = { (text: String) in RecentJob(log: self.log, console: text)?.githubEstimate }
+        XCTAssertEqual(record(start + done + run + " true"), 0.01)
+        XCTAssertNil(record(start + done + run + " false"))
+        XCTAssertNil(record(start + done + run))
+        XCTAssertNil(record(start + run + " true"))
+        XCTAssertNil(record(start.replacingOccurrences(of: "2 8192", with: "4 16384") + done + run + " true"))
+    }
+
     func testAppAndHostVersionsAreDistinct() {
         XCTAssertEqual(versions(app: "0.22.0", host: "0.23.5"), "SuperCI 0.22.0 · Host 0.23.5")
         XCTAssertEqual(versions(app: "0.23.5", host: "0.23.5"), "SuperCI 0.23.5")

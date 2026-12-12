@@ -51,9 +51,10 @@ pub const VENDORS: &[Vendor] = &[
     Vendor { word: "github", name: "GitHub", app: None, free: Free::Plan, cap: Cap::Budget, longest_min: 6 * 60, carrier: true, machines: &[
         // (26.04 first: GitHub's `ubuntu-latest` since 2026-11-19, so a job naming no Ubuntu gets it, as on SuperCI's
         // own machines.)
-        m("ubuntu-26.04", "linux", "x64", 2, 7, "ubuntu26", 1.0, 0.006),
-        m("ubuntu-24.04", "linux", "x64", 2, 7, "ubuntu24", 1.0, 0.006),
+        m("ubuntu-26.04", "linux", "x64", 2, 8, "ubuntu26", 1.0, 0.006),
+        m("ubuntu-24.04", "linux", "x64", 2, 8, "ubuntu24", 1.0, 0.006),
         m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0, 0.005),
+        m("ubuntu-26.04-arm", "linux", "arm64", 2, 8, "ubuntu26", 1.0, 0.005),
         m("windows-2025", "windows", "x64", 2, 7, "", 2.0, 0.01),
         m("macos-15", "macos", "arm64", 3, 7, "", 10.0, 0.062),
     ] },
@@ -137,6 +138,15 @@ impl Vendor {
         let mut found: Vec<&'static Machine> = self.machines.iter().filter(fits).filter(size).collect();
         found.sort_by_key(|m| m.cpu);
         found.first().copied()
+    }
+
+    /// GitHub assigns a different machine to the same Linux label in a public repo. Preserve the
+    /// existing two-CPU request as well: that label already runs on the larger machine there.
+    pub fn carrier_machine(&self, spec: &Spec, public: bool) -> Option<Machine> {
+        if self.word != "github" || !public || spec.os() != "linux" { return self.machine(spec, false).copied() }
+        if !matches!(spec.cpu, None | Some(2 | 4)) || spec.ram_gb.is_some_and(|ram| ram > 16) { return None }
+        let label = self.machine(&Spec { cpu: None, ram_gb: None, ..spec.clone() }, false)?;
+        Some(Machine { cpu: 4, ram_gb: 16, ..*label })
     }
 
     /// Its free amount in a few words ("3000 minutes a month", "a 30-day trial").
@@ -250,8 +260,17 @@ mod tests {
         let gh = vendor("github").unwrap();
         assert_eq!(gh.machine(&spec("superci/os=macos"), true).map(|m| m.label), Some("macos-15"));
         assert_eq!(gh.machine(&spec("superci/os=windows"), false).map(|m| m.label), Some("windows-2025"));
-        // GitHub's Ubuntu: `ubuntu-latest`'s 26.04 when none is named, 24.04 when that is (and on Arm, 24.04 only).
-        assert_eq!([gh.machine(&spec("superci"), false), gh.machine(&spec("superci/image=ubuntu24"), false), gh.machine(&spec("superci/arch=arm64"), false), gh.machine(&spec("superci/arch=arm64/image=ubuntu26"), false)].map(|m| m.map(|m| m.label)), [Some("ubuntu-26.04"), Some("ubuntu-24.04"), Some("ubuntu-24.04-arm"), None]);
+        // GitHub's Ubuntu: `ubuntu-latest`'s 26.04 when none is named, 24.04 when that is (and on Arm, 24.04 by default).
+        assert_eq!([gh.machine(&spec("superci"), false), gh.machine(&spec("superci/image=ubuntu24"), false), gh.machine(&spec("superci/arch=arm64"), false), gh.machine(&spec("superci/arch=arm64/image=ubuntu26"), false)].map(|m| m.map(|m| m.label)), [Some("ubuntu-26.04"), Some("ubuntu-24.04"), Some("ubuntu-24.04-arm"), Some("ubuntu-26.04-arm")]);
+        let arm = spec("superci/cpu=4/ram=16/arch=arm64/image=ubuntu26");
+        assert_eq!(gh.carrier_machine(&arm, true).map(|m| (m.label, m.cpu, m.ram_gb)), Some(("ubuntu-26.04-arm", 4, 16)));
+        assert_eq!(gh.carrier_machine(&arm, false), None);
+        assert!(gh.carrier_machine(&spec("superci/ram=17"), true).is_none());
+        assert!(gh.carrier_machine(&spec("superci/cpu=8"), true).is_none());
+        assert_eq!(gh.carrier_machine(&spec("superci/cpu=2"), true).unwrap().cpu, 4);
+        assert_eq!(gh.carrier_machine(&spec("superci"), false).unwrap().ram_gb, 8);
+        assert_eq!(gh.carrier_machine(&spec("superci/os=macos"), true).unwrap().cpu, 3);
+        assert_eq!(bs.carrier_machine(&spec("superci/cpu=4"), true), bs.carrier_machine(&spec("superci/cpu=4"), false));
         // Namespace's default profiles are 22.04: only for a machine that names no Ubuntu.
         let ns = vendor("namespace").unwrap();
         assert_eq!((ns.machine(&spec("superci/cpu=4"), false).map(|m| m.label), ns.machine(&spec("superci/cpu=4/image=ubuntu24"), false)), (Some("namespace-profile-default"), None));

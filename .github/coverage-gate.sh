@@ -5,7 +5,7 @@
 # each one's missing conditions in gaps/).
 # (Measurement limitations are not gaps: code the run could not attribute, said by supercov beside each file.)
 set -u
-npx -y supercov@4.36.0 runs latest files --limit 0 > gate-files.txt || { echo "supercov did not list the run's files" >&2; exit 1; }
+npx -y supercov@5.1.0 runs latest files --limit 0 > gate-files.txt || { echo "supercov did not list the run's files" >&2; exit 1; }
 short=$(awk '
   /^[^ ]/ { file = $0 }
   /^  uncovered:/ {

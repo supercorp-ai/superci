@@ -226,11 +226,12 @@ fn the_host_reports_the_shared_budget_and_caps_each_job_at_it() {
     let folder = temp("shared-budget");
     let (plane, asked) = scripted(vec![Some((401, REMOVED))]);
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--total-cpus=1", "--total-memory-gb=1", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", "/nowhere/vm")]);
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--github-sizing=true", "--total-cpus=1", "--total-memory-gb=1", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", "/nowhere/vm")]);
     assert!(code == Some(1) && said.contains("removed from the CI"), "{said}");
     let requests = asked.join().unwrap();
     let hello: serde_json::Value = serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
     let room = &hello["room"];
+    assert_eq!(room["github_sizing"], true);
     assert!(room["cpus"] == 1 && room["job_cpus"] == 1 && room["memory_mb"] == 1024 && room["job_memory_mb"] == 1024, "{room}");
 }
 
@@ -1449,6 +1450,36 @@ fn saying_kit(said: &str) -> std::path::PathBuf {
     let kit = failing_kit();
     std::fs::write(kit.join("cloud-hypervisor"), format!("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in file=*) echo '{said}' > \"${{a#file=}}\";; esac; done\n")).unwrap();
     kit
+}
+
+/// Disks left by 0.23.3. Only Slim needs a new disk to include the runner's ICU package.
+#[cfg(target_os = "linux")]
+#[test]
+fn slim_rebuilds_an_old_disk_without_icu_and_full_keeps_its_disk() {
+    let free = disk_test_space();
+    let reg = registry(images(), None, "");
+    for (image, tag) in [("slim", "act-26.04"), ("full", "full-26.04")] {
+        let folder = temp(image);
+        let disks = folder.join("disks");
+        std::fs::create_dir_all(&disks).unwrap();
+        // These registry fixtures have one manifest per tag, without an index.
+        let key = sha(format!("2 {tag}: latest:home/runner/").as_bytes());
+        let old = disks.join(format!("{}.ext4", key.trim_start_matches("sha256:")));
+        std::fs::write(&old, b"before the upgrade").unwrap();
+        let disk = |kit: &std::path::Path| {
+            let (code, said) = ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), &format!("--image={image}"), "--job-disk-gb=1"],
+                &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free)]);
+            assert_eq!(code, Some(0), "{said}");
+            std::path::PathBuf::from(said.lines().find(|line| line.ends_with(".ext4")).unwrap())
+        };
+        let current = if image == "slim" {
+            let made = disk(&saying_kit("build: /dev/vda made, 2 files"));
+            assert_ne!(made, old);
+            made
+        } else { old };
+        // Reusing a suitable disk must work even when no VM can start to make one.
+        assert_eq!(disk(&failing_kit()), current);
+    }
 }
 
 /// An image's disk said made by its builder VM: kept, and what the disks and layers before it left removed (but the

@@ -53,7 +53,7 @@ pub(super) const CARRIER_KEPT_MS: u64 = 30 * 60_000;
 pub const CARRIER_YML: &str = r#"# SuperCI's carrier runs one job on a provider's machine (superci.dev/docs/runner-services).
 # Commit this file on the default branch and each branch that uses the carrier.
 name: SuperCI
-run-name: ${{ inputs.workflow || 'SuperCI carrier' }} · ${{ inputs.job }}
+run-name: Carrier · ${{ inputs.workflow || 'SuperCI' }} · ${{ inputs.job }}
 on:
   workflow_dispatch:
     inputs:
@@ -70,7 +70,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     steps:
-      - name: Start the runner and wait for its job
+      - name: Run the assigned job on this machine
         if: runner.os != 'Windows'
         shell: bash
         env:
@@ -124,12 +124,25 @@ jobs:
           fi
           # (Given no job in 10 minutes, another runner took it: this one ends.)
           ( for i in $(seq 120); do sleep 5; grep -qs "Running job" "$log" && exit 0; done; echo "No job came in 10 minutes" >> "$log"; pkill -f "$dest/bin/Runner" ) >/dev/null 2>&1 &
-          echo "This machine runs one job. Follow its steps in the original workflow under the name after 'Running job'."
+          echo "Waiting for GitHub to assign one job to this machine. Provider time includes this wait."
+          echo "Follow the job named after 'Running job' in the original workflow at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions"
+          echo "This carrier runs the assigned job on the same machine. Its steps and result appear in the original workflow." >> "$GITHUB_STEP_SUMMARY" || true
+          (
+            while sleep 60 >/dev/null 2>&1; do
+              if grep -qs "Running job:" "$log"; then
+                echo "Running on this machine. Follow the original workflow for step logs."
+              else
+                echo "Still waiting for GitHub to assign a job."
+              fi
+            done
+          ) &
+          progress=$!
+          trap 'kill "$progress" 2>/dev/null || true' EXIT
           ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
           # GitHub can assign any waiting job with the requested label.
           sed -n 's/^.*Running job: /    /p' "$log" | head -1 >> "$GITHUB_STEP_SUMMARY" || true
           grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
-      - name: Start the runner and wait for its job (Windows)
+      - name: Run the assigned job on this machine (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -158,7 +171,9 @@ jobs:
             [IO.File]::WriteAllText($check, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($given.check)))
             $env:ACTIONS_RUNNER_HOOK_JOB_STARTED = $check
           }
-          Write-Host "This machine runs one job. Follow its steps in the original workflow under the name after 'Running job'."
+          Write-Host "Waiting for GitHub to assign one job to this machine. Provider time includes this wait."
+          Write-Host "Follow the job named after 'Running job' at $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "This carrier runs the assigned job on the same machine. Its steps and result appear in the original workflow." -ErrorAction SilentlyContinue
           Set-Location $dest
           & .\run.cmd --jitconfig $jit 2>&1 | ForEach-Object {
             Write-Host "  $_"
@@ -499,6 +514,7 @@ mod tests {
         let drop = CARRIER_YML.find("-u ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap();
         assert!(ask < drop && CARRIER_YML.contains("audience=superci") && CARRIER_YML.contains("id-token: write") && CARRIER_YML.contains("runs-on: ${{ inputs.runner }}"));
         assert!(!CARRIER_YML.contains("  push:") && CARRIER_YML.contains("  workflow_dispatch:"));
+        assert!(CARRIER_YML.contains("Still waiting for GitHub") && CARRIER_YML.matches("on the same machine").count() == 2);
         assert_eq!(CARRIER_YML, include_str!("../../../.github/workflows/superci.yml"));
         // The whole runner copied (GitHub's own machines keep its parts in versioned folders), its own output read.
         assert!(CARRIER_YML.contains(r#"[ -e "$root/bin/System.IO.FileSystem.DriveInfo.dll" ]"#) && CARRIER_YML.contains("tar -cf - --exclude=./_work") && CARRIER_YML.contains(r#"grep -qs "Listening for Jobs" "$log""#) && CARRIER_YML.contains(r#"dest="$HOME/.superci-carried/$GITHUB_RUN_ID""#) && !CARRIER_YML.contains("$RUNNER_TEMP/carried") && CARRIER_YML.contains("sudo -n mkdir -p /home/runner/work")

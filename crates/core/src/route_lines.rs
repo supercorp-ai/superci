@@ -31,7 +31,8 @@ fn read_variable(value: &str) -> Option<(String, String)> {
 
 /// GitHub's own label closest to a machine: where a fork's pull request runs.
 pub fn github_label(s: &Spec) -> &'static str {
-    match (s.os(), s.arch()) { ("windows", _) => "windows-latest", ("macos", _) => "macos-latest", (_, "arm64") => "ubuntu-24.04-arm", _ => "ubuntu-latest" }
+    match (s.os(), s.arch()) { ("windows", _) => "windows-latest", ("macos", _) => "macos-latest", (_, "arm64") if s.image.as_deref() == Some("ubuntu26") => "ubuntu-26.04-arm", (_, "arm64") => "ubuntu-24.04-arm",
+        _ if s.image.as_deref() == Some("ubuntu24") => "ubuntu-24.04", _ => "ubuntu-latest" }
 }
 
 /// The SuperCI label for one of GitHub's standard labels (`ubuntu-latest` is `base`: GitHub's standard machine for
@@ -162,6 +163,8 @@ mod tests {
     #[test]
     fn githubs_labels_and_superci_ones_map_both_ways() {
         let s = |l: &str| Spec::parse(l, "superci").unwrap().unwrap();
+        assert_eq!(github_label(&s("superci/arch=arm64/image=ubuntu26")), "ubuntu-26.04-arm");
+        assert_eq!(github_label(&s("superci/image=ubuntu24")), "ubuntu-24.04");
         assert_eq!([github_label(&s("superci/os=windows")), github_label(&s("superci/os=macos")), github_label(&s("superci/arch=arm64")), github_label(&s("superci/cpu=8"))], ["windows-latest", "macos-latest", "ubuntu-24.04-arm", "ubuntu-latest"]);
         let from = |l: &str| from_github(l, "superci");
         // (`ubuntu-latest` is SuperCI's plain label: GitHub's standard machine for the repository, with no size said.)

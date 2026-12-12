@@ -82,6 +82,17 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     // (The measured run's values, for init: the kernel gives it what it does not know as its environment.)
     let measured: String = evidence().iter().chain(&[("SUPERCOV_CONTAINER".to_string(), "1".to_string())]).filter(|_| !evidence().is_empty())
         .map(|(k, v)| format!(" {k}={v}")).chain(given.env.iter().map(|e| format!(" {e}"))).collect();
+    // Supercov switches the mutant in the process running the code. Init is in the guest.
+    // Forward only that switch and its hit limit, and use the shared root for the result.
+    let mut measured = measured;
+    for key in ["SUPERCOV_ACTIVE_MUTANT", "SUPERCOV_MUTANT_HIT_LIMIT"] {
+        if let Ok(value) = std::env::var(key) {
+            assert!(!value.contains(char::is_whitespace));
+            measured.push_str(&format!(" {key}={value}"));
+        }
+    }
+    let results = std::env::var_os("SUPERCOV_STRONG_RESULTS");
+    if results.is_some() { measured.push_str(" SUPERCOV_STRONG_RESULTS=/.mutant"); }
     let mut ch = Command::new(kit.join("cloud-hypervisor"));
     ch.args(["--kernel", &kit.join("vmlinux").to_string_lossy()])
         .args(["--cmdline", &format!("console=ttyS0 quiet panic=-1 root=superci rootfstype=virtiofs rw init=/init{measured}")])
@@ -105,6 +116,17 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     eprintln!("cloud-hypervisor ended {} after {:.2} s", ch.wait().unwrap(), t.elapsed().as_secs_f64());
     watch.join().unwrap();
     stop(virtiofsd);
+    if let Some(results) = results {
+        for suffix in [".reached", ".timeouts.jsonl"] {
+            let from = root.join(format!(".mutant{suffix}"));
+            if let Ok(bytes) = std::fs::read(&from) {
+                let mut to = results.clone();
+                to.push(suffix);
+                std::fs::OpenOptions::new().create(true).append(true).open(to).unwrap().write_all(&bytes).unwrap();
+                std::fs::remove_file(from).unwrap();
+            }
+        }
+    }
     carry_evidence(root);
     lines
 }

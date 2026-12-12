@@ -143,6 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func room(_ r: Room) -> String {
         var parts = ["Room: \(count(r.linuxCount, "default Linux job"))"]
+        if r.github_sizing == true {
+            parts = ["Linux · \(r.githubCount(publicRepo: true)) public or \(r.githubCount(publicRepo: false)) private"]
+        }
         if let m = r.macCount { parts[0] += " or \(m) macOS" }
         if let f = r.free_disk_gb { parts.append("\(f) GB free") }
         return parts.joined(separator: " · ")

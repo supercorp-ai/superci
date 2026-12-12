@@ -4,6 +4,36 @@ import XCTest
 final class CapacityTests: XCTestCase {
     let mac = Resources(cpus: 15, memoryGB: 24)
 
+    func testRollbackKeepsTheJoinedHostAndRestoresMissingPrograms() {
+        XCTAssertFalse(installHost(current: [0,23,5], bundled: [0,23,6], joined: true))
+        XCTAssertTrue(installHost(current: [], bundled: [0,23,6], joined: true))
+        XCTAssertTrue(installHost(current: [0,23,5], bundled: [0,23,6], joined: false))
+        XCTAssertFalse(installHost(current: [0,23,7], bundled: [0,23,6], joined: false))
+    }
+
+    func testGithubDefaultsRespectSharedLimitsAndExplicitCaps() {
+        var s = Settings(jobs: 16, cpus: 7, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac.half, totalDiskGB: 120)
+        XCTAssertTrue(s.flags.contains("--github-sizing=true"))
+        XCTAssertTrue(s.flags.contains("--shared-jobs=16"))
+        XCTAssertTrue(s.flags.contains("--jobs=1"))
+        s.macosJobs = 2
+        XCTAssertTrue(s.flags.contains("--macos-jobs=1"))
+        s.totalDiskGB = 99
+        XCTAssertTrue(s.flags.contains("--macos-jobs=0"))
+        s.totalDiskGB = 120
+        s.macosJobs = 0
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 1)
+        s.total = mac
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 3)
+        s.memoryGB = 16
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 1)
+        XCTAssertEqual(s.capacity(freeGB: 29).githubJobs(publicRepo: false), 0)
+        s.cpus = 3
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
+    }
+
     func testExistingSettingsKeepHalfUntilChanged() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

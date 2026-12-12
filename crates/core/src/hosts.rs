@@ -131,6 +131,8 @@ impl DiskBudget {
 /// (A job's disk is given whole: a computer keeps `DISK_KEPT_GB` free besides.)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus: u32, pub job_memory_mb: u64, pub job_disk_gb: u32,
+    /// Set by the Mac app on saving the shared limits. Older hosts retain their configured defaults.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub github_sizing: bool,
     /// Its free disk where its jobs' disks go (GB), when it says it: why it has no room, when that is too little.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub free_disk_gb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub disk_budget: Option<DiskBudget>,
@@ -195,6 +197,16 @@ impl Host {
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
+    fn fit_job(&self, spec: &Spec, public: Option<bool>) -> std::result::Result<Size, String> {
+        let mut c = self.capacity();
+        if self.room.github_sizing && spec.os() == "linux" {
+            if let Some(public) = public {
+                c.std_cpu = if public { 4 } else { 2 };
+                c.std_ram_gb = 4 * c.std_cpu;
+            }
+        }
+        c.fit(spec)
+    }
     /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
     /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less; macOS VMs too where it takes them.
     pub fn capacity(&self) -> Capacity {
@@ -405,23 +417,58 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
 /// What machine a runner of computers can give `spec`: its size on the first of its computers that are on and could
 /// run it (whether one has room now is for `offer`), or why not, and whether that is for now only (none of its
 /// computers is on) or for good (too large for each, or of another architecture).
-pub fn fit(hosts: &[Host], spec: &Spec, now: u64) -> std::result::Result<Size, (bool, String)> {
+pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::result::Result<Size, (bool, String)> {
     // (Each with whether it is of the job's architecture and system: why one of those cannot run it is said first, not
     // that another computer is of another architecture.)
-    let tried: Vec<(bool, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| { let c = h.capacity(); (c.arch.iter().any(|a| a == spec.arch()) && c.os.iter().any(|o| o == spec.os()), c.fit(spec)) }).collect();
+    let tried: Vec<(bool, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| { let c = h.capacity(); (c.arch.iter().any(|a| a == spec.arch()) && c.os.iter().any(|o| o == spec.os()), h.fit_job(spec, public)) }).collect();
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
     let why = || tried.iter().filter(|t| t.0).chain(tried.iter()).find_map(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
+/// No delay for a free computer, an image still being made, or a busy VM that has not been told to stop.
+pub async fn finishing(store: &dyn Store, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> Result<bool> {
+    let mut pending = Vec::new();
+    for h in hosts.iter().filter(|h| h.on(now)) {
+        let Ok(size) = h.fit_job(spec, public) else { continue };
+        if h.room.takes(size, spec.os() == "macos") { return Ok(false) }
+        if spec.os() == "linux" && h.making.is_empty() && now.saturating_sub(h.last_ms) <= 2 * ASK_S * 1000 {
+            pending.extend(h.running.iter().map(|name| work_key(&h.id, name)));
+        }
+    }
+    if pending.is_empty() { return Ok(false) }
+    Ok(store.get_many(&pending).await?.iter().flatten().any(|s| serde_json::from_str::<Offer>(s).is_ok_and(|o| o.stop)))
+}
+
+/// Median wall time for the same successful job and label, by host id. Require at least two observations.
+/// Includes setup and cache effects. Never use another repository's timings.
+pub fn durations(job: &crate::plane::Job, recent: &[crate::plane::Job]) -> std::collections::BTreeMap<String, u64> {
+    let mut samples = std::collections::BTreeMap::<String, Vec<u64>>::new();
+    for j in recent {
+        if j.repo != job.repo || j.workflow != job.workflow || j.name != job.name || j.label != job.label
+            || j.conclusion.as_deref() != Some("success") || j.computer.is_none() || j.ran.is_some_and(|id| id != j.job_id) { continue }
+        let (Some((host, _)), Some(start), Some(end)) = (j.machine_id.as_deref().and_then(|id| id.split_once('/')), j.launched_ms, j.ended_ms) else { continue };
+        if end > start { samples.entry(host.into()).or_default().push(end - start) }
+    }
+    samples.into_iter().filter(|(_, s)| s.len() >= 2).map(|(h, mut s)| {
+        s.sort_unstable();
+        let mid = s.len() / 2;
+        (h, s[mid].midpoint(s[(s.len() - 1) / 2]))
+    }).collect()
+}
+
 /// Offers a job's machine to the computer of `runner` with the most room for it: that computer's id and name, or none when
 /// none is on with room now (all busy, or the room taken by another job a moment before). Its room is taken at once, so that the next job goes elsewhere until it asks again.
-pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value) -> Result<Option<(String, String, Size)>> {
+pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name: &str, job: &str, work: Value, public: Option<bool>, times: &std::collections::BTreeMap<String, u64>) -> Result<Option<(String, String, Size)>> {
     // (Room taken by another job at the same moment, as a run's jobs all come at once: its computers read again and
     // tried again, a few times, before the job goes on to the next row.)
     for _ in 0..OFFER_TRIES {
-        let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.capacity().fit(spec).ok().filter(|s| h.room.takes(*s, spec.os() == "macos")).map(|s| (h, s))).collect();
+        let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.room.takes(*s, spec.os() == "macos")).map(|s| (h, s))).collect();
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
+        // Compare only like-for-like observations. With cold hosts use free capacity as before.
+        if hosts.iter().all(|(h, _)| times.contains_key(&h.id)) {
+            hosts.sort_by_key(|(h, _)| times[&h.id]);
+        }
         // (None with room: none; one whose room another took meanwhile: all read again.)
         let mut lost = false;
         for (h, size) in hosts {
@@ -519,6 +566,74 @@ mod tests {
         assert!(room.takes(size, false));
     }
 
+    #[test]
+    fn github_sizes_never_shrink_to_fit_a_computer() {
+        let mut h: super::Host = serde_json::from_value(serde_json::json!({
+            "id": "h1", "runner": "computers", "machine": { "name": "Mac", "os": "macos", "arch": "arm64", "cpus": 15, "memory_mb": 24576, "version": "0.23.6" },
+            "key_hash": "", "by": "", "joined_ms": 1, "last_ms": 1, "room": { "jobs": 3, "cpus": 7, "memory_mb": 12288, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20 }
+        })).unwrap();
+        let spec = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
+        let size = |h: &super::Host, public| h.fit_job(&spec, public).map(|s| (s.cpu, s.ram_gb));
+        assert_eq!(size(&h, Some(true)), Ok((4, 8)));
+        h.room.github_sizing = true;
+        assert_eq!(size(&h, None), Ok((4, 8)));
+        assert_eq!(size(&h, Some(false)), Ok((2, 8)));
+        assert!(size(&h, Some(true)).is_err());
+        let custom = crate::spec::Spec { cpu: Some(1), ram_gb: Some(3), ..spec.clone() };
+        let explicit = h.fit_job(&custom, Some(true)).unwrap();
+        assert_eq!((explicit.cpu, explicit.ram_gb), (1, 3));
+        h.room.job_memory_mb = 16384;
+        assert_eq!(size(&h, Some(true)), Ok((4, 16)));
+        assert!(!h.room.takes(h.fit_job(&spec, Some(true)).unwrap(), false));
+        h.room.job_cpus = 3;
+        assert!(size(&h, Some(true)).is_err());
+        h.room.job_cpus = 1;
+        assert!(size(&h, Some(false)).is_err());
+    }
+
+    #[test]
+    fn only_a_finishing_host_can_delay_fallback_and_only_comparable_jobs_guide_placement() {
+        use futures::executor::block_on;
+        use crate::plane::Job;
+        let store = Mem::default();
+        let now = 100_000;
+        let spec = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
+        let mut host: super::Host = serde_json::from_value(serde_json::json!({ "id":"a","runner":"computers","machine":{"name":"A","os":"macos","arch":"arm64","cpus":8,"memory_mb":16384,"version":"0.23.5"},
+            "key_hash":"","by":"","joined_ms":1,"last_ms":now,"running":["old"],"room":{"jobs":0,"cpus":4,"memory_mb":16384,"job_cpus":4,"job_memory_mb":16384,"job_disk_gb":20}
+        })).unwrap();
+        let finishing = |h: &super::Host| block_on(super::finishing(&store, std::slice::from_ref(h), &spec, now, Some(true))).unwrap();
+        assert!(!finishing(&host));
+        store.0.borrow_mut().insert("hwork:a:old".into(), serde_json::json!({"name":"old","job":"job:1","work":{},"cpu":4,"ram_gb":16,"disk_gb":20,"at_ms":1,"taken_ms":2,"stop":true}).to_string());
+        assert!(finishing(&host));
+        host.making.insert("image".into(), "downloading".into());
+        assert!(!finishing(&host));
+        host.making.clear();
+        host.last_ms -= 6000;
+        assert!(finishing(&host));
+        host.last_ms -= 1;
+        assert!(!finishing(&host));
+        host.last_ms = now;
+        host.room.jobs = 1;
+        assert!(!finishing(&host));
+        store.0.borrow_mut().insert("host:a".into(), crate::io::json(&host));
+        host.id = "b".into();
+        host.room.jobs = 2;
+        store.0.borrow_mut().insert("host:b".into(), crate::io::json(&host));
+        let j = Job { repo: "org/repo".into(), workflow:"Test".into(), name:"build".into(), label:"superci".into(), ..Job::default() };
+        let sample = |id: &str, end| Job { computer: Some(id.into()), machine_id: Some(format!("{id}/runner")), launched_ms: Some(10), ended_ms: Some(end), conclusion: Some("success".into()), ..j.clone() };
+        let times = super::durations(&j, &[sample("a",30),sample("a",20),sample("b",60),sample("b",70),sample("c",20),
+            sample("a",10), Job { ran:Some(2), ..sample("a",200) }, Job { computer:None, ..sample("a",200) },
+            Job { label:"large".into(), ..sample("a",200) }, Job { machine_id:None, ..sample("a",200) },
+            Job { name:"test".into(), ..sample("a",200) }, Job { workflow:"Coverage".into(), ..sample("a",200) },
+            Job { repo:"other/repo".into(), ..sample("a",200) }, Job { conclusion:Some("failure".into()), ..sample("a",300) }]);
+        assert_eq!(times, [("a".into(),15),("b".into(),55)].into());
+        let cold = block_on(super::offer(&store, now, "computers", &spec, "cold", "job:1", serde_json::json!({}), Some(true), &[("a".into(), 15)].into())).unwrap().unwrap();
+        assert_eq!(cold.0, "b");
+        store.0.borrow_mut().insert("host:b".into(), crate::io::json(&host));
+        let chosen = block_on(super::offer(&store, now, "computers", &spec, "new", "job:2", serde_json::json!({}), Some(true), &times)).unwrap().unwrap();
+        assert_eq!(chosen.0, "a");
+    }
+
     /// A run's jobs come at once: one whose room on a computer another took a moment before is offered there again,
     /// a few times, before it goes on to the next row; a computer with no room left, none.
     #[test]
@@ -527,7 +642,7 @@ mod tests {
         let host = serde_json::json!({ "id": "h1", "runner": "computers", "machine": { "name": "MacBook Pro", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 36_864, "version": "0.23.3" },
             "key_hash": "", "by": "", "joined_ms": now, "last_ms": now, "room": { "jobs": 3, "cpus": 12, "memory_mb": 24_576, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20 } });
         let spec = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
-        let offer = |store: &Mem, name: &str| futures::executor::block_on(super::offer(store, now, "computers", &spec, name, "job:1", serde_json::json!({}))).unwrap();
+        let offer = |store: &Mem, name: &str| futures::executor::block_on(super::offer(store, now, "computers", &spec, name, "job:1", serde_json::json!({}), None, &Default::default())).unwrap();
         let store = Mem::default();
         store.0.borrow_mut().insert("host:h1".into(), host.to_string());
         // Two swaps lost (two other jobs took its room): the third try takes the last of it.

@@ -19,13 +19,16 @@ let superciHome: URL = {
 }()
 
 /// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app in SuperCI's
-/// folder (it updates itself to its control plane's version, which it could not inside the signed app), copied again
-/// when the app's is newer.
+/// folder (it updates itself to its control plane's version, which it could not inside the signed app), installed once. A joined host follows the control plane, including a rollback.
+func installHost(current: [Int], bundled: [Int], joined: Bool) -> Bool {
+    current.isEmpty || (!joined && current.lexicographicallyPrecedes(bundled))
+}
+
 let hostProgram: URL? = {
     if let p = ProcessInfo.processInfo.environment["SUPERCI_HOST_PROGRAM"], !p.isEmpty { return URL(fileURLWithPath: p) }
     guard let inside = Bundle.main.url(forResource: "superci-host", withExtension: nil) else { return nil }
     let copy = superciHome.appendingPathComponent("bin/superci-host")
-    if version(of: copy).lexicographicallyPrecedes(version(of: inside)) {
+    if installHost(current: version(of: copy), bundled: version(of: inside), joined: HostProgram.joined) {
         let fm = FileManager.default
         try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
         let part = copy.appendingPathExtension("part")
@@ -79,6 +82,7 @@ struct Room: Decodable {
     let memory_mb: Int
     let job_cpus: Int
     let job_memory_mb: Int
+    let github_sizing: Bool?
     let free_disk_gb: Int?
     let notes: [String]?
 
@@ -88,6 +92,9 @@ struct Room: Decodable {
                  perJob: Resources(cpus: job_cpus, memoryGB: job_memory_mb / 1024))
     }
     var linuxCount: Int { min(linux_jobs ?? jobs, capacity.jobs) }
+    func githubCount(publicRepo: Bool) -> Int {
+        min(linux_jobs ?? jobs, capacity.githubJobs(publicRepo: publicRepo))
+    }
     var macCount: Int? { macos_jobs.map { min($0, capacity.jobs) } }
 }
 
@@ -214,6 +221,12 @@ struct Capacity {
         guard standard.cpus > 0, standard.memoryGB > 0 else { return 0 }
         return min(slots, available.cpus / standard.cpus, available.memoryGB / standard.memoryGB)
     }
+    func githubJobs(publicRepo: Bool) -> Int {
+        let cpu = publicRepo ? 4 : 2
+        let ram = 4 * cpu
+        guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
+        return min(slots, available.cpus / cpu, available.memoryGB / ram)
+    }
     // Upper bounds for jobs with explicit resource requests, which can differ in size.
     var peak: Resources {
         Resources(cpus: min(available.cpus, slots * perJob.cpus),
@@ -271,7 +284,14 @@ struct Settings: Equatable {
     }
 
     var flags: [String] {
-        ["--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
-         "--total-disk-gb=\(totalDiskGB)", "--jobs=\(jobs)", "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)", "--macos-jobs=\(macosJobs)", "--image=\(slim ? "slim" : "full")"]
+        // A service rolled back before shared limits ignores the newer flags. Its legacy slot count
+        // must be safe even when every job uses its largest allowed CPU, memory and disk allocation.
+        let macSlots = min(macosJobs, totalDiskGB / 100)
+        let disk = max(linuxDiskGB, macSlots > 0 ? 100 : 0)
+        let legacy = max(1, min(jobs, total.cpus / cpus, total.memoryGB / memoryGB, totalDiskGB / disk))
+        return ["--github-sizing=true", "--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
+                "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(jobs)",
+                "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)",
+                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"]
     }
 }
