@@ -475,6 +475,9 @@ pub struct Job {
     /// Since when it waits for spot at the account's spot limit, while SuperCI's own machines that just ended still
     /// count toward it (`SPOT_LIMIT_WAIT_MS` at most, then the next place in the order).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub spot_limit_wait: Option<u64>,
+    /// Since when it waits for spot because AWS refused its spot requests for their rate (`RequestLimitExceeded`)
+    /// after a launch's own waits (`SPOT_THROTTLE_WAIT_MS` at most, then the next place in the order).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub spot_throttle_wait: Option<u64>,
     /// How long it waited for that before its machine was asked for (its start says the wait apart from AWS's part).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub spot_waited_ms: Option<u64>,
     /// What machines it had before this one cost (each one that never took it, stopped for a new one: `again`).
@@ -846,6 +849,11 @@ const AT_LIMIT: &str = "at the AWS account's limits: ";
 /// it (AWS counts a machine until it has shut down): asked again every 20 seconds, for this long, before the next
 /// place in the order (on-demand machines cost two to three times as much).
 const SPOT_LIMIT_WAIT_MS: u64 = 120_000;
+/// How long a job whose spot requests AWS refused for their rate goes on asking for spot, in longer and longer waits
+/// spread by job, before the next place in the order (on-demand costs about 2.5 times spot for the whole run; AWS's
+/// bucket for launches refills at 2 a second, so a burst of jobs gets through within this).
+const SPOT_THROTTLE_WAIT_MS: u64 = 60_000;
+const SPOT_THROTTLE_WAITING: &str = "waiting: AWS asked SuperCI to slow down its spot requests (RequestLimitExceeded); spot is asked again in a moment, the next place in the order after a minute";
 const SPOT_LIMIT_WAITING: &str = "waiting: your AWS spot limit is reached while machines of SuperCI's that just ended still count toward it; spot is asked again in 20 seconds, on-demand after two minutes";
 
 /// How a try ends for a job kept off spot machines whose on-demand machine the account's limit refused (followed by
@@ -4813,6 +4821,8 @@ impl<'a> ControlPlane<'a> {
             // What each place said where starting the machine failed.
             let mut failures: Vec<(String, String)> = vec![];
             let (mut more_spot, mut gone) = (false, false);
+            // Whether AWS refused a spot request for its rate to the end of the launch's own waits (see `SPOT_THROTTLE_WAIT_MS`).
+            let mut throttled = false;
             let mut places = places.into_iter().enumerate();
             loop {
                 let Some((at, (place, runner, size))) = places.next() else { break };
@@ -4828,6 +4838,20 @@ impl<'a> ControlPlane<'a> {
                         job.error = Some(SPOT_LIMIT_WAITING.into());
                         self.keep(&key, &*job).await?;
                         return self.timer.wake_in(20_000).await;
+                    }
+                }
+                // Spot refused for the rate of requests: spot again after a wait, longer each time and spread by job
+                // (not all at once again), for a minute before the next place.
+                if throttled && !self.config.records.aws_spot(&place) {
+                    let since = *job.spot_throttle_wait.get_or_insert(now);
+                    let left = (since + SPOT_THROTTLE_WAIT_MS).saturating_sub(now);
+                    if left > 0 {
+                        let pause = ((now - since) / 2).clamp(2_000, 15_000).saturating_add((job.job_id % 8) * 250).min(left.max(1_000));
+                        job.state = "waiting".into();
+                        job.error = Some(SPOT_THROTTLE_WAITING.into());
+                        job.held_until_ms = Some(now + pause);
+                        self.keep(&key, &*job).await?;
+                        return self.timer.wake_in(pause).await;
                     }
                 }
                 job.cloud = cloud_of(&place, &runner);
@@ -4965,10 +4989,11 @@ impl<'a> ControlPlane<'a> {
                             let more = told.more && !on_demand && job.spot_rounds < 2;
                             // A spot pool with no machine now is remembered, for the jobs that come next.
                             if !on_demand { for (kind, zone, said) in &told.refused { if said == "InsufficientInstanceCapacity" && !zone.is_empty() { let _ = self.store.put(&pool_key(a.account(), region, kind, zone), now.to_string()).await; } } }
-                            // Still refused for the rate of requests after its waits: for a spot machine that is no
-                            // room for it just now, said as that with the job (it goes on down the order, to an
-                            // on-demand machine unless the order says otherwise, rather than wait a minute more).
+                            // Still refused for the rate of requests after its waits: the next spot region, and with
+                            // none left the job waits and asks for spot again (`SPOT_THROTTLE_WAIT_MS`) before it goes on
+                            // down the order. Said with the job, should it end up on-demand.
                             if !on_demand && machine.as_ref().is_err_and(|e| e.starts_with("RequestLimitExceeded")) {
+                                throttled = true;
                                 quota_only = false;
                                 answers.push(said("RequestLimitExceeded"));
                                 last = said(machine.as_ref().err().map(String::as_str).unwrap_or_default());
@@ -5223,7 +5248,8 @@ impl<'a> ControlPlane<'a> {
                 }
             };
             job.state = "launched".into();
-            if let Some(since) = job.spot_limit_wait.take() { job.spot_waited_ms = Some(began.saturating_sub(since)) }
+            if let Some(since) = job.spot_limit_wait.take().or(job.spot_throttle_wait.take()) { job.spot_waited_ms = Some(began.saturating_sub(since)) }
+            job.spot_throttle_wait = None;
             job.launched_ms = Some(self.clock.now_ms());
             job.machine_id = Some(machine_id);
             // Its CPUs are the machine's (AWS may give a larger size than asked when the family has no such size).

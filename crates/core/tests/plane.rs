@@ -4414,25 +4414,68 @@ fn a_control_plane_is_called_what_it_is_named_where_people_read_it() {
 }
 
 #[test]
-fn a_spot_request_refused_for_its_rate_to_the_end_goes_on_demand_and_says_why() {
-    // Five jobs queued at once in an account AWS lets ask for few machines in a moment (seen on 13 October 2026):
-    // the spot request is refused for its rate however often it is asked again.
+fn a_spot_request_refused_for_its_rate_to_the_end_waits_on_spot_a_minute_then_goes_on_demand_and_says_why() {
+    // Five jobs queued at once in an account AWS lets ask for few machines in a moment (seen on 13 October 2026; and
+    // 25 of 50 launches refused in a burst of 30 jobs, issue #64): the spot request is refused for its rate however
+    // often it is asked again.
     let clouds = With(FakeClouds::default(), |_: &Request, body: &str| (body.contains("Action=RunInstances") && body.contains("MarketType=spot")).then(|| aws_refuses("RequestLimitExceeded")));
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
-    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(webhook("queued", None)));
-    // Asked for the same pool again after each wait (not from the first pool anew), then no more: the job goes on
-    // down the order to an on-demand machine, and keeps why it is not on a spot one.
-    let tried = launches(&clouds.0);
-    let spot: Vec<_> = tried.iter().filter(|l| field(l, "InstanceMarketOptions.MarketType") == "spot").collect();
-    assert!(spot.len() == 1 + superci_core::aws::MAX_WAITS as usize && spot.iter().all(|l| l == &spot[0]), "{} spot requests", spot.len());
-    assert_eq!(wakes.1.borrow().len(), superci_core::aws::MAX_WAITS as usize);
+    // Asked for the same pool again after each wait (not from the first pool anew), then the job waits on spot: no
+    // on-demand machine yet.
+    let spot = || launches(&clouds.0).into_iter().filter(|l| field(l, "InstanceMarketOptions.MarketType") == "spot").collect::<Vec<_>>();
+    let first = spot();
+    assert!(first.len() == 1 + superci_core::aws::MAX_WAITS as usize && first.iter().all(|l| l == &first[0]), "{} spot requests", first.len());
+    assert_eq!(launches(&clouds.0).len(), first.len(), "no on-demand machine yet");
     let j = job(&store, 7);
-    assert_eq!((j["state"].as_str(), j["on_demand"].as_bool()), (Some("launched"), Some(true)), "{j}");
+    assert_eq!((j["state"].as_str(), j.get("on_demand")), (Some("waiting"), None), "{j}");
+    assert!(j["error"].as_str().unwrap().starts_with("waiting: AWS asked SuperCI to slow down its spot requests"), "{j}");
+    // Held until its wait is over, longer each time: an alarm before that asks nothing.
+    let held = |j: &serde_json::Value| j["held_until_ms"].as_u64().unwrap() - clock.0.get();
+    let mut pauses = vec![held(&j)];
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(spot().len(), first.len());
+    while job(&store, 7)["state"] == "waiting" {
+        clock.0.set(clock.0.get() + pauses.last().unwrap());
+        block_on(plane.alarm()).unwrap();
+        let j = job(&store, 7);
+        if j["state"] == "waiting" { pauses.push(held(&j)) }
+        assert!(pauses.len() < 20, "{pauses:?}");
+    }
+    // (The last only what is left of the minute.)
+    assert!(pauses[0] >= 2_000 && pauses[..pauses.len() - 1].windows(2).all(|w| w[1] >= w[0]) && pauses[pauses.len() - 2] > pauses[0], "{pauses:?}");
+    let waited: u64 = pauses.iter().sum();
+    assert!((60_000..75_000).contains(&waited), "{pauses:?}");
+    // Then on down the order to an on-demand machine, keeping why it is not on a spot one and how long it waited.
+    let j = job(&store, 7);
+    assert_eq!((j["state"].as_str(), j["on_demand"].as_bool(), j.get("spot_throttle_wait")), (Some("launched"), Some(true), None), "{j}");
     assert!(j["spot_refused"].as_str().is_some_and(|s| s.contains("RequestLimitExceeded")), "{j}");
+    assert!(j["spot_waited_ms"].as_u64().is_some_and(|w| w >= 60_000), "{j}");
+}
+
+#[test]
+fn a_spot_request_refused_for_its_rate_a_while_gets_its_spot_machine_after_waiting() {
+    // AWS refuses spot for the rate until `calm`.
+    let calm = std::cell::Cell::new(false);
+    let clouds = With(FakeClouds::default(), |_: &Request, body: &str| (!calm.get() && body.contains("Action=RunInstances") && body.contains("MarketType=spot")).then(|| aws_refuses("RequestLimitExceeded")));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(webhook("queued", None)));
+    assert_eq!(job(&store, 7)["state"], "waiting");
+    calm.set(true);
+    clock.0.set(clock.0.get() + 20_000);
+    block_on(plane.alarm()).unwrap();
+    let j = job(&store, 7);
+    assert_eq!((j["state"].as_str(), j.get("on_demand"), j.get("spot_throttle_wait"), j.get("held_until_ms"), j["spot_waited_ms"].as_u64()), (Some("launched"), None, None, None, Some(20_000)), "{j}");
 }
 
 #[test]
@@ -10109,7 +10152,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_github_never_told_of_is_found_by_asking_and_gets_its_machine,
         a_control_plane_answers_to_the_labels_set_for_it_the_new_one_and_the_ones_before,
         a_control_plane_is_called_what_it_is_named_where_people_read_it,
-        a_spot_request_refused_for_its_rate_to_the_end_goes_on_demand_and_says_why,
+        a_spot_request_refused_for_its_rate_to_the_end_waits_on_spot_a_minute_then_goes_on_demand_and_says_why,
+        a_spot_request_refused_for_its_rate_a_while_gets_its_spot_machine_after_waiting,
         a_launch_aws_refuses_for_its_request_rate_is_asked_again_in_place,
         a_job_that_began_on_anothers_runner_gets_no_machine_again_and_an_ended_machine_stays_in_the_books,
         a_machine_nobody_waits_for_is_ended_at_the_first_sweep_after_it_had_time_to_come_up,
