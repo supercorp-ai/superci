@@ -60,16 +60,18 @@ work() {
   cat > Dockerfile <<'DF'
 ARG ALPINE BUSYBOX
 FROM $ALPINE AS build
-RUN --mount=type=cache,target=/var/cache/apk apk add --no-cache jq > /dev/null && jq --version > /jq-version
+# Reuse an installed package across two mounts without fetching anything from Alpine.
+RUN --network=none --mount=type=cache,target=/cache cp /bin/busybox /cache/busybox
+RUN --network=none --mount=type=cache,target=/cache cmp /bin/busybox /cache/busybox && /cache/busybox sha256sum /cache/busybox > /checksum
 RUN mkdir -p /out && echo built > /out/built && ln -s built /out/link && rm -f /etc/motd
 FROM $BUSYBOX
 COPY --from=build /out /out
-COPY --from=build /jq-version /jq-version
+COPY --from=build /checksum /checksum
 COPY hello.txt /hello.txt
 RUN echo "$(cat /hello.txt) $(cat /out/link)" > /result && rm /hello.txt
 DF
   docker build -q --build-arg ALPINE=$ALPINE --build-arg BUSYBOX=$BUSYBOX -t e2e/built:1 . > /dev/null
-  docker run --rm e2e/built:1 sh -c 'cat /result /jq-version; ls /hello.txt 2>&1 || true' > "$o.built"
+  docker run --rm e2e/built:1 sh -c 'cat /result /checksum; ls /hello.txt 2>&1 || true' > "$o.built"
   cd /root
   T "$1: commit, diff, cp, export"
   docker run --name c1 $ALPINE sh -c 'echo changed > /etc/changed; rm /etc/hostname 2>/dev/null; mkdir -p /new/dir' 

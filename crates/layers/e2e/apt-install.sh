@@ -5,12 +5,17 @@
 # What apt knows of the first package is said when one is missing, for the next look.
 #   sudo sh apt-install.sh PACKAGE…
 set -e
-sh "$(dirname "$0")/apt-mirrors.sh"
+sh "$(dirname "$0")/apt-mirrors.sh" --ubuntu-only
+ubuntu_apt() {
+  tool=$1
+  shift
+  "$tool" -o Dir::Etc::sourcelist=/etc/apt/superci-ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false "$@"
+}
 for i in 1 2 3; do
-  if apt-get update -qq && apt-get install -y -qq "$@" >/dev/null; then exit 0; fi
+  if ubuntu_apt apt-get update -qq && ubuntu_apt apt-get install -y -qq "$@" >/dev/null; then exit 0; fi
   echo "apt could not install $* (try $i of 3); what it knows:"
-  cat /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
-  apt-cache policy "$1" || true
+  cat /etc/apt/superci-ubuntu.sources 2>/dev/null || true
+  ubuntu_apt apt-cache policy "$1" || true
   [ "$i" = 3 ] && exit 1
   sleep 15
 done

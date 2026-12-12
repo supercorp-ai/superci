@@ -290,8 +290,6 @@ jobs:
       - uses: ./.github/actions/vm-kit
       - name: The kernel's EROFS
         run: sudo modprobe erofs && grep erofs /proc/filesystems
-      - name: mkfs.erofs
-        run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
       - name: The x64 tests
         env:
           ONLY: ${{ inputs.only }}
