@@ -1399,12 +1399,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if repo.starts_with("local/") { return usage("Say which GitHub repository: --repo=OWNER/NAME (its origin is not GitHub's).") }
             let mut d = signed_in();
             to_set(&mut d)?;
-            let would = format!("add .github/workflows/superci.yml to this checkout if missing and enable the carrier for {repo}");
+            let would = format!("write .github/workflows/superci.yml in this checkout if missing or an older carrier, and enable the carrier for {repo}");
             let fields = [field("action", "carrier_add"), field("repo", repo.clone())];
             if let Some(done) = dry(args, &would, "/routing", &fields) { return Ok(done) }
             let created = crate::local_run::write_carrier(&root)?;
             d.act("/routing", &fields)?;
-            let action = if created { "Added" } else { "Kept" };
+            let action = if created { "Wrote" } else { "Kept" };
             Ok(Done { said: vec![format!("{action} .github/workflows/superci.yml. Commit it on {repo}'s default branch and each branch that uses the carrier.")],
                 data: json!({ "ok": true, "repo": repo, "path": ".github/workflows/superci.yml", "created": created }) })
         }

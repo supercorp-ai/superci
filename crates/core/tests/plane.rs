@@ -9984,6 +9984,18 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert_eq!(given.status, 200, "{}", given.body_text());
     assert!(json(&given)["jit"].as_str().is_some_and(|j| !j.is_empty()));
     assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/dev/CI"), &nonce).status, 404, "given once");
+    // A carrier that says its version (0.23.7's stub) is sent the script that runs the configuration on its machine's
+    // OS, the configuration and the check set in it as literals; a superci.yml from before gets the parts as above.
+    let script = |os: &str, jit: &str| {
+        store.0.borrow_mut().insert(format!("carrier:n-{os}"), serde_json::json!({ "jit": jit, "check": "Y2hlY2s=", "repo": "acme/app", "branch": "dev/CI", "job": 1, "os": os }).to_string());
+        let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/carrier")).with_body(serde_json::json!({ "token": token("acme/app/.github/workflows/superci.yml@refs/heads/dev/CI"), "nonce": format!("n-{os}"), "carrier": 2 }).to_string())));
+        assert_eq!(r.status, 200);
+        r.body_text()
+    };
+    let linux = script("linux", "it's");
+    assert!(linux.starts_with("rm -f \"$0\"\nexport JIT='it'\\''s' CHECK='Y2hlY2s='\n") && linux.ends_with(superci_core::plane::CARRIER_SH), "{linux}");
+    let windows = script("windows", "it's");
+    assert!(windows.starts_with("Remove-Item -Force -LiteralPath $PSCommandPath\n$jit = 'it''s'\n$check = 'Y2hlY2s='\n") && windows.ends_with(superci_core::plane::CARRIER_PS1), "{windows}");
     // Only an unpushed local branch can use its known parent. The nonce follows the actual dispatch.
     let refs = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).collect::<Vec<_>>();
     let local = |branch: &str| start(&config, "superci/cpu=4", serde_json::json!({ "ref": branch, "carrier_parent": "release/1" }));

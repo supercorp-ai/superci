@@ -366,6 +366,10 @@ fn the_carrier_is_added_to_the_checkout_without_pushing_or_overwriting() {
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("default branch"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), superci_core::plane::CARRIER_YML);
     assert!(update().status.success());
+    // An older carrier of SuperCI's (one that held the whole script, before 0.23.7) is brought up to date.
+    std::fs::write(&file, format!("{}\nname: SuperCI\n# the old script\n", superci_core::plane::CARRIER_YML.lines().next().unwrap())).unwrap();
+    assert!(update().status.success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), superci_core::plane::CARRIER_YML);
     std::fs::write(&file, "# custom workflow").unwrap();
     let o = update();
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Kept"));

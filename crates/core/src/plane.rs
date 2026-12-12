@@ -123,7 +123,7 @@ pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 
 #[path = "label_rows.rs"]
 mod label_rows;
-pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_YML, MARGIN_MIN, STALL_MS};
+pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_PS1, CARRIER_SH, CARRIER_YML, MARGIN_MIN, STALL_MS};
 
 impl Config {
     /// The CI's queues: those kept, or, before any is, `standard` as its order and machine are (its rows those in the
