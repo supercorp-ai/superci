@@ -23,4 +23,20 @@ final class RecentJobsTests: XCTestCase {
         XCTAssertEqual(versions(app: "0.23.5", host: "0.23.5"), "SuperCI 0.23.5")
         XCTAssertEqual(versions(app: "0.23.5", host: nil), "SuperCI 0.23.5")
     }
+
+    func testHistoryReadsOnlyLocalJobLogsAndOrdersByActualStart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+        }
+        try write("early.log", "2026-12-12 03:56:18Z: Running job: changes\r\n")
+        try write("unassigned.log", "Process terminated before connecting.\n")
+        try write("late.log", "2026-12-12 04:12:10Z: Running job: release-checks\r\n")
+        try write("ignore.txt", "2026-12-12 05:12:10Z: Running job: ignore\n")
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.log"),
+                                                   withDestinationURL: folder.appendingPathComponent("early.log"))
+        XCTAssertEqual(RecentJob.read(from: folder).map(\.name), ["release-checks", "changes"])
+    }
 }

@@ -12,6 +12,9 @@ final class CapacityTests: XCTestCase {
         defaults.set(7, forKey: "cpus")
         defaults.set(8, forKey: "memoryGB")
         defaults.set(20, forKey: "diskGB")
+        // One 100 GB macOS VM and six 20 GB Linux VMs, or seven Linux VMs on their own.
+        XCTAssertEqual(Settings.load(defaults, machine: mac).totalDiskGB, 220)
+        defaults.set(0, forKey: "macosJobs")
         var s = Settings.load(defaults, machine: mac)
         XCTAssertEqual(s.totalDiskGB, 140)
         s.totalDiskGB = 60
