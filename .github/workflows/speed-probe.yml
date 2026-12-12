@@ -1,0 +1,59 @@
+# Measures what makes a job slow on one machine and fast on another: network, disk, CPU. Probe only, not merged.
+name: Speed probe
+on:
+  push:
+    branches: [claude/mac-speed-probe]
+jobs:
+  seed:
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - run: head -c 1000000000 /dev/urandom > blob.bin
+      - uses: actions/upload-artifact@v4
+        with: { name: blob, path: blob.bin, compression-level: 0, retention-days: 1 }
+  probe:
+    needs: seed
+    strategy:
+      fail-fast: false
+      matrix:
+        on: ['superci/arch=arm64/image=ubuntu26', 'ubuntu-26.04-arm']
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - name: Machine
+        run: |
+          nproc; free -m; df -h / /tmp "$RUNNER_TEMP" 2>/dev/null; uname -a; lscpu | head -20 || true
+      - name: Artifact download (1 GB)
+        uses: actions/download-artifact@v4
+        with: { name: blob, path: dl }
+      - name: Network
+        run: |
+          t() { curl -q -sL -o /dev/null -w "%{speed_download} B/s %{time_total}s $1\n" --max-time 60 "$1" || echo "failed $1"; }
+          t https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img
+          t https://github.com/supercorp-ai/superci/releases/download/v0.23.6/superci-host-linux-arm64
+          echo "4 at once:"; for i in 1 2 3 4; do t https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img & done; wait
+          head -c 200000000 /dev/urandom > up.bin
+          curl -q -s -o /dev/null -w "up %{speed_upload} B/s %{time_total}s\n" --max-time 60 -A Mozilla/5.0 --data-binary @up.bin https://speed.cloudflare.com/__up || true
+      - name: Artifact upload (1 GB)
+        uses: actions/upload-artifact@v4
+        with: { name: 'up-${{ strategy.job-index }}', path: dl/blob.bin, compression-level: 0, retention-days: 1 }
+      - name: Disk
+        run: |
+          cd "$RUNNER_TEMP"
+          dd if=/dev/zero of=big bs=1M count=3000 conv=fdatasync 2>&1 | tail -1
+          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null || true
+          dd if=big of=/dev/null bs=1M 2>&1 | tail -1
+          rm big
+          s=$(date +%s.%N); mkdir many; for d in $(seq 200); do mkdir many/$d; for f in $(seq 100); do echo x > many/$d/$f; done; done; e=$(date +%s.%N); echo "20000 small files: $(echo "$e - $s" | bc) s"
+          s=$(date +%s.%N); tar -cf many.tar many && rm -rf many && tar -xf many.tar; e=$(date +%s.%N); echo "tar round trip: $(echo "$e - $s" | bc) s"
+      - name: CPU
+        run: |
+          openssl speed -seconds 3 sha256 2>/dev/null | tail -1
+          openssl speed -seconds 3 -multi $(nproc) sha256 2>/dev/null | tail -1
+          s=$(date +%s.%N); head -c 400000000 /dev/urandom | xz -T0 -1 > /dev/null; e=$(date +%s.%N); echo "xz 400MB all cores: $(echo "$e - $s" | bc) s"
+      - name: Rust build (real work)
+        run: |
+          command -v cargo || { curl -q -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1; . "$HOME/.cargo/env"; }
+          . "$HOME/.cargo/env" 2>/dev/null || true
+          git clone -q --depth 1 https://github.com/BurntSushi/ripgrep rg && cd rg
+          s=$(date +%s); cargo fetch -q; e=$(date +%s); echo "cargo fetch: $((e-s)) s"
+          s=$(date +%s); cargo build -q --release; e=$(date +%s); echo "ripgrep release build: $((e-s)) s"
