@@ -2668,7 +2668,29 @@ impl<'a> ControlPlane<'a> {
     async fn recent_jobs(&self, keys: &[(u64, String)]) -> Result<Vec<serde_json::Value>> {
         let names: Vec<String> = keys.iter().map(|(_, id)| format!("job:{id}")).collect();
         let jobs: Vec<Job> = self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect();
-        Ok(self.shown(&jobs).await)
+        // GitHub may have assigned another job to this runner. Resolve before filtering
+        // or slicing the page, while retaining the machine's own timing and provider.
+        // A counterpart may have been on the previous page. Read those in one batch.
+        let mut rows = self.shown(&jobs).await;
+        if jobs.iter().all(|j| j.ran.is_none()) { return Ok(rows) }
+        let mut peers: HashMap<_, _> = jobs.iter().filter(|j| !j.on_gitlab()).map(|j| (j.job_id, j)).collect();
+        let missing: Vec<_> = jobs.iter().filter_map(|j| j.ran).filter(|id| !peers.contains_key(id)).map(|id| format!("job:{id}")).collect();
+        let extra: Vec<Job> = if missing.is_empty() { vec![] } else {
+            self.store.get_many(&missing).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
+        };
+        peers.extend(extra.iter().map(|j| (j.job_id, j)));
+        for (row, job) in rows.iter_mut().zip(&jobs) {
+            if let Some(peer) = job.ran.and_then(|id| peers.get(&id)) {
+                let peer = serde_json::to_value(peer).unwrap_or_default();
+                row["started_for"] = job.job_id.into();
+                for key in ["job_id", "name", "workflow", "run_id", "branch", "attempt", "repo", "conclusion"] {
+                    row[key] = peer[key].clone();
+                }
+                // Older clients also resolve `ran` locally. Never swap twice.
+                row.as_object_mut().unwrap().remove("ran");
+            }
+        }
+        Ok(rows)
     }
 
     /// The span a list reads: from a time (else as far back as jobs are kept) to one (else now).
@@ -2700,7 +2722,7 @@ impl<'a> ControlPlane<'a> {
             for keys in self.recent_part(part, from, to, &below).await?.chunks(100) {
                 for j in self.recent_jobs(keys).await? {
                     read += 1;
-                    last = j["job_id"].clone();
+                    last = j.get("started_for").unwrap_or(&j["job_id"]).clone();
                     if filter.matches(&crate::records::job(&j, now)) { found.push(j) }
                     if found.len() > limit || read >= LIST_READS { break 'parts }
                 }
@@ -2708,7 +2730,10 @@ impl<'a> ControlPlane<'a> {
         }
         let more = found.len() > limit || read >= LIST_READS;
         found.truncate(limit);
-        let next = if !more { serde_json::Value::Null } else if found.len() == limit { found[limit - 1]["job_id"].clone() } else { last };
+        let next = if !more { serde_json::Value::Null } else if found.len() == limit {
+            let row = &found[limit - 1];
+            row.get("started_for").unwrap_or(&row["job_id"]).clone()
+        } else { last };
         Ok(Response::json(&serde_json::json!({ "jobs": found, "has_more": more, "next": next })))
     }
 
@@ -5108,7 +5133,7 @@ impl<'a> ControlPlane<'a> {
                             }
                             // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => {
-                                job.computer_note = Some(format!("No computer in {place} had room for this job"));
+                                job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public));
                                 last = format!("{ROOM_TAKEN}{place}");
                                 Ok(Tried::NoRoom)
                             }

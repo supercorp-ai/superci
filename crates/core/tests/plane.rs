@@ -1135,6 +1135,7 @@ fn how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it() {
     let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
+    config.device_keys = vec![(1_800_000_000_000, "read-jobs-test-key".into())];
     (config.aws_own, config.aws_own_creds) = own_aws();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let (seven, eight) = (format!("superci-{PLANE_ID}-7"), format!("superci-{PLANE_ID}-8"));
@@ -1156,6 +1157,19 @@ fn how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it() {
     block_on(plane.handle(concluded(8, &nine, "failure")));
     assert_eq!((job(&store, 8)["conclusion"].as_str(), job(&store, 9)["conclusion"].as_str()), (Some("failure"), Some("success")), "{} {}", job(&store, 8), job(&store, 9));
     assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 9)["state"].as_str()), (Some("done"), Some("done")));
+
+    // Whichever page size a reader chooses, the row is for the job GitHub assigned.
+    // Pagination still follows the original machine records, even across a swap.
+    let list = |path| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer read-jobs-test-key"))));
+    let first = list("/jobs?limit=1");
+    assert_eq!((first["jobs"][0]["job_id"].as_u64(), first["jobs"][0]["started_for"].as_u64(), first["next"].as_u64()), (Some(8), Some(9), Some(9)), "{first}");
+    assert_eq!(first["jobs"][0]["conclusion"], "failure");
+    let second = list("/jobs?limit=1&after=9");
+    assert_eq!(second["jobs"][0]["job_id"], 9);
+    assert_eq!(second["jobs"][0]["conclusion"], "success");
+    assert_eq!(list("/jobs?filter=id:9")["jobs"][0]["started_for"], 8);
+    assert_eq!(list("/jobs")["jobs"][0], first["jobs"][0]);
+    assert_eq!(job(&store, 9)["ran"], 8);
 }
 
 /// GitHub sends a job's events in no set order: a job that ends at once may be told of as ended before it is told of
