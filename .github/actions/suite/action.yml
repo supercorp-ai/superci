@@ -49,15 +49,14 @@ runs:
         fail-on-cache-miss: true
     # (The Cloudflare Workers' tests, measured: each Worker built again from supercov's copy of its source, with
     # worker-build, and run by the wrangler on PATH, which supercov reads it through.)
-    # (worker-build has no build to download: cargo-binstall compiled it again each time, 2 minutes and more, though the
-    # Rust cache had kept it. `cargo install` leaves the one kept, and compiles it only where there is none.)
     - name: GitHub CLI for Worker tools on Slim
       if: runner.arch == 'ARM64'
       shell: bash
       run: command -v gh >/dev/null || sudo sh crates/layers/e2e/apt-install.sh gh
     - name: worker-build
-      shell: bash
-      run: cargo install --locked worker-build@0.8.7
+      uses: ./.github/actions/worker-build
+      with:
+        save: ${{ inputs.save-rust-cache }}
     - name: worker-build's programs, fetched with this run's token
       shell: bash
       env:

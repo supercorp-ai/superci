@@ -151,7 +151,7 @@ jobs:
           tool: cargo-zigbuild
       - name: worker-build
         if: steps.programs.outputs.cache-hit != 'true'
-        run: cargo install --locked worker-build@0.8.7
+        uses: ./.github/actions/worker-build
       - name: worker-build's programs, fetched with this run's token
         if: steps.programs.outputs.cache-hit != 'true'
         env:
@@ -428,7 +428,11 @@ jobs:
           if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
           npx -y supercov@5.1.0 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
-          python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" arm64 >> "$GITHUB_OUTPUT"
+          # Keep at least half the VM disk for tools, Cargo, the switched builds and results.
+          arch=x64
+          mib=$(du -sm .supercov/runs | cut -f1)
+          if (( mib > 0 && mib <= 10240 )); then arch=arm64; fi
+          python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" "$arch" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: mutation-owners
@@ -438,9 +442,9 @@ jobs:
   mutants:
     needs: [prepare, mutation-plan]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.mutation-plan.result == 'success' && needs.mutation-plan.outputs.matrix != '[]' }}
-    # A full measurement uses about 8 GB before the build. Keep the long shares
-    # on hosted machines while computers may have only a 20 GB job disk.
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    # Only the portable core share can use a computer. Ask for its entire disk
+    # requirement up front, before an offer, so smaller VMs stay available.
+    runs-on: ${{ matrix.arch == 'arm64' && 'superci/arch=arm64/image=ubuntu26/disk=20' || 'ubuntu-26.04' }}
     timeout-minutes: 350
     strategy:
       fail-fast: false
@@ -456,7 +460,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.arch == 'arm64'
       - uses: ./.github/actions/suite
+        if: matrix.arch == 'x64'
         with:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
@@ -478,8 +485,15 @@ jobs:
           if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
           mkdir -p share
+          cargo_args=(--workspace)
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            # Only core libtest candidates, no browser, worker, Docker or VM kit.
+            cargo_args=(-p superci-core)
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+            df -h .
+          fi
           code=0
-          npx -y supercov@5.1.0 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "share/summary-$SHARD.json" || code=$?
+          npx -y supercov@5.1.0 runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
           # Preserve partial progress for a later pass if this worker ran out of time.
           if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
             for file in .supercov/runs/*/strong-mutation.json; do
@@ -488,7 +502,7 @@ jobs:
           fi
           jq '.summary' "share/summary-$SHARD.json"
           npx -y supercov@5.1.0 runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
-          jq -c 'select(.strong.status != null) | {id,file,line,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
+          jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
           exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -499,7 +513,7 @@ jobs:
 
   mutants-merge:
     needs: mutants
-    if: ${{ always() && needs.mutants.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.mutants.result != 'skipped' }}
     runs-on: superci/arch=arm64/image=ubuntu26
     timeout-minutes: 10
     steps:
