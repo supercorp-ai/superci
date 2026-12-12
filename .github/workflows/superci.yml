@@ -90,11 +90,13 @@ jobs:
           ) &
           progress=$!
           trap 'kill "$progress" 2>/dev/null || true' EXIT
-          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
+          # (A runner whose job GitHub gave to another one is taken back by SuperCI and stops: not a failure.)
+          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /' || true
           echo "Runner active for ${SECONDS}s including assignment and execution." >> "$GITHUB_STEP_SUMMARY" || true
           # GitHub can assign any waiting job with the requested label.
           sed -n 's/^.*Running job: /    /p' "$log" | head -1 >> "$GITHUB_STEP_SUMMARY" || true
           grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
+          grep -qs "Running job:" "$log" || { echo "No job came: GitHub gave it to another runner, so this carrier ended." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
       - name: Run the assigned job on this machine (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -139,3 +141,5 @@ jobs:
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "    $($Matches[1])" -ErrorAction SilentlyContinue
             }
           }
+          # (A runner whose job GitHub gave to another one is taken back by SuperCI and stops: not a failure.)
+          exit 0

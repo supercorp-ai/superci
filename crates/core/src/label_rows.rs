@@ -142,11 +142,13 @@ jobs:
           ) &
           progress=$!
           trap 'kill "$progress" 2>/dev/null || true' EXIT
-          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /'
+          # (A runner whose job GitHub gave to another one is taken back by SuperCI and stops: not a failure.)
+          ./run.sh --jitconfig "$JIT" 2>&1 | tee "$log" | sed -u 's/^/  /' || true
           echo "Runner active for ${SECONDS}s including assignment and execution." >> "$GITHUB_STEP_SUMMARY" || true
           # GitHub can assign any waiting job with the requested label.
           sed -n 's/^.*Running job: /    /p' "$log" | head -1 >> "$GITHUB_STEP_SUMMARY" || true
           grep -qs "Listening for Jobs" "$log" || { echo "The carried job's runner never connected to the control plane"; exit 1; }
+          grep -qs "Running job:" "$log" || { echo "No job came: GitHub gave it to another runner, so this carrier ended." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
       - name: Run the assigned job on this machine (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -191,6 +193,8 @@ jobs:
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "    $($Matches[1])" -ErrorAction SilentlyContinue
             }
           }
+          # (A runner whose job GitHub gave to another one is taken back by SuperCI and stops: not a failure.)
+          exit 0
 "#;
 
 /// The repository name is case-insensitive. The workflow path and Git branch must match exactly.
@@ -525,6 +529,8 @@ mod tests {
         assert!(ask < drop && CARRIER_YML.contains("audience=superci") && CARRIER_YML.contains("id-token: write") && CARRIER_YML.contains("runs-on: ${{ inputs.runner }}"));
         assert!(!CARRIER_YML.contains("  push:") && CARRIER_YML.contains("  workflow_dispatch:"));
         assert!(CARRIER_YML.contains("Still waiting for GitHub") && CARRIER_YML.matches("on the same machine").count() == 2);
+        // A carrier whose job went to another runner ends green: its runner, taken back, stops; no job came.
+        assert!(CARRIER_YML.contains(r#"sed -u 's/^/  /' || true"#) && CARRIER_YML.contains("No job came: GitHub gave it to another runner") && CARRIER_YML.trim_end().ends_with("exit 0"));
         for phase in ["Requesting a GitHub identity token", "Requesting a one-job runner", "Preparing the runner on this machine"] {
             assert_eq!(CARRIER_YML.matches(phase).count(), 2);
         }
