@@ -80,13 +80,18 @@ def assignments(repo, info):
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         return [a for a in pool.map(assignment, carriers) if a]
 
+def plain(text):
+    # Treat GitHub job names and externally supplied text as data in a spreadsheet.
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
 def rows(repo, run, routes, carriers):
     base = f"repos/{repo}/actions/runs/{run}"
     info = read("gh", "api", base)
     if info["path"] == ".github/workflows/superci.yml":
         sys.exit(f"{run} is a carrier. Supply the original workflow run.")
     pages = read("gh", "api", "--paginate", "--slurp", base + "/jobs?per_page=100")
-    jobs = [j for p in pages for j in p["jobs"] if j["conclusion"] == "success"]
+    jobs = [j for p in pages for j in p["jobs"] if j["started_at"] and j["completed_at"]
+            and j["conclusion"] not in ("skipped", "cancelled")]
     assigned = assignments(repo, info) if carriers else []
     def matches(job, a):
         return job["name"] == a[0] and abs((timestamp(job["started_at"]) - timestamp(a[1])).total_seconds()) < 10
@@ -96,8 +101,22 @@ def rows(repo, run, routes, carriers):
         # GitHub can assign a different job from the one that prompted a dispatch.
         # Runner names and labels alone do not identify the provider.
         record = routes.get((run, job["id"]), {})
+        if record and (record["job"] != job["name"] or record["attempt"] not in (None, info["run_attempt"])):
+            record = {}
         hosted = (job.get("runner_name") or "").startswith("GitHub Actions ")
         provider = record.get("runner") or ("GitHub direct" if hosted else "unknown")
+        if linked[0] and record.get("computer"):
+            # A paginated response from an older control plane may show the machine
+            # originally requested for this ID. Never attribute a carrier to the Mac.
+            record, provider = {}, "carrier"
+        reason = record.get("choice")
+        if not reason:
+            if provider == "GitHub direct":
+                reason = "The workflow requested a GitHub runner directly"
+            elif record.get("computer"):
+                reason = "A compatible computer accepted this job"
+            else:
+                reason = "No routing reason recorded"
         start = record.get("start") or {}
         steps = start.get("steps") or []
         # A composite action's internal steps are not broken out by the Actions API.
@@ -109,13 +128,13 @@ def rows(repo, run, routes, carriers):
         suite = duration("Run ./.github/actions/suite")
         measure = duration("Measure part ", "Part ")
         elapsed = seconds(job["started_at"], job["completed_at"])
-        name = job["name"]
-        if name.lstrip().startswith(("=", "+", "-", "@")):
-            name = "'" + name
-        yield [run, job["id"], name, provider, seconds(job["created_at"], job["started_at"]),
+        yield [run, job["id"], plain(job["name"]), plain(provider), seconds(job["created_at"], job["started_at"]),
                start.get("ms"), json.dumps({s["what"]: s["ms"] for s in steps}, ensure_ascii=False),
                cache, suite, measure, elapsed - (cache or 0) - (suite or 0) - (measure or 0),
-               elapsed, job["html_url"], *linked]
+               elapsed, job["html_url"], *linked,
+               plain(reason), plain(record.get("machine_words") or ""), plain(",".join(job["labels"])),
+               plain(record.get("queue") or ""), job["created_at"], job["completed_at"],
+               job["conclusion"], info["head_sha"], plain(info["name"]), repo, record.get("cost_usd")]
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -131,6 +150,7 @@ if __name__ == "__main__":
     writer.writerow(["run", "job_id", "job", "provider", "queue_to_start_s", "superci_start_ms",
                      "superci_start_detail_ms", "explicit_cache_restore_s", "suite_setup_including_cache_s",
                      "measurement_s", "other_steps_and_overhead_s", "job_s", "log", "carrier",
-                     "carrier_wait_s", "carrier_setup_to_pickup_s"])
+                     "carrier_wait_s", "carrier_setup_to_pickup_s", "reason", "machine", "label", "queue",
+                     "created_at", "completed_at", "result", "sha", "workflow", "repo", "cost_usd"])
     for run in sorted(runs):
         writer.writerows(rows(args.repo, run, routing, args.carriers))
