@@ -4065,7 +4065,8 @@ fn a_control_plane_from_before_the_keys_new_name_says_why_with_a_key_alone_and_i
     b.click(".side a", "Control plane");
     b.wait(&shows("Update to "));
     b.click("main button, main a", &format!("Update to {}", env!("CARGO_PKG_VERSION")));
-    b.wait(&shows("Updating…"));
+    // (Updating, or already updated: the recorded answers come at once, and the page may have moved on already.)
+    b.wait(&format!("{} || ({} && !document.querySelector('main').innerText.includes('Update to '))", shows("Updating…"), shows(env!("CARGO_PKG_VERSION"))));
     // (Its new code uploaded and started, the converter beside it, the old names taken out: a while.)
     let names = || served.aws.settings(&plane).into_iter().map(|(k, _)| k).collect::<Vec<String>>();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
