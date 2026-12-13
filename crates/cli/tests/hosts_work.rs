@@ -530,6 +530,30 @@ fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fi
     }
 }
 
+/// A computer whose VMs take memory as their jobs use it (a Mac's, `grows`): a further job needs 4 GB of what its jobs
+/// leave free to start, not all it is given, and is told why when not even that is free.
+#[test]
+fn a_computer_whose_vms_grow_takes_a_job_with_4_gb_free_and_says_so_when_short() {
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "arm64");
+    let grows = json!({ "jobs": 3, "cpus": 12, "memory_mb": 9000, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "grows": true });
+    hello(&served, &key, grows.clone(), &[]);
+    let ids: Vec<u64> = (0..3).map(|_| queued(&served, "superci/arch=arm64")).collect();
+    // (9 GB free: two jobs start with 4 GB each; the third waits.)
+    assert!(job(&served, ids[0])["cloud"] == "computers" && job(&served, ids[1])["cloud"] == "computers", "{}", job(&served, ids[1]));
+    let waiting = job(&served, ids[2]);
+    assert_eq!(waiting["error"], "waiting: computers has no computer with room for it now");
+    assert!(waiting.to_string().contains("1000 MB available · needed 4 CPUs and 4096 MB"), "{waiting}");
+    // Without it, the same room takes none of them (each needs all 16 GB).
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "arm64");
+    let mut whole = grows;
+    whole["grows"] = false.into();
+    hello(&served, &key, whole, &[]);
+    let id = queued(&served, "superci/arch=arm64");
+    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+}
+
 /// How long the control plane keeps what a computer has not taken yet: a code waiting to be approved ten minutes (and
 /// it says until when), a job offered to it the longest a job may run and a day more; the store ends each then.
 #[test]

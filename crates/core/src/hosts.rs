@@ -146,7 +146,14 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub notes: Vec<String>,
     /// The Ubuntu its Linux jobs' image is (`ubuntu26`, `ubuntu24`, or both for an image of one's own); none said (a
     /// superci-host from before it said so): 24.04, its image then.
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub images: Option<Vec<String>> }
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub images: Option<Vec<String>>,
+    /// Its Linux VMs take memory as their jobs use it and give back what they no longer use (a Mac's balloon): its
+    /// `memory_mb` is what its jobs leave free now, and a further job needs `GROWS_START_MB` of it to start, not all it
+    /// is given. (The job still sees the whole of what it was given.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool }
+
+/// What a further job needs free to start on a computer whose VMs take memory as they use it (`Room::grows`).
+pub const GROWS_START_MB: u64 = 4096;
 
 impl Room {
     /// What it said, if it can be (within what a computer has).
@@ -158,12 +165,18 @@ impl Room {
     }
     /// Whether a machine of `size` starts in it now (a macOS one: a macOS VM's room too).
     fn takes(&self, size: Size, macos: bool) -> bool {
-        self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= size.ram_gb as u64 * 1024
+        self.jobs >= 1 && self.cpus >= size.cpu && self.memory_mb >= self.memory_for(size, macos)
             && self.disk_budget.is_none_or(|d| d.after(size, macos).is_some())
             && if macos { self.macos_jobs.unwrap_or(0) >= 1 } else { self.linux_jobs.is_none_or(|l| l >= 1) }
     }
+    /// What a machine of `size` takes of its free memory as it starts: all of it, or on a computer whose Linux VMs
+    /// grow, what it needs to start.
+    fn memory_for(&self, size: Size, macos: bool) -> u64 {
+        let mb = size.ram_gb as u64 * 1024;
+        if self.grows && !macos { mb.min(GROWS_START_MB) } else { mb }
+    }
     /// What is left once a machine of `size` is in it.
-    fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - size.ram_gb as u64 * 1024, macos_jobs: self.macos_jobs.map(|m| m - macos as u32),
+    fn less(&self, size: Size, macos: bool) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - self.memory_for(size, macos), macos_jobs: self.macos_jobs.map(|m| m - macos as u32),
         disk_budget: self.disk_budget.and_then(|d| d.after(size, macos)),
         linux_jobs: self.linux_jobs.map(|l| l - !macos as u32), ..self.clone() } }
 }
@@ -457,7 +470,7 @@ pub fn no_room(runner: &str, hosts: &[Host], spec: &Spec, now: u64, public: Opti
     }).unwrap_or_default();
     let slots = if mac { room.macos_jobs.unwrap_or(0) } else { room.linux_jobs.unwrap_or(room.jobs) };
     format!("{generic}. {} · free slots {} · {} CPUs and {} MB available · needed {} CPUs and {} MB{disk}",
-        host.machine.name, slots.min(room.jobs), room.cpus, room.memory_mb, size.cpu, size.ram_gb * 1024)
+        host.machine.name, slots.min(room.jobs), room.cpus, room.memory_mb, size.cpu, room.memory_for(*size, mac))
 }
 
 /// No delay for a free computer, an image still being made, or a busy VM that has not been told to stop.

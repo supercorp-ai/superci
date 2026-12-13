@@ -146,6 +146,27 @@ impl Kit {
 /// ports of that address forwarded to this computer, its folder (sockets, console), and how long it may run.
 pub struct Boot { pub cpus: u32, pub memory_mb: u64, pub disks: Vec<(PathBuf, bool)>, pub config: Vec<u8>, pub forward: Vec<(u16, SocketAddr)>, pub dir: PathBuf, pub most: Duration }
 
+/// How much of its memory a VM keeps (MB), from what its job uses now (its init says it each second): that, half
+/// again and 2 GB more besides, at most all it was given. It grows back at once; it gives memory back 1 GB a second at
+/// most, so a job between two steps keeps its file cache a while. (Where a computer can take memory back: a Mac's
+/// balloon. The job still sees all it was given.)
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn kept_mb(used_mb: u64, kept_now_mb: u64, given_mb: u64) -> u64 {
+    let want = used_mb.saturating_add(used_mb / 2).saturating_add(2048).min(given_mb);
+    if want >= kept_now_mb { want } else { kept_now_mb.saturating_sub(1024).max(want) }
+}
+
+/// The file in a VM's folder that says how much of its memory it keeps now (MB), for the computer's room.
+pub const KEPT_FILE: &str = "memory_mb";
+
+#[test]
+fn a_vm_keeps_what_its_job_uses_and_headroom_growing_at_once_and_shrinking_slowly() {
+    assert_eq!(kept_mb(1000, 16384, 16384), 15360, "shrinking: 1 GB a second");
+    assert_eq!(kept_mb(1000, 4000, 16384), 3548, "down to what it uses, half again and 2 GB");
+    assert_eq!(kept_mb(9000, 4000, 16384), 15548, "growing at once");
+    assert_eq!(kept_mb(12000, 4000, 16384), 16384, "never more than it was given");
+}
+
 /// How a VM ended: Cloud Hypervisor's exit, whether it ran past its time (then ended), and what its console said.
 pub struct Ended { pub status: String, pub over: bool, pub console: String }
 
@@ -225,7 +246,23 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         let serial = VZVirtioConsoleDeviceSerialPortConfiguration::new();
         let write = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), out.as_raw_fd(), false);
         serial.setAttachment(Some(&VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(VZFileHandleSerialPortAttachment::alloc(), None, Some(&write))));
-        config.setSerialPorts(&NSArray::from_slice(&[&**serial]));
+        // (A second console: what its init says the job uses of its memory, a line a second; and a balloon, to take
+        // back what it does not.)
+        let (memory_read, memory_write) = std::io::pipe().step().map_err(|e| e.to_string())?;
+        let used = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let said = used.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(memory_read).lines().map_while(Result::ok) {
+                if let Ok(mb) = line.trim().parse::<u64>() { said.store(mb.max(1), std::sync::atomic::Ordering::Relaxed) }
+            }
+        });
+        let reports = VZVirtioConsoleDeviceSerialPortConfiguration::new();
+        let write_memory = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), memory_write.as_raw_fd(), false);
+        reports.setAttachment(Some(&VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(VZFileHandleSerialPortAttachment::alloc(), None, Some(&write_memory))));
+        config.setSerialPorts(&NSArray::from_slice(&[&**serial, &**reports]));
+        let balloon = VZVirtioTraditionalMemoryBalloonDeviceConfiguration::new();
+        config.setMemoryBalloonDevices(&NSArray::from_slice(&[&**balloon]));
         let nic = VZVirtioNetworkDeviceConfiguration::new();
         let link = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), vm_end.as_raw_fd(), false);
         nic.setAttachment(Some(&VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &link)));
@@ -247,9 +284,22 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { began.set(true); if let Some(e) = e.as_ref() { *said.borrow_mut() = Some(e.localizedDescription().to_string()) } }));
         let started = Instant::now();
         let mut over = false;
+        let (mut kept, mut sized) = (boot.memory_mb, Instant::now());
+        let kept_file = boot.dir.join(KEPT_FILE);
         loop {
             NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.1));
             let state = vm.state();
+            // (Each second while it runs, once its init has said what the job uses: as much memory as that needs.)
+            let in_use = used.load(std::sync::atomic::Ordering::Relaxed);
+            if state == VZVirtualMachineState::Running && in_use > 0 && sized.elapsed() >= Duration::from_secs(1) {
+                sized = Instant::now();
+                let next = kept_mb(in_use, kept, boot.memory_mb);
+                if let Some(device) = vm.memoryBalloonDevices().firstObject().and_then(|d| d.downcast::<VZVirtioTraditionalMemoryBalloonDevice>().ok()) {
+                    if next != kept { device.setTargetVirtualMachineMemorySize(next << 20) }
+                    if next != kept || !kept_file.exists() { let _ = std::fs::write(&kept_file, next.to_string()); }
+                    kept = next;
+                }
+            }
             if begun.get() && (state == VZVirtualMachineState::Stopped || state == VZVirtualMachineState::Error) || failed.borrow().is_some() { break (over, state) }
             if !over && started.elapsed() >= boot.most {
                 over = true;

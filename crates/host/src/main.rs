@@ -225,7 +225,7 @@ impl Give {
         let image = vms.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|i| i.is_ok());
         let macos = self.macos_jobs > 0 && image == Some(true);
         let jobs = if vms.ready() || macos { self.jobs } else { 0 };
-        let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
+        let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.kept_mb()));
         // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
         let free = vms.free_gb();
         let left = self.disk_left(vms);
@@ -234,11 +234,20 @@ impl Give {
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
         if self.github_sizing { room["github_sizing"] = true.into() }
+        // (A Mac's Linux VMs give back the memory their jobs do not use: a further job needs only some free to start.)
+        #[cfg(target_os = "macos")]
+        { room["grows"] = true.into() }
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
         if left.is_some() {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
         }
-        let notes = vms.notes(self.macos_jobs);
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut notes = vms.notes(self.macos_jobs);
+        #[cfg(target_os = "macos")]
+        if short_of_memory() {
+            room["jobs"] = 0.into();
+            notes.push("No further jobs while this Mac is short of memory.".into());
+        }
         if !notes.is_empty() { room["notes"] = notes.into() }
         if !vms.ready() { room["linux_jobs"] = 0.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
@@ -260,6 +269,27 @@ impl Give {
 /// A job's VM running here: its process, its size, its folder (none for a stand-in's), when it ends at the latest,
 /// and whether it is macOS.
 struct Vm { proc: Proc, disk_gb: u64, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
+
+impl Vm {
+    /// The memory it keeps now (MB): what its VM says it keeps (a Mac's Linux VM, by its balloon), else all it was given.
+    fn kept_mb(&self) -> u64 { kept_of(self.dir.as_deref(), self.memory_mb) }
+}
+
+/// What a VM in `dir` keeps of the `given_mb` it was given: what its folder's file says (`vm::KEPT_FILE`), at most all;
+/// all, when it says nothing.
+fn kept_of(dir: Option<&Path>, given_mb: u64) -> u64 {
+    let said = dir.and_then(|d| std::fs::read_to_string(d.join(crate::vm::KEPT_FILE)).ok()).and_then(|s| s.trim().parse::<u64>().ok());
+    said.map_or(given_mb, |k| k.min(given_mb))
+}
+
+/// Whether this Mac is short of memory now (its memory pressure above normal): it takes no further job until it is not.
+#[cfg(target_os = "macos")]
+fn short_of_memory() -> bool {
+    let (mut level, mut size) = (0i32, std::mem::size_of::<i32>());
+    // SAFETY: a known name, and an int's room for its value.
+    let read = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut level).cast(), &raw mut size, std::ptr::null_mut(), 0) };
+    read == 0 && level > 1
+}
 
 /// GitHub can assign a different job with the same label. Only use the runner's first complete announcement
 /// for display. Keep the runner name for stopping and adopting this VM.
@@ -1167,6 +1197,19 @@ mod tests {
         assert_eq!(super::ubuntu_of(super::FULL_IMAGE), ["ubuntu26"]);
         assert_eq!(super::ubuntu_of("ghcr.io/catthehacker/ubuntu:act-24.04"), ["ubuntu24"]);
         assert_eq!(super::ubuntu_of("ghcr.io/acmeci/image:1"), ["ubuntu24", "ubuntu26"]);
+    }
+
+    #[test]
+    fn a_vm_counts_as_what_its_folder_says_it_keeps_at_most_all_it_was_given() {
+        let dir = std::env::temp_dir().join(format!("superci-host-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!((super::kept_of(None, 16384), super::kept_of(Some(&dir), 16384)), (16384, 16384), "nothing said: all");
+        let file = dir.join(crate::vm::KEPT_FILE);
+        for (said, kept) in [("3548\n", 3548), ("99999", 16384), ("half", 16384)] {
+            std::fs::write(&file, said).unwrap();
+            assert_eq!(super::kept_of(Some(&dir), 16384), kept, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use super::*;
