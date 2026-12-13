@@ -355,9 +355,10 @@ impl State {
         let name = asked["name"]["value"].as_str().or(asked["name"].as_str()).unwrap_or_default().to_string();
         match what {
             "CreateArtifact" => {
-                let reply = self.forward(req, original, rest)?;
-                let said: Value = serde_json::from_slice(reply.bytes_of()).unwrap_or(Value::Null);
-                let Some(theirs) = said["signed_upload_url"].as_str().filter(|_| reply.status == 200) else { return Ok(reply) };
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let reply = Response::bytes(status, &kind, body);
+                let Some(theirs) = said["signed_upload_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
                 match self.plane("copy-begin", json!({ "token": token, "name": name })) {
                     Ok((200, _)) => {
                         let id = self.id();
@@ -621,6 +622,12 @@ impl State {
 
     /// The request as it came, to `url`: its answer.
     fn forward_url(&self, req: &Request, url: &str) -> Result<Response, String> {
+        let (status, kind, body) = self.sent_on(req, url)?;
+        Ok(Response::bytes(status, &kind, body))
+    }
+
+    /// The request as it came, to `url`: its answer's status, kind and body.
+    fn sent_on(&self, req: &Request, url: &str) -> Result<(u16, String, Vec<u8>), String> {
         let mut out = ureq::http::Request::builder().method(req.method.as_str()).uri(url);
         for (name, value) in &req.headers {
             if ["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect"].contains(&name.as_str()) { continue }
@@ -630,7 +637,7 @@ impl State {
         let status = r.status().as_u16();
         let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
         let body = r.into_body().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
-        Ok(Response::bytes(status, &kind, body))
+        Ok((status, kind, body))
     }
 
     /// An upload: kept here (`keep`); a GitHub job's artifact, first sent on to GitHub as it came, whose answer the job

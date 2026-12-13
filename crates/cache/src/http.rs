@@ -29,8 +29,6 @@ impl Response {
     /// `length` bytes from `reader` (a `HEAD` gets only the length).
     pub fn stream(status: u16, reader: Box<dyn Read + Send>, length: u64) -> Response { Response { status, headers: vec![], body: Body::Stream(reader), length } }
     pub fn with_headers(mut self, more: Vec<(String, String)>) -> Response { self.headers.extend(more); self }
-    /// Its body, when it is in memory (a stream's: none).
-    pub fn bytes_of(&self) -> &[u8] { match &self.body { Body::Bytes(b) => b, Body::Stream(_) => &[] } }
 }
 
 /// Serves for as long as the program runs (a connection that cannot be taken is passed over).

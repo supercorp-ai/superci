@@ -122,7 +122,8 @@ pub fn github_access(claims: &Value) -> Result<Access> {
 
 /// The run's backend id in a token's `scp` (space-separated scopes, one of them `Actions.Results:<run>:<job>`).
 fn results_run(scp: &str) -> Option<String> {
-    let run = scp.split_whitespace().find_map(|s| s.strip_prefix("Actions.Results:"))?.split(':').next()?;
+    let rest = scp.split_whitespace().find_map(|s| s.strip_prefix("Actions.Results:"))?;
+    let run = rest.split_once(':').unwrap_or((rest, "")).0;
     (!run.is_empty() && run.len() <= 64 && run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| run.to_string())
 }
 

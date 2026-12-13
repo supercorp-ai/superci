@@ -10,7 +10,7 @@ if [ "${1:-}" = files ]; then
   # shellcheck disable=SC2016
   xargs -P 8 -I{} sh -c 'n=$(echo "$1" | sed -e "s|^crates/||" -e "s|/src/|-|" -e "s|\.rs$||" -e "s|/|-|g")
     npx -y supercov@5.1.0 runs latest file "$1" --group decision --sort missing --limit 3000 > "gaps/$n.txt" || true
-    npx -y supercov@5.1.0 runs latest file "$1" --sort missing --limit 3000 > "gaps/$n-lines.txt" || true' _ {} < gate-short.txt
+    npx -y supercov@5.1.0 runs latest file "$1" --limit 3000 > "gaps/$n-lines.txt" 2>&1 || true' _ {} < gate-short.txt
   exit 0
 fi
 npx -y supercov@5.1.0 runs latest
