@@ -10282,7 +10282,7 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     route(&config, 44, "acme/app", "a: { runs-on: superci/cpu=4 }");
     assert_eq!(out(), serde_json::json!({ "a": "blacksmith-4vcpu-ubuntu-2404" }));
     // A queue running all it may at once: the label as it is, SuperCI's own path waiting, saying why.
-    let held = Config { records: superci_core::plane::Records { queues: vec![superci_core::plane::Queue { name: "standard".into(), max_jobs: Some(0), ..Default::default() }], ..config.records.clone() }, ..config.clone() };
+    let held = Config { records: superci_core::plane::Records { queues: vec![superci_core::plane::Queue { name: "standard".into(), max_jobs: Some(0), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }], ..config.records.clone() }, ..config.clone() };
     route(&held, 45, "acme/app", "a: superci");
     assert!(out() == serde_json::json!({ "a": "superci" }) && relay(45)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("runs 0 at once")), "{}", relay(45));
     // GitHub's other news of a relay job (in progress), or of one never queued here: nothing to do.
