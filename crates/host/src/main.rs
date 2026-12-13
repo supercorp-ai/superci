@@ -25,7 +25,7 @@ mod macos;
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N] [--total-disk-gb=N]
-                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
+                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
@@ -40,6 +40,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         capacity. Using all of it can slow down this computer and its jobs.
         --total-disk-gb limits the combined virtual size of running job disks. Shared images and caches
         use separate space. Without this flag only free disk space and the per-job limits apply.
+        --cache-gb limits what jobs' caches and artifact copies keep, all CIs together; without it, up
+        to half the free disk, always leaving 30 GB free.
         --github-sizing=true uses GitHub's standard Linux sizes for public and private jobs.
         --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).

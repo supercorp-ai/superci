@@ -641,7 +641,7 @@ impl State {
         if req.method != "PUT" { return Ok(empty(405)) }
         let url = if query.is_empty() { theirs } else { format!("{theirs}&{query}") };
         let given = self.forward_url(req, &url)?;
-        let give_up = |why: String| { if let Some(u) = self.uploads.lock().unwrap().get_mut(id) { u.failed.get_or_insert(why); } };
+        let give_up = |why: String| { self.uploads.lock().unwrap().get_mut(id).expect(KEPT).failed.get_or_insert(why); };
         if !(200..300).contains(&given.status) { give_up(format!("GitHub said {}", given.status)); return Ok(given) }
         if self.uploads.lock().unwrap().get(id).is_some_and(|u| u.failed.is_some()) { return Ok(given) }
         match self.keep(req, id, query) {

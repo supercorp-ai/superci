@@ -282,7 +282,7 @@ fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version()
 #[test]
 fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     let folder = temp("give");
-    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x", "--total-disk-gb=0"] {
+    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x", "--total-disk-gb=0", "--cache-gb=0"] {
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=https://a.example", &format!("--folder={}", folder.display()), flag]).output().unwrap();
         let name = flag.trim_start_matches("--").split('=').next().unwrap();
         assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(&format!("--{name} is a number from 1 to")), "{o:?}");

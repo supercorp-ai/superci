@@ -249,6 +249,12 @@ pub async fn begun(store: &dyn Store, access: &Access, key: &str, version: &str)
 }
 
 /// A piece's name as `superci-cache` gives it (from the block id GitHub's client gave it): plain, short.
+/// The pieces an upload names (1 to 64, each a piece's name); none when any is not.
+pub fn piece_names(names: &serde_json::Value) -> Option<Vec<&str>> {
+    let names: Vec<&str> = names.as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+    (!names.is_empty() && names.len() <= 64 && names.iter().all(|n| piece_name(n))).then_some(names)
+}
+
 pub fn piece_name(name: &str) -> bool { !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
 
 /// Finishes an entry being saved: its pieces, in order. From now on it is a hit.
@@ -510,6 +516,7 @@ mod tests {
         assert_eq!(copy_key(&a, "a/b"), None);
         assert_eq!((job("Actions.GenericRead:1").results, job("Actions.Results:a.b:c").results, job("Actions.Results::c").results), (None, None, None));
         assert_eq!(copy_key(&job(""), "tests"), None);
+        assert_eq!(job(&format!("Actions.Results:{}:c", "a".repeat(65))).results, None);
         // Its key and version are ones the cache keeps.
         assert!(check(&copy_key(&a, "tests").unwrap(), COPY_VERSION).is_ok());
     }

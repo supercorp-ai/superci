@@ -7476,8 +7476,7 @@ impl<'a> ControlPlane<'a> {
             "sign" | "finish" => {
                 let Some((at, entry)) = cache::begun(self.store, &access, key, version).await? else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no entry being saved" })).with_status(404)) };
                 if what == "sign" {
-                    let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
-                    if names.is_empty() || names.len() > 64 || !names.iter().all(|n| cache::piece_name(n)) { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) }
+                    let Some(names) = cache::piece_names(&body["names"]) else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) };
                     let prefix = entry.prefix(&access.ns);
                     let urls = names.iter().map(|n| link("PUT", &entry.region, &format!("{prefix}/{n}"))).collect::<Result<Vec<_>>>()?;
                     return Ok(Response::json(&serde_json::json!({ "ok": true, "urls": urls })))
@@ -7510,8 +7509,7 @@ impl<'a> ControlPlane<'a> {
                         let Some((at, entry)) = cache::begun(self.store, &access, hash, tool).await? else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no entry being saved" })).with_status(404)) };
                         // More pieces of a large one.
                         if what == "tool-sign" {
-                            let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
-                            if names.is_empty() || names.len() > 64 || !names.iter().all(|n| cache::piece_name(n)) { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) }
+                            let Some(names) = cache::piece_names(&body["names"]) else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) };
                             let urls = names.iter().map(|n| link("PUT", &entry.region, &format!("{}/{n}", entry.prefix(&access.ns)))).collect::<Result<Vec<_>>>()?;
                             return Ok(Response::json(&serde_json::json!({ "ok": true, "urls": urls })))
                         }
@@ -7539,8 +7537,7 @@ impl<'a> ControlPlane<'a> {
                     "copy-sign" | "copy-finish" => {
                         let Some((at, entry)) = cache::begun(self.store, &access, &key, v).await? else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no copy being kept" })).with_status(404)) };
                         if what == "copy-sign" {
-                            let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
-                            if names.is_empty() || names.len() > 64 || !names.iter().all(|n| cache::piece_name(n)) { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) }
+                            let Some(names) = cache::piece_names(&body["names"]) else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) };
                             let prefix = entry.prefix(&access.ns);
                             let urls = names.iter().map(|n| link("PUT", &entry.region, &format!("{prefix}/{n}"))).collect::<Result<Vec<_>>>()?;
                             return Ok(Response::json(&serde_json::json!({ "ok": true, "urls": urls })))
@@ -7577,8 +7574,7 @@ impl<'a> ControlPlane<'a> {
                     },
                     "artifact-sign" => {
                         let Some((_, entry)) = cache::artifact(self.store, &run, name, false).await? else { return missing() };
-                        let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
-                        if names.is_empty() || names.len() > 64 || !names.iter().all(|n| cache::piece_name(n)) { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) }
+                        let Some(names) = cache::piece_names(&body["names"]) else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) };
                         let urls = names.iter().map(|n| link("PUT", &entry.region, &format!("{}/{n}", entry.prefix(&ns)))).collect::<Result<Vec<_>>>()?;
                         Ok(Response::json(&serde_json::json!({ "ok": true, "urls": urls })))
                     }

@@ -247,6 +247,8 @@ fn githubs_artifacts() -> (String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u8>>>)
             let query = target.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
             let (status, answer): (u16, Vec<u8>) = if target.ends_with("/CreateArtifact") {
                 (200, format!(r#"{{"ok":true,"signed_upload_url":"{base}/blob/tests?sig=github"}}"#).into_bytes())
+            } else if target.ends_with("/DeleteArtifact") && body.windows(4).any(|w| w == b"gone") {
+                (404, br#"{"code":"not_found"}"#.to_vec())
             } else if target.ends_with("/FinalizeArtifact") {
                 (200, br#"{"ok":true,"artifact_id":"7"}"#.to_vec())
             } else if target.ends_with("/GetSignedArtifactURL") {
@@ -307,11 +309,21 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "workflow_run_backend_id": "4b1c-run", "name": "tests", "version": 4 }));
     let upload = path(made["signed_upload_url"].as_str().unwrap()).expect("the upload comes here");
     assert_eq!(asked("CreateArtifact"), 1);
+    // A cache entry of the job's begun meanwhile, and one finished that was never begun: the copy is not taken for it.
+    let cache = |op: &str, body: serde_json::Value| call(port, "POST", &format!("/twirp/github.actions.results.api.v1.CacheService/{op}"), &[("authorization", &format!("Bearer {build}")), ("content-type", "application/json")], body.to_string().as_bytes());
+    let version = "d".repeat(64);
+    assert_eq!(cache("CreateCacheEntry", serde_json::json!({ "key": "deps", "version": version })).0, 200);
+    let (_, _, unbegun) = cache("FinalizeCacheEntryUpload", serde_json::json!({ "key": "tests", "version": version, "size_bytes": "3" }));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&unbegun).unwrap()["ok"], false);
+    // Only put: anything else asked of the upload is refused.
+    assert_eq!(call(port, "GET", &upload, &[], b"").0, 405);
     assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=AAA"), &[("x-ms-blob-type", "BlockBlob")], b"the tests, ").0, 201);
     assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=BBB"), &[], b"compiled").0, 201);
     assert_eq!(call(port, "PUT", &format!("{upload}?comp=blocklist"), &[], b"<BlockList><Latest>AAA</Latest><Latest>BBB</Latest></BlockList>").0, 201);
     assert_eq!(blob.lock().unwrap().as_slice(), b"the tests, compiled", "GitHub has all of it");
     assert!(sent.lock().unwrap().iter().any(|p| p.starts_with("PUT /blob/tests?sig=github&comp=block&blockid=AAA")), "{:?}", sent.lock().unwrap());
+    // Another artifact finished, never begun here (nor the cache entry's upload): GitHub's answer, this one untouched.
+    assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "missing" })).1["artifact_id"], "7");
     let (_, done) = artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "tests", "size": "19" }));
     assert_eq!(done["artifact_id"], "7", "GitHub's answer: {done}");
 
@@ -334,8 +346,27 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "name": "logs" }));
     let upload = path(made["signed_upload_url"].as_str().unwrap()).unwrap();
     assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=CCC"), &[], b"refused").0, 500);
+    // (A later block GitHub takes: GitHub's answer; the copy stays given up.)
+    assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=DDD"), &[], b"more").0, 201);
     assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "logs" })).1["artifact_id"], "7");
     let (_, logs) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "logs" }));
     assert!(logs["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{logs}");
+
+    // One kept here no further (a block with no id, which GitHub took): no copy, the job told as GitHub tells it.
+    let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "name": "odd" }));
+    let upload = path(made["signed_upload_url"].as_str().unwrap()).unwrap();
+    assert_eq!(call(port, "PUT", &format!("{upload}?comp=block"), &[], b"no id").0, 201);
+    assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "odd" })).1["artifact_id"], "7");
+    assert!(artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "odd" })).1["signed_url"].as_str().unwrap().ends_with("/blob/github"));
+    // One piece, put whole: at GitHub and kept here.
+    let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "name": "one" }));
+    let upload = path(made["signed_upload_url"].as_str().unwrap()).unwrap();
+    assert_eq!(call(port, "PUT", &upload, &[("x-ms-blob-type", "BlockBlob")], b"one piece").0, 201);
+    assert!(sent.lock().unwrap().iter().any(|p| p == "PUT /blob/tests?sig=github"), "{:?}", sent.lock().unwrap());
+    assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "one" })).1["artifact_id"], "7");
+    let (_, one) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "one" }));
+    assert_eq!(call(port, "GET", &path(one["signed_url"].as_str().unwrap()).expect("the copy here"), &[], b"").2, b"one piece");
+    // Not deleted at GitHub: the copy is kept.
+    assert_eq!(artifacts(&build, "DeleteArtifact", serde_json::json!({ "name": "gone" })).0, 404);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -204,3 +204,18 @@ fn gather(dir: &Path, files: &mut Vec<(SystemTime, u64, PathBuf)>) {
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_a_cache_keeps_is_counted_in_whole_gb() {
+        let dir = std::env::temp_dir().join(format!("superci-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(super::kept_gb(&dir), 0);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        let f = std::fs::File::create(dir.join("a/big")).unwrap();
+        f.set_len(3 << 30 | 5).unwrap();
+        assert_eq!(super::kept_gb(&dir), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
