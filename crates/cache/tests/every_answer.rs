@@ -355,6 +355,14 @@ fn a_github_jobs_artifacts_say_githubs_answers_whatever_the_copy_meets() {
         assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "d" })).1["ok"], true);
         stand.calm();
     }
+    // No link to keep it here (the control plane refusing): at GitHub all the same; no copy.
+    stand.instead("POST", create, theirs("f"), Some(1));
+    let (_, made) = artifacts("CreateArtifact", json!({ "name": "f" }));
+    stand.instead("POST", "/copy-sign", Answer::Json(400, json!({ "why": "piece names" })), None);
+    assert_eq!(call(port, "PUT", &path_of(port, &made["signed_upload_url"]), &[], b"zip").0, 200);
+    stand.calm();
+    assert_eq!(stand.objects.lock().unwrap().get("gh-f").map(Vec::as_slice), Some(&b"zip"[..]));
+    assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "f" })).1["ok"], true);
     // GitHub's upload address not reached: the job told so; the copy given up.
     stand.instead("POST", create, theirs("e"), Some(1));
     let (_, made) = artifacts("CreateArtifact", json!({ "name": "e" }));

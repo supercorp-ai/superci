@@ -6216,13 +6216,22 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     assert_eq!(call("copy-get", serde_json::json!({ "token": job, "name": "tests" })).0, 404, "not finished");
     let (status, signed) = call("copy-sign", serde_json::json!({ "token": job, "name": "tests", "names": ["p0"] }));
     assert!(status == 200 && signed["urls"][0].as_str().unwrap().contains("/p0?"), "{signed}");
-    assert_eq!(call("copy-finish", serde_json::json!({ "token": job, "name": "tests", "pieces": [["p0", 9]] })), (200, serde_json::json!({ "ok": true, "size": 9 })));
+    // (Pieces said amiss are left out.)
+    assert_eq!(call("copy-finish", serde_json::json!({ "token": job, "name": "tests", "pieces": [["p1", "x"], [1, 2], ["p0", 9]] })), (200, serde_json::json!({ "ok": true, "size": 9 })));
     // Another job of the run is given it; a job of another run, not.
     let (status, got) = call("copy-get", serde_json::json!({ "token": github_job_token_scp(reads, "77", "Actions.Results:5e1f-run:2-job"), "name": "tests" }));
     assert!(status == 200 && got["size"] == 9 && got["pieces"][0]["url"].as_str().unwrap().contains("/p0?"), "{got}");
     assert_eq!(call("copy-get", serde_json::json!({ "token": github_job_token_scp(writes, "77", "Actions.Results:77aa-run:1-job"), "name": "tests" })).0, 404);
     assert_eq!(call("copy-delete", serde_json::json!({ "token": job, "name": "tests" })), (200, serde_json::json!({ "ok": true, "removed": 1 })));
     assert_eq!(call("copy-get", serde_json::json!({ "token": job, "name": "tests" })).0, 404, "deleted");
+    // On a machine whose region makes no address: no link to write or read its pieces.
+    let far = "machine-cache-link-0000000000far";
+    store.0.borrow_mut().insert(format!("cachem:{far}"), serde_json::json!({ "region": "us east-1", "arch": "x86_64", "until": u64::MAX / 4, "runner": "" }).to_string());
+    let on_far = |what: &str, body: serde_json::Value| run(Request::new("POST", &format!("{PLANE_URL}/cache/{far}/{what}")).with_body(body.to_string())).status;
+    assert_eq!(on_far("copy-begin", serde_json::json!({ "token": job, "name": "far" })), 200);
+    assert_eq!(on_far("copy-sign", serde_json::json!({ "token": job, "name": "far", "names": ["p0"] })), 500);
+    assert_eq!(on_far("copy-finish", serde_json::json!({ "token": job, "name": "far", "pieces": [["p0", 1]] })), 200);
+    assert_eq!(on_far("copy-get", serde_json::json!({ "token": job, "name": "far" })), 500);
 }
 
 #[test]
