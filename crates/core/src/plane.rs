@@ -123,9 +123,9 @@ pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 
 #[path = "label_rows.rs"]
 mod label_rows;
-#[path = "relay_jobs.rs"]
-mod relay_jobs;
-pub use relay_jobs::Relay;
+#[path = "route_jobs.rs"]
+mod route_jobs;
+pub use route_jobs::Route;
 pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_PS1, CARRIER_SH, CARRIER_YML, MARGIN_MIN, STALL_MS};
 
 impl Config {
@@ -372,8 +372,8 @@ pub struct Job {
     /// Why the first computer row could not run the job. Kept separately from errors on its actual runner.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer_note: Option<String>,
     /// The runner services before the row it ran on, passed over as the job names SuperCI's label itself, not
-    /// through a relay ("Blacksmith passed over: …").
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub relay_note: Option<String>,
+    /// through a route job ("Blacksmith passed over: …").
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
     pub error: Option<String>, pub seen_in_progress: bool,
     /// The label it asked for (`superci`, `superci/cpu=8/arch=arm64`): what machine, and what its runner registers as.
     #[serde(default)] pub label: String,
@@ -1492,9 +1492,9 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Own, Hosts(Vec<crate::host
 enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(String) }
 
 /// What a placed job passed over first: why the first computer row could not run it, and the runner services in its
-/// order it skipped as it names SuperCI's label itself (they take a job through a relay).
+/// order it skipped as it names SuperCI's label itself (they take a job through a route job).
 #[derive(Default)]
-struct Passed { computer: Option<String>, relay: Option<String> }
+struct Passed { computer: Option<String>, route: Option<String> }
 
 /// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
 fn recent_of(key: &str) -> Option<(u64, String)> {
@@ -3383,11 +3383,11 @@ impl<'a> ControlPlane<'a> {
         // (A vendor's job: counted toward its free minutes.)
         self.count_vendor_job(&payload).await;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
-        // A relay job: answered here, with no machine (see `relay`).
-        if self.is_relay(&ev.label) {
+        // A route job: answered here, with no machine (see `route`).
+        if self.is_route(&ev.label) {
             match ev.action.as_str() {
-                "queued" => self.relay_queued(&ev, app).await?,
-                "completed" => self.relay_completed(&ev).await?,
+                "queued" => self.route_queued(&ev, app).await?,
+                "completed" => self.route_completed(&ev).await?,
                 _ => {}
             }
             return Ok(Response::text(202, "ok"))
@@ -3902,7 +3902,7 @@ impl<'a> ControlPlane<'a> {
     /// `no_function`: Modal's Functions likewise, for a job Modal preempted.
     /// `carry`: the job's repository, when it may go to a runner service through its carrier (a GitHub job, or a run
     /// from a computer, in a queue whose runners need not check the job they are given).
-    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, relay: bool) -> Result<Placement> {
+    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, route: bool) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let mut connected = vec![];
@@ -3965,7 +3965,7 @@ impl<'a> ControlPlane<'a> {
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
         let mut computer_note = None;
-        let mut relay_passed: Vec<&str> = vec![];
+        let mut route_passed: Vec<&str> = vec![];
         let mut each = candidates.iter();
         loop {
             let Some(cloud) = each.next() else { break };
@@ -3985,15 +3985,15 @@ impl<'a> ControlPlane<'a> {
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
                 let Some((repo, public)) = carry else {
-                    if !gitlab && places.is_empty() { relay_passed.push(v.name) }
-                    never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a relay (`uses: {}`), and this one names {} itself", v.name, crate::relay::USES, self.config.name()) });
+                    if !gitlab && places.is_empty() { route_passed.push(v.name) }
+                    never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a route job (`uses: {}`), and this one names {} itself", v.name, crate::route::USES, self.config.name()) });
                     continue
                 };
                 let Some(m) = v.carrier_machine(spec, public).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
-                if !relay && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
-                // (Its jobs at once: those carried here, or for a relay, those GitHub says it has.)
+                if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
+                // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
-                    let running = if relay { self.vendor_running(repo, v).await? } else { jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 };
+                    let running = if route { self.vendor_running(repo, v).await? } else { jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 };
                     if running >= max { later.push(format!("{} runs {max} at once", v.name)); continue }
                 }
                 // (GitHub's own machines for a public repository: free, whatever its minutes.)
@@ -4104,9 +4104,9 @@ impl<'a> ControlPlane<'a> {
         if no_function && places.iter().any(|(c, _, _)| !self.config.records.modal_function(c)) { places.retain(|(c, _, _)| !self.config.records.modal_function(c)) }
         // Places that failed this job before come after those that have not (still in order among themselves).
         places.sort_by_key(|(c, _, _)| failed_at.contains(c));
-        let relay = (!relay_passed.is_empty()).then(|| format!("{} passed over: {} a job through a relay (`uses: {}`), and this one names {} itself",
-            relay_passed.join(" and "), if relay_passed.len() == 1 { "it takes" } else { "they take" }, crate::relay::USES, self.config.name()));
-        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, relay }) }
+        let route = (!route_passed.is_empty()).then(|| format!("{} passed over: {} a job through a route job (`uses: {}`), and this one names {} itself",
+            route_passed.join(" and "), if route_passed.len() == 1 { "it takes" } else { "they take" }, crate::route::USES, self.config.name()));
+        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route }) }
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}", later.join("; "))) }
             else { Placement::Fail(format!("nowhere to run {}: {}", spec.describe(), never.join("; "))) })
     }
@@ -4703,7 +4703,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(a) = self.aws_connection_of(runner).await? { let creds = self.aws_creds(&base, &a).await?; self.remove_template(a.account(), &creds, region, name).await }
             return Ok(())
         }
-        if let Some(id) = what.strip_prefix("relay ") { return self.relay(&format!("relay:{id}")).await }
+        if let Some(id) = what.strip_prefix("route ") { return self.take_route(&format!("route:{id}")).await }
         let Some(key) = what.strip_prefix("start ") else { return Ok(()) };
         let Some(mut job) = get_json::<Job>(self.store, key).await? else { return Ok(()) };
         if job.state != "launching" || job.machine_id.is_some() || job.runner.is_some() { return Ok(()) }
@@ -4771,11 +4771,11 @@ impl<'a> ControlPlane<'a> {
             // (A runner service's machine for a GitHub job its queue takes: the carried runner makes the same check, given
             // it through the carrier.)
             // (A runner service's machine through the repository's carrier: for a run from a computer only. A GitHub job
-            // reaches a runner service through a relay job, which gives it the service's own label.)
+            // reaches a runner service through a route job, which gives it the service's own label.)
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
-                Placement::Run(p, passed) => { (job.computer_note, job.relay_note) = (passed.computer, passed.relay); p },
+                Placement::Run(p, passed) => { (job.computer_note, job.route_note) = (passed.computer, passed.route); p },
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
                     job.error = Some(why);
@@ -6774,8 +6774,8 @@ impl<'a> ControlPlane<'a> {
             if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
         }
         let kept = self.live_jobs().await?;
-        // Relays that never ended (see `relays_left`).
-        let _ = self.relays_left().await;
+        // Routes that never ended (see `routes_left`).
+        let _ = self.routes_left().await;
         // The labels' map, as the order and vendors' room now say (after the jobs are read: a store that cannot list
         // fails the upkeep there, said, not in this best-effort part).
         let _ = self.refresh_label_rows().await;

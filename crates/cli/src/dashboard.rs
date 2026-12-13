@@ -975,7 +975,7 @@ pub fn choice_said(j: &serde_json::Value) -> Option<String> {
     let kinds = passed_over(j);
     let first = match kinds.as_slice() { [] => j["computer_note"].as_str().map(str::to_owned), [one] => Some(format!("Not the first choice: AWS had no spot {one}")), [most @ .., last] => Some(format!("Not the first choice: AWS had no spot {} or {last}", most.join(", "))) };
     // (And the runner services it passed over as it names SuperCI's label itself, first.)
-    match (j["relay_note"].as_str(), first) { (Some(r), Some(f)) => Some(format!("{r}. {f}")), (Some(r), None) => Some(r.to_string()), (None, f) => f }
+    match (j["route_note"].as_str(), first) { (Some(r), Some(f)) => Some(format!("{r}. {f}")), (Some(r), None) => Some(r.to_string()), (None, f) => f }
 }
 
 /// How a job's start went, step by step (see `Job::asks` and `MachineStart` in the control plane): from GitHub
@@ -7404,10 +7404,10 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     // (And what it may spend: free only unless set.)
     let line = format!("{line} · {}", spend_said(&v.order().into_iter().find(|p| p.cloud == x.word).unwrap_or_else(|| superci_core::plane::Pool::of(x.word))).to_lowercase());
     // (What keeps it from jobs, such as its App to install, is said first. Then whether recent jobs passed it over as
-    // they name SuperCI's label without a relay: it takes none of those.)
-    let passed = passed_for_relay(v, x);
-    let line = if passed > 0 { format!("{line} · {passed} recent {} passed it over: add a relay", if passed == 1 { "job" } else { "jobs" }) } else { line };
-    let state = if !state.is_empty() { state } else if passed > 0 { pill("open", "No relay") } else { pill("good", "Connected") };
+    // they name SuperCI's label without a route job: it takes none of those.)
+    let passed = passed_for_route(v, x);
+    let line = if passed > 0 { format!("{line} · {passed} recent {} passed it over: add a route job", if passed == 1 { "job" } else { "jobs" }) } else { line };
+    let state = if !state.is_empty() { state } else if passed > 0 { pill("open", "No route job") } else { pill("good", "Connected") };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
     format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
@@ -7450,8 +7450,8 @@ fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &
     let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
         esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
-    // (How jobs reach it, right after its runner: the workflow's relay; then its carriers, for runs from a computer.)
-    let carriers = format!("{}{}", relay_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
+    // (How jobs reach it, right after its runner: the workflow's route; then its carriers, for runs from a computer.)
+    let carriers = format!("{}{}", route_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
     let (_, top_state) = vendor_state(v, x.word, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
     format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
@@ -7527,19 +7527,19 @@ fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'
     st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect()
 }
 
-/// How many of the newest jobs passed a runner service over as they name SuperCI's label without a relay.
-fn passed_for_relay(v: &PlaneView, x: &superci_core::vendors::Vendor) -> usize {
-    v.jobs().iter().filter(|j| j["relay_note"].as_str().is_some_and(|n| n.split(" passed over:").next().is_some_and(|names| names.split(" and ").any(|w| w == x.name)))).count()
+/// How many of the newest jobs passed a runner service over as they name SuperCI's label without a route job.
+fn passed_for_route(v: &PlaneView, x: &superci_core::vendors::Vendor) -> usize {
+    v.jobs().iter().filter(|j| j["route_note"].as_str().is_some_and(|n| n.split(" passed over:").next().is_some_and(|names| names.split(" and ").any(|w| w == x.name)))).count()
 }
 
-/// On a runner service's page: how a job reaches it, the workflow's relay (`.github/workflows/relay.yml`).
-fn relay_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
+/// On a runner service's page: how a job reaches it, the workflow's route (`.github/workflows/route.yml`).
+fn route_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     let label = esc(&v.label());
-    let passed = passed_for_relay(v, x);
-    let warn = if passed == 0 { String::new() } else { format!(r#"<p class="note">{} {} {} passed {} over: {} SuperCI's label without a relay.</p>"#, pill("open", "No relay"), passed, if passed == 1 { "recent job" } else { "recent jobs" }, esc(x.name), if passed == 1 { "it names" } else { "they name" }) };
-    // (The relay answers to `superci` unless told another label of yours.)
+    let passed = passed_for_route(v, x);
+    let warn = if passed == 0 { String::new() } else { format!(r#"<p class="note">{} {} {} passed {} over: {} SuperCI's label without a route job.</p>"#, pill("open", "No route job"), passed, if passed == 1 { "recent job" } else { "recent jobs" }, esc(x.name), if passed == 1 { "it names" } else { "they name" }) };
+    // (The route answers to `superci` unless told another label of yours.)
     let other = if v.label() == "superci" { String::new() } else { format!("\n      label: {label}") };
-    format!(r#"<section class="card"><div class="card-head"><h2>Jobs</h2></div>{warn}<p class="note">A job reaches {} through the workflow's relay, which lists each job with the label it would have in <code>runs-on</code>. When {} is first in the job's queue and has room, the job starts on its machine directly. A job that names <code>{label}</code> itself runs on your clouds and computers only.</p><pre class="snippet labels">jobs:
+    format!(r#"<section class="card"><div class="card-head"><h2>Jobs</h2></div>{warn}<p class="note">A job reaches {} through the workflow's route job, which lists each job with the label it would have in <code>runs-on</code>. When {} is first in the job's queue and has room, the job starts on its machine directly. A job that names <code>{label}</code> itself runs on your clouds and computers only.</p><pre class="snippet labels">jobs:
   superci:
     uses: {}
     with:{other}
@@ -7551,7 +7551,7 @@ fn relay_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}
   test:
     needs: [superci, build]
-    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).test }}}}</pre></section>"#, esc(x.name), esc(x.name), superci_core::relay::USES)
+    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).test }}}}</pre></section>"#, esc(x.name), esc(x.name), superci_core::route::USES)
 }
 
 /// On a runner service's page that takes carried jobs: the repositories its App sees (each GitHub App installation's,
@@ -10663,7 +10663,7 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
         assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
-        // On Providers: connected (jobs reach it through relays: nothing to set up in each repository), its App to
+        // On Providers: connected (jobs reach it through routes: nothing to set up in each repository), its App to
         // install first, taken out of the order; GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
         assert!(card("blacksmith").contains("Connected") && !card("blacksmith").contains("carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
@@ -10753,34 +10753,34 @@ mod tests {
         assert!(carrier_link("acme/app", "release/1").starts_with("https://github.com/acme/app/new/release%2F1?filename=.github/workflows/superci.yml&value=%23%20SuperCI"));
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         assert!(carriers_card(&none, vendor("github").unwrap(), Some(&[])).contains("None yet") && carriers_card(&none, vendor("github").unwrap(), None).contains(r#"placeholder="owner/name""#));
-        // On its page (with the list): how a job reaches it, the workflow's relay listing each job with its label, then
-        // its carriers, for runs from a computer. One that takes no carried jobs: the relay alone.
+        // On its page (with the list): how a job reaches it, the workflow's route listing each job with its label, then
+        // its carriers, for runs from a computer. One that takes no carried jobs: the route alone.
         let (i, p) = repos.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
         let page_of = |w: &str| service_page(&repos, vendor(w).unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
         let bs = page_of("blacksmith");
-        assert!(bs.contains("<h2>Jobs</h2>") && bs.contains("uses: supercorp-ai/superci/.github/workflows/relay.yml@v0") && bs.contains("build: superci\n") && !bs.contains("label: ") && bs.contains("runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}") && bs.contains("<h2>Runs from a computer</h2>"), "{bs}");
+        assert!(bs.contains("<h2>Jobs</h2>") && bs.contains("uses: supercorp-ai/superci/.github/workflows/route.yml@v0") && bs.contains("build: superci\n") && !bs.contains("label: ") && bs.contains("runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}") && bs.contains("<h2>Runs from a computer</h2>"), "{bs}");
         assert!(bs.find("<h2>Jobs</h2>") < bs.find("<h2>Runs from a computer</h2>"));
-        // (Workflows that name another label of yours: the relay is told it.)
+        // (Workflows that name another label of yours: the route is told it.)
         let acme = PlaneView { status: Some(serde_json::json!({ "labels": ["acmeci"], "routing": { "order": [{ "cloud": "blacksmith" }] } })), ..view.clone() };
-        let card = relay_card(&acme, vendor("blacksmith").unwrap());
+        let card = route_card(&acme, vendor("blacksmith").unwrap());
         assert!(card.contains("    with:\n      label: acmeci\n      jobs: |\n        build: acmeci\n") && card.contains("test: acmeci/cpu=8"), "{card}");
         assert!(page_of("avrea").contains("<h2>Jobs</h2>") && !page_of("avrea").contains("<h2>Runs from a computer</h2>"));
         // (On Providers: nothing of carriers, however many repositories have one.)
         assert!(!service_card(&repos, vendor("blacksmith").unwrap()).contains("carrier") && !service_card(&none, vendor("github").unwrap()).contains("carrier"));
-        // Recent jobs that passed it over as they name SuperCI's label without a relay: said on its card and its page,
+        // Recent jobs that passed it over as they name SuperCI's label without a route job: said on its card and its page,
         // counted for it alone (Blacksmith's and Groundbox's together, Groundbox's alone, another job's none).
         let passing = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }] }, "jobs": [
-            { "repo": "acme/app", "state": "passed", "relay_note": "Blacksmith and Groundbox passed over: they take a job through a relay" },
-            { "repo": "acme/app", "state": "passed", "relay_note": "Groundbox passed over: it takes a job through a relay" },
+            { "repo": "acme/app", "state": "passed", "route_note": "Blacksmith and Groundbox passed over: they take a job through a route job" },
+            { "repo": "acme/app", "state": "passed", "route_note": "Groundbox passed over: it takes a job through a route job" },
             { "repo": "acme/app", "state": "passed" }] })), ..view.clone() };
         let card = service_card(&passing, vendor("blacksmith").unwrap());
-        assert!(card.contains("No relay") && card.contains("1 recent job passed it over: add a relay"), "{card}");
-        assert!(service_card(&passing, vendor("groundbox").unwrap()).contains("2 recent jobs passed it over") && !service_card(&passing, vendor("github").unwrap()).contains("No relay"));
+        assert!(card.contains("No route job") && card.contains("1 recent job passed it over: add a route job"), "{card}");
+        assert!(service_card(&passing, vendor("groundbox").unwrap()).contains("2 recent jobs passed it over") && !service_card(&passing, vendor("github").unwrap()).contains("No route job"));
         let (i, p) = passing.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
         let page = service_page(&passing, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
-        assert!(page.contains("1 recent job passed Blacksmith over: it names SuperCI's label without a relay."), "{page}");
+        assert!(page.contains("1 recent job passed Blacksmith over: it names SuperCI's label without a route job."), "{page}");
         let page = service_page(&passing, vendor("groundbox").unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
-        assert!(page.contains("2 recent jobs passed Groundbox over: they name SuperCI's label without a relay."), "{page}");
+        assert!(page.contains("2 recent jobs passed Groundbox over: they name SuperCI's label without a route job."), "{page}");
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None, None);
@@ -12432,9 +12432,9 @@ mod rest_tests {
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "cloudflare", "machine_type": "4cpu-12tb" })).1, "Cloudflare");
         // One of your own computers: which, by its name.
         assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room" })).as_deref(), Some("No computer had room"));
-        // (Runner services passed over for want of a relay: said first, with what else it passed over.)
-        assert_eq!(choice_said(&serde_json::json!({ "relay_note": "Blacksmith passed over: it takes a job through a relay", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a relay. No computer had room"));
-        assert_eq!(choice_said(&serde_json::json!({ "relay_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));
+        // (Runner services passed over for want of a route: said first, with what else it passed over.)
+        assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: it takes a job through a route job", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a route job. No computer had room"));
+        assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "computers", "machine_type": "4cpu-8gb", "computer": "build-box" })).1, "4 CPU · 8 GB · on build-box");
         assert_eq!((container_gb("4cpu-12gb"), container_gb("4cpu-12tb"), container_gb("basic")), (12.0, 0.0, 0.0));
         // A key's end, from a name that has none.

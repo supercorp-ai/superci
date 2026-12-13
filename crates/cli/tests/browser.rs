@@ -4065,7 +4065,8 @@ fn a_control_plane_from_before_the_keys_new_name_says_why_with_a_key_alone_and_i
     b.click(".side a", "Control plane");
     b.wait(&shows("Update to "));
     b.click("main button, main a", &format!("Update to {}", env!("CARGO_PKG_VERSION")));
-    b.wait(&shows("Updating…"));
+    // (Updating, or already updated: the recorded answers come at once, and the page may have moved on already.)
+    b.wait(&format!("{} || ({} && !document.querySelector('main').innerText.includes('Update to '))", shows("Updating…"), shows(env!("CARGO_PKG_VERSION"))));
     // (Its new code uploaded and started, the converter beside it, the old names taken out: a while.)
     let names = || served.aws.settings(&plane).into_iter().map(|(k, _)| k).collect::<Vec<String>>();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -4859,9 +4860,9 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("Through its GitHub App"));
     b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
-    // How a job reaches it: the workflow's relay. Then its carriers, for runs from a computer: the repositories
+    // How a job reaches it: the workflow's route. Then its carriers, for runs from a computer: the repositories
     // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
-    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's relay"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
+    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's route"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
     // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
     // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
     b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));

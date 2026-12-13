@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.8 — 2026-12-13
+- The relay is now the route job: `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`, the same `jobs:` list and the same `runs-on` output. Its runner label ends in `/route`. If you added `relay.yml` since 0.23.7, change that one line and run `superci planes update`. `relay.yml` is gone.
+
 ## 0.23.7 — 2026-12-13
 - Runner services (GitHub's own machines, Blacksmith and others) take jobs through the workflow's relay: a job `superci:` with `uses: supercorp-ai/superci/.github/workflows/relay.yml@v0` and `with: { jobs: … }`, a line per job with its label (`test: superci/cpu=8`, or `e2e: { runs-on: superci/cpu=4, count: 3 }` for a matrix's legs), and each job's `runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test }}`. The control plane answers the relay itself, with no machine, no minutes and no access to your code, and places the jobs one after another by the order, each where there is room after the ones before it: a runner service's own label, so the job starts there directly, or SuperCI's label, for your clouds and computers. Each runner service's page shows the lines to add.
 - A job that names SuperCI's label itself (`runs-on: superci`) runs on your clouds and computers only. CI jobs no longer go through the carrier: list a job in the workflow's relay for it to reach a runner service.

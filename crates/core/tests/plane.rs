@@ -1902,13 +1902,13 @@ fn gitlab_jobs_with_the_label_in_their_tags_get_a_machine_and_a_project_runner_o
     // A runner not made here is left alone.
     run(gitlab_event_on(1979, "running", "hook-secret-0123456789", Some(4242)));
     assert!(!clouds.calls.borrow().iter().any(|c| c.1.ends_with("/runners/4242")));
-    // A runner service first in the order: never a GitLab job's (it takes only GitHub's), nor said of a relay.
+    // A runner service first in the order: never a GitLab job's (it takes only GitHub's), nor said of a route.
     let (store2, clouds2) = (Mem::default(), FakeClouds::default());
     let mut first = config.clone();
     first.routing.order = vec![Pool::of("blacksmith"), Pool::of(&config.own_cloud)];
     block_on(ControlPlane { store: &store2, http: &clouds2, clock: &FixedClock, timer: &wakes, config: &first, cache: &cache, containers: Some(&own) }.handle(gitlab_event(1980, "pending", "hook-secret-0123456789")));
     let j: serde_json::Value = serde_json::from_str(&store2.0.borrow()["job:gl1980"]).unwrap();
-    assert!(j["state"] == "launched" && j["relay_note"].is_null(), "{j}");
+    assert!(j["state"] == "launched" && j["route_note"].is_null(), "{j}");
     // A job cancelled before any runner took it: its machine, idle, is ended by the sweep, and its runner removed.
     run(gitlab_event(1980, "pending", "hook-secret-0123456789"));
     assert_eq!(job("1980")["runner_id"], 57);
@@ -9555,7 +9555,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let public = Cell::new(false);
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.as_str()) {
-        _ if relay_github(r, body).is_some() => relay_github(r, body),
+        _ if route_github(r, body).is_some() => route_github(r, body),
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
@@ -9605,22 +9605,22 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // is for runs from a computer); SuperCI's own runners take it.
     assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
     assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
-    // (The runner services before it said, for the dashboard to point at the relay.)
-    assert!(job(8)["relay_note"].as_str().is_some_and(|n| n.starts_with("Blacksmith and Groundbox passed over: they take a job through a relay (`uses: supercorp-ai/superci/.github/workflows/relay.yml@v0`)")), "{}", job(8));
+    // (The runner services before it said, for the dashboard to point at the route.)
+    assert!(job(8)["route_note"].as_str().is_some_and(|n| n.starts_with("Blacksmith and Groundbox passed over: they take a job through a route job (`uses: supercorp-ai/superci/.github/workflows/route.yml@v0`)")), "{}", job(8));
     config.routing.carriers = vec!["acme/app".into()];
     run(&config, labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
     assert_eq!((job(9)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
-    // (A runner service after one of SuperCI's own: nothing said of a relay, the job had its place before it.)
+    // (A runner service after one of SuperCI's own: nothing said of a route, the job had its place before it.)
     let own_first = Config { routing: Routing { order: vec![Pool::of("cloudflare"), Pool::of("blacksmith")], ..config.routing.clone() }, ..config.clone() };
     run(&own_first, labelled("queued", 812, "acme/app", None, "superci/cpu=4"));
-    assert!(job(812)["cloud"] == "cloudflare" && job(812)["relay_note"].is_null(), "{}", job(812));
-    // Through a relay: Blacksmith's machine of 4 CPUs, its label for the job after the relay (within its free
+    assert!(job(812)["cloud"] == "cloudflare" && job(812)["route_note"].is_null(), "{}", job(812));
+    // Through a route: Blacksmith's machine of 4 CPUs, its label for the job after the route (within its free
     // minutes); none carried.
-    let relay = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("relay:{id}")]).unwrap();
-    let goes_as = |config: &Config, id: u64, label: &str| { relay_lists(&format!("job: {label}")); run(config, labelled("queued", id, "acme/app", None, "superci/relay")); relay(id)["routes"][0]["place"].as_str().unwrap_or_default().to_string() };
-    assert_eq!((goes_as(&config, 10, "superci/cpu=4").as_str(), relay(10)["routes"][0]["routed"].as_str(), dispatches(&clouds.0).len()), ("blacksmith", Some("blacksmith-4vcpu-ubuntu-2404"), 0));
-    // A machine no row has (6 CPUs: neither runner service, nor Cloudflare): the relay fails, saying so.
-    assert_eq!((goes_as(&config, 11, "superci/cpu=6").as_str(), relay(11)["state"].as_str()), ("", Some("refused")), "no row has 6 CPUs: {}", relay(11));
+    let route = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap();
+    let goes_as = |config: &Config, id: u64, label: &str| { route_lists(&format!("job: {label}")); run(config, labelled("queued", id, "acme/app", None, "superci/route")); route(id)["routes"][0]["place"].as_str().unwrap_or_default().to_string() };
+    assert_eq!((goes_as(&config, 10, "superci/cpu=4").as_str(), route(10)["routes"][0]["routed"].as_str(), dispatches(&clouds.0).len()), ("blacksmith", Some("blacksmith-4vcpu-ubuntu-2404"), 0));
+    // A machine no row has (6 CPUs: neither runner service, nor Cloudflare): the route fails, saying so.
+    assert_eq!((goes_as(&config, 11, "superci/cpu=6").as_str(), route(11)["state"].as_str()), ("", Some("refused")), "no row has 6 CPUs: {}", route(11));
     // Blacksmith's jobs at once (1), as GitHub tells of them: the next one to Groundbox.
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:600".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
     config.routing.order[0].max_jobs = Some(1);
@@ -9712,7 +9712,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(goes_as(&config, 26, "superci/cpu=2"), "github");
     // (GitHub's `ubuntu-latest`, 26.04, for a job naming no Ubuntu.)
-    assert_eq!(relay(26)["routes"][0]["routed"], "ubuntu-26.04");
+    assert_eq!(route(26)["routes"][0]["routed"], "ubuntu-26.04");
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
     billed.set(2980.0);
@@ -9723,14 +9723,14 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // A public repository's job (allowed): GitHub's machine all the same, whatever its minutes (GitHub counts none
     // of them).
     config.routing.public_repos = vec!["acme/site-public".into()];
-    relay_lists("job: superci/cpu=2");
-    run(&config, labelled("queued", 130, "acme/site-public", None, "superci/relay"));
-    assert_eq!((relay(130)["routes"][0]["place"].as_str(), relay(130)["routes"][0]["routed"].as_str()), (Some("github"), Some("ubuntu-26.04")), "{}", relay(130));
+    route_lists("job: superci/cpu=2");
+    run(&config, labelled("queued", 130, "acme/site-public", None, "superci/route"));
+    assert_eq!((route(130)["routes"][0]["place"].as_str(), route(130)["routes"][0]["routed"].as_str()), (Some("github"), Some("ubuntu-26.04")), "{}", route(130));
     // (On another runner service, a public repository's job counts as any: its room this month is asked, and it goes
     // there or on.)
     let order = std::mem::replace(&mut config.routing.order, vec![Pool::of("blacksmith"), Pool::of("cloudflare")]);
-    run(&config, labelled("queued", 131, "acme/site-public", None, "superci/relay"));
-    assert!(["blacksmith", "cloudflare"].contains(&relay(131)["routes"][0]["place"].as_str().unwrap_or_default()), "{}", relay(131));
+    run(&config, labelled("queued", 131, "acme/site-public", None, "superci/route"));
+    assert!(["blacksmith", "cloudflare"].contains(&route(131)["routes"][0]["place"].as_str().unwrap_or_default()), "{}", route(131));
     config.routing.order = order;
     // Past them, with no limit set: GitHub's machine.
     config.routing.order[0] = Pool { free: Some(false), ..Pool::of("github") };
@@ -10035,35 +10035,35 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert!(j["cloud"] != "groundbox" && gone.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count() == 1, "{j}");
 }
 
-/// A relay's exchange with GitHub as Test's relay had it (2026-12-13; its tokens, names and ids taken out, the job
-/// handed over cut to what a relay reads): its token, its session at the broker, the job request, its acknowledgement,
+/// A route's exchange with GitHub as Test's route had it (2026-12-13; its tokens, names and ids taken out, the job
+/// handed over cut to what a route reads): its token, its session at the broker, the job request, its acknowledgement,
 /// the job acquired from the run service, ending it, and closing the session.
-const RELAY_RECORDED: &str = include_str!("fixtures/runner/relay.json");
+const ROUTE_RECORDED: &str = include_str!("fixtures/runner/route.json");
 
-/// The recorded answer to one of a relay's calls, by its method and address (its query left out).
-fn relay_recorded(method: &str, url: &str) -> Option<Response> {
-    let all: serde_json::Value = serde_json::from_str(RELAY_RECORDED).unwrap();
+/// The recorded answer to one of a route's calls, by its method and address (its query left out).
+fn route_recorded(method: &str, url: &str) -> Option<Response> {
+    let all: serde_json::Value = serde_json::from_str(ROUTE_RECORDED).unwrap();
     let x = all.as_array().unwrap().iter().find(|x| x["method"] == method && x["url"] == url.split('?').next().unwrap_or_default())?;
     let status = x["status"].as_u64().unwrap() as u16;
     Some(match &x["answer"] { serde_json::Value::String(t) if t.is_empty() => Response::new(status, "application/json", ""), v => Response::new(status, "application/json", v.to_string()) })
 }
 
 thread_local! {
-    /// The `jobs` input of the relays a test hands over (see `relay_lists`).
-    static RELAY_JOBS: RefCell<String> = RefCell::new("build: superci".into());
+    /// The `jobs` input of the routes a test hands over (see `route_lists`).
+    static ROUTE_JOBS: RefCell<String> = RefCell::new("build: superci".into());
 }
 
-/// The `jobs` input of the relay jobs handed over from now on.
-fn relay_lists(jobs: &str) { RELAY_JOBS.with(|j| *j.borrow_mut() = jobs.to_string()) }
+/// The `jobs` input of the route jobs handed over from now on.
+fn route_lists(jobs: &str) { ROUTE_JOBS.with(|j| *j.borrow_mut() = jobs.to_string()) }
 
-/// The relay's inputs as GitHub hands them over: its `jobs` list, and its `label` (as defaulted).
-fn relay_inputs() -> serde_json::Value {
-    serde_json::json!({ "t": 2, "d": [{ "k": "jobs", "v": RELAY_JOBS.with(|j| j.borrow().clone()) }, { "k": "label", "v": "superci" }] })
+/// The route's inputs as GitHub hands them over: its `jobs` list, and its `label` (as defaulted).
+fn route_inputs() -> serde_json::Value {
+    serde_json::json!({ "t": 2, "d": [{ "k": "jobs", "v": ROUTE_JOBS.with(|j| j.borrow().clone()) }, { "k": "label", "v": "superci" }] })
 }
 
-/// The job handed over as recorded: of the run of `repo`, private or not, with the relay's inputs.
-fn relay_job_message(repo: &str, private: bool) -> serde_json::Value {
-    let mut job: serde_json::Value = serde_json::from_slice(&relay_recorded("POST", "https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob").unwrap().body).unwrap();
+/// The job handed over as recorded: of the run of `repo`, private or not, with the route's inputs.
+fn route_job_message(repo: &str, private: bool) -> serde_json::Value {
+    let mut job: serde_json::Value = serde_json::from_slice(&route_recorded("POST", "https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob").unwrap().body).unwrap();
     for e in job["contextData"]["github"]["d"].as_array_mut().unwrap() {
         match e["k"].as_str() {
             Some("repository") => e["v"] = serde_json::json!(repo),
@@ -10071,20 +10071,20 @@ fn relay_job_message(repo: &str, private: bool) -> serde_json::Value {
             _ => {}
         }
     }
-    job["contextData"]["inputs"] = relay_inputs();
+    job["contextData"]["inputs"] = route_inputs();
     job
 }
 
-/// The job handed over with nothing of its run (the relay then goes by GitHub's event).
-fn relay_job_message_of_its_run() -> serde_json::Value {
-    let mut job = relay_job_message("acme/app", false);
-    job["contextData"] = serde_json::json!({ "inputs": relay_inputs() });
+/// The job handed over with nothing of its run (the route then goes by GitHub's event).
+fn route_job_message_of_its_run() -> serde_json::Value {
+    let mut job = route_job_message("acme/app", false);
+    job["contextData"] = serde_json::json!({ "inputs": route_inputs() });
     job
 }
 
-/// A relay's runner configuration as GitHub gives one: the runner service's, with GitHub's broker and token address.
-fn relay_jit() -> String {
-    let jit = superci_core::runner_service::jit_config("https://pipelinesghubeus25.actions.githubusercontent.com/abc", "relay");
+/// A route's runner configuration as GitHub gives one: the runner service's, with GitHub's broker and token address.
+fn route_jit() -> String {
+    let jit = superci_core::runner_service::jit_config("https://pipelinesghubeus25.actions.githubusercontent.com/abc", "route");
     let part = |v: &serde_json::Value| -> serde_json::Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
     let mut all = part(&serde_json::json!(jit));
     let (mut runner, mut creds) = (part(&all[".runner"]), part(&all[".credentials"]));
@@ -10094,11 +10094,11 @@ fn relay_jit() -> String {
     STANDARD.encode(all.to_string())
 }
 
-/// A relay's runner configuration with its parts changed (`f`: the runner, its credentials, its key's parts) and some
+/// A route's runner configuration with its parts changed (`f`: the runner, its credentials, its key's parts) and some
 /// left out (`without`).
-fn relay_jit_with(f: impl Fn(&mut serde_json::Value, &mut serde_json::Value, &mut serde_json::Value), without: &[&str]) -> String {
+fn route_jit_with(f: impl Fn(&mut serde_json::Value, &mut serde_json::Value, &mut serde_json::Value), without: &[&str]) -> String {
     let part = |v: &serde_json::Value| -> serde_json::Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
-    let mut all = part(&serde_json::json!(relay_jit()));
+    let mut all = part(&serde_json::json!(route_jit()));
     let (mut runner, mut creds, mut params) = (part(&all[".runner"]), part(&all[".credentials"]), part(&all[".credentials_rsaparams"]));
     f(&mut runner, &mut creds, &mut params);
     for (k, v) in [(".runner", runner), (".credentials", creds), (".credentials_rsaparams", params)] { all[k] = serde_json::json!(STANDARD.encode(v.to_string())) }
@@ -10106,25 +10106,25 @@ fn relay_jit_with(f: impl Fn(&mut serde_json::Value, &mut serde_json::Value, &mu
     STANDARD.encode(all.to_string())
 }
 
-/// GitHub's answers to a relay's runner: its registration, the latest runner's version, then the recorded exchange,
+/// GitHub's answers to a route's runner: its registration, the latest runner's version, then the recorded exchange,
 /// the job handed over at once and with nothing of its run.
-fn relay_github(r: &Request, body: &str) -> Option<Response> {
+fn route_github(r: &Request, body: &str) -> Option<Response> {
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
-        ("POST", u) if u.ends_with("/actions/runners/generate-jitconfig") && body.contains("/relay") => answer(201, serde_json::json!({ "encoded_jit_config": relay_jit(), "runner": { "id": 77 } })),
+        ("POST", u) if u.ends_with("/actions/runners/generate-jitconfig") && body.contains("/route") => answer(201, serde_json::json!({ "encoded_jit_config": route_jit(), "runner": { "id": 77 } })),
         ("POST", u) if u.ends_with("/generate-jitconfig") => None,
         ("GET", "https://api.github.com/repos/actions/runner/releases/latest") => answer(200, serde_json::json!({ "tag_name": "v2.339.0" })),
-        ("POST", u) if u.ends_with("/acquirejob") => answer(200, relay_job_message_of_its_run()),
-        (m, u) => relay_recorded(m, u),
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, route_job_message_of_its_run()),
+        (m, u) => route_recorded(m, u),
     }
 }
 
 #[test]
-fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
+fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     use std::cell::Cell;
-    // GitHub as a relay's runner meets it (recorded): a just-in-time runner, a token, a session at the broker, the
+    // GitHub as a route's runner meets it (recorded): a just-in-time runner, a token, a session at the broker, the
     // job handed over (none, at first, or never), acknowledged, acquired from the run service (of the run of a
-    // repository, private or public, with the relay's `jobs` input) and ended through its own connection; and the
+    // repository, private or public, with the route's `jobs` input) and ended through its own connection; and the
     // organization's Apps (Blacksmith's installed) and plan, for a runner service's room.
     let (empty, never, repo, private, variant) = (Cell::new(0u32), Cell::new(false), RefCell::new("acme/app".to_string()), Cell::new(true), Cell::new(""));
     // (Answers given once, before any other, to the first call of their method whose address ends so.)
@@ -10140,18 +10140,18 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
             empty.set(n.saturating_sub(1));
             Some(match (never.get(), n) { (false, 1) => Response::new(200, "application/json", " "), (false, 2) => Response::new(204, "application/json", ""), _ => Response::new(202, "application/json", "") })
         }
-        // (A session or a message encrypted, which the relay cannot read; a job request with no billing owner.)
+        // (A session or a message encrypted, which the route cannot read; a job request with no billing owner.)
         ("POST", "https://broker.actions.githubusercontent.com/session") if variant.get() == "encrypted session" => answer(201, serde_json::json!({ "sessionId": "s1", "encryptionKey": { "value": "a2V5" } })),
         ("GET", "https://broker.actions.githubusercontent.com/message") if variant.get() == "encrypted message" => answer(200, serde_json::json!({ "messageType": "RunnerJobRequest", "iv": "aXY=", "body": "x" })),
         ("GET", "https://broker.actions.githubusercontent.com/message") if variant.get() == "no billing owner" => {
-            let mut m: serde_json::Value = serde_json::from_slice(&relay_recorded("GET", "https://broker.actions.githubusercontent.com/message").unwrap().body).unwrap();
+            let mut m: serde_json::Value = serde_json::from_slice(&route_recorded("GET", "https://broker.actions.githubusercontent.com/message").unwrap().body).unwrap();
             let mut b: serde_json::Value = serde_json::from_str(m["body"].as_str().unwrap()).unwrap();
             b.as_object_mut().unwrap().remove("billing_owner_id");
             m["body"] = serde_json::json!(b.to_string());
             answer(200, m)
         }
-        ("POST", u) if u.ends_with("/acquirejob") => answer(200, relay_job_message(&repo.borrow(), private.get())),
-        _ if relay_github(r, body).is_some() => relay_github(r, body),
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, route_job_message(&repo.borrow(), private.get())),
+        _ if route_github(r, body).is_some() => route_github(r, body),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": "free" } })),
         ("GET", u) if u.starts_with("https://api.github.com/orgs/acme/installations") => answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }] })),
         ("DELETE", u) if u.contains("/actions/runners/") => Some(Response::new(204, "application/json", "")),
@@ -10163,72 +10163,72 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
     let run = |config: &Config, r: Request| run_label(&store, &clouds, &wakes, &cache, config, r);
-    let relay = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("relay:{id}")]).unwrap();
+    let route = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap();
     let ended = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).last().unwrap_or_default();
     // (Its `runs-on` output, each job's label.)
     let out = || serde_json::from_str::<serde_json::Value>(ended()["outputs"]["runs-on"]["value"].as_str().unwrap_or("null")).unwrap();
     let calls = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
     let deletes = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "DELETE").count();
-    // A relay of a run of `repo`, its list as written.
-    let route = |config: &Config, id: u64, repo: &str, jobs: &str| { relay_lists(jobs); run(config, labelled("queued", id, repo, None, "superci/relay")) };
-    // A job of 4 CPUs: Blacksmith, first in the order, has that machine and room. The relay's runner registers under
-    // the relay's own label, takes the job, and ends it with Blacksmith's label for the job; no machine of SuperCI's,
+    // A route of a run of `repo`, its list as written.
+    let queue_run = |config: &Config, id: u64, repo: &str, jobs: &str| { route_lists(jobs); run(config, labelled("queued", id, repo, None, "superci/route")) };
+    // A job of 4 CPUs: Blacksmith, first in the order, has that machine and room. The route's runner registers under
+    // the route's own label, takes the job, and ends it with Blacksmith's label for the job; no machine of SuperCI's,
     // no job kept, its session closed.
-    assert_eq!(route(&config, 1, "acme/app", "build: superci/cpu=4").status, 202);
+    assert_eq!(queue_run(&config, 1, "acme/app", "build: superci/cpu=4").status, 202);
     let jit = clouds.0.calls.borrow().iter().find(|c| c.1.ends_with("/generate-jitconfig")).cloned().unwrap();
     let jit: serde_json::Value = serde_json::from_str(&jit.2).unwrap();
-    assert_eq!((jit["labels"][0].as_str(), jit["name"].as_str().is_some_and(|n| n.ends_with("-relay-1"))), (Some("superci/relay"), true), "{jit}");
+    assert_eq!((jit["labels"][0].as_str(), jit["name"].as_str().is_some_and(|n| n.ends_with("-route-1"))), (Some("superci/route"), true), "{jit}");
     let done = ended();
     assert_eq!((done["conclusion"].as_str(), done["planId"].as_str(), done["jobId"].as_str()), (Some("succeeded"), Some("a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba"), Some("20a7bc8d-af51-5fc6-b111-22ae73feea32")), "{done}");
     assert_eq!(out(), serde_json::json!({ "build": "blacksmith-4vcpu-ubuntu-2404" }));
-    let r = relay(1);
+    let r = route(1);
     assert_eq!((r["state"].as_str(), &r["routes"]), (Some("routed"), &serde_json::json!([{ "job": "build", "asked": "superci/cpu=4", "routed": "blacksmith-4vcpu-ubuntu-2404", "place": "blacksmith" }])), "{r}");
-    assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("relay-live:1") && deletes() == 1 && store.3.borrow().contains_key("relay:1"), "kept a week, no longer live");
+    assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("route-live:1") && deletes() == 1 && store.3.borrow().contains_key("route:1"), "kept a week, no longer live");
     // (GitHub telling of it again, or of its end: nothing more.)
-    run(&config, labelled("queued", 1, "acme/app", None, "superci/relay"));
-    run(&config, labelled("completed", 1, "acme/app", Some("x"), "superci/relay"));
-    assert_eq!((calls("/generate-jitconfig"), relay(1)["state"].as_str()), (1, Some("routed")));
+    run(&config, labelled("queued", 1, "acme/app", None, "superci/route"));
+    run(&config, labelled("completed", 1, "acme/app", Some("x"), "superci/route"));
+    assert_eq!((calls("/generate-jitconfig"), route(1)["state"].as_str()), (1, Some("routed")));
     // GitHub's broker with no job at first (each way it says so): asked again until it hands one over. (The latest
     // runner's version, read hours ago, read again.)
     empty.set(3);
-    store.0.borrow_mut().insert("relay_version".into(), serde_json::json!(["2.300.0", 1_790_000_000_000u64 - 7 * 3_600_000]).to_string());
-    route(&config, 2, "acme/app", "build: superci");
-    assert_eq!(relay(2)["state"], "routed");
-    assert!(store.0.borrow()["relay_version"].contains("2.339.0"));
-    // A job request with no billing owner: taken all the same. An encrypted session or message: the relay fails,
+    store.0.borrow_mut().insert("route_version".into(), serde_json::json!(["2.300.0", 1_790_000_000_000u64 - 7 * 3_600_000]).to_string());
+    queue_run(&config, 2, "acme/app", "build: superci");
+    assert_eq!(route(2)["state"], "routed");
+    assert!(store.0.borrow()["route_version"].contains("2.339.0"));
+    // A job request with no billing owner: taken all the same. An encrypted session or message: the route fails,
     // saying it cannot read it.
     variant.set("no billing owner");
-    route(&config, 25, "acme/app", "build: superci");
-    assert_eq!(relay(25)["state"], "routed");
+    queue_run(&config, 25, "acme/app", "build: superci");
+    assert_eq!(route(25)["state"], "routed");
     for (id, v) in [(26, "encrypted session"), (27, "encrypted message")] {
         variant.set(v);
-        route(&config, id, "acme/app", "build: superci");
-        assert!(relay(id)["state"] == "failed" && relay(id)["error"].as_str().is_some_and(|e| e.contains("encrypt")), "{v}: {}", relay(id));
+        queue_run(&config, id, "acme/app", "build: superci");
+        assert!(route(id)["state"] == "failed" && route(id)["error"].as_str().is_some_and(|e| e.contains("encrypt")), "{v}: {}", route(id));
     }
     variant.set("");
-    // GitHub answering what the relay cannot use, at each step: the relay fails, saying which step and why.
+    // GitHub answering what the route cannot use, at each step: the route fails, saying which step and why.
     let text = |status: u16, body: &str| Response::new(status, "application/json", body);
     let job_of = |v: serde_json::Value| text(200, &serde_json::json!({ "messageType": "RunnerJobRequest", "body": v.to_string() }).to_string());
     let broken: Vec<(&str, &str, Response, &str)> = vec![
         ("POST", "/generate-jitconfig", text(201, &serde_json::json!({ "encoded_jit_config": "!", "runner": { "id": 77 } }).to_string()), "runner configuration"),
-        ("POST", "/oauth2/token", text(401, "no"), "gave the relay's runner no token: 401"),
+        ("POST", "/oauth2/token", text(401, "no"), "gave the route job's runner no token: 401"),
         ("POST", "/oauth2/token", text(200, "x"), "runner token:"),
         ("POST", "/oauth2/token", text(200, "{}"), "runner token: none"),
-        ("POST", "/session", text(500, "down"), "opened no session for the relay: 500"),
+        ("POST", "/session", text(500, "down"), "opened no session for the route job: 500"),
         ("POST", "/session", text(201, "x"), "broker session:"),
         ("POST", "/session", text(201, "{}"), "broker session: no id"),
-        ("GET", "/message", text(500, "down"), "gave the relay no message: 500"),
+        ("GET", "/message", text(500, "down"), "gave the route job no message: 500"),
         ("GET", "/message", text(200, "x"), "broker message:"),
         ("GET", "/message", job_of(serde_json::json!({})), "no runner_request_id"),
         ("GET", "/message", job_of(serde_json::json!({ "runner_request_id": "1" })), "no run_service_url"),
         ("GET", "/message", text(200, &serde_json::json!({ "messageType": "BrokerMigration", "body": "{}" }).to_string()), "broker migration: no address"),
         ("GET", "/message", text(200, &serde_json::json!({ "messageType": "RunnerRefresh", "body": "{}" }).to_string()), "a RunnerRefresh message, not a job"),
-        ("POST", "/acquirejob", text(500, "down"), "gave the relay no job: 500"),
+        ("POST", "/acquirejob", text(500, "down"), "did not hand over the route job: 500"),
         ("POST", "/acquirejob", text(200, "x"), "job message:"),
         ("POST", "/acquirejob", text(200, "{}"), "no plan id"),
         ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"}}"#), "no job id"),
         ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j"}"#), "no SystemVssConnection"),
-        ("POST", "/completejob", text(500, "down"), "did not end the relay job: 500"),
+        ("POST", "/completejob", text(500, "down"), "did not end the route job: 500"),
         // (The job's own connection: none of that name, or with no token or no address.)
         ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j","resources":{"endpoints":[{"name":"other"}]}}"#), "no SystemVssConnection"),
         ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j","resources":{"endpoints":[{"name":"SystemVssConnection","url":"https://run.example/","authorization":{"parameters":{}}}]}}"#), "no SystemVssConnection"),
@@ -10239,22 +10239,22 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     let jit = |encoded: String| text(201, &serde_json::json!({ "encoded_jit_config": encoded, "runner": { "id": 77 } }).to_string());
     let broken: Vec<(&str, &str, Response, &str)> = broken.into_iter().chain([
         (jit(STANDARD.encode(serde_json::json!({ ".runner": STANDARD.encode("x") }).to_string())), "runner configuration:"),
-        (jit(relay_jit_with(|_, _, _| {}, &[".runner"])), "no .runner"),
-        (jit(relay_jit_with(|_, _, _| {}, &[".credentials_rsaparams"])), "no .credentials_rsaparams"),
-        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("modulus"); }, &[])), "a part is missing"),
-        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("exponent"); }, &[])), "a part is missing"),
-        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("p"); }, &[])), "a part is missing"),
-        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("q"); }, &[])), "a part is missing"),
-        (jit(relay_jit_with(|_, _, p| p["d"] = serde_json::json!("!"), &[])), "runner key:"),
-        (jit(relay_jit_with(|_, _, p| p["p"] = serde_json::json!("AQ=="), &[])), "runner key:"),
-        (jit(relay_jit_with(|_, c, _| c["Data"] = serde_json::json!({}), &[])), "no client id"),
-        (jit(relay_jit_with(|_, c, _| { c["Data"].as_object_mut().unwrap().retain(|k, _| k.eq_ignore_ascii_case("clientid")); }, &[])), "no authorization address"),
+        (jit(route_jit_with(|_, _, _| {}, &[".runner"])), "no .runner"),
+        (jit(route_jit_with(|_, _, _| {}, &[".credentials_rsaparams"])), "no .credentials_rsaparams"),
+        (jit(route_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("modulus"); }, &[])), "a part is missing"),
+        (jit(route_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("exponent"); }, &[])), "a part is missing"),
+        (jit(route_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("p"); }, &[])), "a part is missing"),
+        (jit(route_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("q"); }, &[])), "a part is missing"),
+        (jit(route_jit_with(|_, _, p| p["d"] = serde_json::json!("!"), &[])), "runner key:"),
+        (jit(route_jit_with(|_, _, p| p["p"] = serde_json::json!("AQ=="), &[])), "runner key:"),
+        (jit(route_jit_with(|_, c, _| c["Data"] = serde_json::json!({}), &[])), "no client id"),
+        (jit(route_jit_with(|_, c, _| { c["Data"].as_object_mut().unwrap().retain(|k, _| k.eq_ignore_ascii_case("clientid")); }, &[])), "no authorization address"),
     ].map(|(r, why)| ("POST", "/generate-jitconfig", r, why))).collect();
     for (i, (method, url, answer, why)) in broken.into_iter().enumerate() {
         let id = 100 + i as u64;
         *once.borrow_mut() = vec![(method, url, answer)];
-        route(&config, id, "acme/app", "build: superci");
-        assert!(relay(id)["state"] == "failed" && relay(id)["error"].as_str().is_some_and(|e| e.contains(why)), "{why}: {}", relay(id));
+        queue_run(&config, id, "acme/app", "build: superci");
+        assert!(route(id)["state"] == "failed" && route(id)["error"].as_str().is_some_and(|e| e.contains(why)), "{why}: {}", route(id));
     }
     // And what it can do without: an acknowledgement or a closed session refused, the broker moved, the latest
     // runner's version unreadable (the one it knows said), a failure GitHub will not show (said without).
@@ -10265,104 +10265,104 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
         (83, vec![("GET", "/releases/latest", text(200, "x"))]),
         (84, vec![("GET", "/releases/latest", text(200, r#"{"tag_name":""}"#))]),
         // (Its runner's id as a number or as text; its configuration after a byte-order mark; an input with no name.)
-        (86, vec![("POST", "/generate-jitconfig", jit(relay_jit_with(|r, _, _| r["AgentId"] = serde_json::json!(12), &[])))]),
-        (87, vec![("POST", "/generate-jitconfig", jit(relay_jit_with(|r, _, _| r["AgentId"] = serde_json::json!("12"), &[])))]),
-        (88, vec![("POST", "/generate-jitconfig", jit(STANDARD.encode([&b"\xef\xbb\xbf"[..], STANDARD.decode(relay_jit()).unwrap().as_slice()].concat())))]),
-        (89, vec![("POST", "/acquirejob", { let mut j = relay_job_message("acme/app", true); j["contextData"]["inputs"]["d"].as_array_mut().unwrap().push(serde_json::json!({ "v": "x" })); text(200, &j.to_string()) })]),
+        (86, vec![("POST", "/generate-jitconfig", jit(route_jit_with(|r, _, _| r["AgentId"] = serde_json::json!(12), &[])))]),
+        (87, vec![("POST", "/generate-jitconfig", jit(route_jit_with(|r, _, _| r["AgentId"] = serde_json::json!("12"), &[])))]),
+        (88, vec![("POST", "/generate-jitconfig", jit(STANDARD.encode([&b"\xef\xbb\xbf"[..], STANDARD.decode(route_jit()).unwrap().as_slice()].concat())))]),
+        (89, vec![("POST", "/acquirejob", { let mut j = route_job_message("acme/app", true); j["contextData"]["inputs"]["d"].as_array_mut().unwrap().push(serde_json::json!({ "v": "x" })); text(200, &j.to_string()) })]),
     ] {
-        if id >= 83 { store.0.borrow_mut().insert("relay_version".into(), serde_json::json!(["2.300.0", 1_790_000_000_000u64 - 7 * 3_600_000]).to_string()); }
+        if id >= 83 { store.0.borrow_mut().insert("route_version".into(), serde_json::json!(["2.300.0", 1_790_000_000_000u64 - 7 * 3_600_000]).to_string()); }
         *once.borrow_mut() = answers;
-        route(&config, id, "acme/app", "build: superci");
-        assert_eq!(relay(id)["state"], "routed", "{id}: {}", relay(id));
+        queue_run(&config, id, "acme/app", "build: superci");
+        assert_eq!(route(id)["state"], "routed", "{id}: {}", route(id));
     }
     *once.borrow_mut() = vec![("POST", "/completejob", text(400, "no annotations"))];
-    route(&config, 85, "acme/app", "build: superci/cpu=999");
-    assert!(relay(85)["state"] == "refused" && ended()["conclusion"] == "failed" && ended().get("annotations").is_none(), "{}", relay(85));
-    // (Another CI's relay label: not this one's.)
-    run(&config, labelled("queued", 28, "acme/app", None, "elsewhere/relay"));
-    assert!(!store.0.borrow().contains_key("relay:28"));
+    queue_run(&config, 85, "acme/app", "build: superci/cpu=999");
+    assert!(route(85)["state"] == "refused" && ended()["conclusion"] == "failed" && ended().get("annotations").is_none(), "{}", route(85));
+    // (Another CI's route label: not this one's.)
+    run(&config, labelled("queued", 28, "acme/app", None, "elsewhere/route"));
+    assert!(!store.0.borrow().contains_key("route:28"));
     // Several jobs, a matrix's legs among them, placed one after another: Blacksmith runs 3 at once and GitHub tells of
     // one of its jobs, so it takes lint and e2e's first leg, and the other legs go to the next row.
     config.routing.order[0].max_jobs = Some(3);
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:500".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
-    route(&config, 3, "acme/app", "lint: superci\ne2e: { runs-on: superci/cpu=4, count: 3 }");
+    queue_run(&config, 3, "acme/app", "lint: superci\ne2e: { runs-on: superci/cpu=4, count: 3 }");
     let o = out();
     assert!(o["lint"].as_str().is_some_and(|l| l.starts_with("blacksmith-")) && o["e2e"] == serde_json::json!(["blacksmith-4vcpu-ubuntu-2404", "superci/cpu=4", "superci/cpu=4"]), "{o}");
-    let legs: Vec<(Option<u64>, Option<&str>)> = relay(3)["routes"].as_array().unwrap().iter().map(|l| (l["leg"].as_u64(), l["place"].as_str())).collect::<Vec<_>>().into_iter().map(|(l, p)| (l, p.map(|p| if p == "blacksmith" { "blacksmith" } else { "cloudflare" }))).collect();
+    let legs: Vec<(Option<u64>, Option<&str>)> = route(3)["routes"].as_array().unwrap().iter().map(|l| (l["leg"].as_u64(), l["place"].as_str())).collect::<Vec<_>>().into_iter().map(|(l, p)| (l, p.map(|p| if p == "blacksmith" { "blacksmith" } else { "cloudflare" }))).collect();
     assert_eq!(legs, [(None, Some("blacksmith")), (Some(0), Some("blacksmith")), (Some(1), Some("cloudflare")), (Some(2), Some("cloudflare"))]);
-    assert!(relay(3)["routes"][2]["note"].as_str().is_some_and(|n| n.contains("Blacksmith runs 3 at once")), "{}", relay(3));
+    assert!(route(3)["routes"][2]["note"].as_str().is_some_and(|n| n.contains("Blacksmith runs 3 at once")), "{}", route(3));
     // Every row full (Blacksmith alone, one at once): the job waits at the first, with its label.
     let alone = Config { routing: Routing { order: vec![Pool { max_jobs: Some(1), ..Pool::of("blacksmith") }], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
     store.0.borrow_mut().remove("vendor-live:acme:blacksmith:500");
-    route(&alone, 4, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
+    queue_run(&alone, 4, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
     assert_eq!(out(), serde_json::json!({ "a": "blacksmith-4vcpu-ubuntu-2404", "b": "blacksmith-4vcpu-ubuntu-2404" }));
-    assert!(relay(4)["routes"][1]["note"].as_str().is_some_and(|n| n.ends_with("it waits at blacksmith")), "{}", relay(4));
+    assert!(route(4)["routes"][1]["note"].as_str().is_some_and(|n| n.ends_with("it waits at blacksmith")), "{}", route(4));
     config.routing.order[0].max_jobs = None;
-    // A label that can never run (6 CPUs no row has; 999, none can be): the relay fails, saying why for each job once
+    // A label that can never run (6 CPUs no row has; 999, none can be): the route fails, saying why for each job once
     // on the run's page, and the jobs after it are skipped.
-    route(&config, 5, "acme/app", "build: superci\nwide: superci/cpu=6\nbig: { runs-on: superci/cpu=999, count: 2 }");
+    queue_run(&config, 5, "acme/app", "build: superci\nwide: superci/cpu=6\nbig: { runs-on: superci/cpu=999, count: 2 }");
     let done = ended();
-    assert_eq!((done["conclusion"].as_str(), relay(5)["state"].as_str()), (Some("failed"), Some("refused")), "{done}");
+    assert_eq!((done["conclusion"].as_str(), route(5)["state"].as_str()), (Some("failed"), Some("refused")), "{done}");
     let said = done["annotations"][0]["message"].as_str().unwrap_or_default().to_string();
     assert!(said.starts_with("wide: ") && said.contains("nowhere to run") && said.contains("; big: ") && said.contains("999") && said.matches("big: ").count() == 1 && done["annotations"][0]["level"] == "failure", "{said}");
-    route(&config, 6, "acme/app", "build: ubuntu-latest");
-    assert!(relay(6)["note"].as_str().is_some_and(|n| n.contains("ubuntu-latest is not this control plane's label")), "{}", relay(6));
-    // A list that is not one: the relay fails, saying how it is written.
+    queue_run(&config, 6, "acme/app", "build: ubuntu-latest");
+    assert!(route(6)["note"].as_str().is_some_and(|n| n.contains("ubuntu-latest is not this control plane's label")), "{}", route(6));
+    // A list that is not one: the route fails, saying how it is written.
     for (id, jobs, why) in [(30, "", "lists no job"), (31, "- a\n- b", "lists no job"), (32, "a: [superci]", "a: a label (`a: superci`)"), (33, "a: { runs-on: superci, cpus: 4 }", "a: cpus is not one of runs-on and count"),
         (34, "a: { count: 2 }", "a: a label"), (35, "a: { runs-on: superci, count: 0 }", "from 1 to 256"), (36, "a: { runs-on: superci, count: x }", "from 1 to 256"), (37, "a: { runs-on: superci, count: 257 }", "from 1 to 256"),
         (38, "a: \"\"", "a: a label"), (39, "a: superci\na: superci", "a is listed twice"), (40, "\"\": superci", "lists no job"), (41, "a: b: c", "its jobs are not YAML"), (42, "{}", "lists no job"),
         (43, "a: superci/queue=nope", "a: queue=nope is no queue")] {
-        route(&config, id, "acme/app", jobs);
-        assert!(relay(id)["state"] == "refused" && relay(id)["note"].as_str().is_some_and(|n| n.contains(why)), "{jobs:?}: {}", relay(id));
+        queue_run(&config, id, "acme/app", jobs);
+        assert!(route(id)["state"] == "refused" && route(id)["note"].as_str().is_some_and(|n| n.contains(why)), "{jobs:?}: {}", route(id));
     }
     // A matrix's map with no count: one job, its label as a line gives it.
-    route(&config, 44, "acme/app", "a: { runs-on: superci/cpu=4 }");
+    queue_run(&config, 44, "acme/app", "a: { runs-on: superci/cpu=4 }");
     assert_eq!(out(), serde_json::json!({ "a": "blacksmith-4vcpu-ubuntu-2404" }));
     // A queue running all it may at once: the label as it is, SuperCI's own path waiting, saying why.
     let held = Config { records: superci_core::plane::Records { queues: vec![superci_core::plane::Queue { name: "standard".into(), max_jobs: Some(0), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }], ..config.records.clone() }, ..config.clone() };
-    route(&held, 45, "acme/app", "a: superci");
-    assert!(out() == serde_json::json!({ "a": "superci" }) && relay(45)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("runs 0 at once")), "{}", relay(45));
-    // GitHub's other news of a relay job (in progress), or of one never queued here: nothing to do.
-    run(&config, labelled("in_progress", 46, "acme/app", Some("x"), "superci/relay"));
-    run(&config, labelled("completed", 47, "acme/app", Some("x"), "superci/relay"));
-    assert!(!store.0.borrow().contains_key("relay:46") && !store.0.borrow().contains_key("relay:47"));
-    // A public repository not allowed on your own machines: Blacksmith's machine only; with none, the relay fails
+    queue_run(&held, 45, "acme/app", "a: superci");
+    assert!(out() == serde_json::json!({ "a": "superci" }) && route(45)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("runs 0 at once")), "{}", route(45));
+    // GitHub's other news of a route job (in progress), or of one never queued here: nothing to do.
+    run(&config, labelled("in_progress", 46, "acme/app", Some("x"), "superci/route"));
+    run(&config, labelled("completed", 47, "acme/app", Some("x"), "superci/route"));
+    assert!(!store.0.borrow().contains_key("route:46") && !store.0.borrow().contains_key("route:47"));
+    // A public repository not allowed on your own machines: Blacksmith's machine only; with none, the route fails
     // saying how to allow it.
     *repo.borrow_mut() = "acme/site-public".into();
     private.set(false);
     let own_only = Config { routing: Routing { order: vec![Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
-    route(&own_only, 7, "acme/site-public", "build: superci");
-    assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("build: acme/site-public is a public repository")) && relay(7)["state"] == "refused", "{}", relay(7));
-    route(&config, 8, "acme/site-public", "build: superci/cpu=4");
+    queue_run(&own_only, 7, "acme/site-public", "build: superci");
+    assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("build: acme/site-public is a public repository")) && route(7)["state"] == "refused", "{}", route(7));
+    queue_run(&config, 8, "acme/site-public", "build: superci/cpu=4");
     assert_eq!(out(), serde_json::json!({ "build": "blacksmith-4vcpu-ubuntu-2404" }));
     // Allowed: its own rows too (a run from the repository itself, as GitHub says).
     config.routing.public_repos = vec!["acme/site-public".into(), "acme/docs-public".into()];
     let own_only = Config { routing: Routing { order: vec![Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
-    route(&own_only, 9, "acme/site-public", "build: superci");
-    assert_eq!((out(), relay(9)["routes"][0]["place"].as_str()), (serde_json::json!({ "build": "superci" }), Some("cloudflare")), "{}", relay(9));
+    queue_run(&own_only, 9, "acme/site-public", "build: superci");
+    assert_eq!((out(), route(9)["routes"][0]["place"].as_str()), (serde_json::json!({ "build": "superci" }), Some("cloudflare")), "{}", route(9));
     // A fork's pull request: never your own machines; GitHub's own runner for each job, as the fork check in a plain
     // line gives it (its standard machine; one GitHub has not, its `ubuntu-latest`).
     *repo.borrow_mut() = "acme/docs-public".into();
-    route(&config, 18, "acme/docs-public", "docs: superci\nwide: { runs-on: superci/cpu=8, count: 2 }");
+    queue_run(&config, 18, "acme/docs-public", "docs: superci\nwide: { runs-on: superci/cpu=8, count: 2 }");
     assert_eq!(out(), serde_json::json!({ "docs": "ubuntu-26.04", "wide": ["ubuntu-latest", "ubuntu-latest"] }));
-    assert!(relay(18)["routes"].as_array().unwrap().iter().all(|l| l["place"] == "github" && l["note"].as_str().is_some_and(|n| n.contains("fork"))), "{}", relay(18));
+    assert!(route(18)["routes"].as_array().unwrap().iter().all(|l| l["place"] == "github" && l["note"].as_str().is_some_and(|n| n.contains("fork"))), "{}", route(18));
     // (GitHub not saying whose the run is: GitHub's own all the same.)
     *repo.borrow_mut() = "acme/gone-public".into();
     config.routing.public_repos.push("acme/gone-public".into());
-    route(&config, 20, "acme/gone-public", "build: superci");
-    assert!(relay(20)["routes"][0]["place"] == "github" && relay(20)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("not known")), "{}", relay(20));
+    queue_run(&config, 20, "acme/gone-public", "build: superci");
+    assert!(route(20)["routes"][0]["place"] == "github" && route(20)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("not known")), "{}", route(20));
     *repo.borrow_mut() = "acme/app".into();
     private.set(true);
     // A queue's rules: a repository pinned elsewhere, or a run its rules do not take, gets the label asked for back,
     // and SuperCI's own path says why.
     config.records.queues = vec![superci_core::plane::Queue { name: "vendor".into(), order: vec!["blacksmith".into()], allow: superci_core::plane::Allow { repos: vec!["acme/other".into()], ..Default::default() }, ..Default::default() }];
-    route(&config, 21, "acme/app", "build: superci/queue=vendor");
-    assert_eq!((out(), relay(21)["routes"][0]["note"].is_string()), (serde_json::json!({ "build": "superci/queue=vendor" }), true), "{}", relay(21));
+    queue_run(&config, 21, "acme/app", "build: superci/queue=vendor");
+    assert_eq!((out(), route(21)["routes"][0]["note"].is_string()), (serde_json::json!({ "build": "superci/queue=vendor" }), true), "{}", route(21));
     let open = superci_core::plane::Allow { forks: true, ..Default::default() };
     config.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["blacksmith".into(), "cloudflare".into()], allow: open.clone(), ..Default::default() },
         superci_core::plane::Queue { name: "eu".into(), order: vec!["cloudflare".into()], pins: vec!["acme/*".into()], allow: open, ..Default::default() }];
-    route(&config, 29, "acme/app", "build: superci");
-    assert!(out() == serde_json::json!({ "build": "superci" }) && relay(29)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("eu")), "{}", relay(29));
+    queue_run(&config, 29, "acme/app", "build: superci");
+    assert!(out() == serde_json::json!({ "build": "superci" }) && route(29)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("eu")), "{}", route(29));
     config.records.queues.clear();
     // Your computers, first in the order, with room for one job: the first job is SuperCI's to start there, the next
     // goes on to Blacksmith, the room the first took not there for it; computers alone, it waits for theirs.
@@ -10376,33 +10376,33 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
         "key_hash": "x", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
         "room": { "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 } }).to_string());
     config.routing.order.insert(0, Pool::of("office"));
-    route(&config, 22, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
+    queue_run(&config, 22, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
     assert_eq!(out(), serde_json::json!({ "a": "superci/cpu=4", "b": "blacksmith-4vcpu-ubuntu-2404" }));
-    assert_eq!((relay(22)["routes"][0]["place"].as_str(), relay(22)["routes"][1]["note"].as_str()), (Some("office"), Some("office had no room")), "{}", relay(22));
+    assert_eq!((route(22)["routes"][0]["place"].as_str(), route(22)["routes"][1]["note"].as_str()), (Some("office"), Some("office had no room")), "{}", route(22));
     let computers = Config { routing: Routing { order: vec![Pool::of("office")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
-    route(&computers, 23, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
-    assert_eq!((out(), relay(23)["routes"][1]["note"].as_str()), (serde_json::json!({ "a": "superci/cpu=4", "b": "superci/cpu=4" }), Some("office had no room: it waits at office")), "{}", relay(23));
+    queue_run(&computers, 23, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
+    assert_eq!((out(), route(23)["routes"][1]["note"].as_str()), (serde_json::json!({ "a": "superci/cpu=4", "b": "superci/cpu=4" }), Some("office had no room: it waits at office")), "{}", route(23));
     config.routing.order.remove(0);
-    // GitHub handing the runner no job: the relay fails, its runner taken out.
+    // GitHub handing the runner no job: the route fails, its runner taken out.
     never.set(true);
     let deleted = calls("/actions/runners/77");
-    route(&config, 10, "acme/app", "build: superci/cpu=4");
-    assert!(relay(10)["state"] == "failed" && relay(10)["error"].as_str().is_some_and(|e| e.contains("no job")) && calls("/actions/runners/77") > deleted, "{}", relay(10));
+    queue_run(&config, 10, "acme/app", "build: superci/cpu=4");
+    assert!(route(10)["state"] == "failed" && route(10)["error"].as_str().is_some_and(|e| e.contains("no job")) && calls("/actions/runners/77") > deleted, "{}", route(10));
     never.set(false);
     // Ended at GitHub before it was taken (cancelled): failed, said so.
-    store.0.borrow_mut().insert("relay:11".into(), serde_json::json!({ "job_id": 11, "repo": "acme/app", "installation_id": 42, "label": "superci/relay", "state": "queued", "at_ms": 1_790_000_000_000u64 }).to_string());
-    run(&config, labelled("completed", 11, "acme/app", None, "superci/relay"));
-    assert!(relay(11)["state"] == "failed" && relay(11)["error"].as_str().is_some_and(|e| e.contains("before the relay took it")), "{}", relay(11));
+    store.0.borrow_mut().insert("route:11".into(), serde_json::json!({ "job_id": 11, "repo": "acme/app", "installation_id": 42, "label": "superci/route", "state": "queued", "at_ms": 1_790_000_000_000u64 }).to_string());
+    run(&config, labelled("completed", 11, "acme/app", None, "superci/route"));
+    assert!(route(11)["state"] == "failed" && route(11)["error"].as_str().is_some_and(|e| e.contains("before SuperCI took it")), "{}", route(11));
     // (Or while it was being taken.)
-    store.0.borrow_mut().insert("relay:50".into(), serde_json::json!({ "job_id": 50, "repo": "acme/app", "installation_id": 42, "label": "superci/relay", "state": "taking", "at_ms": 1_790_000_000_000u64 }).to_string());
-    run(&config, labelled("completed", 50, "acme/app", Some("x"), "superci/relay"));
-    assert_eq!(relay(50)["state"], "failed");
-    // The sweep: a relay whose later work never came is taken; one stopped part way has its runner taken out and is
+    store.0.borrow_mut().insert("route:50".into(), serde_json::json!({ "job_id": 50, "repo": "acme/app", "installation_id": 42, "label": "superci/route", "state": "taking", "at_ms": 1_790_000_000_000u64 }).to_string());
+    run(&config, labelled("completed", 50, "acme/app", Some("x"), "superci/route"));
+    assert_eq!(route(50)["state"], "failed");
+    // The sweep: a route whose later work never came is taken; one stopped part way has its runner taken out and is
     // taken again, three times at most.
     let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
     let stuck = |id: u64, state: &str, ago: u64, tries: u32| {
-        store.0.borrow_mut().insert(format!("relay:{id}"), serde_json::json!({ "job_id": id, "repo": "acme/app", "installation_id": 42, "app_id": 99, "label": "superci/relay", "state": state, "at_ms": 1_790_000_000_000u64 - ago, "runner_id": 70, "tries": tries }).to_string());
-        store.0.borrow_mut().insert(format!("relay-live:{id}"), String::new());
+        store.0.borrow_mut().insert(format!("route:{id}"), serde_json::json!({ "job_id": id, "repo": "acme/app", "installation_id": 42, "app_id": 99, "label": "superci/route", "state": state, "at_ms": 1_790_000_000_000u64 - ago, "runner_id": 70, "tries": tries }).to_string());
+        store.0.borrow_mut().insert(format!("route-live:{id}"), String::new());
     };
     stuck(12, "queued", 120_000, 0);
     stuck(13, "taking", 600_000, 0);
@@ -10410,47 +10410,47 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     stuck(15, "taking", 10_000, 0);
     stuck(16, "routed", 10_000, 0);
     stuck(51, "queued", 10_000, 0);
-    store.0.borrow_mut().insert("relay-live:17".into(), String::new());
-    relay_lists("build: superci/cpu=4");
+    store.0.borrow_mut().insert("route-live:17".into(), String::new());
+    route_lists("build: superci/cpu=4");
     sweep(&config);
-    assert_eq!((relay(12)["state"].as_str(), relay(13)["state"].as_str(), relay(13)["tries"].as_u64()), (Some("routed"), Some("routed"), Some(1)));
-    assert!(relay(14)["state"] == "failed" && relay(14)["error"].as_str().is_some_and(|e| e.contains("3 times")), "{}", relay(14));
-    assert_eq!((relay(15)["state"].as_str(), relay(51)["state"].as_str()), (Some("taking"), Some("queued")));
-    let live: Vec<String> = store.0.borrow().keys().filter(|k| k.starts_with("relay-live:")).cloned().collect();
-    assert_eq!(live, ["relay-live:15", "relay-live:51"]);
+    assert_eq!((route(12)["state"].as_str(), route(13)["state"].as_str(), route(13)["tries"].as_u64()), (Some("routed"), Some("routed"), Some(1)));
+    assert!(route(14)["state"] == "failed" && route(14)["error"].as_str().is_some_and(|e| e.contains("3 times")), "{}", route(14));
+    assert_eq!((route(15)["state"].as_str(), route(51)["state"].as_str()), (Some("taking"), Some("queued")));
+    let live: Vec<String> = store.0.borrow().keys().filter(|k| k.starts_with("route-live:")).cloned().collect();
+    assert_eq!(live, ["route-live:15", "route-live:51"]);
     // One stopped part way whose runner cannot be taken out (no token for its installation): it fails all the same.
     // One of an App this control plane no longer has: left as it is.
     stuck(53, "taking", 600_000, 2);
-    let other = store.0.borrow()["relay:53"].replace("\"installation_id\":42", "\"installation_id\":44");
-    store.0.borrow_mut().insert("relay:53".into(), other);
+    let other = store.0.borrow()["route:53"].replace("\"installation_id\":42", "\"installation_id\":44");
+    store.0.borrow_mut().insert("route:53".into(), other);
     sweep(&config);
     stuck(54, "queued", 120_000, 0);
     sweep(&Config { app: None, ..config.clone() });
-    assert_eq!((relay(53)["state"].as_str(), relay(54)["state"].as_str()), (Some("failed"), Some("taking")), "{} {}", relay(53), relay(54));
-    store.0.borrow_mut().retain(|k, _| k != "relay-live:53" && k != "relay-live:54");
-    // A runtime that goes on after it has answered (AWS Lambda): the relay is answered at once, and taken after.
+    assert_eq!((route(53)["state"].as_str(), route(54)["state"].as_str()), (Some("failed"), Some("taking")), "{} {}", route(53), route(54));
+    store.0.borrow_mut().retain(|k, _| k != "route-live:53" && k != "route-live:54");
+    // A runtime that goes on after it has answered (AWS Lambda): the route is answered at once, and taken after.
     let after = Afterwards::default();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &after, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(labelled("queued", 24, "acme/app", None, "superci/relay")));
-    assert_eq!((relay(24)["state"].as_str(), after.1.borrow().clone()), (Some("queued"), vec!["relay 24".to_string()]));
-    block_on(plane.later(&format!("{PLANE_URL}/webhook"), "relay 24")).unwrap();
-    assert_eq!(relay(24)["state"], "routed");
+    block_on(plane.handle(labelled("queued", 24, "acme/app", None, "superci/route")));
+    assert_eq!((route(24)["state"].as_str(), after.1.borrow().clone()), (Some("queued"), vec!["route 24".to_string()]));
+    block_on(plane.later(&format!("{PLANE_URL}/webhook"), "route 24")).unwrap();
+    assert_eq!(route(24)["state"], "routed");
     // (Left twice: taken once.)
     let registered = calls("/generate-jitconfig");
-    block_on(plane.later(&format!("{PLANE_URL}/webhook"), "relay 24")).unwrap();
+    block_on(plane.later(&format!("{PLANE_URL}/webhook"), "route 24")).unwrap();
     // (And one never kept: nothing.)
-    block_on(plane.later(&format!("{PLANE_URL}/webhook"), "relay 999")).unwrap();
+    block_on(plane.later(&format!("{PLANE_URL}/webhook"), "route 999")).unwrap();
     assert_eq!(calls("/generate-jitconfig"), registered);
-    // GitHub's broker slow to say it has nothing: the relay stops asking once its time is up, before its count.
+    // GitHub's broker slow to say it has nothing: the route stops asking once its time is up, before its count.
     let slow = MovingClock(Cell::new(1_790_000_000_000));
     let waiting = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
         ("GET", "https://broker.actions.githubusercontent.com/message") => { slow.0.set(slow.0.get() + 15_000); Some(Response::new(202, "application/json", "")) }
-        _ => relay_github(r, body),
+        _ => route_github(r, body),
     });
-    relay_lists("build: superci");
+    route_lists("build: superci");
     let plane = ControlPlane { store: &store, http: &waiting, clock: &slow, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(labelled("queued", 52, "acme/app", None, "superci/relay")));
-    assert!(relay(52)["state"] == "failed" && relay(52)["error"].as_str().is_some_and(|e| e.contains("no job in 20 s")), "{}", relay(52));
+    block_on(plane.handle(labelled("queued", 52, "acme/app", None, "superci/route")));
+    assert!(route(52)["state"] == "failed" && route(52)["error"].as_str().is_some_and(|e| e.contains("no job in 20 s")), "{}", route(52));
     assert_eq!(waiting.0.calls.borrow().iter().filter(|c| c.1.contains("/message")).count(), 2);
 }
 
@@ -10467,7 +10467,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let tests: &[Swept] = tests![
         online_only_public_documents_and_a_yes_no_health,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
-        a_relay_routes_each_job_its_list_names_by_the_order_one_after_another,
+        a_route_placed_each_job_its_list_names_by_the_order_one_after_another,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,

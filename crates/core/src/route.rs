@@ -1,4 +1,4 @@
-//! A relay job, answered by the control plane itself: a small job in front of the one it routes, which GitHub hands to
+//! A route job, answered by the control plane itself: a small job in front of the one it routes, which GitHub hands to
 //! a runner the control plane registers and is, with no machine. The control plane takes the job as GitHub's runner
 //! takes one (its token, a session at GitHub's broker, the job's message from GitHub's run service), says where the
 //! routed job goes in the job's output, and ends it. A second or so, no minutes billed (GitHub counts it a
@@ -12,14 +12,14 @@ use serde_json::{json, Value};
 
 use crate::io::{Http, Request, Result};
 
-/// What a workflow writes to use a relay (`uses:`): the reusable workflow, at the tag each release moves.
-pub const USES: &str = "supercorp-ai/superci/.github/workflows/relay.yml@v0";
+/// What a workflow writes to use a route (`uses:`): the reusable workflow, at the tag each release moves.
+pub const USES: &str = "supercorp-ai/superci/.github/workflows/route.yml@v0";
 
 /// The runner version said to GitHub, which refuses runners that are too old: the latest release is asked for first
 /// (see `latest_version`), this when that cannot be read.
 pub const RUNNER_VERSION: &str = "2.339.0";
 
-/// What a just-in-time runner's configuration (`encoded_jit_config`) holds of what the relay needs.
+/// What a just-in-time runner's configuration (`encoded_jit_config`) holds of what the route needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Jit {
     pub agent_id: u64,
@@ -93,7 +93,7 @@ fn form(pairs: &[(&str, &str)]) -> String {
 fn said(r: &crate::io::Response) -> String { r.body_text().chars().take(300).collect() }
 
 async fn send_json(http: &dyn Http, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<crate::io::Response> {
-    let mut req = Request::new(method, url).with_header("authorization", &format!("Bearer {token}")).with_header("accept", "application/json").with_header("user-agent", "SuperCI-relay");
+    let mut req = Request::new(method, url).with_header("authorization", &format!("Bearer {token}")).with_header("accept", "application/json").with_header("user-agent", "SuperCI-route");
     if let Some(b) = body { req = req.with_header("content-type", "application/json; charset=utf-8").with_body(b.to_string()) }
     http.send(req).await
 }
@@ -102,7 +102,7 @@ async fn send_json(http: &dyn Http, method: &str, url: &str, token: &str, body: 
 pub async fn token(http: &dyn Http, jit: &Jit, now_secs: u64) -> Result<String> {
     let body = form(&[("grant_type", "client_credentials"), ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"), ("client_assertion", &assertion(jit, now_secs))]);
     let r = http.send(Request::new("POST", &jit.authorization_url).with_header("content-type", "application/x-www-form-urlencoded").with_header("accept", "application/json").with_body(body)).await?;
-    if r.status != 200 { return Err(format!("GitHub gave the relay's runner no token: {} {}", r.status, said(&r))) }
+    if r.status != 200 { return Err(format!("GitHub gave the route job's runner no token: {} {}", r.status, said(&r))) }
     let v: Value = serde_json::from_slice(&r.body).map_err(|e| format!("runner token: {e}"))?;
     v["access_token"].as_str().map(str::to_string).ok_or_else(|| "runner token: none in GitHub's answer".into())
 }
@@ -112,14 +112,14 @@ pub async fn session(http: &dyn Http, jit: &Jit, token: &str, version: &str) -> 
     let body = json!({
         "sessionId": "00000000-0000-0000-0000-000000000000",
         "ownerName": jit.name,
-        "agent": { "id": jit.agent_id, "name": jit.name, "version": version, "osDescription": "SuperCI relay", "ephemeral": true, "status": "online", "provisioningState": "Provisioned" },
+        "agent": { "id": jit.agent_id, "name": jit.name, "version": version, "osDescription": "SuperCI route", "ephemeral": true, "status": "online", "provisioningState": "Provisioned" },
         "useFipsEncryption": false,
     });
     let r = send_json(http, "POST", &join(&jit.broker, "session"), token, Some(&body)).await?;
-    if r.status / 100 != 2 { return Err(format!("GitHub's broker opened no session for the relay: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's broker opened no session for the route job: {} {}", r.status, said(&r))) }
     let v: Value = serde_json::from_slice(&r.body).map_err(|e| format!("broker session: {e}"))?;
     // (An encrypted session would send each message so: the runner reads them with a key only it has. Asked for none.)
-    if v["encryptionKey"]["value"].as_str().is_some_and(|k| !k.is_empty()) { return Err("GitHub's broker would encrypt the relay's messages, which it cannot read yet".into()) }
+    if v["encryptionKey"]["value"].as_str().is_some_and(|k| !k.is_empty()) { return Err("GitHub's broker would encrypt the route job's messages, which it cannot read yet".into()) }
     v["sessionId"].as_str().map(str::to_string).ok_or_else(|| "broker session: no id".into())
 }
 
@@ -127,7 +127,7 @@ fn query(session: &str, status: &str, version: &str) -> String {
     format!("sessionId={session}&status={status}&runnerVersion={version}&os=Linux&architecture=X64&disableUpdate=true")
 }
 
-/// A job GitHub handed the relay's runner: where to take it from.
+/// A job GitHub handed the route job's runner: where to take it from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobRequest { pub runner_request_id: String, pub run_service_url: String, pub billing_owner_id: Option<String> }
 
@@ -136,9 +136,9 @@ pub struct JobRequest { pub runner_request_id: String, pub run_service_url: Stri
 pub async fn message(http: &dyn Http, broker: &mut String, token: &str, session: &str, version: &str) -> Result<Option<JobRequest>> {
     let r = send_json(http, "GET", &format!("{}?{}", join(broker, "message"), query(session, "Online", version)), token, None).await?;
     if r.status == 202 || r.status == 204 || (r.status == 200 && r.body.iter().all(u8::is_ascii_whitespace)) { return Ok(None) }
-    if r.status != 200 { return Err(format!("GitHub's broker gave the relay no message: {} {}", r.status, said(&r))) }
+    if r.status != 200 { return Err(format!("GitHub's broker gave the route job no message: {} {}", r.status, said(&r))) }
     let m: Value = serde_json::from_slice(&r.body).map_err(|e| format!("broker message: {e}"))?;
-    if m["iv"].as_str().is_some_and(|s| !s.is_empty()) { return Err("GitHub's broker sent the relay an encrypted message".into()) }
+    if m["iv"].as_str().is_some_and(|s| !s.is_empty()) { return Err("GitHub's broker sent the route job an encrypted message".into()) }
     let body: Value = m["body"].as_str().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
     match m["messageType"].as_str().unwrap_or_default() {
         "RunnerJobRequest" => Ok(Some(JobRequest {
@@ -150,7 +150,7 @@ pub async fn message(http: &dyn Http, broker: &mut String, token: &str, session:
             *broker = body["brokerBaseUrl"].as_str().ok_or("broker migration: no address")?.to_string();
             Ok(None)
         }
-        other => Err(format!("GitHub's broker sent the relay a {other} message, not a job")),
+        other => Err(format!("GitHub's broker sent the route job a {other} message, not a job")),
     }
 }
 
@@ -167,7 +167,7 @@ pub async fn acquire(http: &dyn Http, token: &str, req: &JobRequest) -> Result<V
     let mut body = json!({ "jobMessageId": req.runner_request_id, "runnerOS": "Linux" });
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
     let r = send_json(http, "POST", &join(&req.run_service_url, "acquirejob"), token, Some(&body)).await?;
-    if r.status / 100 != 2 { return Err(format!("GitHub's run service gave the relay no job: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not hand over the route job: {} {}", r.status, said(&r))) }
     serde_json::from_slice(&r.body).map_err(|e| format!("job message: {e}"))
 }
 
@@ -199,7 +199,7 @@ async fn send_complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: 
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
     if let Some(a) = annotations { body["annotations"] = a }
     let r = send_json(http, "POST", &join(&url, "completejob"), &token, Some(&body)).await?;
-    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not end the relay job: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not end the route job: {} {}", r.status, said(&r))) }
     Ok(())
 }
 
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_runner_configuration_gives_its_broker_client_and_key() {
-        let jit = crate::runner_service::jit_config("https://plane.example/r/t", "relay-1");
+        let jit = crate::runner_service::jit_config("https://plane.example/r/t", "route-1");
         // (The runner service's configuration has no broker: one is added as GitHub's has.)
         let all = b64_json(&jit).unwrap();
         let mut runner = b64_json(all[".runner"].as_str().unwrap()).unwrap();
@@ -266,7 +266,7 @@ mod tests {
         let mut all = all.clone();
         all[".runner"] = json!(crate::crypto::b64(runner.to_string().as_bytes()));
         let d = decode(&crate::crypto::b64(all.to_string().as_bytes())).unwrap();
-        assert_eq!((d.broker.as_str(), d.name.as_str(), d.agent_id), ("https://broker.actions.githubusercontent.com/", "relay-1", 1));
+        assert_eq!((d.broker.as_str(), d.name.as_str(), d.agent_id), ("https://broker.actions.githubusercontent.com/", "route-1", 1));
         assert_eq!(d.authorization_url, "https://plane.example/r/t/_apis/v1/auth/");
         let jwt = assertion(&d, 1_000);
         assert_eq!(jwt.split('.').count(), 3);

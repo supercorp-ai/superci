@@ -309,7 +309,7 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// How many of a repository's owner's jobs a vendor has queued or running, as GitHub told of them: for its row's
-    /// jobs at once when relays send it jobs (no job of SuperCI's own is kept for those).
+    /// jobs at once when route jobs send it jobs (no job of SuperCI's own is kept for those).
     pub(super) async fn vendor_running(&self, repo: &str, v: &Vendor) -> Result<u32> {
         let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
         Ok(self.store.list(&format!("{VENDOR_LIVE}{owner}:{}:", v.word)).await?.len() as u32)
@@ -346,7 +346,7 @@ impl<'a> ControlPlane<'a> {
     pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, v: &Vendor, m: &Machine) -> Result<()> {
         let (app, gh) = self.app_for(&job.repo).await?;
         let now = self.clock.now_ms();
-        // (A run from a computer's job alone: a CI job reaches a runner service through a relay.) Its branch, as the
+        // (A run from a computer's job alone: a CI job reaches a runner service through a route job.) Its branch, as the
         // run says it, and the parent an unpushed branch may use.
         let run = get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.unwrap_or_default();
         let mut branch = run["ref"].as_str().and_then(|r| r.strip_prefix("refs/heads/")).filter(|b| !b.is_empty()).map(str::to_owned).ok_or("A carrier needs a branch")?;
