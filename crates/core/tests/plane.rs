@@ -10334,6 +10334,7 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
         ("GET", "https://broker.actions.githubusercontent.com/message") => { slow.0.set(slow.0.get() + 15_000); Some(Response::new(202, "application/json", "")) }
         _ => relay_github(r, body),
     });
+    relay_lists("build: superci");
     let plane = ControlPlane { store: &store, http: &waiting, clock: &slow, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 32, "acme/app", None, "superci/relay")));
     assert!(relay(32)["state"] == "failed" && relay(32)["error"].as_str().is_some_and(|e| e.contains("no job in 20 s")), "{}", relay(32));
