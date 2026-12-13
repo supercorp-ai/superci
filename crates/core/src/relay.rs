@@ -113,7 +113,7 @@ pub async fn session(http: &dyn Http, jit: &Jit, token: &str, version: &str) -> 
         "useFipsEncryption": false,
     });
     let r = send_json(http, "POST", &join(&jit.broker, "session"), token, Some(&body)).await?;
-    if r.status != 200 { return Err(format!("GitHub's broker opened no session for the relay: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's broker opened no session for the relay: {} {}", r.status, said(&r))) }
     let v: Value = serde_json::from_slice(&r.body).map_err(|e| format!("broker session: {e}"))?;
     // (An encrypted session would send each message so: the runner reads them with a key only it has. Asked for none.)
     if v["encryptionKey"]["value"].as_str().is_some_and(|k| !k.is_empty()) { return Err("GitHub's broker would encrypt the relay's messages, which it cannot read yet".into()) }
@@ -164,18 +164,28 @@ pub async fn acquire(http: &dyn Http, token: &str, req: &JobRequest) -> Result<V
     let mut body = json!({ "jobMessageId": req.runner_request_id, "runnerOS": "Linux" });
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
     let r = send_json(http, "POST", &join(&req.run_service_url, "acquirejob"), token, Some(&body)).await?;
-    if r.status != 200 { return Err(format!("GitHub's run service gave the relay no job: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's run service gave the relay no job: {} {}", r.status, said(&r))) }
     serde_json::from_slice(&r.body).map_err(|e| format!("job message: {e}"))
 }
 
+/// The job's own connection to the run service, as its message gives it (`SystemVssConnection`): its address and
+/// token. The runner ends the job with these, not with its own token (refused: "Not authorized for this job").
+pub fn job_connection(job: &Value) -> Option<(String, String)> {
+    let e = job["resources"]["endpoints"].as_array()?.iter().find(|e| e["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("SystemVssConnection")))?;
+    let p = &e["authorization"]["parameters"];
+    let token = p["AccessToken"].as_str().or(p["accessToken"].as_str())?;
+    Some((e["url"].as_str()?.to_string(), token.to_string()))
+}
+
 /// Ends the job: succeeded with `outputs` (each a text), or failed.
-pub async fn complete(http: &dyn Http, token: &str, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool) -> Result<()> {
+pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool) -> Result<()> {
     let plan = job["plan"]["planId"].as_str().ok_or("job message: no plan id")?;
     let id = job["jobId"].as_str().ok_or("job message: no job id")?;
+    let (url, token) = job_connection(job).ok_or("job message: no SystemVssConnection")?;
     let outs: serde_json::Map<String, Value> = outputs.iter().map(|(k, v)| (k.to_string(), json!({ "value": v, "isSecret": false }))).collect();
     let mut body = json!({ "planId": plan, "jobId": id, "conclusion": if succeeded { "succeeded" } else { "failed" }, "outputs": outs, "stepResults": [] });
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
-    let r = send_json(http, "POST", &join(&req.run_service_url, "completejob"), token, Some(&body)).await?;
+    let r = send_json(http, "POST", &join(&url, "completejob"), &token, Some(&body)).await?;
     if r.status / 100 != 2 { return Err(format!("GitHub's run service did not end the relay job: {} {}", r.status, said(&r))) }
     Ok(())
 }
@@ -216,6 +226,13 @@ mod tests {
     fn context_data_reads_as_plain_json() {
         let c = json!({ "t": 2, "d": [{ "k": "repository", "v": "o/r" }, { "k": "event", "v": { "t": 2, "d": [{ "k": "private", "v": { "t": 3, "b": true } }] } }, { "k": "list", "v": { "t": 1, "a": [1.0] } }, { "k": "n", "v": { "t": 4, "n": 2.0 } }, { "k": "s", "v": { "t": 0, "s": "x" } }] });
         assert_eq!(plain(&c), json!({ "repository": "o/r", "event": { "private": true }, "list": [1.0], "n": 2.0, "s": "x" }));
+    }
+
+    #[test]
+    fn a_job_ends_through_its_own_connection() {
+        let job = json!({ "resources": { "endpoints": [{ "name": "other", "url": "x" }, { "name": "SystemVssConnection", "url": "https://run.example/j/", "authorization": { "parameters": { "AccessToken": "t" } } }] } });
+        assert_eq!(job_connection(&job), Some(("https://run.example/j/".into(), "t".into())));
+        assert_eq!(job_connection(&json!({})), None);
     }
 
     #[test]

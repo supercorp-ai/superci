@@ -141,7 +141,7 @@ impl<'a> ControlPlane<'a> {
             let repo = github["repository"].as_str().map(str::to_string).unwrap_or_else(|| r.repo.clone());
             let public = match &github["event"]["repository"]["private"] { Value::Bool(p) => !p, _ => r.public };
             let (asked, routed, place, note) = self.relay_route(&r.label.clone(), &repo, public).await;
-            relay::complete(self.http, &token, &req, &job, &[("runner", &routed)], true).await?;
+            relay::complete(self.http, &req, &job, &[("runner", &routed)], true).await?;
             self.relay_step(r, "completed");
             r.state = "routed".into();
             (r.asked, r.routed, r.place, r.note) = (Some(asked), Some(routed), place, note.or(r.note.take()));
@@ -165,10 +165,15 @@ impl<'a> ControlPlane<'a> {
         // (A queue that checks each job: its runner checks it, as for any job with its label.)
         if queue.allow.has_rules() || !queue.allow.forks || self.config.queues().iter().any(|q| !q.pins.is_empty()) { return same("its queue checks each job's run: SuperCI's runner takes it".into()) }
         match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
-            Ok(Placement::Run(p, _)) => match &p[0].1 {
-                Runner::Carrier(_, m) => (asked.clone(), m.label.to_string(), Some(p[0].0.clone()), None),
-                _ => (asked.clone(), asked.clone(), Some(p[0].0.clone()), None),
-            },
+            Ok(Placement::Run(p, _)) => {
+                // (A public repository not allowed on your own machines: only a runner service's row can take it.)
+                let refused = public && !self.config.routing.allows_public(repo);
+                match p.iter().find(|(_, r, _)| !refused || matches!(r, Runner::Carrier(..))) {
+                    Some((row, Runner::Carrier(_, m), _)) => (asked.clone(), m.label.to_string(), Some(row.clone()), None),
+                    Some((row, _, _)) => (asked.clone(), asked.clone(), Some(row.clone()), None),
+                    None => same("a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds, or put a runner service (GitHub, Blacksmith) in the order".into()),
+                }
+            }
             Ok(Placement::Wait(w)) => same(w),
             Ok(Placement::Fail(f)) => same(f),
             Err(e) => same(e),
