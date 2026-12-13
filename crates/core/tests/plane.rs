@@ -9976,10 +9976,10 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     store.0.borrow_mut().remove(&format!("vendor-used:acme:groundbox:{month}:x"));
     // GitHub's own machines past its minutes: its price for a private repository; nothing for a public one.
     store.0.borrow_mut().insert(format!("vendor-billed:acme:{month}"), "3000.0".into());
-    let j = start(&paying("github"), "superci/cpu=4", serde_json::json!({}));
+    let j = start(&paying("github"), "superci/cpu=2", serde_json::json!({}));
     assert!(j["cloud"] == "github" && j["usd_per_hour"].as_f64().is_some_and(|u| u > 0.0), "{j}");
     public_repo.set(true);
-    let j = start(&paying("github"), "superci/cpu=4", serde_json::json!({}));
+    let j = start(&paying("github"), "superci/cpu=2", serde_json::json!({}));
     assert!(j["cloud"] == "github" && j["usd_per_hour"].as_f64() == Some(0.0), "{j}");
     public_repo.set(false);
     store.0.borrow_mut().remove(&format!("vendor-billed:acme:{month}"));
@@ -10237,7 +10237,7 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     route(&config, 22, "acme/app", "a: superci\nb: superci/cpu=4");
     assert_eq!(out(), serde_json::json!({ "a": "superci", "b": "blacksmith-4vcpu-ubuntu-2404" }));
     assert_eq!((relay(22)["routes"][0]["place"].as_str(), relay(22)["routes"][1]["note"].as_str()), (Some("office"), Some("office had no room")), "{}", relay(22));
-    let computers = Config { routing: Routing { order: vec![Pool::of("office")], ..config.routing.clone() }, ..config.clone() };
+    let computers = Config { routing: Routing { order: vec![Pool::of("office")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
     route(&computers, 23, "acme/app", "a: superci\nb: superci");
     assert_eq!((out(), relay(23)["routes"][1]["note"].as_str()), (serde_json::json!({ "a": "superci", "b": "superci" }), Some("office had no room: it waits at office")), "{}", relay(23));
     config.routing.order.remove(0);
