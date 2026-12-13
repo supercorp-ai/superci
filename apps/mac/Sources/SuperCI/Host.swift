@@ -245,6 +245,8 @@ struct Settings: Equatable {
 
     var total: Resources
     var totalDiskGB: Int
+    /// The most jobs' caches and artifacts may keep, in GB; 0: automatic (up to half the free disk, 30 GB left free).
+    var cacheGB: Int = 0
 
     var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
     var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
@@ -281,14 +283,15 @@ struct Settings: Equatable {
                         cpus: min(total.cpus, max(1, int("cpus", 4))),
                         memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
                         diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
-                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))))
+                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))),
+                        cacheGB: min(1000, max(0, int("cacheGB", 0))))
     }
 
     func save(_ d: UserDefaults = .standard) {
         d.set(totalDiskGB, forKey: "totalDiskGB")
         d.set(total.cpus, forKey: "totalCPUs")
         d.set(total.memoryGB, forKey: "totalMemoryGB")
-        d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim")
+        d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim"); d.set(cacheGB, forKey: "cacheGB")
     }
 
     var flags: [String] {
@@ -300,6 +303,6 @@ struct Settings: Equatable {
         return ["--github-sizing=true", "--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
                 "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(jobs)",
                 "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)",
-                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"]
+                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"] + (cacheGB > 0 ? ["--cache-gb=\(cacheGB)"] : [])
     }
 }

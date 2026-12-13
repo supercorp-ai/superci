@@ -7524,6 +7524,45 @@ impl<'a> ControlPlane<'a> {
                     }
                 }
             }
+            // A copy of a GitHub job's artifact (kept at GitHub all the same), where the job ran: a cache entry of
+            // the run's, under `cache::copy_key`, so the run's later jobs there read it here instead of from GitHub.
+            "copy-begin" | "copy-sign" | "copy-finish" | "copy-get" | "copy-delete" => {
+                let Some(key) = cache::copy_key(&access, body["name"].as_str().unwrap_or_default()) else { return refuse("no copy is kept of this job's artifacts") };
+                let v = cache::COPY_VERSION;
+                match what {
+                    "copy-begin" => match cache::begin(self.store, &access, &key, v, &region, now).await {
+                        Ok(_) => Ok(Response::json(&serde_json::json!({ "ok": true }))),
+                        Err(cache::Refused::Exists) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": "exists" })).with_status(409)),
+                        Err(cache::Refused::NoWrite) => refuse("this job may only read the cache"),
+                        Err(cache::Refused::Bad(e)) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": e })).with_status(400)),
+                    },
+                    "copy-sign" | "copy-finish" => {
+                        let Some((at, entry)) = cache::begun(self.store, &access, &key, v).await? else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no copy being kept" })).with_status(404)) };
+                        if what == "copy-sign" {
+                            let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+                            if names.is_empty() || names.len() > 64 || !names.iter().all(|n| cache::piece_name(n)) { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "piece names" })).with_status(400)) }
+                            let prefix = entry.prefix(&access.ns);
+                            let urls = names.iter().map(|n| link("PUT", &entry.region, &format!("{prefix}/{n}"))).collect::<Result<Vec<_>>>()?;
+                            return Ok(Response::json(&serde_json::json!({ "ok": true, "urls": urls })))
+                        }
+                        let pieces: Vec<(String, u64)> = body["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_u64()?))).collect();
+                        let done = cache::finish(self.store, &at, &entry, pieces).await?;
+                        Ok(Response::json(&serde_json::json!({ "ok": true, "size": done.size })))
+                    }
+                    "copy-get" => {
+                        let Ok(Some(hit)) = cache::lookup(self.store, &access, &key, &[], v, now).await else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no copy here" })).with_status(404)) };
+                        let _ = cache::used(self.store, &hit, now).await;
+                        let prefix = hit.entry.prefix(&access.ns);
+                        let pieces = hit.entry.pieces.iter().map(|(p, size)| Ok(serde_json::json!({ "url": link("GET", &hit.entry.region, &format!("{prefix}/{p}"))?, "size": size }))).collect::<Result<Vec<_>>>()?;
+                        Ok(Response::json(&serde_json::json!({ "ok": true, "size": hit.entry.size, "pieces": pieces })))
+                    }
+                    // Deleted at GitHub: the copy goes too (its pieces by the folder's or the bucket's own age rule).
+                    _ => {
+                        let (n, _) = cache::remove(self.store, &access.ns, Some(&key), None).await?;
+                        Ok(Response::json(&serde_json::json!({ "ok": true, "removed": n })))
+                    }
+                }
+            }
             // A run from a computer's artifacts (a job of GitHub's keeps them at GitHub).
             "artifact-begin" | "artifact-sign" | "artifact-finish" | "artifacts" | "artifact-get" | "artifact-delete" => {
                 let Some(run) = access.run.clone() else { return refuse("a job of GitHub's keeps its artifacts at GitHub") };

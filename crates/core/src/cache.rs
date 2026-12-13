@@ -90,7 +90,10 @@ pub struct Scope { pub name: String, pub write: bool }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Access { pub ns: String, pub scopes: Vec<Scope>, pub run: Option<String>,
     /// The job of a run from a computer the token is for (its id), which an artifact it keeps says it was kept by.
-    pub job: Option<String> }
+    pub job: Option<String>,
+    /// A job of GitHub's: its run as GitHub's results service knows it (the backend id its token's `scp` says, as
+    /// GitHub's artifact client reads it), under which copies of the run's artifacts are kept where it ran.
+    pub results: Option<String> }
 
 impl Access {
     fn writes_to(&self) -> Option<&Scope> { self.scopes.iter().find(|s| s.write) }
@@ -114,7 +117,13 @@ fn plain(s: &str) -> bool { !s.is_empty() && s.len() <= 512 && !s.chars().any(|c
 pub fn github_access(claims: &Value) -> Result<Access> {
     let repo = claims["repository_id"].as_str().map(str::to_string).or_else(|| claims["repository_id"].as_u64().map(|n| n.to_string())).ok_or("a token without its repository")?;
     if repo.is_empty() || !repo.bytes().all(|b| b.is_ascii_digit()) { return Err("a token without its repository".into()) }
-    Ok(Access { ns: format!("gh{repo}"), scopes: scopes(claims["ac"].as_str().unwrap_or("[]"))?, run: None, job: None })
+    Ok(Access { ns: format!("gh{repo}"), scopes: scopes(claims["ac"].as_str().unwrap_or("[]"))?, run: None, job: None, results: results_run(claims["scp"].as_str().unwrap_or_default()) })
+}
+
+/// The run's backend id in a token's `scp` (space-separated scopes, one of them `Actions.Results:<run>:<job>`).
+fn results_run(scp: &str) -> Option<String> {
+    let run = scp.split_whitespace().find_map(|s| s.strip_prefix("Actions.Results:"))?.split(':').next()?;
+    (!run.is_empty() && run.len() <= 64 && run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| run.to_string())
 }
 
 /// The claims of a token the control plane gives a run from a computer, so its jobs reach the cache as GitHub's do:
@@ -136,7 +145,7 @@ pub fn local_access(claims: &Value) -> Result<Access> {
     if !(ns.starts_with("gh") || ns.starts_with("local-")) || !ns.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err("a token without its repository".into()) }
     let run = claims["run"].as_str().filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())).map(str::to_string);
     let job = claims["scp"].as_str().and_then(|s| s.rsplit(':').next()).filter(|j| !j.is_empty() && j.bytes().all(|b| b.is_ascii_digit())).map(str::to_string);
-    Ok(Access { ns: ns.to_string(), scopes: scopes(claims["ac"].as_str().unwrap_or("[]"))?, run, job })
+    Ok(Access { ns: ns.to_string(), scopes: scopes(claims["ac"].as_str().unwrap_or("[]"))?, run, job, results: None })
 }
 
 /// A repository's entries for a run from a computer whose repository GitHub does not know (no App there).
@@ -332,6 +341,15 @@ fn artifact_index(run: &str, name: &str) -> String { format!("artifact:{run}:{na
 /// An artifact's name as GitHub allows it (none of `"<>|*?:\/`, no control characters).
 pub fn artifact_name(name: &str) -> bool { plain(name) && name.len() <= 256 && !name.chars().any(|c| "\"<>|*?\\/".contains(c)) }
 
+/// A GitHub job's artifact is kept at GitHub, and a copy where the job ran (its computer's folder, its region's
+/// bucket), for the run's later jobs there: a cache entry under this key (the run from the job's token, never from the
+/// request) and version, in the job's own scope.
+pub fn copy_key(access: &Access, name: &str) -> Option<String> {
+    let run = access.results.as_deref()?;
+    artifact_name(name).then(|| format!("artifact/{run}/{name}"))
+}
+pub const COPY_VERSION: &str = "artifact-copy";
+
 /// Where an artifact's pieces are: the run's, then the entry's own.
 pub fn artifact_ns(run: &str) -> String { format!("run-{run}") }
 
@@ -393,7 +411,7 @@ pub fn ref_access(ns: &str, git_ref: &str, default_branch: &str) -> Option<Acces
     let mut scopes = vec![Scope { name: git_ref.to_string(), write: true }];
     let default = format!("refs/heads/{default_branch}");
     if !default_branch.is_empty() && default != git_ref && plain(&default) { scopes.push(Scope { name: default, write: false }) }
-    Some(Access { ns: ns.to_string(), scopes, run: None, job: None })
+    Some(Access { ns: ns.to_string(), scopes, run: None, job: None, results: None })
 }
 
 /// A GitLab project's entries: by its connection (a GitLab of its own) and the project's id there.
@@ -483,12 +501,24 @@ mod tests {
     }
 
     #[test]
+    fn a_github_jobs_artifact_copies_are_kept_under_its_run_from_its_token() {
+        let job = |scp: &str| github_access(&serde_json::json!({ "repository_id": "77", "ac": "[]", "scp": scp })).unwrap();
+        let a = job("Actions.GenericRead:00000000 Actions.Results:ce7f54c7-61c7:ca395085-040a Actions.UploadArtifacts:x");
+        assert_eq!(a.results.as_deref(), Some("ce7f54c7-61c7"));
+        assert_eq!(copy_key(&a, "tests").as_deref(), Some("artifact/ce7f54c7-61c7/tests"));
+        // A name GitHub would not take, a token with no run, or one with a run of other characters: no copy.
+        assert_eq!(copy_key(&a, "a/b"), None);
+        assert_eq!((job("Actions.GenericRead:1").results, job("Actions.Results:a b:c").results, job("Actions.Results::c").results), (None, None, None));
+        assert_eq!(copy_key(&job(""), "tests"), None);
+    }
+
+    #[test]
     fn scopes_as_githubs_token_says() {
         assert_eq!(pr().scopes, vec![Scope { name: "refs/pull/5/merge".into(), write: true }, Scope { name: "refs/heads/main".into(), write: false }]);
         assert_eq!(pr().ns, "gh77");
         // The token GitHub gave a job (recorded): its one scope, read and write.
         let recorded = serde_json::json!({ "ac": "[{\"Scope\":\"refs/heads/main\",\"Permission\":3}]", "acsl": "10", "repository_id": "1000001", "run_id": "1" });
-        assert_eq!(github_access(&recorded).unwrap(), Access { ns: "gh1000001".into(), scopes: vec![Scope { name: "refs/heads/main".into(), write: true }], run: None, job: None });
+        assert_eq!(github_access(&recorded).unwrap(), Access { ns: "gh1000001".into(), scopes: vec![Scope { name: "refs/heads/main".into(), write: true }], run: None, job: None, results: None });
         assert!(github_access(&serde_json::json!({ "ac": "[]" })).is_err());
         assert!(github_access(&serde_json::json!({ "repository_id": "1", "ac": r#"[{"Scope":"a:b","Permission":3}]"# })).is_err());
     }
@@ -505,7 +535,7 @@ mod tests {
         assert!(run(lookup(&store, &main_branch(), "deps-bbb", &[], V, 0)).unwrap().is_none());
         assert_eq!(run(lookup(&store, &pr(), "deps-bbb", &[], V, 0)).unwrap().unwrap().index, "cache:gh77:refs/pull/5/merge:0123abcd:deps-bbb");
         // Read only: no save.
-        let reader = Access { ns: "gh77".into(), scopes: vec![Scope { name: "refs/heads/main".into(), write: false }], run: None, job: None };
+        let reader = Access { ns: "gh77".into(), scopes: vec![Scope { name: "refs/heads/main".into(), write: false }], run: None, job: None, results: None };
         assert_eq!(run(begin(&store, &reader, "x", V, "us-east-1", 3)).unwrap_err(), Refused::NoWrite);
     }
 

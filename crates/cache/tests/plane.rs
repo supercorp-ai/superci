@@ -223,3 +223,119 @@ fn gitlabs_runner_cache_is_kept_for_the_job_its_runner_runs_and_read_by_its_bran
     assert!(kept.iter().any(|n| n.contains("acme/app")), "{kept:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// GitHub's results service and its blob storage, standing in: every request it was sent (method and path), and the
+/// blob each upload made of its blocks. A block whose bytes are `refused` gets a 500.
+fn githubs_artifacts() -> (String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (seen, blob): (Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u8>>>) = Default::default();
+    let (kept, made, base) = (seen.clone(), blob.clone(), url.clone());
+    std::thread::spawn(move || {
+        let mut blocks: std::collections::HashMap<String, Vec<u8>> = Default::default();
+        for stream in listener.incoming().flatten() {
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if r.read_line(&mut line).is_err() { continue }
+            let mut len = 0usize;
+            loop { let mut h = String::new(); if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() { break } if let Some((k, v)) = h.split_once(':') { if k.eq_ignore_ascii_case("content-length") { len = v.trim().parse().unwrap_or(0) } } }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let mut words = line.split_whitespace();
+            let (method, target) = (words.next().unwrap_or_default().to_string(), words.next().unwrap_or_default().to_string());
+            kept.lock().unwrap().push(format!("{method} {target}"));
+            let query = target.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
+            let (status, answer): (u16, Vec<u8>) = if target.ends_with("/CreateArtifact") {
+                (200, format!(r#"{{"ok":true,"signed_upload_url":"{base}/blob/tests?sig=github"}}"#).into_bytes())
+            } else if target.ends_with("/FinalizeArtifact") {
+                (200, br#"{"ok":true,"artifact_id":"7"}"#.to_vec())
+            } else if target.ends_with("/GetSignedArtifactURL") {
+                (200, format!(r#"{{"signed_url":"{base}/blob/github"}}"#).into_bytes())
+            } else if target.starts_with("/blob/") && method == "PUT" {
+                if body == b"refused" { (500, b"no".to_vec()) }
+                else if query.contains("comp=blocklist") {
+                    let text = String::from_utf8_lossy(&body).to_string();
+                    let ids: Vec<String> = text.split("<Latest>").skip(1).filter_map(|t| t.split_once("</Latest>").map(|(id, _)| id.to_string())).collect();
+                    *made.lock().unwrap() = ids.iter().flat_map(|id| blocks.get(id).cloned().unwrap_or_default()).collect();
+                    (201, vec![])
+                } else {
+                    let id = query.split('&').find_map(|p| p.strip_prefix("blockid=")).unwrap_or_default().to_string();
+                    blocks.insert(id, body);
+                    (201, vec![])
+                }
+            } else { (200, br#"{"ok":true,"github":true}"#.to_vec()) };
+            let mut s = &stream;
+            let _ = s.write_all(format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", answer.len()).as_bytes()).and_then(|_| s.write_all(&answer));
+        }
+    });
+    (url, seen, blob)
+}
+
+#[test]
+fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_jobs_here() {
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+        c.routing.order = vec![superci_core::plane::Pool::of("cloudflare")];
+    });
+    served.connect_github();
+    let (id, queued) = served.github.queue("test", "superci", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    let runner = served.store.under(&format!("job:{id}"))[0].1["runner"].as_str().unwrap().to_string();
+    let link = "machine-cache-link-000000000004";
+    served.store.0.lock().unwrap().insert(format!("cachem:{link}"), serde_json::json!({ "region": "us-east-1", "arch": "x86_64", "until": u64::MAX / 4, "runner": runner }).to_string());
+    let (github, sent, blob) = githubs_artifacts();
+    let dir = std::env::temp_dir().join(format!("superci-cache-copies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_superci-cache")).args(["serve", dir.to_str().unwrap()])
+        .env("SUPERCI_CACHE_PLANE", format!("{}/cache/{link}", served.url)).env("SUPERCI_STAND_IN", &served.aws.url).env("SUPERCI_CACHE_GITHUB", &github)
+        .env("SUPERCI_CACHE_LISTEN", "127.0.0.1").env("SUPERCI_CACHE_PORT", "0").stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let port = superci_testkit::said_port(&mut child, "serving GitHub's cache at ");
+    let _ends = Ends(child);
+
+    // GitHub's tokens: two jobs of one run (its backend id in `scp`, as GitHub's artifact client reads it), and a job
+    // of another run.
+    let token = |scp: &str| GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "ac": r#"[{"Scope":"refs/heads/main","Permission":3}]"#, "scp": scp, "exp": 4_102_444_800u64 }));
+    let (build, test, other) = (token("Actions.GenericRead:x Actions.Results:4b1c-run:9a1-build"), token("Actions.Results:4b1c-run:9a2-test"), token("Actions.Results:77aa-run:1-job"));
+    let artifacts = |t: &str, op: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
+        let (status, _, b) = call(port, "POST", &format!("/twirp/github.actions.results.api.v1.ArtifactService/{op}"), &[("authorization", &format!("Bearer {t}")), ("content-type", "application/json")], body.to_string().as_bytes());
+        (status, serde_json::from_slice(&b).unwrap_or_default())
+    };
+    let path = |url: &str| url.split_once(&format!(":{port}")).map(|(_, p)| p.to_string());
+    let asked = |what: &str| sent.lock().unwrap().iter().filter(|p| p.ends_with(what)).count();
+
+    // Made by the build: begun at GitHub; the upload goes here, each block on to GitHub as it comes and kept here.
+    let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "workflow_run_backend_id": "4b1c-run", "name": "tests", "version": 4 }));
+    let upload = path(made["signed_upload_url"].as_str().unwrap()).expect("the upload comes here");
+    assert_eq!(asked("CreateArtifact"), 1);
+    assert_eq!(call(port, "PUT", &format!("{upload}&comp=block&blockid=AAA"), &[("x-ms-blob-type", "BlockBlob")], b"the tests, ").0, 201);
+    assert_eq!(call(port, "PUT", &format!("{upload}&comp=block&blockid=BBB"), &[], b"compiled").0, 201);
+    assert_eq!(call(port, "PUT", &format!("{upload}&comp=blocklist"), &[], b"<BlockList><Latest>AAA</Latest><Latest>BBB</Latest></BlockList>").0, 201);
+    assert_eq!(blob.lock().unwrap().as_slice(), b"the tests, compiled", "GitHub has all of it");
+    assert!(sent.lock().unwrap().iter().any(|p| p.starts_with("PUT /blob/tests?sig=github&comp=block&blockid=AAA")), "{:?}", sent.lock().unwrap());
+    let (_, done) = artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "tests", "size": "19" }));
+    assert_eq!(done["artifact_id"], "7", "GitHub's answer: {done}");
+
+    // A later job of the run is given the copy here; GitHub is not asked.
+    let (_, got) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" }));
+    let local = path(got["signed_url"].as_str().unwrap()).expect("the copy here");
+    assert_eq!(call(port, "GET", &local, &[], b"").2, b"the tests, compiled");
+    assert_eq!(asked("GetSignedArtifactURL"), 0);
+    // Another run's job: from GitHub. The run's list: GitHub's.
+    let (_, theirs) = artifacts(&other, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" }));
+    assert!(theirs["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{theirs}");
+    assert_eq!(artifacts(&test, "ListArtifacts", serde_json::json!({})).1["github"], true);
+
+    // Deleted at GitHub: the copy goes too.
+    assert_eq!(artifacts(&build, "DeleteArtifact", serde_json::json!({ "name": "tests" })).1["github"], true);
+    let (_, after) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" }));
+    assert!(after["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{after}");
+
+    // GitHub refusing a block: the job is told as GitHub tells it, and no copy is kept.
+    let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "name": "logs" }));
+    let upload = path(made["signed_upload_url"].as_str().unwrap()).unwrap();
+    assert_eq!(call(port, "PUT", &format!("{upload}&comp=block&blockid=CCC"), &[], b"refused").0, 500);
+    assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "logs" })).1["artifact_id"], "7");
+    let (_, logs) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "logs" }));
+    assert!(logs["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{logs}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

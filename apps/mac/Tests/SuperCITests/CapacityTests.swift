@@ -34,6 +34,13 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
     }
 
+    func testCachesAreAutomaticUntilALimitIsChosen() {
+        var s = Settings(jobs: 16, cpus: 4, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac, totalDiskGB: 120)
+        XCTAssertFalse(s.flags.contains { $0.hasPrefix("--cache-gb") })
+        s.cacheGB = 50
+        XCTAssertTrue(s.flags.contains("--cache-gb=50"))
+    }
+
     func testAllowPublicJobsRaisesOnlyTheLimitsThatNeedIt() {
         var s = Settings(jobs: 16, cpus: 7, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac.half, totalDiskGB: 60)
         let before = s

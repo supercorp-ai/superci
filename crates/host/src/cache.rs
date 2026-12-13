@@ -109,7 +109,7 @@ impl Node {
         let Ok(mut said) = serde_json::from_slice::<serde_json::Value>(&text) else { return reply(c, status, &format!("content-type: {kind}\r\n"), &text) };
         // (What a lookup finds is read; what a save is given, written.)
         let what = path.rsplit('/').next().unwrap_or_default();
-        let reads = matches!(what, "lookup" | "tool-get");
+        let reads = matches!(what, "lookup" | "tool-get" | "copy-get");
         let mut named = vec![];
         rewrite(&mut said, &mut named);
         if named.iter().any(|n| !name_ok(n)) { return reply(c, 502, "", b"the control plane named an object this computer does not take") }
@@ -182,6 +182,13 @@ pub fn tidy(dir: &Path, most: u64) {
         kept += len;
         if kept > most { let _ = std::fs::remove_file(path); }
     });
+}
+
+/// What `dir` keeps, in whole GB (what has aged out not counted: it goes at the next tidying).
+pub fn kept_gb(dir: &Path) -> u64 {
+    let mut files = vec![];
+    gather(dir, &mut files);
+    files.iter().map(|f| f.1).sum::<u64>() >> 30
 }
 
 /// The files under `dir` still kept (each when it was last used, its size and path): those past their age, and pieces

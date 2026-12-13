@@ -141,6 +141,14 @@ struct SettingsView: View {
                 Text("Creating the macOS image needs about 60 GB. Apple allows two VMs.").foregroundStyle(.secondary).font(.caption)
             }
             Section {
+                Picker("Caches and artifacts", selection: $s.cacheGB) {
+                    Text("Automatic").tag(0)
+                    ForEach([10, 25, 50, 100, 250], id: \.self) { Text("Up to \($0) GB").tag($0) }
+                }
+            } footer: {
+                Text("Automatic: up to half the free disk, always leaving 30 GB free.").foregroundStyle(.secondary).font(.caption)
+            }
+            Section {
                 Toggle("Update the app with the host", isOn: Binding(get: { autoUpdate }, set: { enabled in
                     do {
                         if enabled { try FileManager.default.removeItem(at: Self.optOut) }
