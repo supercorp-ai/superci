@@ -10380,6 +10380,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_control_plane_is_called_what_it_is_named_where_people_read_it,
         a_spot_request_refused_for_its_rate_to_the_end_waits_on_spot_a_minute_then_goes_on_demand_and_says_why,
         a_spot_request_refused_for_its_rate_a_while_gets_its_spot_machine_after_waiting,
+        a_spot_request_refused_for_its_rate_goes_straight_on_to_a_further_accounts_spot_machines,
         a_launch_aws_refuses_for_its_request_rate_is_asked_again_in_place,
         a_job_that_began_on_anothers_runner_gets_no_machine_again_and_an_ended_machine_stays_in_the_books,
         a_machine_nobody_waits_for_is_ended_at_the_first_sweep_after_it_had_time_to_come_up,
