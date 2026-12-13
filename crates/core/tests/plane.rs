@@ -10293,9 +10293,9 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     run(&config, labelled("completed", 11, "acme/app", None, "superci/relay"));
     assert!(relay(11)["state"] == "failed" && relay(11)["error"].as_str().is_some_and(|e| e.contains("before the relay took it")), "{}", relay(11));
     // (Or while it was being taken.)
-    store.0.borrow_mut().insert("relay:30".into(), serde_json::json!({ "job_id": 30, "repo": "acme/app", "installation_id": 42, "label": "superci/relay", "state": "taking", "at_ms": 1_790_000_000_000u64 }).to_string());
-    run(&config, labelled("completed", 30, "acme/app", Some("x"), "superci/relay"));
-    assert_eq!(relay(30)["state"], "failed");
+    store.0.borrow_mut().insert("relay:50".into(), serde_json::json!({ "job_id": 50, "repo": "acme/app", "installation_id": 42, "label": "superci/relay", "state": "taking", "at_ms": 1_790_000_000_000u64 }).to_string());
+    run(&config, labelled("completed", 50, "acme/app", Some("x"), "superci/relay"));
+    assert_eq!(relay(50)["state"], "failed");
     // The sweep: a relay whose later work never came is taken; one stopped part way has its runner taken out and is
     // taken again, three times at most.
     let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
@@ -10308,15 +10308,15 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     stuck(14, "taking", 600_000, 2);
     stuck(15, "taking", 10_000, 0);
     stuck(16, "routed", 10_000, 0);
-    stuck(31, "queued", 10_000, 0);
+    stuck(51, "queued", 10_000, 0);
     store.0.borrow_mut().insert("relay-live:17".into(), String::new());
     relay_lists("build: superci/cpu=4");
     sweep(&config);
     assert_eq!((relay(12)["state"].as_str(), relay(13)["state"].as_str(), relay(13)["tries"].as_u64()), (Some("routed"), Some("routed"), Some(1)));
     assert!(relay(14)["state"] == "failed" && relay(14)["error"].as_str().is_some_and(|e| e.contains("3 times")), "{}", relay(14));
-    assert_eq!((relay(15)["state"].as_str(), relay(31)["state"].as_str()), (Some("taking"), Some("queued")));
+    assert_eq!((relay(15)["state"].as_str(), relay(51)["state"].as_str()), (Some("taking"), Some("queued")));
     let live: Vec<String> = store.0.borrow().keys().filter(|k| k.starts_with("relay-live:")).cloned().collect();
-    assert_eq!(live, ["relay-live:15", "relay-live:31"]);
+    assert_eq!(live, ["relay-live:15", "relay-live:51"]);
     // A runtime that goes on after it has answered (AWS Lambda): the relay is answered at once, and taken after.
     let after = Afterwards::default();
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &after, config: &config, cache: &cache, containers: None };
@@ -10336,8 +10336,8 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     });
     relay_lists("build: superci");
     let plane = ControlPlane { store: &store, http: &waiting, clock: &slow, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(labelled("queued", 32, "acme/app", None, "superci/relay")));
-    assert!(relay(32)["state"] == "failed" && relay(32)["error"].as_str().is_some_and(|e| e.contains("no job in 20 s")), "{}", relay(32));
+    block_on(plane.handle(labelled("queued", 52, "acme/app", None, "superci/relay")));
+    assert!(relay(52)["state"] == "failed" && relay(52)["error"].as_str().is_some_and(|e| e.contains("no job in 20 s")), "{}", relay(52));
     assert_eq!(waiting.0.calls.borrow().iter().filter(|c| c.1.contains("/message")).count(), 2);
 }
 
