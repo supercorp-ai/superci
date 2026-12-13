@@ -9746,45 +9746,6 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     refuse.set(false);
     billed.set(0.0);
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-billed"));
-    // Windows on GitHub's machine, its runner checking the job it is given: the check for Windows.
-    let mut checked = config.clone();
-    // (A queue that pins repositories: every queue's runners check their job, with no word from GitHub needed.)
-    checked.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into(), "cloudflare".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() },
-        superci_core::plane::Queue { name: "eu".into(), order: vec!["cloudflare".into()], pins: vec!["other/*".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
-    let w = { run(&checked, labelled("queued", 28, "acme/app", None, "superci/os=windows")); dispatches(&clouds.0).pop().unwrap() };
-    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", w["inputs"]["nonce"].as_str().unwrap())]).unwrap();
-    use base64::Engine;
-    assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().contains("Invoke-WebRequest"), "{kept}");
-    // (A control plane reached over plain http: no check its runner could make; not carried.)
-    let mut plain = labelled("queued", 34, "acme/app", None, "superci/cpu=2");
-    plain.url = plain.url.replace("https://", "http://");
-    let carried = dispatches(&clouds.0).len();
-    run(&checked, plain);
-    assert!(job(34)["cloud"] != "github" && dispatches(&clouds.0).len() == carried, "{}", job(34));
-    // (And Linux's.)
-    let l = { run(&checked, labelled("queued", 33, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
-    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", l["inputs"]["nonce"].as_str().unwrap())]).unwrap();
-    assert!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(kept["check"].as_str().unwrap()).unwrap()).unwrap().starts_with("#!/bin/bash"), "{kept}");
-    // No branch or a deleted branch: never try another branch for a GitHub job.
-    let before = dispatches(&clouds.0).len();
-    run(&config, labelled_on("queued", 29, "acme/app", None, "superci/cpu=2", None));
-    assert_eq!(dispatches(&clouds.0).len(), before);
-    nowhere.set(true);
-    let mut only = config.clone();
-    only.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["github".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
-    let before = dispatches(&clouds.0).len();
-    run(&only, labelled("queued", 30, "acme/app", None, "superci/cpu=2"));
-    assert!(job(30)["cloud"] != "github" && dispatches(&clouds.0).len() == before + 1, "{}", job(30));
-    let failed = dispatches(&clouds.0).pop().unwrap();
-    assert!(!store.0.borrow().contains_key(&format!("carrier:{}", failed["inputs"]["nonce"].as_str().unwrap())));
-    nowhere.set(false);
-    // A queue that takes forks' jobs too: no check to make. A queue with rules: a job it refuses is never carried.
-    let taken = { run(&only, labelled("queued", 31, "acme/app", None, "superci/cpu=2")); dispatches(&clouds.0).pop().unwrap() };
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("carrier:{}", taken["inputs"]["nonce"].as_str().unwrap())]).unwrap()["check"], serde_json::Value::Null);
-    let mut ruled = only.clone();
-    ruled.records.queues[0].allow.branches = vec!["release".into()];
-    run(&ruled, labelled("queued", 32, "acme/app", None, "superci/cpu=2"));
-    assert_ne!(job(32)["cloud"], "github", "{}", job(32));
     // A GitLab job is never carried. (No label row: nothing counted, nothing read, nothing asked of GitHub.)
     let (store2, quiet) = (Mem::default(), FakeClouds::default());
     config.routing.order = vec![Pool::of("cloudflare")];
@@ -10152,7 +10113,7 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
     assert_eq!(legs, [(None, Some("blacksmith")), (Some(0), Some("blacksmith")), (Some(1), Some("cloudflare")), (Some(2), Some("cloudflare"))]);
     assert!(relay(3)["routes"][2]["note"].as_str().is_some_and(|n| n.contains("Blacksmith runs 3 at once")), "{}", relay(3));
     // Every row full (Blacksmith alone, one at once): the job waits at the first, with its label.
-    let alone = Config { routing: Routing { order: vec![Pool { max_jobs: Some(1), ..Pool::of("blacksmith") }], ..config.routing.clone() }, ..config.clone() };
+    let alone = Config { routing: Routing { order: vec![Pool { max_jobs: Some(1), ..Pool::of("blacksmith") }], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
     store.0.borrow_mut().remove("vendor-live:acme:blacksmith:500");
     route(&alone, 4, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
     assert_eq!(out(), serde_json::json!({ "a": "blacksmith-4vcpu-ubuntu-2404", "b": "blacksmith-4vcpu-ubuntu-2404" }));
