@@ -371,6 +371,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer: Option<String>,
     /// Why the first computer row could not run the job. Kept separately from errors on its actual runner.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer_note: Option<String>,
+    /// The runner services before the row it ran on, passed over as the job names SuperCI's label itself, not
+    /// through a relay ("Blacksmith passed over: …").
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub relay_note: Option<String>,
     pub error: Option<String>, pub seen_in_progress: bool,
     /// The label it asked for (`superci`, `superci/cpu=8/arch=arm64`): what machine, and what its runner registers as.
     #[serde(default)] pub label: String,
@@ -1486,7 +1489,12 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Own, Hosts(Vec<crate::host
 
 /// Where a job goes: a place now, later (every place that could run it is full, over its limit or offline), or nowhere
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
-enum Placement { Run(Vec<(String, Runner, Size)>, Option<String>), Wait(String), Fail(String) }
+enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(String) }
+
+/// What a placed job passed over first: why the first computer row could not run it, and the runner services in its
+/// order it skipped as it names SuperCI's label itself (they take a job through a relay).
+#[derive(Default)]
+struct Passed { computer: Option<String>, relay: Option<String> }
 
 /// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
 fn recent_of(key: &str) -> Option<(u64, String)> {
@@ -3954,6 +3962,7 @@ impl<'a> ControlPlane<'a> {
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
         let mut computer_note = None;
+        let mut relay_passed: Vec<&str> = vec![];
         let mut each = candidates.iter();
         loop {
             let Some(cloud) = each.next() else { break };
@@ -3973,6 +3982,7 @@ impl<'a> ControlPlane<'a> {
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
                 let Some((repo, public)) = carry else {
+                    if !gitlab && places.is_empty() && !relay_passed.contains(&v.name) { relay_passed.push(v.name) }
                     never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a relay (`uses: {}`), and this one names {} itself", v.name, crate::relay::USES, self.config.name()) });
                     continue
                 };
@@ -4091,7 +4101,9 @@ impl<'a> ControlPlane<'a> {
         if no_function && places.iter().any(|(c, _, _)| !self.config.records.modal_function(c)) { places.retain(|(c, _, _)| !self.config.records.modal_function(c)) }
         // Places that failed this job before come after those that have not (still in order among themselves).
         places.sort_by_key(|(c, _, _)| failed_at.contains(c));
-        Ok(if !places.is_empty() { Placement::Run(places, computer_note) }
+        let relay = (!relay_passed.is_empty()).then(|| format!("{} passed over: {} a job through a relay (`uses: {}`), and this one names {} itself",
+            relay_passed.join(" and "), if relay_passed.len() == 1 { "it takes" } else { "they take" }, crate::relay::USES, self.config.name()));
+        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, relay }) }
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}", later.join("; "))) }
             else { Placement::Fail(format!("nowhere to run {}: {}", spec.describe(), never.join("; "))) })
     }
@@ -4760,7 +4772,7 @@ impl<'a> ControlPlane<'a> {
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
-                Placement::Run(p, note) => { job.computer_note = note; p },
+                Placement::Run(p, passed) => { (job.computer_note, job.relay_note) = (passed.computer, passed.relay); p },
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
                     job.error = Some(why);

@@ -9575,6 +9575,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // is for runs from a computer); SuperCI's own runners take it.
     assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
     assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
+    // (The runner services before it said, for the dashboard to point at the relay.)
+    assert!(job(8)["relay_note"].as_str().is_some_and(|n| n.starts_with("Blacksmith and Groundbox passed over: they take a job through a relay (`uses: supercorp-ai/superci/.github/workflows/relay.yml@v0`)")), "{}", job(8));
     config.routing.carriers = vec!["acme/app".into()];
     run(&config, labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
     assert_eq!((job(9)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
