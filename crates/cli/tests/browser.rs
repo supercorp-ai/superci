@@ -11230,10 +11230,15 @@ fn jobs_aws_refuses_say_on_their_pages_what_became_of_them_for_every_pair_of_ref
         assert!(said.keys().any(|k| k.contains(kind)), "no job ended as {kind:?}: {said:#?}");
     }
     for kind in ["launched", "failed: "] { assert!(later.keys().any(|k| k.contains(kind)), "none {kind:?} later: {later:#?}") }
-    // Each of those got its machine on-demand, its spot refusal noted with it.
+    // Each of those got its machine on-demand, its spot refusal noted with it; but AWS's limit on requests, which
+    // waits on spot a minute first (issue #64), saying so.
     for (id, what) in &singled {
         let job = served.store.under(&format!("job:{id}"))[0].1.clone();
-        assert!(job["state"] == "launched" && job["on_demand"] == true, "{what}: {job}");
+        if *what == "too many requests" {
+            assert!(job["state"] == "waiting" && job["error"].as_str().is_some_and(|e| e.starts_with("waiting: AWS asked SuperCI to slow down its spot requests")), "{what}: {job}");
+        } else {
+            assert!(job["state"] == "launched" && job["on_demand"] == true, "{what}: {job}");
+        }
     }
     b.goto(&format!("{link}&p=jobs"));
     b.wait(&shows("Recent jobs"));
