@@ -220,7 +220,7 @@ pub async fn latest_version(http: &dyn Http, api: &str) -> Option<String> {
 /// Plain JSON from the runner's context data (see `runner_service::context`, its inverse).
 pub fn plain(v: &Value) -> Value {
     match v {
-        Value::Object(m) if m.contains_key("t") => match m["t"].as_u64() {
+        Value::Object(m) => match m.get("t").and_then(Value::as_u64) {
             Some(1) => Value::Array(m.get("a").and_then(Value::as_array).into_iter().flatten().map(plain).collect()),
             Some(2) => Value::Object(m.get("d").and_then(Value::as_array).into_iter().flatten().filter_map(|e| Some((e["k"].as_str()?.to_string(), plain(&e["v"])))).collect()),
             Some(3) => m.get("b").cloned().unwrap_or(Value::Null),

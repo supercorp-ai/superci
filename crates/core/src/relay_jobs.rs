@@ -109,13 +109,9 @@ const VERSION_KEPT_MS: u64 = 6 * 3_600_000;
 
 impl<'a> ControlPlane<'a> {
     /// Whether a label is one of this control plane's relay labels: one of its labels, then `/relay`.
-    pub(super) fn is_relay(&self, label: &str) -> bool { self.relayed(label).is_some() }
-
-    /// The label a relay label routes (`superci/cpu=8` of `superci/cpu=8/relay`).
-    pub(super) fn relayed(&self, label: &str) -> Option<String> {
+    pub(super) fn is_relay(&self, label: &str) -> bool {
         let l = label.to_ascii_lowercase();
-        let asked = l.strip_suffix("/relay")?;
-        self.config.labels().iter().any(|b| asked == b.as_str() || asked.starts_with(&format!("{b}/"))).then(|| asked.to_string())
+        l.strip_suffix("/relay").is_some_and(|asked| self.config.labels().iter().any(|b| asked == b.as_str()))
     }
 
     pub(super) async fn relay_queued(&self, ev: &github::JobEvent, app: &App) -> Result<()> {
@@ -182,7 +178,8 @@ impl<'a> ControlPlane<'a> {
     /// Takes a relay's runner out at GitHub (it keeps an idle just-in-time runner registered).
     async fn relay_unregister(&self, r: &Relay) {
         let (Some(id), Some(app)) = (r.runner_id, r.app_id.and_then(|id| self.config.apps().find(|a| a.id == id)).or(self.config.app.as_ref())) else { return };
-        if let Ok(token) = self.installation_token(app, r.installation_id).await { let _ = github::delete_runner(self.http, &app.api(), &token, &Self::owner_of(app), &r.repo, id).await; }
+        // (Not taken out, it is gone with GitHub's own sweep of idle just-in-time runners.)
+        let _: Result<()> = async { github::delete_runner(self.http, &app.api(), &self.installation_token(app, r.installation_id).await?, &Self::owner_of(app), &r.repo, id).await }.await;
     }
 
     fn relay_step(&self, r: &mut Relay, what: &str) { r.steps.push((what.to_string(), self.clock.now_ms().saturating_sub(r.at_ms))) }
@@ -282,19 +279,21 @@ impl<'a> ControlPlane<'a> {
         for l in list {
             if !bases.contains_key(&l.label) { let b = self.relay_base(&l.label, run, outside.as_deref()).await; bases.insert(l.label.clone(), b); }
             let base = &bases[&l.label];
-            let mut legs = vec![];
+            let (mut legs, mut why) = (vec![], None);
             for leg in 0..l.count.unwrap_or(1) {
                 let to = match base {
-                    Base::Fails(why) => { if !fails.iter().any(|f: &String| f.starts_with(&format!("{}: ", l.job))) { fails.push(format!("{}: {why}", l.job)) } (l.label.clone(), None, None) }
+                    Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None) }
                     Base::Given(label, place, note) => (label.clone(), place.clone(), note.clone()),
                     Base::Places(spec, places) => match self.relay_pick(&l.label, spec, places, run, &mut room).await {
                         Ok((label, place, note)) => (label, Some(place), note),
-                        Err(why) => { if !fails.iter().any(|f: &String| f.starts_with(&format!("{}: ", l.job))) { fails.push(format!("{}: {why}", l.job)) } (l.label.clone(), None, None) }
+                        Err(w) => { why.get_or_insert(w); (l.label.clone(), None, None) }
                     },
                 };
                 legs.push(Value::String(to.0.clone()));
                 routes.push(Routed { job: l.job.clone(), leg: l.count.map(|_| leg), asked: l.label.clone(), routed: to.0, place: to.1, note: to.2 });
             }
+            // (Why a job's label can never run: said once for the job, whatever its legs.)
+            fails.extend(why.map(|w| format!("{}: {w}", l.job)));
             out.insert(l.job.clone(), if l.count.is_some() { Value::Array(legs) } else { legs.pop().unwrap_or_default() });
         }
         (routes, Value::Object(out), (!fails.is_empty()).then(|| fails.join("; ")))
