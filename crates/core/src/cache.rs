@@ -348,7 +348,7 @@ pub fn copy_key(access: &Access, name: &str) -> Option<String> {
     let run = access.results.as_deref()?;
     artifact_name(name).then(|| format!("artifact/{run}/{name}"))
 }
-pub const COPY_VERSION: &str = "artifact-copy";
+pub const COPY_VERSION: &str = "artifactcopy";
 
 /// Where an artifact's pieces are: the run's, then the entry's own.
 pub fn artifact_ns(run: &str) -> String { format!("run-{run}") }
@@ -510,6 +510,8 @@ mod tests {
         assert_eq!(copy_key(&a, "a/b"), None);
         assert_eq!((job("Actions.GenericRead:1").results, job("Actions.Results:a.b:c").results, job("Actions.Results::c").results), (None, None, None));
         assert_eq!(copy_key(&job(""), "tests"), None);
+        // Its key and version are ones the cache keeps.
+        assert!(check(&copy_key(&a, "tests").unwrap(), COPY_VERSION).is_ok());
     }
 
     #[test]
