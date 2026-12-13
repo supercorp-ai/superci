@@ -2698,7 +2698,10 @@ impl<'a> ControlPlane<'a> {
             self.store.get_many(&missing).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
         };
         peers.extend(extra.iter().map(|j| (j.job_id, j)));
-        for (row, job) in rows.iter_mut().zip(&jobs) {
+        // (Never empty: some job ran another's, above.)
+        let mut each = rows.iter_mut().zip(&jobs);
+        loop {
+            let Some((row, job)) = each.next() else { break };
             if let Some(peer) = job.ran.and_then(|id| peers.get(&id)) {
                 let peer = serde_json::to_value(peer).unwrap_or_default();
                 row["started_for"] = job.job_id.into();
@@ -6991,11 +6994,7 @@ impl<'a> ControlPlane<'a> {
                         if let Some(run) = j.carrier_run_id.filter(|_| age < label_rows::CARRIER_KEPT_MS) {
                             // A local run has no GitHub job. Look up the installation used for dispatch
                             // only when we need to check its carrier, never to query the local job id.
-                            let auth = match &github {
-                                Some(pair) => Some(pair.clone()),
-                                None => self.app_for(&j.repo).await.ok(),
-                            };
-                            let finished = match auth {
+                            let finished = match self.app_for(&j.repo).await.ok() {
                                 Some((app, t)) => github::carrier_finished(self.http, &app.api(), &t, &j.repo, run).await,
                                 None => false,
                             };

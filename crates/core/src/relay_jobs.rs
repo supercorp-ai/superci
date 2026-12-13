@@ -92,6 +92,7 @@ pub fn listed(text: &str) -> std::result::Result<Vec<Listed>, String> {
         if label.is_empty() { return Err(shape()) }
         out.push(Listed { job, label, count });
     }
+    if out.is_empty() { return Err(none) }
     Ok(out)
 }
 
@@ -198,7 +199,7 @@ impl<'a> ControlPlane<'a> {
             let (jit, runner_id) = github::jit_config(self.http, &app.api(), &token, &owner, &r.repo, &name, &[&r.label], "/home/runner/work").await?;
             r.runner_id = Some(runner_id);
             self.relay_step(&mut r, "registered");
-            self.relay_take(&jit, &mut r, &app.api()).await
+            self.relay_take(&jit, &mut r, app, &token).await
         }.await;
         if let Err(e) = taken {
             r.state = "failed".into();
@@ -218,7 +219,9 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    async fn relay_take(&self, encoded: &str, r: &mut Relay, api: &str) -> Result<()> {
+    async fn relay_take(&self, encoded: &str, r: &mut Relay, app: &App, gh: &str) -> Result<()> {
+        let api = app.api();
+        let api = api.as_str();
         let jit = relay::decode(encoded)?;
         let version = self.runner_version(api).await;
         let token = relay::token(self.http, &jit, self.clock.now_ms() / 1000).await?;
@@ -248,7 +251,7 @@ impl<'a> ControlPlane<'a> {
             let run = Job { repo, run_id, public, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
             let inputs = relay::plain(&job["contextData"]["inputs"]);
             let (routes, out, fails) = match listed(inputs["jobs"].as_str().unwrap_or_default()) {
-                Ok(list) => self.relay_routes(&list, &run).await,
+                Ok(list) => self.relay_routes(&list, &run, app, gh).await,
                 Err(e) => (vec![], serde_json::json!({}), Some(e)),
             };
             relay::complete(self.http, &req, &job, &[("runs-on", &out.to_string())], fails.as_deref()).await?;
@@ -264,23 +267,25 @@ impl<'a> ControlPlane<'a> {
 
     /// Where each job of a relay's list goes, leg by leg (see the module's note); the `runs-on` output, each job's
     /// label (a list of them, one per leg, for a matrix's); and why the relay fails, when a job's label can never run.
-    async fn relay_routes(&self, list: &[Listed], run: &Job) -> (Vec<Routed>, Value, Option<String>) {
+    async fn relay_routes(&self, list: &[Listed], run: &Job, app: &App, gh: &str) -> (Vec<Routed>, Value, Option<String>) {
         let (repo, public) = (run.repo.as_str(), run.public);
         // A public repository's run from outside it (a fork's pull request, pull_request_target): never your own
         // machines, GitHub's own, as the fork check in a plain `runs-on` line gives it. In doubt, GitHub's too.
         let outside = if !public { None } else {
-            match self.github_for(run).await {
-                Some((app, token)) => github::run_from_outside(self.http, &app.api(), &token, repo, run.run_id).await.unwrap_or_else(|e| Some(format!("not known to be from the repository itself ({e})"))),
-                None => Some("not known to be from the repository itself (GitHub is not connected)".into()),
-            }
+            github::run_from_outside(self.http, &app.api(), gh, repo, run.run_id).await.unwrap_or_else(|e| Some(format!("not known to be from the repository itself ({e})")))
         };
         let (mut bases, mut room) = (std::collections::BTreeMap::<String, Base>::new(), Room::default());
         let (mut routes, mut out, mut fails) = (vec![], serde_json::Map::new(), vec![]);
-        for l in list {
+        // (A list is never empty, a job's legs never none, nor a label's rows: each loop ends through its own path.)
+        let mut each = list.iter();
+        loop {
+            let Some(l) = each.next() else { break };
             if !bases.contains_key(&l.label) { let b = self.relay_base(&l.label, run, outside.as_deref()).await; bases.insert(l.label.clone(), b); }
             let base = &bases[&l.label];
             let (mut legs, mut why) = (vec![], None);
-            for leg in 0..l.count.unwrap_or(1) {
+            let mut legs_left = 0..l.count.unwrap_or(1);
+            loop {
+                let Some(leg) = legs_left.next() else { break };
                 let to = match base {
                     Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None) }
                     Base::Given(label, place, note) => (label.clone(), place.clone(), note.clone()),
@@ -334,7 +339,9 @@ impl<'a> ControlPlane<'a> {
         let now = self.clock.now_ms();
         let label = |runner: &Runner| match runner { Runner::Carrier(_, m) => m.label.to_string(), _ => asked.to_string() };
         let (mut full, mut first) = (vec![], None);
-        for (row, runner) in places {
+        let mut each = places.iter();
+        loop {
+            let Some((row, runner)) = each.next() else { break };
             if refused && !matches!(runner, Runner::Carrier(..)) { continue }
             first.get_or_insert((row, runner));
             match runner {

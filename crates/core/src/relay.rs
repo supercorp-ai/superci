@@ -271,5 +271,25 @@ mod tests {
         let jwt = assertion(&d, 1_000);
         assert_eq!(jwt.split('.').count(), 3);
         assert!(decode(&jit).unwrap_err().contains("ServerUrlV2"));
+        // Each part missing or broken, said; an agent id as text, and JSON after a byte-order mark, read.
+        let with = |f: &dyn Fn(&mut Value, &mut Value, &mut Value, &mut Value)| {
+            let (mut all, mut runner) = (all.clone(), runner.clone());
+            let (mut creds, mut params) = (b64_json(all[".credentials"].as_str().unwrap()).unwrap(), b64_json(all[".credentials_rsaparams"].as_str().unwrap()).unwrap());
+            f(&mut all, &mut runner, &mut creds, &mut params);
+            for (k, v) in [(".runner", &runner), (".credentials", &creds), (".credentials_rsaparams", &params)] {
+                if all.get(k).is_some_and(Value::is_string) { all[k] = json!(crate::crypto::b64(v.to_string().as_bytes())) }
+            }
+            decode(&crate::crypto::b64(all.to_string().as_bytes()))
+        };
+        assert!(with(&|a, _, _, _| { a.as_object_mut().unwrap().remove(".credentials"); }).unwrap_err().contains("no .credentials"));
+        assert!(with(&|_, _, _, p| { p.as_object_mut().unwrap().remove("d"); }).unwrap_err().contains("a part is missing"));
+        assert!(with(&|_, _, _, p| p["d"] = json!("!")).unwrap_err().contains("runner key:"));
+        assert!(with(&|_, _, _, p| p["p"] = json!("AQ==")).unwrap_err().contains("runner key:"));
+        assert!(with(&|_, _, c, _| c["Data"] = json!({})).unwrap_err().contains("no client id"));
+        assert!(with(&|_, _, c, _| { c["Data"].as_object_mut().unwrap().retain(|k, _| k.eq_ignore_ascii_case("clientid")); }).unwrap_err().contains("no authorization address"));
+        assert_eq!(with(&|_, r, _, _| r["AgentId"] = json!("12")).unwrap().agent_id, 12);
+        let mut bom = "\u{feff}".as_bytes().to_vec();
+        bom.extend(json!({ "a": 1 }).to_string().as_bytes());
+        assert_eq!(b64_json(&crate::crypto::b64(&bom)).unwrap(), json!({ "a": 1 }));
     }
 }
