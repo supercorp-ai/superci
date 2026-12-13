@@ -10094,6 +10094,18 @@ fn relay_jit() -> String {
     STANDARD.encode(all.to_string())
 }
 
+/// A relay's runner configuration with its parts changed (`f`: the runner, its credentials, its key's parts) and some
+/// left out (`without`).
+fn relay_jit_with(f: impl Fn(&mut serde_json::Value, &mut serde_json::Value, &mut serde_json::Value), without: &[&str]) -> String {
+    let part = |v: &serde_json::Value| -> serde_json::Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
+    let mut all = part(&serde_json::json!(relay_jit()));
+    let (mut runner, mut creds, mut params) = (part(&all[".runner"]), part(&all[".credentials"]), part(&all[".credentials_rsaparams"]));
+    f(&mut runner, &mut creds, &mut params);
+    for (k, v) in [(".runner", runner), (".credentials", creds), (".credentials_rsaparams", params)] { all[k] = serde_json::json!(STANDARD.encode(v.to_string())) }
+    for k in without { all.as_object_mut().unwrap().remove(*k); }
+    STANDARD.encode(all.to_string())
+}
+
 /// GitHub's answers to a relay's runner: its registration, the latest runner's version, then the recorded exchange,
 /// the job handed over at once and with nothing of its run.
 fn relay_github(r: &Request, body: &str) -> Option<Response> {
@@ -10217,9 +10229,29 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
         ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"}}"#), "no job id"),
         ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j"}"#), "no SystemVssConnection"),
         ("POST", "/completejob", text(500, "down"), "did not end the relay job: 500"),
+        // (The job's own connection: none of that name, or with no token or no address.)
+        ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j","resources":{"endpoints":[{"name":"other"}]}}"#), "no SystemVssConnection"),
+        ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j","resources":{"endpoints":[{"name":"SystemVssConnection","url":"https://run.example/","authorization":{"parameters":{}}}]}}"#), "no SystemVssConnection"),
+        ("POST", "/acquirejob", text(200, r#"{"plan":{"planId":"p"},"jobId":"j","resources":{"endpoints":[{"name":"SystemVssConnection","authorization":{"parameters":{"AccessToken":"t"}}}]}}"#), "no SystemVssConnection"),
     ];
+    // (Its runner's configuration: a part that is not JSON, or missing; its key's parts missing or broken; its
+    // credentials with no client or no address.)
+    let jit = |encoded: String| text(201, &serde_json::json!({ "encoded_jit_config": encoded, "runner": { "id": 77 } }).to_string());
+    let broken: Vec<(&str, &str, Response, &str)> = broken.into_iter().chain([
+        (jit(STANDARD.encode(serde_json::json!({ ".runner": STANDARD.encode("x") }).to_string())), "runner configuration:"),
+        (jit(relay_jit_with(|_, _, _| {}, &[".runner"])), "no .runner"),
+        (jit(relay_jit_with(|_, _, _| {}, &[".credentials_rsaparams"])), "no .credentials_rsaparams"),
+        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("modulus"); }, &[])), "a part is missing"),
+        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("exponent"); }, &[])), "a part is missing"),
+        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("p"); }, &[])), "a part is missing"),
+        (jit(relay_jit_with(|_, _, p| { p.as_object_mut().unwrap().remove("q"); }, &[])), "a part is missing"),
+        (jit(relay_jit_with(|_, _, p| p["d"] = serde_json::json!("!"), &[])), "runner key:"),
+        (jit(relay_jit_with(|_, _, p| p["p"] = serde_json::json!("AQ=="), &[])), "runner key:"),
+        (jit(relay_jit_with(|_, c, _| c["Data"] = serde_json::json!({}), &[])), "no client id"),
+        (jit(relay_jit_with(|_, c, _| { c["Data"].as_object_mut().unwrap().retain(|k, _| k.eq_ignore_ascii_case("clientid")); }, &[])), "no authorization address"),
+    ].map(|(r, why)| ("POST", "/generate-jitconfig", r, why))).collect();
     for (i, (method, url, answer, why)) in broken.into_iter().enumerate() {
-        let id = 60 + i as u64;
+        let id = 100 + i as u64;
         *once.borrow_mut() = vec![(method, url, answer)];
         route(&config, id, "acme/app", "build: superci");
         assert!(relay(id)["state"] == "failed" && relay(id)["error"].as_str().is_some_and(|e| e.contains(why)), "{why}: {}", relay(id));
@@ -10232,6 +10264,11 @@ fn a_relay_routes_each_job_its_list_names_by_the_order_one_after_another() {
         (82, vec![("GET", "/message", text(200, &serde_json::json!({ "messageType": "BrokerMigration", "body": serde_json::json!({ "brokerBaseUrl": "https://broker.actions.githubusercontent.com/" }).to_string() }).to_string()))]),
         (83, vec![("GET", "/releases/latest", text(200, "x"))]),
         (84, vec![("GET", "/releases/latest", text(200, r#"{"tag_name":""}"#))]),
+        // (Its runner's id as a number or as text; its configuration after a byte-order mark; an input with no name.)
+        (86, vec![("POST", "/generate-jitconfig", jit(relay_jit_with(|r, _, _| r["AgentId"] = serde_json::json!(12), &[])))]),
+        (87, vec![("POST", "/generate-jitconfig", jit(relay_jit_with(|r, _, _| r["AgentId"] = serde_json::json!("12"), &[])))]),
+        (88, vec![("POST", "/generate-jitconfig", jit(STANDARD.encode([&b"\xef\xbb\xbf"[..], STANDARD.decode(relay_jit()).unwrap().as_slice()].concat())))]),
+        (89, vec![("POST", "/acquirejob", { let mut j = relay_job_message("acme/app", true); j["contextData"]["inputs"]["d"].as_array_mut().unwrap().push(serde_json::json!({ "v": "x" })); text(200, &j.to_string()) })]),
     ] {
         if id >= 83 { store.0.borrow_mut().insert("relay_version".into(), serde_json::json!(["2.300.0", 1_790_000_000_000u64 - 7 * 3_600_000]).to_string()); }
         *once.borrow_mut() = answers;
