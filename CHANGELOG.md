@@ -2,6 +2,14 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.7 — 2026-12-13
+- Runner services (GitHub's own machines, Blacksmith and others) take jobs through the workflow's relay: a job `superci:` with `uses: supercorp-ai/superci/.github/workflows/relay.yml@v0` and `with: { jobs: … }`, a line per job with its label (`test: superci/cpu=8`, or `e2e: { runs-on: superci/cpu=4, count: 3 }` for a matrix's legs), and each job's `runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test }}`. The control plane answers the relay itself, with no machine, no minutes and no access to your code, and places the jobs one after another by the order, each where there is room after the ones before it: a runner service's own label, so the job starts there directly, or SuperCI's label, for your clouds and computers. Each runner service's page shows the lines to add.
+- A job that names SuperCI's label itself (`runs-on: superci`) runs on your clouds and computers only. CI jobs no longer go through the carrier: list a job in the workflow's relay for it to reach a runner service.
+- A relay with a label that can never run, or a list that is not one, fails, saying why on the run's page, and the jobs after it are skipped.
+- Spot launches throttled by AWS (RequestLimitExceeded) wait on spot for up to a minute, in growing waits spread across jobs, before going to on-demand. Before, they went to on-demand after about ten seconds. Thanks @jayjain-splink (#64).
+- The carrier is for runs from a computer only (`superci runs create`). Its file `.github/workflows/superci.yml` is now a short stub: the control plane sends the script that runs the job, so carrier fixes ship with `superci planes update`. Run `superci repositories update` in each repository with the carrier and commit the file once more. It rewrites an older SuperCI carrier and leaves your own files alone. Old carrier files keep working.
+- A carrier whose job GitHub gave to another runner ends green and says no job came.
+
 ## 0.23.6 — 2026-12-12
 - SuperCI for Mac shows the app and host versions, available jobs and recent jobs with their logs. New Linux jobs link to their assigned GitHub run when the runner records it.
 - Set CPU, memory and disk limits for all jobs together. Saving enables GitHub’s standard Linux sizes for public and private jobs. Existing settings stay in effect until you save.

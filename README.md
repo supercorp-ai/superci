@@ -76,6 +76,7 @@ The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS,
 - [@alen-hubora](https://github.com/alen-hubora)
 - Nathan Palmer ([@nathanpalmer](https://github.com/nathanpalmer))
 - Philipp ([@Tentoxa](https://github.com/Tentoxa))
+- [@jayjain-splink](https://github.com/jayjain-splink)
 
 ## License
 
