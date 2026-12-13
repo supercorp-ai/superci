@@ -47,7 +47,9 @@ pub fn file() -> String { format!("superci-host-{OS}-{CPU}") }
 
 pub fn download(version: &str, asset: &str) -> Result<Vec<u8>, String> {
     if version.is_empty() || !version.chars().all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c)) { return Err(format!("{version:?} is not a version")) }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(120))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(120)))
+        // (A new connection for each of its two files: one the server closed after the first is never taken again.)
+        .max_idle_connections(0).build().into();
     let url = format!("{}/v{version}/{}", releases(), asset);
     let get = |url: &str, most: u64| -> Result<Vec<u8>, String> {
         let mut r = agent.get(url).call().step().map_err(|e| format!("{url}: {e}"))?;
