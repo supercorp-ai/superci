@@ -143,46 +143,60 @@ impl<'a> ControlPlane<'a> {
             let run_id = github["run_id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(r.run_id);
             // (The run it is part of, as a job's record says it, for its queue's rules.)
             let run = Job { repo, run_id, public, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
-            let (asked, routed, place, note) = self.relay_route(&r.label.clone(), &run).await;
-            relay::complete(self.http, &req, &job, &[("runner", &routed)], true).await?;
+            let route = self.relay_route(&r.label.clone(), &run).await;
+            relay::complete(self.http, &req, &job, &[("runner", &route.routed)], route.fails.as_deref()).await?;
             self.relay_step(r, "completed");
-            r.state = "routed".into();
-            (r.asked, r.routed, r.place, r.note) = (Some(asked), Some(routed), place, note.or(r.note.take()));
+            r.state = if route.fails.is_some() { "refused" } else { "routed" }.into();
+            (r.asked, r.routed, r.place, r.note) = (Some(route.asked), Some(route.routed), route.place, route.fails.or(route.note).or(r.note.take()));
             Ok(())
         }.await;
         let _ = relay::end_session(self.http, &broker, &token, &session).await;
         done
     }
 
-    /// Where the job a relay routes goes: the label asked for, the label given, its row, and why the label asked for
-    /// is given when no row took the job here.
-    async fn relay_route(&self, relay_label: &str, run: &Job) -> (String, String, Option<String>, Option<String>) {
+    /// Where the job a relay routes goes (see `Route`).
+    async fn relay_route(&self, relay_label: &str, run: &Job) -> Route {
         let (repo, public) = (run.repo.as_str(), run.public);
         let asked = self.relayed(relay_label).unwrap_or_else(|| self.config.label.clone());
-        let same = |note: String| (asked.clone(), asked.clone(), None, Some(note));
+        // (Given back as asked: SuperCI's own path then runs it, or says why not.)
+        let same = |note: String| Route { asked: asked.clone(), routed: asked.clone(), place: None, note: Some(note), fails: None };
+        // (A label that can never run: the relay fails, saying why, and the job after it is skipped.)
+        let fails = |why: String| Route { asked: asked.clone(), routed: asked.clone(), place: None, note: None, fails: Some(why) };
         let spec = match self.config.parse(&asked) {
             Some(Ok(s)) => self.config.machine_for(&s),
-            Some(Err(e)) => return same(e),
-            None => return same(format!("{asked} is not this control plane's label")),
+            Some(Err(e)) => return fails(e),
+            None => return fails(format!("{asked} is not this control plane's label")),
         };
-        let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return same(e) };
+        let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return fails(e) };
         // (Its queue's rules, checked here as for any job (a repository pinned to another queue; a run its rules do
         // not take): refused, the label is given back, and SuperCI's own path says why.)
         if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return same(why) }
         if let Some(why) = self.queue_refuses(&queue, run).await { return same(why) }
-        match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
-            Ok(Placement::Run(p, _)) => {
-                // (A public repository not allowed on your own machines: only a runner service's row can take it.)
-                let refused = public && !self.config.routing.allows_public(repo);
-                match p.iter().find(|(_, r, _)| !refused || matches!(r, Runner::Carrier(..))) {
-                    Some((row, Runner::Carrier(_, m), _)) => (asked.clone(), m.label.to_string(), Some(row.clone()), None),
-                    Some((row, _, _)) => (asked.clone(), asked.clone(), Some(row.clone()), None),
-                    None => same("a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds, or put a runner service (GitHub, Blacksmith) in the order".into()),
-                }
+        let places = match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
+            Ok(Placement::Run(p, _)) => p,
+            Ok(Placement::Wait(w)) => return same(w),
+            Ok(Placement::Fail(f)) => return fails(f),
+            Err(e) => return same(e),
+        };
+        // (A public repository not allowed on your own machines: only a runner service's row can take it.)
+        let refused = public && !self.config.routing.allows_public(repo);
+        let now = self.clock.now_ms();
+        let mut full = None;
+        for (i, (row, runner, _)) in places.iter().enumerate() {
+            if refused && !matches!(runner, Runner::Carrier(..)) { continue }
+            // (Computers with no room now: the next row, unless they are the last, where the job waits for one.)
+            if let Runner::Hosts(_) = runner {
+                let hosts = crate::hosts::of_runner(self.store, row).await.unwrap_or_default();
+                if i + 1 < places.len() && !crate::hosts::has_room(&hosts, &spec, now, Some(public)) { full.get_or_insert(format!("{row} had no room")); continue }
             }
-            Ok(Placement::Wait(w)) => same(w),
-            Ok(Placement::Fail(f)) => same(f),
-            Err(e) => same(e),
+            let routed = match runner { Runner::Carrier(_, m) => m.label.to_string(), _ => asked.clone() };
+            return Route { asked: asked.clone(), routed, place: Some(row.clone()), note: full, fails: None };
         }
+        if refused { return fails(format!("{repo} is a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds and computers, or put a runner service (GitHub, Blacksmith) in the job's queue")) }
+        same(full.unwrap_or_default())
     }
 }
+
+/// Where a relay sends its job: the label asked for, the label given, the row that takes it, a note of why when the
+/// label asked for is given back, and why the relay fails when the label can never run.
+struct Route { asked: String, routed: String, place: Option<String>, note: Option<String>, fails: Option<String> }

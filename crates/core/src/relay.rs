@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 
 use crate::io::{Http, Request, Result};
 
+/// What a workflow writes to use a relay (`uses:`): the reusable workflow, at the tag each release moves.
+pub const USES: &str = "supercorp-ai/superci/.github/workflows/relay.yml@v0";
+
 /// The runner version said to GitHub, which refuses runners that are too old: the latest release is asked for first
 /// (see `latest_version`), this when that cannot be read.
 pub const RUNNER_VERSION: &str = "2.339.0";
@@ -177,14 +180,24 @@ pub fn job_connection(job: &Value) -> Option<(String, String)> {
     Some((e["url"].as_str()?.to_string(), token.to_string()))
 }
 
-/// Ends the job: succeeded with `outputs` (each a text), or failed.
-pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool) -> Result<()> {
+/// Ends the job: succeeded with `outputs` (each a text), or failed with `failure` said as its error (GitHub shows it
+/// on the run's page). An error GitHub would not take is left out, and the job ended without it.
+pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], failure: Option<&str>) -> Result<()> {
+    if let Some(why) = failure {
+        let said = json!([{ "level": "failure", "title": "SuperCI could not route this job", "message": why }]);
+        if send_complete(http, req, job, outputs, false, Some(said)).await.is_ok() { return Ok(()) }
+    }
+    send_complete(http, req, job, outputs, failure.is_none(), None).await
+}
+
+async fn send_complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool, annotations: Option<Value>) -> Result<()> {
     let plan = job["plan"]["planId"].as_str().ok_or("job message: no plan id")?;
     let id = job["jobId"].as_str().ok_or("job message: no job id")?;
     let (url, token) = job_connection(job).ok_or("job message: no SystemVssConnection")?;
     let outs: serde_json::Map<String, Value> = outputs.iter().map(|(k, v)| (k.to_string(), json!({ "value": v, "isSecret": false }))).collect();
     let mut body = json!({ "planId": plan, "jobId": id, "conclusion": if succeeded { "succeeded" } else { "failed" }, "outputs": outs, "stepResults": [] });
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
+    if let Some(a) = annotations { body["annotations"] = a }
     let r = send_json(http, "POST", &join(&url, "completejob"), &token, Some(&body)).await?;
     if r.status / 100 != 2 { return Err(format!("GitHub's run service did not end the relay job: {} {}", r.status, said(&r))) }
     Ok(())

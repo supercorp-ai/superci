@@ -3972,7 +3972,10 @@ impl<'a> ControlPlane<'a> {
             // A runner service's row: its machine for the job, carried there by the repository's carrier, while it has
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
-                let Some((repo, public)) = carry else { never.push(format!("{} takes only GitHub's jobs, in a queue without rules", v.name)); continue };
+                let Some((repo, public)) = carry else {
+                    never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a relay (`uses: {}`), and this one names {} itself", v.name, crate::relay::USES, self.config.name()) });
+                    continue
+                };
                 let Some(m) = v.carrier_machine(spec, public).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
                 if !relay && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 if let Some(max) = pool.and_then(|p| p.max_jobs).filter(|&max| jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 >= max) { later.push(format!("{} runs {max} at once", v.name)); continue }
@@ -4748,7 +4751,9 @@ impl<'a> ControlPlane<'a> {
             let taken_back = if job.spot_again { SpotOut::default() } else { self.spot_out(now).await };
             // (A runner service's machine for a GitHub job its queue takes: the carried runner makes the same check, given
             // it through the carrier.)
-            let carry = (!gitlab && job.refused.is_none() && !job.api_only).then_some((job.repo.as_str(), job.public));
+            // (A runner service's machine through the repository's carrier: for a run from a computer only. A GitHub job
+            // reaches a runner service through a relay job, which gives it the service's own label.)
+            let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                 Placement::Run(p, note) => { job.computer_note = note; p },

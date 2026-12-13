@@ -426,6 +426,11 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
+/// Whether one of the computers that are on has room for `spec` now (as each last said its room).
+pub fn has_room(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
+    hosts.iter().filter(|h| h.on(now)).any(|h| h.fit_job(spec, public).is_ok_and(|size| h.room.takes(size, spec.os() == "macos")))
+}
+
 /// An early wake-up must not restart the entire heartbeat.
 pub fn wait_left_ms(now: u64, queued: u64) -> u64 {
     (ASK_S * 1000).saturating_sub(now.saturating_sub(queued))

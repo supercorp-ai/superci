@@ -7402,11 +7402,9 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     let line = if line == how { format!("{how} · {}", vendor_free(x).to_lowercase()) } else { line };
     // (And what it may spend: free only unless set.)
     let line = format!("{line} · {}", spend_said(&v.order().into_iter().find(|p| p.cloud == x.word).unwrap_or_else(|| superci_core::plane::Pool::of(x.word))).to_lowercase());
-    // (One that takes carried jobs: in how many repositories its carrier is, and said when in none, as it then takes none.)
-    let carriers = v.routing().carriers.len();
-    let line = if x.carrier && carriers > 0 { format!("{line} · its carrier in {carriers} {}", if carriers == 1 { "repository" } else { "repositories" }) } else { line };
-    // (What else keeps it from jobs, such as its App to install, is said first.)
-    let state = if !state.is_empty() { state } else if x.carrier && carriers == 0 { pill("open", "Needs a carrier") } else { pill("good", "Connected") };
+    // (What keeps it from jobs, such as its App to install, is said first. Jobs reach it through relays: nothing to set
+    // up in each repository.)
+    let state = if !state.is_empty() { state } else { pill("good", "Connected") };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
     format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
@@ -7449,8 +7447,8 @@ fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &
     let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
         esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
-    // (Its carriers: right after its runner, as what it needs in each repository.)
-    let carriers = if x.carrier { carriers_card(v, x, repos) } else { String::new() };
+    // (How jobs reach it, right after its runner: a relay in front of the job; then its carriers, for runs from a computer.)
+    let carriers = format!("{}{}", relay_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
     let (_, top_state) = vendor_state(v, x.word, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
     format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
@@ -7526,6 +7524,18 @@ fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'
     st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect()
 }
 
+/// On a runner service's page: how a job reaches it, a relay in front of the job (`.github/workflows/relay.yml`).
+fn relay_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
+    let label = esc(&v.label());
+    format!(r#"<section class="card"><div class="card-head"><h2>Jobs</h2></div><p class="note">A job reaches {} through a relay in front of it, with the label it would have in <code>runs-on</code>. When {} is first in the job's queue and has room, the job starts on its machine directly. A job that names <code>{label}</code> itself runs on your clouds and computers only.</p><pre class="snippet labels">jobs:
+  {label}:
+    uses: {}
+    with: {{ runs-on: {label} }}
+  build:
+    needs: {label}
+    runs-on: ${{{{ needs.{label}.outputs.runner }}}}</pre></section>"#, esc(x.name), esc(x.name), superci_core::relay::USES)
+}
+
 /// On a runner service's page that takes carried jobs: the repositories its App sees (each GitHub App installation's,
 /// public and private), each with SuperCI's carrier or a button to GitHub's page that commits it there, filled in; one
 /// with the carrier that the App no longer sees too. With no list (an older control plane, or GitHub not answering):
@@ -7543,7 +7553,7 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     all.sort_by_key(|r| (!has(r), !uses(r), r.to_ascii_lowercase()));
     let row = |repo: &String| {
         let (said, end) = if has(repo) { (pill("good", "Has the carrier"), form(repo, "carrier_remove", "Remove", "")) } else {
-            let said = if uses(repo) { format!("{}<small>Its jobs ask for SuperCI: without the carrier they go to the next runner in their queue</small>", pill("open", "Needs the carrier")) } else { r#"<small>No carrier: its jobs go to the next runner in their queue</small>"#.to_string() };
+            let said = r#"<small>No carrier: its runs from a computer go to the next runner in their queue</small>"#.to_string();
             (said, form(repo, "carrier_add", "Add on GitHub ↗", r#"<input type="hidden" name="github" value="commit">"#))
         };
         format!(r#"<div class="pick" data-name="{}">{}<span><strong>{}</strong>{said}</span><span class="pick-end">{end}</span></div>"#, esc(&repo.to_ascii_lowercase()), logo("github", 32), esc(repo))
@@ -7557,7 +7567,7 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     };
     // (No list: a repository named, as before.)
     let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
-    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
+    format!(r#"<section class="card"><div class="card-head"><h2>Runs from a computer</h2></div><p class="note">Runs from a computer (<code>superci runs create</code>) reach {} through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
