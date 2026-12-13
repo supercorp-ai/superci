@@ -6092,10 +6092,13 @@ fn github_jobs_key() -> (&'static rsa::RsaPrivateKey, serde_json::Value) {
 }
 
 /// A job's token as GitHub signs it: its cache scopes (`ac`) in a repository.
-fn github_job_token(ac: &str, repo: &str) -> String {
+fn github_job_token(ac: &str, repo: &str) -> String { github_job_token_scp(ac, repo, "") }
+
+/// The same, with its other scopes (`scp`: its run, as GitHub's results service knows it, among them).
+fn github_job_token_scp(ac: &str, repo: &str, scp: &str) -> String {
     use rsa::signature::{SignatureEncoding, Signer};
     let b = |v: &[u8]| URL_SAFE_NO_PAD.encode(v);
-    let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "ac": ac, "acsl": "10", "repository_id": repo, "run_id": "9", "nbf": 1_789_999_000, "exp": 1_790_020_000 });
+    let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "ac": ac, "acsl": "10", "repository_id": repo, "run_id": "9", "scp": scp, "nbf": 1_789_999_000, "exp": 1_790_020_000 });
     let unsigned = format!("{}.{}", b(br#"{"alg":"RS256","kid":"gh1","typ":"JWT"}"#), b(claims.to_string().as_bytes()));
     format!("{unsigned}.{}", b(&rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(github_jobs_key().0.clone()).sign(unsigned.as_bytes()).to_vec()))
 }
@@ -6197,6 +6200,29 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     assert_eq!(delete("acme/nothing"), 0);
     assert_eq!(delete("gh77"), 1, "what is left of it (deps-2's entry, the pull request's)");
     for ns in ["gl1-5", "local-abc"] { assert_eq!(delete(ns), 0, "{ns}") }
+
+    // Copies of a job's artifacts, kept under its run: none for a token that says no run, or of a name GitHub would
+    // not take; none written by a job that may only read; begun once; its pieces' names as an upload's are.
+    let (writes, reads) = (r#"[{"Scope":"refs/heads/main","Permission":3}]"#, r#"[{"Scope":"refs/heads/main","Permission":1}]"#);
+    let job = github_job_token_scp(writes, "77", "Actions.Results:5e1f-run:1-job");
+    assert_eq!(call("copy-begin", serde_json::json!({ "token": main, "name": "tests" })).0, 403);
+    assert_eq!(call("copy-begin", serde_json::json!({ "token": job, "name": "a/b" })).0, 403);
+    assert_eq!(call("copy-begin", serde_json::json!({ "token": github_job_token_scp(reads, "77", "Actions.Results:5e1f-run:1-job"), "name": "tests" })).0, 403);
+    assert_eq!(call("copy-sign", serde_json::json!({ "token": job, "name": "tests", "names": ["p0"] })).0, 404, "not begun");
+    assert_eq!(call("copy-finish", serde_json::json!({ "token": job, "name": "tests", "pieces": [["p0", 1]] })).0, 404, "not begun");
+    assert_eq!(call("copy-begin", serde_json::json!({ "token": job, "name": "tests" })).0, 200);
+    assert_eq!(call("copy-begin", serde_json::json!({ "token": job, "name": "tests" })).0, 409);
+    assert_eq!(call("copy-sign", serde_json::json!({ "token": job, "name": "tests", "names": ["a/b"] })).0, 400);
+    assert_eq!(call("copy-get", serde_json::json!({ "token": job, "name": "tests" })).0, 404, "not finished");
+    let (status, signed) = call("copy-sign", serde_json::json!({ "token": job, "name": "tests", "names": ["p0"] }));
+    assert!(status == 200 && signed["urls"][0].as_str().unwrap().contains("/p0?"), "{signed}");
+    assert_eq!(call("copy-finish", serde_json::json!({ "token": job, "name": "tests", "pieces": [["p0", 9]] })), (200, serde_json::json!({ "ok": true, "size": 9 })));
+    // Another job of the run is given it; a job of another run, not.
+    let (status, got) = call("copy-get", serde_json::json!({ "token": github_job_token_scp(reads, "77", "Actions.Results:5e1f-run:2-job"), "name": "tests" }));
+    assert!(status == 200 && got["size"] == 9 && got["pieces"][0]["url"].as_str().unwrap().contains("/p0?"), "{got}");
+    assert_eq!(call("copy-get", serde_json::json!({ "token": github_job_token_scp(writes, "77", "Actions.Results:77aa-run:1-job"), "name": "tests" })).0, 404);
+    assert_eq!(call("copy-delete", serde_json::json!({ "token": job, "name": "tests" })), (200, serde_json::json!({ "ok": true, "removed": 1 })));
+    assert_eq!(call("copy-get", serde_json::json!({ "token": job, "name": "tests" })).0, 404, "deleted");
 }
 
 #[test]
