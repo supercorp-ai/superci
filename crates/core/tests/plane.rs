@@ -10142,10 +10142,23 @@ fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
     assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("public repository")) && relay(6)["state"] == "refused", "{}", relay(6));
     run(&config, labelled("queued", 7, "acme/site-public", None, "superci/cpu=4/relay"));
     assert_eq!(relay(7)["routed"], "blacksmith-4vcpu-ubuntu-2404");
-    // Allowed: its own rows too.
-    config.routing.public_repos = vec!["acme/site-public".into()];
+    // Allowed: its own rows too (a run from the repository itself, as GitHub says).
+    config.routing.public_repos = vec!["acme/site-public".into(), "acme/docs-public".into()];
     run(&config, labelled("queued", 8, "acme/site-public", None, "superci/cpu=6/relay"));
     assert_eq!(relay(8)["routed"], "superci/cpu=6");
+    // A fork's pull request: never your own machines; GitHub's own runner, as the fork check in a plain line gives
+    // it (its standard machine; one GitHub has not, its `ubuntu-latest`).
+    *repo.borrow_mut() = "acme/docs-public".into();
+    run(&config, labelled("queued", 18, "acme/docs-public", None, "superci/relay"));
+    assert_eq!((relay(18)["routed"].as_str(), relay(18)["place"].as_str()), (Some("ubuntu-26.04"), Some("github")), "{}", relay(18));
+    assert!(relay(18)["note"].as_str().is_some_and(|n| n.contains("fork")));
+    run(&config, labelled("queued", 19, "acme/docs-public", None, "superci/cpu=8/relay"));
+    assert_eq!(relay(19)["routed"], "ubuntu-latest");
+    // (GitHub not saying whose the run is: GitHub's own all the same.)
+    *repo.borrow_mut() = "acme/gone-public".into();
+    config.routing.public_repos.push("acme/gone-public".into());
+    run(&config, labelled("queued", 20, "acme/gone-public", None, "superci/relay"));
+    assert!(relay(20)["place"] == "github" && relay(20)["note"].as_str().is_some_and(|n| n.contains("not known")), "{}", relay(20));
     *repo.borrow_mut() = "acme/app".into();
     private.set(true);
     // A queue's rules: a repository pinned elsewhere, or a run its rules do not take, gets the label asked for back,

@@ -221,6 +221,18 @@ impl<'a> ControlPlane<'a> {
             Some(Err(e)) => return fails(e),
             None => return fails(format!("{asked} is not this control plane's label")),
         };
+        // A public repository's run from outside it (a fork's pull request, pull_request_target): never your own
+        // machines, GitHub's own, as the fork check in a plain `runs-on` line gives it. In doubt, GitHub's too.
+        if public {
+            let outside = match self.github_for(run).await {
+                Some((app, token)) => github::run_from_outside(self.http, &app.api(), &token, repo, run.run_id).await.unwrap_or_else(|e| Some(format!("not known to be from the repository itself ({e})"))),
+                None => Some("not known to be from the repository itself (GitHub is not connected)".into()),
+            };
+            if let Some(why) = outside {
+                let own = crate::vendors::vendor("github").and_then(|v| v.carrier_machine(&spec, true)).map_or("ubuntu-latest".to_string(), |m| m.label.to_string());
+                return Route { asked: asked.clone(), routed: own, place: Some("github".into()), note: Some(format!("{why}: GitHub's own runner")), fails: None };
+            }
+        }
         let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return fails(e) };
         // (Its queue's rules, checked here as for any job (a repository pinned to another queue; a run its rules do
         // not take): refused, the label is given back, and SuperCI's own path says why.)
