@@ -307,9 +307,9 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "workflow_run_backend_id": "4b1c-run", "name": "tests", "version": 4 }));
     let upload = path(made["signed_upload_url"].as_str().unwrap()).expect("the upload comes here");
     assert_eq!(asked("CreateArtifact"), 1);
-    assert_eq!(call(port, "PUT", &format!("{upload}&comp=block&blockid=AAA"), &[("x-ms-blob-type", "BlockBlob")], b"the tests, ").0, 201);
-    assert_eq!(call(port, "PUT", &format!("{upload}&comp=block&blockid=BBB"), &[], b"compiled").0, 201);
-    assert_eq!(call(port, "PUT", &format!("{upload}&comp=blocklist"), &[], b"<BlockList><Latest>AAA</Latest><Latest>BBB</Latest></BlockList>").0, 201);
+    assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=AAA"), &[("x-ms-blob-type", "BlockBlob")], b"the tests, ").0, 201);
+    assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=BBB"), &[], b"compiled").0, 201);
+    assert_eq!(call(port, "PUT", &format!("{upload}?comp=blocklist"), &[], b"<BlockList><Latest>AAA</Latest><Latest>BBB</Latest></BlockList>").0, 201);
     assert_eq!(blob.lock().unwrap().as_slice(), b"the tests, compiled", "GitHub has all of it");
     assert!(sent.lock().unwrap().iter().any(|p| p.starts_with("PUT /blob/tests?sig=github&comp=block&blockid=AAA")), "{:?}", sent.lock().unwrap());
     let (_, done) = artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "tests", "size": "19" }));
@@ -333,7 +333,7 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     // GitHub refusing a block: the job is told as GitHub tells it, and no copy is kept.
     let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "name": "logs" }));
     let upload = path(made["signed_upload_url"].as_str().unwrap()).unwrap();
-    assert_eq!(call(port, "PUT", &format!("{upload}&comp=block&blockid=CCC"), &[], b"refused").0, 500);
+    assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=CCC"), &[], b"refused").0, 500);
     assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "logs" })).1["artifact_id"], "7");
     let (_, logs) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "logs" }));
     assert!(logs["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{logs}");
