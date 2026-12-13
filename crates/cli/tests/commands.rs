@@ -425,7 +425,7 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     let order = || json(&home, &["status"]).1["status"]["routing"]["order"].as_array().cloned().unwrap_or_default().iter().map(|p| (p["cloud"].as_str().unwrap_or_default().to_string(), p["off"] == true)).collect::<Vec<_>>();
     // Added after the rows there, said with its App and how jobs reach it.
     let said = text(&["runners", "create", "groundbox"]);
-    assert!(said.contains("Groundbox is in the order now") && said.contains("github.com/apps/groundbox-dev") && said.contains("uses: supercorp-ai/superci/.github/workflows/relay.yml@v0") && said.contains("superci repositories update"), "{said}");
+    assert!(said.contains("Groundbox is in the order now") && said.contains("github.com/apps/groundbox-dev") && said.contains("uses: supercorp-ai/superci/.github/workflows/route.yml@v0") && said.contains("superci repositories update"), "{said}");
     assert_eq!(order().last().cloned(), Some(("groundbox".to_string(), false)));
     // Again: still once. Moved first by the order, as any row.
     text(&["runners", "create", "groundbox"]);

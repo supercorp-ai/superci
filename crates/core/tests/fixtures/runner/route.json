@@ -18,19 +18,19 @@
    "agent": {
     "ephemeral": true,
     "id": 11366,
-    "name": "myci-abc123def456-relay-150890078005",
-    "osDescription": "SuperCI relay",
+    "name": "myci-abc123def456-route-150890078005",
+    "osDescription": "SuperCI route",
     "provisioningState": "Provisioned",
     "status": "online",
     "version": "2.339.0"
    },
-   "ownerName": "myci-abc123def456-relay-150890078005",
+   "ownerName": "myci-abc123def456-route-150890078005",
    "sessionId": "00000000-0000-0000-0000-000000000000",
    "useFipsEncryption": false
   },
   "answer": {
    "assignmentQueued": false,
-   "ownerName": "myci-abc123def456-relay-150890078005",
+   "ownerName": "myci-abc123def456-route-150890078005",
    "sessionId": "9c90bbcb-0323-4e40-9e3e-a6d94a1aac9b"
   }
  },
@@ -115,7 +115,7 @@
       },
       {
        "k": "workflow",
-       "v": "relay-record"
+       "v": "route-record"
       },
       {
        "k": "event_name",
@@ -139,7 +139,7 @@
       },
       {
        "k": "workflow_ref",
-       "v": "acme/app/.github/workflows/relay-record.yml@refs/heads/main"
+       "v": "acme/app/.github/workflows/route-record.yml@refs/heads/main"
       },
       {
        "k": "repository_id",

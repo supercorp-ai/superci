@@ -22,10 +22,11 @@ publish() {
   if [ -n "$(npm view "$spec" version 2>/dev/null)" ]; then echo "==> $spec is on npm already"; return; fi
   echo "==> $spec"
   # npm runs attached to the terminal: it may ask for a one-time password. It may also not show a version it has
-  # just taken; being told so (in its own log) is not a failure.
+  # just taken; being told so (in its own log: "previously published", or since late 2026 "previously staged") is
+  # not a failure.
   if ! npm publish "$file" --access public "$@"; then
     log=$(ls -t "${npm_config_cache:-$HOME/.npm}"/_logs/*-debug-0.log 2>/dev/null | head -1)
-    [ -n "$log" ] && grep -q "cannot publish over the previously published" "$log" || exit 1
+    [ -n "$log" ] && grep -qiE "cannot publish over (the )?previously (published|staged)" "$log" || exit 1
     echo "==> $spec is on npm already"
   fi
 }

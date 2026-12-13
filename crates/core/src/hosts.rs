@@ -427,7 +427,7 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
 }
 
 /// Whether one of the computers that are on has room for `spec` now (as each last said its room): if so, that room is
-/// taken out of it, as promised to a job a relay routes there ahead of its start.
+/// taken out of it, as promised to a job a route job sends there ahead of its start.
 pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
     let macos = spec.os() == "macos";
     for h in hosts.iter_mut().filter(|h| h.on(now)) {
