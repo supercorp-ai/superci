@@ -343,26 +343,21 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::json(&serde_json::json!({ "branch": branch })))
     }
 
-    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, check: Option<&str>, v: &Vendor, m: &Machine) -> Result<()> {
+    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, v: &Vendor, m: &Machine) -> Result<()> {
         let (app, gh) = self.app_for(&job.repo).await?;
         let now = self.clock.now_ms();
-        let check = check.map(|link| if m.os == "windows" { crate::aws::check_hook_windows(link) } else { crate::aws::check_hook(link) }).transpose()?;
-        // A local run has its own runner. GitHub may give any waiting job with the same label to a GitHub runner.
-        let (branch, parent, name) = if job.provider == "local" {
-            let run = get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.unwrap_or_default();
-            (run["ref"].as_str().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned),
-                run["carrier_parent"].as_str().map(str::to_owned), job.name.clone())
-        } else {
-            (job.branch.clone(), None, format!("{} · {}", job.label, m.label))
-        };
-        let mut branch = branch.filter(|b| !b.is_empty()).ok_or("A carrier needs a branch")?;
-        let mut parent = parent;
+        // (A run from a computer's job alone: a CI job reaches a runner service through a relay.) Its branch, as the
+        // run says it, and the parent an unpushed branch may use.
+        let run = get_json::<serde_json::Value>(self.store, &format!("run:{}", job.run_id)).await?.unwrap_or_default();
+        let mut branch = run["ref"].as_str().and_then(|r| r.strip_prefix("refs/heads/")).filter(|b| !b.is_empty()).map(str::to_owned).ok_or("A carrier needs a branch")?;
+        let mut parent = run["carrier_parent"].as_str().map(str::to_owned);
+        let name = job.name.clone();
         let repository = github::repository(self.http, &app.api(), &gh, &job.repo).await;
         loop {
             let nonce = crate::crypto::random_token(24);
             let key = format!("{CARRIER}{nonce}");
             let inputs = serde_json::json!({ "runner": m.label, "plane": plane_url, "nonce": nonce, "workflow": format!("SuperCI: {}", job.workflow), "job": name });
-            self.store.put_until(&key, serde_json::json!({ "jit": jit, "check": check, "repo": job.repo, "branch": branch, "job": job.job_id, "os": m.os }).to_string(), now + CARRIER_KEPT_MS).await?;
+            self.store.put_until(&key, serde_json::json!({ "jit": jit, "repo": job.repo, "branch": branch, "job": job.job_id, "os": m.os }).to_string(), now + CARRIER_KEPT_MS).await?;
             let error = match github::dispatch(self.http, &app.api(), &gh, &job.repo, CARRIER_FILE, &branch, inputs).await {
                 Ok(id) => { job.carrier_run_id = id; break }
                 Err(error) => error,

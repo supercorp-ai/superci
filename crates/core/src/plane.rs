@@ -3982,7 +3982,7 @@ impl<'a> ControlPlane<'a> {
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
                 let Some((repo, public)) = carry else {
-                    if !gitlab && places.is_empty() && !relay_passed.contains(&v.name) { relay_passed.push(v.name) }
+                    if !gitlab && places.is_empty() { relay_passed.push(v.name) }
                     never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a relay (`uses: {}`), and this one names {} itself", v.name, crate::relay::USES, self.config.name()) });
                     continue
                 };
@@ -4845,7 +4845,7 @@ impl<'a> ControlPlane<'a> {
             enum Tried { Started(String, String), NoRoom, OutOfTime, MoreSpot, Carried }
             // (What a runner service's machine is given: the runner's configuration and its check. A GitLab job is
             // never placed there.)
-            let carried: (&str, Option<&str>) = match &work { Work::GitHub { jit, check } => (jit, check.as_deref()), _ => ("", None) };
+            let carried: &str = match &work { Work::GitHub { jit, .. } => jit, _ => "" };
             let (mut started, began) = (None, self.clock.now_ms());
             // What each region said when it had no room, and whether only for the account's limits (quota).
             let (mut last, mut quota_only, mut answers) = (String::from("no AWS region"), true, Vec::<String>::new());
@@ -4898,7 +4898,7 @@ impl<'a> ControlPlane<'a> {
                 if at > 0 && self.clock.now_ms().saturating_sub(began) > LAUNCH_BUDGET_MS { out_of_time = true; break }
                 let tried: Result<Tried> = match runner {
                     // A runner service's machine: the job's runner configuration carried there (see `label_rows::carry`).
-                    Runner::Carrier(v, m) => self.carry(plane_url, job, carried.0, carried.1, v, &m).await.map(|()| Tried::Carried),
+                    Runner::Carrier(v, m) => self.carry(plane_url, job, carried, v, &m).await.map(|()| Tried::Carried),
                     Runner::Aws(a) => async {
                         let on_demand = self.config.records.aws_on_demand(&place);
                         let notes = aws_notes(a.account());
@@ -6917,13 +6917,6 @@ impl<'a> ControlPlane<'a> {
                     } else if !gone {
                         if let Some((app, t)) = &github {
                             if let Ok((status, runner)) = github::job_state(self.http, &app.api(), &t, &j.repo, wanted).await {
-                                // GitHub can assign this job to another runner before the webhook arrives.
-                                // Record the swap now. The other job still needs this queued carrier.
-                                if let ("in_progress", Some(name), Some(_), false) = (status.as_str(), runner.as_deref(), j.carrier_run_id, elsewhere) {
-                                    self.started(&plane_url, wanted, Some(name)).await?;
-                                    active += 1;
-                                    continue;
-                                }
                                 (gone, on_runner, waits_there) = (status != "queued", runner, status == "queued")
                             }
                         }
