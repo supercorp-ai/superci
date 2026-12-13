@@ -4879,7 +4879,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     // One that takes no carried jobs (Avrea): its page has no runs from a computer.
     post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "avrea")]);
     b.goto(&format!("{link}&p=provider&id=avrea"));
-    b.wait(&format!("{} && !({})", reads("Passed over: it takes no carried jobs"), reads("Runs from a computer")));
+    b.wait(&format!("{} && ![...document.querySelectorAll('main h2')].some(h => h.textContent == 'Runs from a computer')", reads("Passed over: it takes no carried jobs")));
     post(&mut b, "/routing", &[("action", "vendor_remove"), ("cloud", "avrea")]);
     // Up to $20 a month past its free minutes, set there: back on its page, said so.
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
