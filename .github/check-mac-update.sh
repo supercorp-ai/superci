@@ -1,9 +1,9 @@
 #!/bin/bash
-# GitHub Actions only. Install in an isolated folder and roll back using two notarized releases.
+# GitHub Actions only. Install in an isolated folder and roll back using notarized releases.
 set -euo pipefail
 export SUPERCI_SIGNED_APP_FIXTURES="$RUNNER_TEMP/fixtures"
 mkdir -p "$SUPERCI_SIGNED_APP_FIXTURES"
-for pair in old:0.22.0 new:0.23.5; do
+for pair in old:0.22.0 new:0.23.5 latest:0.23.6; do
   d="$SUPERCI_SIGNED_APP_FIXTURES/${pair%:*}"
   gh release download "v${pair#*:}" --pattern 'SuperCI-mac.zip' -D "$d"
   ditto -x -k "$d/SuperCI-mac.zip" "$d"
@@ -15,11 +15,14 @@ echo damaged >> "$SUPERCI_SIGNED_APP_FIXTURES/tampered/SuperCI.app/Contents/MacO
 unset GH_TOKEN
 # A disposable release key for the host's debug build. Never use the real signing key here.
 root="$SUPERCI_SIGNED_APP_FIXTURES"
-mkdir "$root/v0.23.5"
-cp "$root/new/SuperCI-mac.zip" "$root/v0.23.5/"
 openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/fixture.pem"
 export SUPERCI_HOST_SIGNED_BY=$(openssl ec -in "$RUNNER_TEMP/fixture.pem" -pubout -outform DER | tail -c 65 | od -An -tx1 | tr -d ' \n')
-openssl dgst -sha256 -sign "$RUNNER_TEMP/fixture.pem" "$root/v0.23.5/SuperCI-mac.zip" | base64 > "$root/v0.23.5/SuperCI-mac.zip.sig"
+for pair in new:0.23.5 latest:0.23.6; do
+  archive="$root/v${pair#*:}/SuperCI-mac.zip"
+  mkdir "$root/v${pair#*:}"
+  cp "$root/${pair%:*}/SuperCI-mac.zip" "$archive"
+  openssl dgst -sha256 -sign "$RUNNER_TEMP/fixture.pem" "$archive" | base64 > "$archive.sig"
+done
 rm "$RUNNER_TEMP/fixture.pem"
 python3 -m http.server 18743 --bind 127.0.0.1 --directory "$root" &
 server=$!

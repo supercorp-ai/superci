@@ -22,8 +22,13 @@ runs:
       with:
         components: llvm-tools-preview
         targets: wasm32-unknown-unknown
+    - id: location
+      shell: bash
+      run: |
+        if [ -x /usr/local/bin/superci-cache ]; then echo "prefix=vm-rust" >> "$GITHUB_OUTPUT"; fi
     - uses: Swatinem/rust-cache@v2
       with:
+        prefix-key: ${{ steps.location.outputs.prefix || 'v0-rust' }}
         shared-key: ${{ inputs.rust-cache }}
         save-if: ${{ inputs.save-rust-cache == 'true' }}
     # (After the Rust cache: restoring it takes away what else is in its target folder.)
@@ -44,11 +49,14 @@ runs:
         fail-on-cache-miss: true
     # (The Cloudflare Workers' tests, measured: each Worker built again from supercov's copy of its source, with
     # worker-build, and run by the wrangler on PATH, which supercov reads it through.)
-    # (worker-build has no build to download: cargo-binstall compiled it again each time, 2 minutes and more, though the
-    # Rust cache had kept it. `cargo install` leaves the one kept, and compiles it only where there is none.)
-    - name: worker-build
+    - name: GitHub CLI for Worker tools on Slim
+      if: runner.arch == 'ARM64'
       shell: bash
-      run: cargo install --locked worker-build@0.8.7
+      run: command -v gh >/dev/null || sudo sh crates/layers/e2e/apt-install.sh gh
+    - name: worker-build
+      uses: ./.github/actions/worker-build
+      with:
+        save: ${{ inputs.save-rust-cache }}
     - name: worker-build's programs, fetched with this run's token
       shell: bash
       env:
@@ -58,6 +66,7 @@ runs:
       shell: bash
       run: npm install -g wrangler@4.149.0
     - name: The kernel's EROFS (the layer store's setup test mounts its files from a container, which loads no module)
+      if: runner.arch == 'X64'
       shell: bash
       run: |
         uname -r
@@ -74,3 +83,8 @@ runs:
         cache-dependency-path: crates/layers/conformance/go.sum
     # (KVM, Cloud Hypervisor and its kernel, for superci-net's VM test.)
     - uses: ./.github/actions/vm-kit
+      if: runner.arch == 'X64'
+    - name: EROFS tools for portable layer tests
+      if: runner.arch == 'ARM64'
+      shell: bash
+      run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils

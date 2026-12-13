@@ -66,6 +66,8 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       app: ${{ steps.diff.outputs.app }}
       updater: ${{ steps.diff.outputs.updater }}
+      carrier: ${{ steps.diff.outputs.carrier }}
+      routing: ${{ steps.diff.outputs.routing }}
     steps:
       # A PR checkout is GitHub's merge commit. Its first parent is the base we compare with.
       - uses: actions/checkout@v6
@@ -79,6 +81,8 @@ jobs:
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
           changed=$(git diff --name-only "$BASE" HEAD)
+          if grep -qE '^crates/core/(src/(plane|hosts)|tests/plane)\.rs$' <<< "$changed"; then echo "routing=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qE '^(crates/core/src/label_rows\.rs|\.github/workflows/superci\.yml)$' <<< "$changed"; then echo "carrier=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^apps/mac/' <<< "$changed"; then echo "app=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(crates/host/src/(app_update|update)\.rs|\.github/check-mac-update\.sh)$' <<< "$changed"; then echo "updater=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
@@ -114,7 +118,7 @@ jobs:
     needs: changes
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
     # One native platform per run. Forks stay on GitHub. Manual runs can select x64.
-    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'superci/arch=x64/image=ubuntu26' || 'superci/arch=arm64/image=ubuntu26' }}
+    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 45
     outputs:
       arch: ${{ steps.key.outputs.arch }}
@@ -163,12 +167,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild,cargo-nextest
+      - name: GitHub CLI for Worker tools on Slim
+        if: steps.programs.outputs.cache-hit != 'true'
+        run: command -v gh >/dev/null || sudo sh crates/layers/e2e/apt-install.sh gh
       - name: worker-build
         if: steps.programs.outputs.cache-hit != 'true'
-        run: |
-          # Slim lacks the GitHub CLI used by worker-tools.sh.
-          command -v gh >/dev/null || sudo sh crates/layers/e2e/apt-install.sh gh
-          cargo install --locked worker-build@0.8.7
+        uses: ./.github/actions/worker-build
       - name: worker-build's programs, fetched with this run's token
         if: steps.programs.outputs.cache-hit != 'true'
         env:
@@ -186,6 +190,13 @@ jobs:
           key: ${{ steps.key.outputs.programs }}
       - name: The tests, compiled into one archive
         run: cargo nextest archive --workspace --archive-file tests.tar.zst
+      - name: Check the carrier template and job assignments
+        if: needs.changes.outputs.carrier == 'true' || needs.changes.outputs.routing == 'true'
+        run: |
+          cargo nextest run --workspace -E 'package(=superci-core) & (
+            test(the_carrier_asks_with_its_token_and_drops_it_before_the_job) |
+            test(how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it) |
+            test(github_sizes_never_shrink_to_fit_a_computer))'
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
@@ -296,7 +307,8 @@ jobs:
   test-x64:
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: superci/arch=x64/image=ubuntu26
+    # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       SUPERCI_NO_SKIPS: "1"

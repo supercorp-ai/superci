@@ -41,6 +41,19 @@ final class RecentJobsTests: XCTestCase {
         XCTAssertNil(record(start.replacingOccurrences(of: "2 8192", with: "4 16384") + done + run + " true"))
     }
 
+    func testIdleMenuUsesTheMostRecentCompletionAndSkipsUnfinishedJobs() throws {
+        let start = "2026-12-12 04:12:10Z: Running job: build\n"
+        let end = "2026-12-12 04:14:15Z: Job build completed with result: Succeeded\n"
+        let build = try XCTUnwrap(RecentJob(log: log, console: start + end))
+        let later = try XCTUnwrap(RecentJob(log: log, console: start.replacingOccurrences(of: "12:10", with: "13:10") +
+            end.replacingOccurrences(of: "14:15", with: "13:15")))
+        let unfinished = try XCTUnwrap(RecentJob(log: log, console: start))
+        XCTAssertNil(RecentJob.lastFinished([unfinished]))
+        let last = try XCTUnwrap(RecentJob.lastFinished([later, unfinished, build]))
+        XCTAssertEqual(last.seconds, 125)
+        XCTAssertTrue(last.menuText(now: last.started.addingTimeInterval(185)).hasPrefix("Last job · build · Passed "))
+    }
+
     func testAppAndHostVersionsAreDistinct() {
         XCTAssertEqual(versions(app: "0.22.0", host: "0.23.5"), "SuperCI 0.22.0 · Host 0.23.5")
         XCTAssertEqual(versions(app: "0.23.5", host: "0.23.5"), "SuperCI 0.23.5")

@@ -973,8 +973,9 @@ pub fn images_said(j: &serde_json::Value) -> Option<String> {
 /// The same as a job's note: "Not the first choice: AWS had no spot m8a.8xlarge in us-east-1a ($0.135 an hour)".
 pub fn choice_said(j: &serde_json::Value) -> Option<String> {
     let kinds = passed_over(j);
-    let list = match kinds.as_slice() { [] => return j["computer_note"].as_str().map(str::to_owned), [one] => one.clone(), [most @ .., last] => format!("{} or {last}", most.join(", ")) };
-    Some(format!("Not the first choice: AWS had no spot {list}"))
+    let first = match kinds.as_slice() { [] => j["computer_note"].as_str().map(str::to_owned), [one] => Some(format!("Not the first choice: AWS had no spot {one}")), [most @ .., last] => Some(format!("Not the first choice: AWS had no spot {} or {last}", most.join(", "))) };
+    // (And the runner services it passed over as it names SuperCI's label itself, first.)
+    match (j["relay_note"].as_str(), first) { (Some(r), Some(f)) => Some(format!("{r}. {f}")), (Some(r), None) => Some(r.to_string()), (None, f) => f }
 }
 
 /// How a job's start went, step by step (see `Job::asks` and `MachineStart` in the control plane): from GitHub
@@ -7402,11 +7403,11 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
     let line = if line == how { format!("{how} · {}", vendor_free(x).to_lowercase()) } else { line };
     // (And what it may spend: free only unless set.)
     let line = format!("{line} · {}", spend_said(&v.order().into_iter().find(|p| p.cloud == x.word).unwrap_or_else(|| superci_core::plane::Pool::of(x.word))).to_lowercase());
-    // (One that takes carried jobs: in how many repositories its carrier is, and said when in none, as it then takes none.)
-    let carriers = v.routing().carriers.len();
-    let line = if x.carrier && carriers > 0 { format!("{line} · its carrier in {carriers} {}", if carriers == 1 { "repository" } else { "repositories" }) } else { line };
-    // (What else keeps it from jobs, such as its App to install, is said first.)
-    let state = if !state.is_empty() { state } else if x.carrier && carriers == 0 { pill("open", "Needs a carrier") } else { pill("good", "Connected") };
+    // (What keeps it from jobs, such as its App to install, is said first. Then whether recent jobs passed it over as
+    // they name SuperCI's label without a relay: it takes none of those.)
+    let passed = passed_for_relay(v, x);
+    let line = if passed > 0 { format!("{line} · {passed} recent {} passed it over: add a relay", if passed == 1 { "job" } else { "jobs" }) } else { line };
+    let state = if !state.is_empty() { state } else if passed > 0 { pill("open", "No relay") } else { pill("good", "Connected") };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
     format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
@@ -7449,8 +7450,8 @@ fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &
     let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
         esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
-    // (Its carriers: right after its runner, as what it needs in each repository.)
-    let carriers = if x.carrier { carriers_card(v, x, repos) } else { String::new() };
+    // (How jobs reach it, right after its runner: the workflow's relay; then its carriers, for runs from a computer.)
+    let carriers = format!("{}{}", relay_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
     let (_, top_state) = vendor_state(v, x.word, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
     format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
@@ -7526,6 +7527,33 @@ fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'
     st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect()
 }
 
+/// How many of the newest jobs passed a runner service over as they name SuperCI's label without a relay.
+fn passed_for_relay(v: &PlaneView, x: &superci_core::vendors::Vendor) -> usize {
+    v.jobs().iter().filter(|j| j["relay_note"].as_str().is_some_and(|n| n.split(" passed over:").next().is_some_and(|names| names.split(" and ").any(|w| w == x.name)))).count()
+}
+
+/// On a runner service's page: how a job reaches it, the workflow's relay (`.github/workflows/relay.yml`).
+fn relay_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
+    let label = esc(&v.label());
+    let passed = passed_for_relay(v, x);
+    let warn = if passed == 0 { String::new() } else { format!(r#"<p class="note">{} {} {} passed {} over: {} SuperCI's label without a relay.</p>"#, pill("open", "No relay"), passed, if passed == 1 { "recent job" } else { "recent jobs" }, esc(x.name), if passed == 1 { "it names" } else { "they name" }) };
+    // (The relay answers to `superci` unless told another label of yours.)
+    let other = if v.label() == "superci" { String::new() } else { format!("\n      label: {label}") };
+    format!(r#"<section class="card"><div class="card-head"><h2>Jobs</h2></div>{warn}<p class="note">A job reaches {} through the workflow's relay, which lists each job with the label it would have in <code>runs-on</code>. When {} is first in the job's queue and has room, the job starts on its machine directly. A job that names <code>{label}</code> itself runs on your clouds and computers only.</p><pre class="snippet labels">jobs:
+  superci:
+    uses: {}
+    with:{other}
+      jobs: |
+        build: {label}
+        test: {label}/cpu=8
+  build:
+    needs: superci
+    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}
+  test:
+    needs: [superci, build]
+    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).test }}}}</pre></section>"#, esc(x.name), esc(x.name), superci_core::relay::USES)
+}
+
 /// On a runner service's page that takes carried jobs: the repositories its App sees (each GitHub App installation's,
 /// public and private), each with SuperCI's carrier or a button to GitHub's page that commits it there, filled in; one
 /// with the carrier that the App no longer sees too. With no list (an older control plane, or GitHub not answering):
@@ -7535,20 +7563,17 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     let form = |repo: &str, action: &str, label: &str, extra: &str| format!(r#"<form method="post" action="/routing"{}><input type="hidden" name="action" value="{action}"><input type="hidden" name="back" value="{}"><input type="hidden" name="repo" value="{}">{extra}<button class="button secondary sm">{label}</button></form>"#, if extra.is_empty() { "" } else { r#" target="_blank""# }, x.word, esc(repo));
     let mut all: Vec<String> = repos.unwrap_or_default().to_vec();
     for c in &carriers { if !all.iter().any(|r| r.eq_ignore_ascii_case(c)) { all.push(c.clone()) } }
-    // First the repositories with the carrier, then those whose jobs ask for SuperCI (seen lately) without it, then
-    // the rest; past eight, the rest folded away behind a search.
+    // First the repositories with the carrier, then the rest; past eight, the rest folded away behind a search.
     let has = |repo: &str| carriers.iter().any(|c| c.eq_ignore_ascii_case(repo));
-    let jobs = v.jobs();
-    let uses = |repo: &str| jobs.iter().any(|j| j["repo"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(repo)));
-    all.sort_by_key(|r| (!has(r), !uses(r), r.to_ascii_lowercase()));
+    all.sort_by_key(|r| (!has(r), r.to_ascii_lowercase()));
     let row = |repo: &String| {
         let (said, end) = if has(repo) { (pill("good", "Has the carrier"), form(repo, "carrier_remove", "Remove", "")) } else {
-            let said = if uses(repo) { format!("{}<small>Its jobs ask for SuperCI: without the carrier they go to the next runner in their queue</small>", pill("open", "Needs the carrier")) } else { r#"<small>No carrier: its jobs go to the next runner in their queue</small>"#.to_string() };
+            let said = r#"<small>No carrier: its runs from a computer go to the next runner in their queue</small>"#.to_string();
             (said, form(repo, "carrier_add", "Add on GitHub ↗", r#"<input type="hidden" name="github" value="commit">"#))
         };
         format!(r#"<div class="pick" data-name="{}">{}<span><strong>{}</strong>{said}</span><span class="pick-end">{end}</span></div>"#, esc(&repo.to_ascii_lowercase()), logo("github", 32), esc(repo))
     };
-    let first = all.iter().take_while(|r| has(r) || uses(r)).count();
+    let first = all.iter().take_while(|r| has(r)).count();
     let rows = if all.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else if all.len() <= 8 { format!(r#"<div class="picks">{}</div>"#, all.iter().map(row).collect::<String>()) } else {
         let top = if first == 0 { String::new() } else { format!(r#"<div class="picks">{}</div>"#, all[..first].iter().map(row).collect::<String>()) };
         let rest = &all[first..];
@@ -7557,7 +7582,7 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     };
     // (No list: a repository named, as before.)
     let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
-    format!(r#"<section class="card"><div class="card-head"><h2>Carriers</h2></div><p class="note">{} takes a repository's jobs through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
+    format!(r#"<section class="card"><div class="card-head"><h2>Runs from a computer</h2></div><p class="note">Runs from a computer (<code>superci runs create</code>) reach {} through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
@@ -10638,10 +10663,10 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
         assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
-        // On Providers: needing a carrier (none in any repository yet), its App to install first, taken out of the order;
-        // GitHub's own, with no App.
+        // On Providers: connected (jobs reach it through relays: nothing to set up in each repository), its App to
+        // install first, taken out of the order; GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
-        assert!(card("blacksmith").contains("Needs a carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
+        assert!(card("blacksmith").contains("Connected") && !card("blacksmith").contains("carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
         assert!(card("groundbox").contains("Install its App") && card("groundbox").contains("Groundbox · taken out"));
         assert!(card("github").contains("own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"), "{}", card("github"));
         // Its own logo, as an image of its own.
@@ -10710,33 +10735,52 @@ mod tests {
         // it on (filled in); one with the carrier the App no longer sees, too. No list: a repository named instead.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web", "acme/old"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         let card = carriers_card(&repos, vendor("blacksmith").unwrap(), Some(&["acme/web".to_string(), "acme/app".to_string()]));
-        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "its jobs go to the next runner", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "its runs from a computer go to the next runner", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
         // (Those with the carrier first; eight or fewer: all shown, nothing folded.)
         assert!(card.find("acme/old") < card.find("acme/web") && card.find("acme/web") < card.find("acme/app") && !card.contains("owner/name") && !card.contains("<details"));
-        // Past eight: the carriers, then those whose jobs ask for SuperCI without it (marked), the rest folded behind
-        // a search; with neither, the rest open.
+        // Past eight: the carriers, the rest folded behind a search; with none, the rest open.
         let many: Vec<String> = (0..10).map(|i| format!("acme/r{i}")).collect();
         let used = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/r7"] }, "jobs": [{ "repo": "acme/r5", "state": "passed" }] })), ..view.clone() };
         let card = carriers_card(&used, vendor("github").unwrap(), Some(&many));
         let (top, rest) = card.split_once("<details").unwrap();
-        assert!(top.find("acme/r7") < top.find("acme/r5") && top.contains("Needs the carrier") && top.contains("Its jobs ask for SuperCI") && !top.contains("acme/r0"), "{top}");
-        assert!(rest.starts_with(r#" class="more"><summary>8 more repositories</summary><input class="dlg-search""#) && rest.contains("acme/r0") && rest.contains(r#"data-name="acme/r9""#), "{rest}");
+        assert!(top.contains("acme/r7") && !top.contains("acme/r5") && !top.contains("acme/r0"), "{top}");
+        assert!(rest.starts_with(r#" class="more"><summary>9 more repositories</summary><input class="dlg-search""#) && rest.contains("acme/r0") && rest.contains(r#"data-name="acme/r9""#), "{rest}");
         let card = carriers_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }, vendor("github").unwrap(), Some(&many));
         assert!(card.contains(r#"<details class="more" open><summary>10 more repositories</summary>"#), "{card}");
-        let most = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": (1..8).map(|i| format!("acme/r{i}")).collect::<Vec<_>>() }, "jobs": [{ "repo": "acme/r0" }] })), ..view.clone() };
+        let most = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": (0..8).map(|i| format!("acme/r{i}")).collect::<Vec<_>>() } })), ..view.clone() };
         let card = carriers_card(&most, vendor("github").unwrap(), Some(&many[..9]));
         assert!(card.contains(r#"<details class="more"><summary>1 more repository</summary>"#) && card.contains("acme/r8"), "{card}");
         assert!(carrier_link("acme/app", "release/1").starts_with("https://github.com/acme/app/new/release%2F1?filename=.github/workflows/superci.yml&value=%23%20SuperCI"));
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         assert!(carriers_card(&none, vendor("github").unwrap(), Some(&[])).contains("None yet") && carriers_card(&none, vendor("github").unwrap(), None).contains(r#"placeholder="owner/name""#));
-        // On its page (with the list), and on Providers: in how many repositories, or that it needs one.
+        // On its page (with the list): how a job reaches it, the workflow's relay listing each job with its label, then
+        // its carriers, for runs from a computer. One that takes no carried jobs: the relay alone.
         let (i, p) = repos.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
-        assert!(service_page(&repos, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[])).contains("<h2>Carriers</h2>"));
-        assert!(service_card(&repos, vendor("blacksmith").unwrap()).contains("its carrier in 2 repositories") && service_card(&none, vendor("github").unwrap()).contains("Needs a carrier"));
-        let one = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/web"] } })), ..view.clone() };
-        // (One that takes no carried jobs: no carrier said, none needed.)
-        assert!(!service_card(&none, vendor("avrea").unwrap()).contains("carrier") && !service_card(&one, vendor("avrea").unwrap()).contains("carrier"));
-        assert!(service_card(&one, vendor("github").unwrap()).contains("its carrier in 1 repository") && !service_page(&repos, vendor("avrea").unwrap(), i, &p, &HashMap::new(), None, None).contains("<h2>Carriers</h2>"));
+        let page_of = |w: &str| service_page(&repos, vendor(w).unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
+        let bs = page_of("blacksmith");
+        assert!(bs.contains("<h2>Jobs</h2>") && bs.contains("uses: supercorp-ai/superci/.github/workflows/relay.yml@v0") && bs.contains("build: superci\n") && !bs.contains("label: ") && bs.contains("runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}") && bs.contains("<h2>Runs from a computer</h2>"), "{bs}");
+        assert!(bs.find("<h2>Jobs</h2>") < bs.find("<h2>Runs from a computer</h2>"));
+        // (Workflows that name another label of yours: the relay is told it.)
+        let acme = PlaneView { status: Some(serde_json::json!({ "labels": ["acmeci"], "routing": { "order": [{ "cloud": "blacksmith" }] } })), ..view.clone() };
+        let card = relay_card(&acme, vendor("blacksmith").unwrap());
+        assert!(card.contains("    with:\n      label: acmeci\n      jobs: |\n        build: acmeci\n") && card.contains("test: acmeci/cpu=8"), "{card}");
+        assert!(page_of("avrea").contains("<h2>Jobs</h2>") && !page_of("avrea").contains("<h2>Runs from a computer</h2>"));
+        // (On Providers: nothing of carriers, however many repositories have one.)
+        assert!(!service_card(&repos, vendor("blacksmith").unwrap()).contains("carrier") && !service_card(&none, vendor("github").unwrap()).contains("carrier"));
+        // Recent jobs that passed it over as they name SuperCI's label without a relay: said on its card and its page,
+        // counted for it alone (Blacksmith's and Groundbox's together, Groundbox's alone, another job's none).
+        let passing = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }] }, "jobs": [
+            { "repo": "acme/app", "state": "passed", "relay_note": "Blacksmith and Groundbox passed over: they take a job through a relay" },
+            { "repo": "acme/app", "state": "passed", "relay_note": "Groundbox passed over: it takes a job through a relay" },
+            { "repo": "acme/app", "state": "passed" }] })), ..view.clone() };
+        let card = service_card(&passing, vendor("blacksmith").unwrap());
+        assert!(card.contains("No relay") && card.contains("1 recent job passed it over: add a relay"), "{card}");
+        assert!(service_card(&passing, vendor("groundbox").unwrap()).contains("2 recent jobs passed it over") && !service_card(&passing, vendor("github").unwrap()).contains("No relay"));
+        let (i, p) = passing.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
+        let page = service_page(&passing, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
+        assert!(page.contains("1 recent job passed Blacksmith over: it names SuperCI's label without a relay."), "{page}");
+        let page = service_page(&passing, vendor("groundbox").unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
+        assert!(page.contains("2 recent jobs passed Groundbox over: they name SuperCI's label without a relay."), "{page}");
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None, None);
@@ -12388,6 +12432,9 @@ mod rest_tests {
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "cloudflare", "machine_type": "4cpu-12tb" })).1, "Cloudflare");
         // One of your own computers: which, by its name.
         assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room" })).as_deref(), Some("No computer had room"));
+        // (Runner services passed over for want of a relay: said first, with what else it passed over.)
+        assert_eq!(choice_said(&serde_json::json!({ "relay_note": "Blacksmith passed over: it takes a job through a relay", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a relay. No computer had room"));
+        assert_eq!(choice_said(&serde_json::json!({ "relay_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "computers", "machine_type": "4cpu-8gb", "computer": "build-box" })).1, "4 CPU · 8 GB · on build-box");
         assert_eq!((container_gb("4cpu-12gb"), container_gb("4cpu-12tb"), container_gb("basic")), (12.0, 0.0, 0.0));
         // A key's end, from a name that has none.

@@ -426,9 +426,38 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
+/// Whether one of the computers that are on has room for `spec` now (as each last said its room): if so, that room is
+/// taken out of it, as promised to a job a relay routes there ahead of its start.
+pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
+    let macos = spec.os() == "macos";
+    for h in hosts.iter_mut().filter(|h| h.on(now)) {
+        if let Ok(size) = h.fit_job(spec, public) { if h.room.takes(size, macos) { h.room = h.room.less(size, macos); return true } }
+    }
+    false
+}
+
 /// An early wake-up must not restart the entire heartbeat.
 pub fn wait_left_ms(now: u64, queued: u64) -> u64 {
     (ASK_S * 1000).saturating_sub(now.saturating_sub(queued))
+}
+
+/// Only explain a specific machine's limits if it was the sole compatible choice.
+/// Capacity can change between placement and reservation. Do not invent a bottleneck then.
+pub fn no_room(runner: &str, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> String {
+    let choices: Vec<_> = hosts.iter().filter(|h| h.on(now))
+        .filter_map(|h| Some((h, h.fit_job(spec, public).ok()?))).collect();
+    let generic = format!("No computer in {runner} had room for this job");
+    let [(host, size)] = choices.as_slice() else { return generic };
+    let room = &host.room;
+    let mac = spec.os() == "macos";
+    if room.takes(*size, mac) { return generic }
+    let disk = room.disk_budget.map(|d| {
+        let need = if mac { d.macos_gb } else { u64::from(size.disk_gb) };
+        format!(" · {} GB disk available, {need} GB needed", d.left_gb)
+    }).unwrap_or_default();
+    let slots = if mac { room.macos_jobs.unwrap_or(0) } else { room.linux_jobs.unwrap_or(room.jobs) };
+    format!("{generic}. {} · free slots {} · {} CPUs and {} MB available · needed {} CPUs and {} MB{disk}",
+        host.machine.name, slots.min(room.jobs), room.cpus, room.memory_mb, size.cpu, size.ram_gb * 1024)
 }
 
 /// No delay for a free computer, an image still being made, or a busy VM that has not been told to stop.
@@ -590,6 +619,25 @@ mod tests {
         h.room.job_memory_mb = 16384;
         assert_eq!(size(&h, Some(true)), Ok((4, 16)));
         assert!(!h.room.takes(h.fit_job(&spec, Some(true)).unwrap(), false));
+        let note = |hosts: &[super::Host], spec| super::no_room("computers", hosts, spec, 1, Some(true));
+        let generic = "No computer in computers had room for this job";
+        assert_eq!(note(&[], &spec), generic);
+        assert!(note(&[h.clone()], &spec).contains("12288 MB available · needed 4 CPUs and 16384 MB"));
+        let mut available = h.clone();
+        available.room.memory_mb = 16384;
+        assert_eq!(note(&[available.clone()], &spec), generic);
+        assert_eq!(note(&[h.clone(), available.clone()], &spec), generic);
+        available.room.disk_budget = Some(super::DiskBudget { left_gb: 10, macos_gb: 100 });
+        assert!(note(&[available.clone()], &spec).contains("10 GB disk available, 20 GB needed"));
+        available.room.macos_jobs = Some(1);
+        let mac_job = crate::spec::Spec { os: Some("macos".into()), ..spec.clone() };
+        assert!(note(&[available], &mac_job).contains("10 GB disk available, 100 GB needed"));
+        let portable = crate::spec::Spec::parse("superci/arch=arm64/image=ubuntu26/disk=20", "superci").unwrap().unwrap();
+        let mut vm = h.clone();
+        vm.room.images = Some(vec!["ubuntu26".into()]);
+        assert_eq!(vm.fit_job(&portable, Some(true)).unwrap().disk_gb, 20);
+        vm.room.job_disk_gb = 19;
+        assert!(vm.fit_job(&portable, Some(true)).is_err());
         h.room.job_cpus = 3;
         assert!(size(&h, Some(true)).is_err());
         h.room.job_cpus = 1;

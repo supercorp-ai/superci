@@ -236,5 +236,15 @@ mod tests {
         installed.rollback("0.23.5", "0.23.4").unwrap();
         assert_eq!(version(&installed.app).as_deref(), Some("0.22.0"));
         assert_eq!(version(&installed.backup()).as_deref(), Some("0.23.5"));
+
+        // After a rollback, the next two upgrades must replace an existing backup.
+        // Going back one release must restore the immediately previous signed app.
+        installed.update_to("0.23.5").unwrap();
+        installed.update_to("0.23.6").unwrap();
+        assert_eq!(version(&installed.app).as_deref(), Some("0.23.6"));
+        assert_eq!(version(&installed.backup()).as_deref(), Some("0.23.5"));
+        installed.rollback("0.23.6", "0.23.5").unwrap();
+        assert_eq!(version(&installed.app).as_deref(), Some("0.23.5"));
+        assert_eq!(version(&installed.backup()).as_deref(), Some("0.23.6"));
     }
 }

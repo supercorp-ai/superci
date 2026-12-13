@@ -4859,9 +4859,9 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("Through its GitHub App"));
     b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
-    // Its carriers: the repositories its App sees, here acme/app without one (and Providers says it needs one); added
-    // (GitHub's page aside), it has it, there and on Providers.
-    b.wait(&format!("{} && {}", reads("Carriers"), reads("acme/app No carrier: its jobs go to the next runner in their queue")));
+    // How a job reaches it: the workflow's relay. Then its carriers, for runs from a computer: the repositories
+    // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
+    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's relay"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
     // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
     // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
     b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));
@@ -4871,21 +4871,19 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app"), ("back", "blacksmith")]).1, "redirected");
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
     b.wait(&reads("acme/app Has the carrier"));
-    b.goto(&format!("{link}&p=providers"));
-    b.wait(&reads("its carrier in 1 repository"));
     post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "acme/app"), ("back", "blacksmith")]);
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("its carrier in")));
+    b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("carrier")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
-    b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
-    // One that takes no carried jobs (Avrea): its page has no carriers.
+    b.wait(&format!("{} && {}", reads("acme/app No carrier"), reads("About it")));
+    // One that takes no carried jobs (Avrea): its page has no runs from a computer.
     post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "avrea")]);
     b.goto(&format!("{link}&p=provider&id=avrea"));
-    b.wait(&format!("{} && !({})", reads("Passed over: it takes no carried jobs"), reads("Carriers")));
+    b.wait(&format!("{} && ![...document.querySelectorAll('main h2')].some(h => h.textContent == 'Runs from a computer')", reads("Passed over: it takes no carried jobs")));
     post(&mut b, "/routing", &[("action", "vendor_remove"), ("cloud", "avrea")]);
     // Up to $20 a month past its free minutes, set there: back on its page, said so.
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
-    b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
+    b.wait(&format!("{} && {}", reads("Runs from a computer"), reads("About it")));
     b.eval("var f = [...document.querySelectorAll('main details.qsec form')].find(f => f.querySelector('input[name=spend]')); f.querySelector('input[name=spend][value=cap]').checked = true; f.querySelector('input[name=usd]').value = '20'; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Up to $20 a month past its free amount")));
     // Removed from its page: out of the CI.
@@ -11232,10 +11230,15 @@ fn jobs_aws_refuses_say_on_their_pages_what_became_of_them_for_every_pair_of_ref
         assert!(said.keys().any(|k| k.contains(kind)), "no job ended as {kind:?}: {said:#?}");
     }
     for kind in ["launched", "failed: "] { assert!(later.keys().any(|k| k.contains(kind)), "none {kind:?} later: {later:#?}") }
-    // Each of those got its machine on-demand, its spot refusal noted with it.
+    // Each of those got its machine on-demand, its spot refusal noted with it; but AWS's limit on requests, which
+    // waits on spot a minute first (issue #64), saying so.
     for (id, what) in &singled {
         let job = served.store.under(&format!("job:{id}"))[0].1.clone();
-        assert!(job["state"] == "launched" && job["on_demand"] == true, "{what}: {job}");
+        if *what == "too many requests" {
+            assert!(job["state"] == "waiting" && job["error"].as_str().is_some_and(|e| e.starts_with("waiting: AWS asked SuperCI to slow down its spot requests")), "{what}: {job}");
+        } else {
+            assert!(job["state"] == "launched" && job["on_demand"] == true, "{what}: {job}");
+        }
     }
     b.goto(&format!("{link}&p=jobs"));
     b.wait(&shows("Recent jobs"));

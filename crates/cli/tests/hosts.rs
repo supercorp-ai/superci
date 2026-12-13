@@ -80,6 +80,11 @@ fn a_computer_joins_by_a_code_approved_from_the_cli_and_is_taken_out() {
     let (status, unconfirmed) = json(&home, &["hosts", "delete", &id]);
     assert!(status != 0 && unconfirmed["error"].as_str().unwrap().contains("--confirm"), "{unconfirmed}");
     assert_eq!(json(&home, &["hosts", "delete"]).0, 2);
+    // (The store refusing to take its record out: said, and it is there to take out again.)
+    served.store_refuses(Some("host:"));
+    let (status, refused) = json(&home, &["hosts", "delete", &id, "--confirm"]);
+    served.store_refuses(None);
+    assert!(status != 0 && !served.store.under(&format!("host:{id}")).is_empty(), "{refused}");
     let (status, gone) = json(&home, &["hosts", "delete", &id, "--confirm"]);
     assert_eq!(status, 0, "{gone}");
     // Said removed in so many words: what the computer forgets its key on.
@@ -197,6 +202,11 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert!(served.store.under("change:").iter().any(|(_, c)| c["what"].as_str().unwrap_or_default().ends_with("'s caches cleared")), "{:?}", served.store.under("change:"));
     let (status, _, said) = post(&link, "/hosts/clear", &[("id", "hnothere")]);
     assert!(status == 404 && words(&said).contains("No such computer"), "{}", words(&said));
+    // (The store refusing to note who cleared them: not done, said so.)
+    served.store_refuses(Some("change:"));
+    let (status, _, said) = post(&link, "/hosts/clear", &[("id", lab["host"].as_str().unwrap())]);
+    served.store_refuses(None);
+    assert!(status != 303, "{status} {}", words(&said));
 
     // Removed on the page.
     let (status, _, _) = post(&link, "/hosts/remove", &[("id", lab["host"].as_str().unwrap())]);

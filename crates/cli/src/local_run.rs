@@ -185,14 +185,15 @@ pub fn checkout_root(why: &str) -> Result<std::path::PathBuf> {
     Ok(std::path::PathBuf::from(git(&here, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("Run it in a git checkout: {why}."))?))
 }
 
-/// Leave the checkout's index, branches and any existing workflow alone.
+/// Leave the checkout's index, branches and any workflow of the repository's own alone. An older carrier of SuperCI's
+/// (by its first line) is brought up to date: written, as a missing one is.
 pub fn write_carrier(root: &Path) -> Result<bool> {
     let dir = root.join(".github/workflows");
     let file = dir.join(superci_core::plane::CARRIER_FILE);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if file.is_file() { return Ok(false) }
-    std::fs::File::create_new(&file).and_then(|mut f| f.write_all(superci_core::plane::CARRIER_YML.as_bytes()))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let ours = superci_core::plane::CARRIER_YML.lines().next().unwrap_or_default();
+    if file.is_file() && std::fs::read_to_string(&file).map_or(true, |had| had == superci_core::plane::CARRIER_YML || had.lines().next() != Some(ours)) { return Ok(false) }
+    std::fs::write(&file, superci_core::plane::CARRIER_YML).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(true)
 }
 

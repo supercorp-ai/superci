@@ -65,7 +65,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var isOpen = false
     /// The icon's look now (drawn again only when it changes).
     var shown: Mark.Look?
-    func menuWillOpen(_ menu: NSMenu) { isOpen = true }
+    private var lastFinished: RecentJob?
+    func menuWillOpen(_ menu: NSMenu) {
+        isOpen = true
+        let folder = hostFolder.appendingPathComponent("logs")
+        // Reading up to 20 VM logs must never delay opening the menu.
+        Task { @MainActor in
+            lastFinished = await Task.detached {
+                RecentJob.lastFinished(RecentJob.read(from: folder))
+            }.value
+            if isOpen && menu.highlightedItem == nil { build() }
+        }
+    }
     func menuDidClose(_ menu: NSMenu) { isOpen = false }
 
     /// The menu, from the status superci-host wrote.
@@ -100,7 +111,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let code = joining?.code { line("Another CI: approve \(code) on its dashboard"); add("Copy the code", #selector(copyCode)) }
             menu.addItem(.separator())
-            if jobs.isEmpty { line("No jobs running") }
+            if jobs.isEmpty {
+                line(s.state == "on" ? "Idle · Waiting for a compatible job" : "No jobs running")
+                if let lastFinished { add(lastFinished.menuText(now: Date()), #selector(openHistory)) }
+            }
             for j in jobs { job(j, runner: cis.count > 1 ? j.runner : nil) }
             menu.addItem(.separator())
             if let r = s.room { line(room(r)) }
