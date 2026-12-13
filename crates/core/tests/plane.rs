@@ -9585,8 +9585,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let relay = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("relay:{id}")]).unwrap();
     let goes_as = |config: &Config, id: u64, label: &str| { run(config, labelled("queued", id, "acme/app", None, &format!("{label}/relay"))); relay(id)["place"].as_str().unwrap_or_default().to_string() };
     assert_eq!((goes_as(&config, 10, "superci/cpu=4").as_str(), relay(10)["routed"].as_str(), dispatches(&clouds.0).len()), ("blacksmith", Some("blacksmith-4vcpu-ubuntu-2404"), 0));
-    // A machine no runner service in the order has (6 CPUs): SuperCI's own.
-    assert_eq!(goes_as(&config, 11, "superci/cpu=6"), "cloudflare");
+    // A machine no row has (6 CPUs: neither runner service, nor Cloudflare): the relay fails, saying so.
+    assert_eq!((goes_as(&config, 11, "superci/cpu=6").as_str(), relay(11)["state"].as_str()), ("", Some("refused")), "no row has 6 CPUs: {}", relay(11));
     // Blacksmith's jobs at once (1), as GitHub tells of them: the next one to Groundbox.
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:600".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
     config.routing.order[0].max_jobs = Some(1);
@@ -10100,6 +10100,7 @@ fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
     let relay = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("relay:{id}")]).unwrap();
     let ended = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).last().unwrap_or_default();
     let calls = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
+    let deletes = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "DELETE").count();
     // A relay for 4 CPUs: Blacksmith, first in the order, has that machine and room. The relay's runner registers
     // under the relay's own label, takes the job, and ends it with Blacksmith's label for the job after it; no
     // machine of SuperCI's, no job kept, its session closed.
@@ -10111,7 +10112,7 @@ fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
     assert_eq!((done["conclusion"].as_str(), done["outputs"]["runner"]["value"].as_str(), done["planId"].as_str(), done["jobId"].as_str()), (Some("succeeded"), Some("blacksmith-4vcpu-ubuntu-2404"), Some("a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba"), Some("20a7bc8d-af51-5fc6-b111-22ae73feea32")), "{done}");
     let r = relay(1);
     assert_eq!((r["state"].as_str(), r["asked"].as_str(), r["routed"].as_str(), r["place"].as_str()), (Some("routed"), Some("superci/cpu=4"), Some("blacksmith-4vcpu-ubuntu-2404"), Some("blacksmith")), "{r}");
-    assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("relay-live:1") && calls("DELETE") == 1 && store.3.borrow().contains_key("relay:1"), "kept a week, no longer live");
+    assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("relay-live:1") && deletes() == 1 && store.3.borrow().contains_key("relay:1"), "kept a week, no longer live");
     // (GitHub telling of it again, or of its end: nothing more.)
     run(&config, labelled("queued", 1, "acme/app", None, "superci/cpu=4/relay"));
     run(&config, labelled("completed", 1, "acme/app", Some("x"), "superci/cpu=4/relay"));
@@ -10120,9 +10121,9 @@ fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
     empty.set(2);
     run(&config, labelled("queued", 2, "acme/app", None, "superci/cpu=4/relay"));
     assert_eq!(relay(2)["state"], "routed");
-    // A machine Blacksmith has not (6 CPUs): SuperCI's own label, for its own row to start.
+    // A machine no row has (6 CPUs: Blacksmith has none, Cloudflare gives 4 at most): the relay fails, saying so.
     run(&config, labelled("queued", 3, "acme/app", None, "superci/cpu=6/relay"));
-    assert_eq!((ended()["outputs"]["runner"]["value"].as_str(), relay(3)["place"].as_str()), (Some("superci/cpu=6"), Some("cloudflare")));
+    assert!(relay(3)["state"] == "refused" && relay(3)["note"].as_str().is_some_and(|n| n.contains("nowhere to run")), "{}", relay(3));
     // Blacksmith running as many as its row allows, as GitHub tells of its jobs: the next row.
     config.routing.order[0].max_jobs = Some(1);
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:500".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
@@ -10138,14 +10139,16 @@ fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
     // saying how to allow it.
     *repo.borrow_mut() = "acme/site-public".into();
     private.set(false);
-    run(&config, labelled("queued", 6, "acme/site-public", None, "superci/cpu=6/relay"));
+    let own_only = Config { routing: Routing { order: vec![Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
+    run(&own_only, labelled("queued", 6, "acme/site-public", None, "superci/relay"));
     assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("public repository")) && relay(6)["state"] == "refused", "{}", relay(6));
     run(&config, labelled("queued", 7, "acme/site-public", None, "superci/cpu=4/relay"));
     assert_eq!(relay(7)["routed"], "blacksmith-4vcpu-ubuntu-2404");
     // Allowed: its own rows too (a run from the repository itself, as GitHub says).
     config.routing.public_repos = vec!["acme/site-public".into(), "acme/docs-public".into()];
-    run(&config, labelled("queued", 8, "acme/site-public", None, "superci/cpu=6/relay"));
-    assert_eq!(relay(8)["routed"], "superci/cpu=6");
+    let own_only = Config { routing: Routing { order: vec![Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
+    run(&own_only, labelled("queued", 8, "acme/site-public", None, "superci/relay"));
+    assert_eq!((relay(8)["routed"].as_str(), relay(8)["place"].as_str()), (Some("superci"), Some("cloudflare")), "{}", relay(8));
     // A fork's pull request: never your own machines; GitHub's own runner, as the fork check in a plain line gives
     // it (its standard machine; one GitHub has not, its `ubuntu-latest`).
     *repo.borrow_mut() = "acme/docs-public".into();
@@ -10169,9 +10172,9 @@ fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
     config.records.queues.clear();
     // GitHub handing the runner no job: the relay fails, its runner taken out.
     never.set(true);
-    let deleted = calls("DELETE");
+    let deleted = calls("/actions/runners/77");
     run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=4/relay"));
-    assert!(relay(10)["state"] == "failed" && relay(10)["error"].as_str().is_some_and(|e| e.contains("no job")) && calls("DELETE") > deleted, "{}", relay(10));
+    assert!(relay(10)["state"] == "failed" && relay(10)["error"].as_str().is_some_and(|e| e.contains("no job")) && calls("/actions/runners/77") > deleted, "{}", relay(10));
     never.set(false);
     // Ended at GitHub before it was taken (cancelled): failed, said so.
     store.0.borrow_mut().insert("relay:11".into(), serde_json::json!({ "job_id": 11, "repo": "acme/app", "installation_id": 42, "label": "superci/relay", "state": "queued", "at_ms": 1_790_000_000_000u64 }).to_string());
