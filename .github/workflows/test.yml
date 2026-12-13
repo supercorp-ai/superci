@@ -92,6 +92,21 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # Where each Linux job runs: this Mac while it has room, else GitHub's own runners (Supercorp CI's order). A fork's
+  # run goes to GitHub's alone. Only the jobs this event runs are listed: a listed job takes its room in the plan.
+  superci:
+    if: ${{ !inputs.mac }}
+    uses: ./.github/workflows/route.yml
+    with:
+      jobs: |
+        build: superci/arch=${{ inputs.arch == 'x64' && 'x64' || 'arm64' }}/image=ubuntu26
+        layers: superci/arch=${{ inputs.arch == 'x64' && 'x64' || 'arm64' }}/image=ubuntu26
+        layers-docker: { runs-on: superci/arch=${{ inputs.arch == 'x64' && 'x64' || 'arm64' }}/image=ubuntu26, count: 2 }
+        ${{ github.event_name != 'pull_request' && format('test: {{ runs-on: superci/arch={0}/image=ubuntu26, count: 4 }}', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
+        ${{ github.event_name != 'pull_request' && format('release-checks: superci/arch={0}/image=ubuntu26', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
+        ${{ github.event_name != 'pull_request' && inputs.only == '' && format('times: superci/arch={0}/image=ubuntu26', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
+        ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')) && format('sweeps: {{ runs-on: superci/arch={0}/image=ubuntu26, count: 6 }}', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
+
   # Only changes to the menu or its updater need an Apple runner. All installation paths here are temporary.
   mac-app:
     needs: changes
@@ -115,10 +130,10 @@ jobs:
   # compiled into one archive. Only consumers on the build's architecture can download that archive.
   # The separate test-programs tarball contains explicit build targets for both architectures.
   build:
-    needs: changes
+    needs: [changes, superci]
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    # One native platform per run. Forks stay on GitHub. Manual runs can select x64.
-    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-26.04-arm' || inputs.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
+    # One native platform per run (manual runs can select x64), placed by the route job.
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}
     timeout-minutes: 45
     outputs:
       arch: ${{ steps.key.outputs.arch }}
@@ -221,9 +236,9 @@ jobs:
   # What a release needs, checked beside the tests (from the programs the build made): the program for Windows, the
   # crates as crates.io would get them, the installer.
   release-checks:
-    needs: build
+    needs: [superci, build]
     if: github.event_name != 'pull_request'
-    runs-on: *linux
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).release-checks }}
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -253,9 +268,9 @@ jobs:
   # The tests, in four parts side by side, run from the build's archive (unpacked where it was built, so the paths
   # compiled into the tests are where they were). Each sweep's scenario runs once here.
   test:
-    needs: build
+    needs: [superci, build]
     if: github.event_name != 'pull_request'
-    runs-on: *linux
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test[strategy.job-index] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -358,9 +373,9 @@ jobs:
   # Each test's time from this run, over the last kept, kept for the Coverage workflow to deal its parts by (newest
   # first, `.github/test-times.json` where none is kept): the parts stay of about the same length as tests come and go.
   times:
-    needs: [test, test-x64]
+    needs: [superci, test, test-x64]
     if: always() && needs.test.result != 'skipped' && inputs.only == ''
-    runs-on: *linux
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).times }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -386,9 +401,9 @@ jobs:
   # likewise (in process): six machines side by side, each making every sweep's n-th fault from its own (a sweep can
   # take longer than all the others together, so its faults are shared out, not the sweeps).
   sweeps:
-    needs: build
+    needs: [superci, build]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')
-    runs-on: *linux
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).sweeps[strategy.job-index] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -420,9 +435,9 @@ jobs:
   # superci-layers against containerd's own conformance suites for snapshotters and content stores (as root: the
   # snapshotter suite mounts overlays), directly and through containerd's metadata layer.
   layers:
-    needs: changes
+    needs: [changes, superci]
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: *linux
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).layers }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -452,9 +467,9 @@ jobs:
   # Docker with superci-layers against Docker as it comes, on the machines' versions and the newest: the same work
   # both ways, the same results (crates/layers/e2e/docker.sh).
   layers-docker:
-    needs: changes
+    needs: [changes, superci]
     if: ${{ !inputs.mac && needs.changes.outputs.code == 'true' }}
-    runs-on: *linux
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).layers-docker[strategy.job-index] }}
     timeout-minutes: 30
     strategy:
       fail-fast: true
