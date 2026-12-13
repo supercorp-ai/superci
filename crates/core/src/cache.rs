@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(copy_key(&a, "tests").as_deref(), Some("artifact/ce7f54c7-61c7/tests"));
         // A name GitHub would not take, a token with no run, or one with a run of other characters: no copy.
         assert_eq!(copy_key(&a, "a/b"), None);
-        assert_eq!((job("Actions.GenericRead:1").results, job("Actions.Results:a b:c").results, job("Actions.Results::c").results), (None, None, None));
+        assert_eq!((job("Actions.GenericRead:1").results, job("Actions.Results:a.b:c").results, job("Actions.Results::c").results), (None, None, None));
         assert_eq!(copy_key(&job(""), "tests"), None);
     }
 
