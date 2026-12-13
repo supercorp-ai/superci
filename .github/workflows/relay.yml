@@ -1,44 +1,57 @@
-# SuperCI relay: asks SuperCI's control plane where a job runs, by the same label `runs-on` takes. One relay per
-# label, named after it; jobs with the same label share it.
+# SuperCI relay: asks SuperCI's control plane where each job of the run goes, by the same labels `runs-on` takes.
+# One relay per workflow: it lists the jobs it routes, each with its label, and each job reads its own from the
+# relay's `runs-on` output.
 #
 #   jobs:
 #     superci:
 #       uses: supercorp-ai/superci/.github/workflows/relay.yml@v0
+#       with:
+#         jobs: |
+#           build: superci
+#           test: superci/cpu=8
+#           e2e: { runs-on: superci/cpu=4, count: 3 }
 #     build:
 #       needs: superci
-#       runs-on: ${{ needs.superci.outputs.runner }}
-#     superci-cpu-8:
-#       uses: supercorp-ai/superci/.github/workflows/relay.yml@v0
-#       with: { runs-on: superci/cpu=8 }
-#     heavy:
-#       needs: superci-cpu-8
-#       runs-on: ${{ needs.superci-cpu-8.outputs.runner }}
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}
+#     test:
+#       needs: [superci, build]
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test }}
+#     e2e:
+#       needs: [superci, build]
+#       strategy: { matrix: { shard: [1, 2, 3] } }
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).e2e[strategy.job-index] }}
 #
-# The control plane answers the relay job itself, as a runner with no machine: nothing runs and no minutes are
-# billed. It routes the label by your runners' order: a runner service's own label (GitHub's, Blacksmith's), so the
-# job starts there directly, or the label itself, for a machine SuperCI starts.
+# A matrix's legs: `count`, how many, and each leg reads its own by `strategy.job-index`. The control plane answers
+# the relay job itself, as a runner with no machine: nothing runs and no minutes are billed, and it never reads the
+# repository. It places the jobs one after another by your runners' order, each where there is room for it after the
+# ones before it: a runner service's own label (GitHub's, Blacksmith's), so the job starts there directly, or the
+# label itself, for a machine SuperCI starts. A label that can never run fails the relay, saying why.
 name: SuperCI relay
 
 on:
   workflow_call:
     inputs:
-      runs-on:
-        description: The SuperCI label the job would have in its runs-on, such as superci or superci/cpu=8.
+      jobs:
+        description: "The jobs it routes, a line per job: its label (`build: superci`), or for a matrix's legs `e2e: { runs-on: superci/cpu=4, count: 3 }`."
+        type: string
+        required: true
+      label:
+        description: The label of yours the relay answers to, when your workflows name another than superci (`superci labels list`).
         type: string
         default: superci
     outputs:
-      runner:
-        description: The label to put in the job's runs-on.
-        value: ${{ jobs.relay.outputs.runner }}
+      runs-on:
+        description: "Each job's label, as JSON: `fromJSON(needs.superci.outputs.runs-on).build`; a list of them for a matrix's legs."
+        value: ${{ jobs.relay.outputs.runs-on }}
 
 jobs:
   relay:
     name: SuperCI
-    runs-on: ${{ format('{0}/relay', inputs.runs-on) }}
+    runs-on: ${{ format('{0}/relay', inputs.label) }}
     # (Whoever answers the job is handed its token: it gets no rights.)
     permissions: {}
     outputs:
-      runner: ${{ steps.route.outputs.runner }}
+      runs-on: ${{ steps.route.outputs.runs-on }}
     steps:
       # Runs only if an ordinary runner took this job: SuperCI's control plane answers it without running it.
       - id: route

@@ -426,9 +426,14 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
-/// Whether one of the computers that are on has room for `spec` now (as each last said its room).
-pub fn has_room(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
-    hosts.iter().filter(|h| h.on(now)).any(|h| h.fit_job(spec, public).is_ok_and(|size| h.room.takes(size, spec.os() == "macos")))
+/// Whether one of the computers that are on has room for `spec` now (as each last said its room): if so, that room is
+/// taken out of it, as promised to a job a relay routes there ahead of its start.
+pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
+    let macos = spec.os() == "macos";
+    for h in hosts.iter_mut().filter(|h| h.on(now)) {
+        if let Ok(size) = h.fit_job(spec, public) { if h.room.takes(size, macos) { h.room = h.room.less(size, macos); return true } }
+    }
+    false
 }
 
 /// An early wake-up must not restart the entire heartbeat.

@@ -4859,9 +4859,9 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("Through its GitHub App"));
     b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
-    // How a job reaches it: a relay in front of the job. Then its carriers, for runs from a computer: the repositories
+    // How a job reaches it: the workflow's relay. Then its carriers, for runs from a computer: the repositories
     // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
-    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through a relay"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
+    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's relay"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
     // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
     // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
     b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));
