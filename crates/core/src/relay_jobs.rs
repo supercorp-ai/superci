@@ -140,7 +140,10 @@ impl<'a> ControlPlane<'a> {
             let github = relay::plain(&job["contextData"]["github"]);
             let repo = github["repository"].as_str().map(str::to_string).unwrap_or_else(|| r.repo.clone());
             let public = match &github["event"]["repository"]["private"] { Value::Bool(p) => !p, _ => r.public };
-            let (asked, routed, place, note) = self.relay_route(&r.label.clone(), &repo, public).await;
+            let run_id = github["run_id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(r.run_id);
+            // (The run it is part of, as a job's record says it, for its queue's rules.)
+            let run = Job { repo, run_id, public, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
+            let (asked, routed, place, note) = self.relay_route(&r.label.clone(), &run).await;
             relay::complete(self.http, &req, &job, &[("runner", &routed)], true).await?;
             self.relay_step(r, "completed");
             r.state = "routed".into();
@@ -153,7 +156,8 @@ impl<'a> ControlPlane<'a> {
 
     /// Where the job a relay routes goes: the label asked for, the label given, its row, and why the label asked for
     /// is given when no row took the job here.
-    async fn relay_route(&self, relay_label: &str, repo: &str, public: bool) -> (String, String, Option<String>, Option<String>) {
+    async fn relay_route(&self, relay_label: &str, run: &Job) -> (String, String, Option<String>, Option<String>) {
+        let (repo, public) = (run.repo.as_str(), run.public);
         let asked = self.relayed(relay_label).unwrap_or_else(|| self.config.label.clone());
         let same = |note: String| (asked.clone(), asked.clone(), None, Some(note));
         let spec = match self.config.parse(&asked) {
@@ -162,8 +166,10 @@ impl<'a> ControlPlane<'a> {
             None => return same(format!("{asked} is not this control plane's label")),
         };
         let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return same(e) };
-        // (A queue that checks each job: its runner checks it, as for any job with its label.)
-        if queue.allow.has_rules() || !queue.allow.forks || self.config.queues().iter().any(|q| !q.pins.is_empty()) { return same("its queue checks each job's run: SuperCI's runner takes it".into()) }
+        // (Its queue's rules, checked here as for any job (a repository pinned to another queue; a run its rules do
+        // not take): refused, the label is given back, and SuperCI's own path says why.)
+        if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return same(why) }
+        if let Some(why) = self.queue_refuses(&queue, run).await { return same(why) }
         match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
             Ok(Placement::Run(p, _)) => {
                 // (A public repository not allowed on your own machines: only a runner service's row can take it.)
