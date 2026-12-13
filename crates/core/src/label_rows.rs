@@ -308,6 +308,13 @@ impl<'a> ControlPlane<'a> {
         Ok(vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, past, u.running_usd))
     }
 
+    /// How many of a repository's owner's jobs a vendor has queued or running, as GitHub told of them: for its row's
+    /// jobs at once when relays send it jobs (no job of SuperCI's own is kept for those).
+    pub(super) async fn vendor_running(&self, repo: &str, v: &Vendor) -> Result<u32> {
+        let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
+        Ok(self.store.list(&format!("{VENDOR_LIVE}{owner}:{}:", v.word)).await?.len() as u32)
+    }
+
     /// Whether a runner service may be given one of a repository's jobs now (see `has_room`), by its owner's plan as
     /// GitHub last said it (none read: Free's).
     pub(super) async fn vendor_has_room(&self, repo: &str, v: &Vendor) -> Result<bool> {

@@ -1,0 +1,255 @@
+[
+ {
+  "method": "POST",
+  "url": "https://pipelinesghubeus25.actions.githubusercontent.com/abc/_apis/oauth2/token",
+  "status": 200,
+  "request": null,
+  "answer": {
+   "access_token": "runner-token",
+   "expires_in": 2999,
+   "token_type": "JWT"
+  }
+ },
+ {
+  "method": "POST",
+  "url": "https://broker.actions.githubusercontent.com/session",
+  "status": 201,
+  "request": {
+   "agent": {
+    "ephemeral": true,
+    "id": 11366,
+    "name": "myci-abc123def456-relay-150890078005",
+    "osDescription": "SuperCI relay",
+    "provisioningState": "Provisioned",
+    "status": "online",
+    "version": "2.339.0"
+   },
+   "ownerName": "myci-abc123def456-relay-150890078005",
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "useFipsEncryption": false
+  },
+  "answer": {
+   "assignmentQueued": false,
+   "ownerName": "myci-abc123def456-relay-150890078005",
+   "sessionId": "9c90bbcb-0323-4e40-9e3e-a6d94a1aac9b"
+  }
+ },
+ {
+  "method": "GET",
+  "url": "https://broker.actions.githubusercontent.com/message",
+  "status": 200,
+  "request": null,
+  "answer": {
+   "body": "{\"billing_owner_id\":\"O_acme\",\"run_service_url\":\"https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/\",\"runner_request_id\":\"20a7bc8d-af51-5fc6-b111-22ae73feea32\",\"should_acknowledge\":true}",
+   "messageId": 481406512799140039,
+   "messageType": "RunnerJobRequest"
+  }
+ },
+ {
+  "method": "POST",
+  "url": "https://broker.actions.githubusercontent.com/acknowledge",
+  "status": 200,
+  "request": {
+   "runnerRequestId": "20a7bc8d-af51-5fc6-b111-22ae73feea32"
+  },
+  "answer": ""
+ },
+ {
+  "method": "POST",
+  "url": "https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob",
+  "status": 200,
+  "request": {
+   "billingOwnerId": "O_acme",
+   "jobMessageId": "20a7bc8d-af51-5fc6-b111-22ae73feea32",
+   "runnerOS": "Linux"
+  },
+  "answer": {
+   "billingOwnerId": "O_acme",
+   "contextData": {
+    "github": {
+     "t": 2,
+     "d": [
+      {
+       "k": "ref",
+       "v": "refs/heads/main"
+      },
+      {
+       "k": "sha",
+       "v": "0000000000000000000000000000000000000000"
+      },
+      {
+       "k": "repository",
+       "v": "acme/app"
+      },
+      {
+       "k": "repository_owner",
+       "v": "acme"
+      },
+      {
+       "k": "repository_owner_id",
+       "v": "7"
+      },
+      {
+       "k": "run_id",
+       "v": "3"
+      },
+      {
+       "k": "run_number",
+       "v": "10"
+      },
+      {
+       "k": "run_attempt",
+       "v": "1"
+      },
+      {
+       "k": "repository_visibility",
+       "v": "public"
+      },
+      {
+       "k": "actor_id",
+       "v": "9"
+      },
+      {
+       "k": "actor",
+       "v": "octocat"
+      },
+      {
+       "k": "workflow",
+       "v": "relay-record"
+      },
+      {
+       "k": "event_name",
+       "v": "workflow_dispatch"
+      },
+      {
+       "k": "server_url",
+       "v": "https://github.com"
+      },
+      {
+       "k": "api_url",
+       "v": "https://api.github.com"
+      },
+      {
+       "k": "ref_name",
+       "v": "main"
+      },
+      {
+       "k": "ref_type",
+       "v": "branch"
+      },
+      {
+       "k": "workflow_ref",
+       "v": "acme/app/.github/workflows/relay-record.yml@refs/heads/main"
+      },
+      {
+       "k": "repository_id",
+       "v": "1001"
+      },
+      {
+       "k": "triggering_actor",
+       "v": "octocat"
+      },
+      {
+       "k": "event",
+       "v": {
+        "t": 2,
+        "d": [
+         {
+          "k": "repository",
+          "v": {
+           "t": 2,
+           "d": [
+            {
+             "k": "id",
+             "v": 1001
+            },
+            {
+             "k": "name",
+             "v": "app"
+            },
+            {
+             "k": "full_name",
+             "v": "acme/app"
+            },
+            {
+             "k": "private",
+             "v": false
+            },
+            {
+             "k": "visibility",
+             "v": "public"
+            },
+            {
+             "k": "fork",
+             "v": false
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   "jobDisplayName": "gh-superci / SuperCI",
+   "jobId": "20a7bc8d-af51-5fc6-b111-22ae73feea32",
+   "jobName": "__default",
+   "messageType": "RunnerJobRequest",
+   "plan": {
+    "artifactLocation": "",
+    "artifactUri": "",
+    "planId": "a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba",
+    "planType": "actions",
+    "version": 0
+   },
+   "requestId": 0,
+   "resources": {
+    "endpoints": [
+     {
+      "name": "SystemVssConnection",
+      "url": "https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/",
+      "authorization": {
+       "scheme": "OAuth",
+       "parameters": {
+        "AccessToken": "job-token"
+       }
+      },
+      "data": {
+       "CacheServerUrl": "https://artifactcache.actions.githubusercontent.com/abc/",
+       "PipelinesServiceUrl": "https://pipelinesghubeus22.actions.githubusercontent.com/abc/",
+       "ResultsServiceUrl": "https://results-receiver.actions.githubusercontent.com/"
+      }
+     }
+    ]
+   },
+   "steps": []
+  }
+ },
+ {
+  "method": "POST",
+  "url": "https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/completejob",
+  "status": 204,
+  "request": {
+   "billingOwnerId": "O_acme",
+   "conclusion": "succeeded",
+   "jobId": "20a7bc8d-af51-5fc6-b111-22ae73feea32",
+   "outputs": {
+    "runner": {
+     "isSecret": false,
+     "value": "ubuntu-26.04"
+    }
+   },
+   "planId": "a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba",
+   "stepResults": []
+  },
+  "answer": ""
+ },
+ {
+  "method": "DELETE",
+  "url": "https://broker.actions.githubusercontent.com/session",
+  "status": 204,
+  "request": null,
+  "answer": ""
+ }
+]

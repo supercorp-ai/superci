@@ -436,6 +436,9 @@ jobs:
           # (A release candidate, 0.22.0-rc.1: a pre-release, never GitHub's latest.)
           case "$RELEASE_VERSION" in *-*) set -- --prerelease ;; *) set -- ;; esac
           gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$@"
+          # The relay's moving tag (`uses: supercorp-ai/superci/.github/workflows/relay.yml@v0`), on each release, not a
+          # release candidate.
+          case "$RELEASE_VERSION" in *-*) ;; *) major="v${RELEASE_VERSION%%.*}"; git tag -f "$major" "$GITHUB_SHA" && git push -f origin "refs/tags/$major" ;; esac
       - uses: actions/download-artifact@v4
         with:
           pattern: host-*

@@ -4859,9 +4859,9 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("Through its GitHub App"));
     b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
-    // Its carriers: the repositories its App sees, here acme/app without one (and Providers says it needs one); added
-    // (GitHub's page aside), it has it, there and on Providers.
-    b.wait(&format!("{} && {}", reads("Carriers"), reads("acme/app No carrier: its jobs go to the next runner in their queue")));
+    // How a job reaches it: a relay in front of the job. Then its carriers, for runs from a computer: the repositories
+    // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
+    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through a relay"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
     // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
     // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
     b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));
@@ -4871,13 +4871,11 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app"), ("back", "blacksmith")]).1, "redirected");
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
     b.wait(&reads("acme/app Has the carrier"));
-    b.goto(&format!("{link}&p=providers"));
-    b.wait(&reads("its carrier in 1 repository"));
     post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "acme/app"), ("back", "blacksmith")]);
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("its carrier in")));
+    b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("carrier")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
-    b.wait(&format!("{} && {}", reads("Carriers"), reads("About it")));
+    b.wait(&format!("{} && {}", reads("acme/app No carrier"), reads("About it")));
     // One that takes no carried jobs (Avrea): its page has no carriers.
     post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "avrea")]);
     b.goto(&format!("{link}&p=provider&id=avrea"));

@@ -3,12 +3,12 @@
 #
 #   jobs:
 #     superci:
-#       uses: supercorp-ai/superci/.github/workflows/relay.yml@main
+#       uses: supercorp-ai/superci/.github/workflows/relay.yml@v0
 #     build:
 #       needs: superci
 #       runs-on: ${{ needs.superci.outputs.runner }}
 #     superci-cpu-8:
-#       uses: supercorp-ai/superci/.github/workflows/relay.yml@main
+#       uses: supercorp-ai/superci/.github/workflows/relay.yml@v0
 #       with: { runs-on: superci/cpu=8 }
 #     heavy:
 #       needs: superci-cpu-8

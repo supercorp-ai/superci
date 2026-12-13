@@ -862,11 +862,17 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     config.app = Some(app());
     config.routing.carriers = vec!["acme/app".into()];
     config.routing.order = vec![Pool { free: Some(false), ..Pool::of("github") }];
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    block_on(plane.handle(labelled_on("queued", 78002, "acme/app", None, "superci/cpu=2", Some("topic"))));
+    // A run from a computer whose job goes to GitHub's machine through the carrier.
+    let body = serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=2\n    steps:\n      - run: make test\n",
+        "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/topic" });
+    let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(body.to_string())));
+    assert_eq!(made.status, 200, "{}", made.body_text());
     let sent = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count();
     let later = |minutes: u64| { clock.0.set(clock.0.get() + minutes * 60_000); block_on(plane.alarm()).unwrap() };
-    assert_eq!(job(&store, 78002)["carrier_run_id"], 78001);
+    let local = store.0.borrow().values().filter_map(|v| serde_json::from_str::<serde_json::Value>(v).ok()).find(|j| j["provider"] == "local").unwrap_or_default();
+    assert_eq!(local["carrier_run_id"], 78001, "{local}");
     later(7);
     assert_eq!(sent(), 1);
     assert!(!clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")));
@@ -882,7 +888,6 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
 
     // A local run has no GitHub workflow job or installation id. Its carrier still belongs to the repository.
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let body = serde_json::json!({ "workflow": "jobs:\n  test:\n    runs-on: superci/cpu=2\n    steps:\n      - run: make test\n",
         "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/topic" });
@@ -900,50 +905,6 @@ fn a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configur
     can_read.set(true);
     sweep();
     assert_eq!(sent(), 5);
-
-    // One job, with an in-progress event still on its way. The next sweep must run
-    // in a minute even when no other machine keeps the control plane awake.
-    {
-        let clouds = With(FakeClouds::default(), &clouds.1);
-        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-        status.set("queued");
-        block_on(plane.handle(labelled_on("queued", 78006, "acme/app", None, "superci/cpu=2", Some("topic"))));
-        clock.0.set(clock.0.get() + 4 * 60_000);
-        block_on(plane.alarm()).unwrap();
-        assert_eq!(job(&store, 78006)["began"], true);
-        assert_eq!(wakes.0.borrow().last(), Some(&60_000));
-    }
-
-    // GitHub reports the handoff to the sweep before delivering the in_progress event.
-    // The carrier still in GitHub's queue is the only one left for the other job.
-    for last in [78004, 78005] {
-        // Each delivery order starts with its own GitHub runner registrations.
-        let clouds = With(FakeClouds::default(), &clouds.1);
-        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
-        status.set("queued");
-        let event = |action, id, runner: Option<&str>| {
-            block_on(plane.handle(labelled_on(action, id, "acme/app", runner, "superci/cpu=2", Some("topic"))))
-        };
-        for id in 78003..=last { event("queued", id, None); }
-        // In the three-way swap, runner 78004 was already waiting for job 78005.
-        if last == 78005 { event("in_progress", 78004, Some(&format!("superci-{PLANE_ID}-78005"))); }
-        let sweep = || { clock.0.set(clock.0.get() + 4 * 60_000); block_on(plane.alarm()).unwrap() };
-        sweep();
-        assert_eq!(job(&store, 78003)["state"], "launched");
-        assert_eq!(job(&store, 78003)["for_job"], last);
-        assert_eq!(job(&store, 78004)["ran"], 78003);
-        event("in_progress", 78003, Some(&format!("superci-{PLANE_ID}-78004")));
-        sweep();
-        assert_eq!(job(&store, 78003)["for_job"], last);
-        event("in_progress", last, Some(&format!("superci-{PLANE_ID}-78003")));
-        assert_eq!(job(&store, 78003)["ran"], last);
-        assert_eq!(job(&store, 78004)["ran"], 78003);
-        let calls = clouds.0.calls.borrow();
-        assert!(!calls.iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")));
-        assert_eq!(calls.iter().filter(|c| c.1.ends_with("/dispatches")).count() as u64, last - 78002);
-    }
 }
 
 /// GitHub as it answers while its Actions hand out no jobs: job 7 still queued, and each runner of ours online and idle
@@ -9563,7 +9524,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let (plan, refuse, billed, nowhere) = (Cel::new("free"), Cell::new(false), Cell::new(0.0), Cell::new(false));
     let public = Cell::new(false);
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
-    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match (r.method.as_str(), r.url.as_str()) {
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.as_str()) {
+        _ if relay_github(r, body).is_some() => relay_github(r, body),
         (_, u) if refuse.get() && (u == "https://api.github.com/orgs/acme" || u.contains("/settings/billing/") || u.contains("/orgs/acme/installations")) => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
         ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": *plan.borrow() } })),
         ("GET", "https://api.github.com/orgs/acme/installations?per_page=100") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }, { "id": 2, "app_slug": "superci-acme" }] })),
@@ -9609,32 +9571,25 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // The branch the dashboard's link commits the carrier on: the repository's default one, as GitHub says.
     assert_eq!(json(&run(&config, get("/github/default-branch?repo=acme/app").with_header("authorization", "Bearer dashboard-session-key-1")))["branch"], "main");
     assert_ne!(run(&config, get("/github/default-branch?repo=acme/app")).status, 200);
-    // No carrier in the repository: the runner services are passed over, and SuperCI's own runners take it.
+    // A job naming SuperCI's label itself: never a runner service's, with the carrier in its repository or not (that
+    // is for runs from a computer); SuperCI's own runners take it.
     assert_eq!(run(&config, labelled("queued", 8, "acme/app", None, "superci/cpu=4")).status, 202);
     assert_eq!((job(8)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
-    // With it: Blacksmith's machine of 4 CPUs, its carrier started on its label, the job's runner kept for it (within
-    // its free minutes: it costs nothing).
     config.routing.carriers = vec!["acme/app".into()];
     run(&config, labelled("queued", 9, "acme/app", None, "superci/cpu=4"));
-    let j = job(9);
-    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["machine_type"].as_str(), j["usd_per_hour"].as_f64()), (Some("launched"), Some("blacksmith"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(0.0)), "{j}");
-    let d = dispatches(&clouds.0).pop().unwrap();
-    assert_eq!((d["ref"].as_str(), d["inputs"]["runner"].as_str(), d["inputs"]["plane"].as_str()), (Some("feature/CI"), Some("blacksmith-4vcpu-ubuntu-2404"), Some(PLANE_URL)));
-    assert_eq!(d["inputs"]["job"], "superci/cpu=4 · blacksmith-4vcpu-ubuntu-2404");
-    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("carrier:{}", d["inputs"]["nonce"].as_str().unwrap())]).unwrap();
-    assert_eq!((kept["branch"].as_str(), kept["check"].is_string(), kept["jit"].is_string()), (Some("feature/CI"), false, true), "the standard queue takes forks' jobs: nothing to check ({kept})");
-    // A machine no runner service in the order has (6 CPUs): never carried.
-    let carried = dispatches(&clouds.0).len();
-    run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=6"));
-    assert!(job(10)["cloud"] != "blacksmith" && job(10)["cloud"] != "groundbox" && dispatches(&clouds.0).len() == carried, "{}", job(10));
-    // Blacksmith's jobs at once (1): the next one to Groundbox, while Blacksmith runs its one (one of its that ended
-    // and is still looked after is not counted).
-    let mut ended = job(9);
-    (ended["job_id"], ended["state"]) = (serde_json::json!(600), serde_json::json!("ended"));
-    store.0.borrow_mut().extend([("job:600".to_string(), ended.to_string()), ("live:600".to_string(), String::new())]);
+    assert_eq!((job(9)["cloud"].as_str(), dispatches(&clouds.0).len()), (Some("cloudflare"), 0));
+    // Through a relay: Blacksmith's machine of 4 CPUs, its label for the job after the relay (within its free
+    // minutes); none carried.
+    let relay = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("relay:{id}")]).unwrap();
+    let goes_as = |config: &Config, id: u64, label: &str| { run(config, labelled("queued", id, "acme/app", None, &format!("{label}/relay"))); relay(id)["place"].as_str().unwrap_or_default().to_string() };
+    assert_eq!((goes_as(&config, 10, "superci/cpu=4").as_str(), relay(10)["routed"].as_str(), dispatches(&clouds.0).len()), ("blacksmith", Some("blacksmith-4vcpu-ubuntu-2404"), 0));
+    // A machine no runner service in the order has (6 CPUs): SuperCI's own.
+    assert_eq!(goes_as(&config, 11, "superci/cpu=6"), "cloudflare");
+    // Blacksmith's jobs at once (1), as GitHub tells of them: the next one to Groundbox.
+    store.0.borrow_mut().insert("vendor-live:acme:blacksmith:600".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
     config.routing.order[0].max_jobs = Some(1);
-    run(&config, labelled("queued", 11, "acme/app", None, "superci/cpu=4"));
-    assert_eq!(job(11)["cloud"], "groundbox");
+    assert_eq!(goes_as(&config, 14, "superci/cpu=4"), "groundbox");
+    store.0.borrow_mut().remove("vendor-live:acme:blacksmith:600");
     config.routing.order[0].max_jobs = None;
     // Blacksmith's jobs counted as it counts them: 1,490 minutes on 4 CPUs are 2,980 of its 3,000.
     run(&config, vendor_job("completed", 500, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 1490));
@@ -9646,8 +9601,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|l| l["started_ms"].is_u64())));
     assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
     // One more running could use more than is left: the next job to Groundbox.
-    run(&config, labelled("queued", 12, "acme/app", None, "superci/cpu=4"));
-    assert_eq!(job(12)["cloud"], "groundbox");
+    assert_eq!(goes_as(&config, 12, "superci/cpu=4"), "groundbox");
     // (A job of Groundbox's queued a moment ago and not begun yet: not stalled.)
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:000".into(), r#"{"queued_ms":1790000000000,"factor":0.0}"#.into());
     // (GitHub's public repositories are free: not counted. Another vendor's label, a job with none: not either.)
@@ -9664,8 +9618,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     assert!(!store.0.borrow().keys().any(|k| k.ends_with(":508")));
     // Groundbox's job waits over ten minutes without beginning: passed over too, for SuperCI's own.
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:504".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
-    run(&config, labelled("queued", 13, "acme/app", None, "superci/cpu=4"));
-    assert_eq!(job(13)["cloud"], "cloudflare");
+    assert_eq!(goes_as(&config, 13, "superci/cpu=4"), "cloudflare");
     // The hourly read (from the sweep): the organization's plan and its Apps (no GitHub row: its billing never read).
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.contains("/settings/billing/")));
@@ -9686,13 +9639,10 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     run(&config, vendor_job("completed", 509, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 100));
     store.0.borrow_mut().remove("vendor-live:acme:groundbox:504");
     config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
-    let goes_as = |config: &Config, id: u64, label: &str| { run(config, labelled("queued", id, "acme/app", None, label)); job(id)["cloud"].as_str().unwrap_or_default().to_string() };
     let goes = |config: &Config, id: u64| goes_as(config, id, "superci/cpu=4");
     assert_eq!(goes(&config, 20), "cloudflare");
     config.routing.order[0] = Pool { free: Some(false), monthly_usd: Some(5.0), ..Pool::of("blacksmith") };
     assert_eq!(goes(&config, 21), "blacksmith");
-    // (Past its free minutes: at its price.)
-    assert_eq!(job(21)["usd_per_hour"].as_f64(), Some(0.48));
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     let bs = &status["label_rows"]["owners"][0]["vendors"][0];
     assert!((bs["usd"].as_f64().unwrap() - 12.34).abs() < 1e-9 && (0.33..0.35).contains(&bs["past_usd"].as_f64().unwrap()), "{bs}");
@@ -9718,7 +9668,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     run(&config, vendor_job("completed", 511, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 3));
     assert!(!store.0.borrow().keys().any(|k| k.ends_with(":511")), "off: not counted");
     assert_eq!(goes(&config, 25), "cloudflare");
-    // GitHub's own row on a paid plan: a job of 2 CPUs carried to GitHub's machine; GitHub's minutes as its billing
+    // GitHub's own row on a paid plan: a job of 2 CPUs to GitHub's machine; GitHub's minutes as its billing
     // says (Linux 2,980, Windows 5 (ten) and a macOS minute (ten): all of Team's 3,000) when more than counted here.
     *plan.borrow_mut() = "team";
     config.routing.order = vec![Pool::of("github"), Pool::of("cloudflare")];
@@ -9726,7 +9676,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(goes_as(&config, 26, "superci/cpu=2"), "github");
     // (GitHub's `ubuntu-latest`, 26.04, for a job naming no Ubuntu.)
-    assert_eq!(dispatches(&clouds.0).pop().unwrap()["inputs"]["runner"], "ubuntu-26.04");
+    assert_eq!(relay(26)["routed"], "ubuntu-26.04");
     let status = json(&run(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((status["label_rows"]["owners"][0]["vendors"][0]["vendor"].as_str(), status["label_rows"]["owners"][0]["vendors"][0]["installed"].as_bool()), (Some("github"), Some(true)));
     billed.set(2980.0);
@@ -9734,24 +9684,20 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm());
     assert_eq!(store.0.borrow().get(&format!("vendor-billed:acme:{}", superci_core::plane::month_of(1_790_000_000_000))).map(String::as_str), Some("3000.0"));
     assert_eq!(goes_as(&config, 27, "superci/cpu=2"), "cloudflare");
-    // A public repository's job (allowed, with the carrier): GitHub's machine all the same, free (GitHub counts none
-    // of its minutes).
-    (config.routing.public_repos, config.routing.carriers) = (vec!["acme/site-public".into()], vec!["acme/app".into(), "acme/site-public".into()]);
-    run(&config, labelled("queued", 130, "acme/site-public", None, "superci/cpu=2"));
-    assert_eq!((job(130)["cloud"].as_str(), job(130)["usd_per_hour"].as_f64(), job(130)["public"].as_bool()), (Some("github"), Some(0.0), Some(true)), "{}", job(130));
+    // A public repository's job (allowed): GitHub's machine all the same, whatever its minutes (GitHub counts none
+    // of them).
+    config.routing.public_repos = vec!["acme/site-public".into()];
+    run(&config, labelled("queued", 130, "acme/site-public", None, "superci/cpu=2/relay"));
+    assert_eq!((relay(130)["place"].as_str(), relay(130)["routed"].as_str()), (Some("github"), Some("ubuntu-26.04")), "{}", relay(130));
     // (On another runner service, a public repository's job counts as any: its room this month is asked, and it goes
     // there or on.)
     let order = std::mem::replace(&mut config.routing.order, vec![Pool::of("blacksmith"), Pool::of("cloudflare")]);
-    run(&config, labelled("queued", 131, "acme/site-public", None, "superci/cpu=2"));
-    assert!(["blacksmith", "cloudflare"].contains(&job(131)["cloud"].as_str().unwrap_or_default()) && job(131)["public"] == true, "{}", job(131));
+    run(&config, labelled("queued", 131, "acme/site-public", None, "superci/cpu=2/relay"));
+    assert!(["blacksmith", "cloudflare"].contains(&relay(131)["place"].as_str().unwrap_or_default()), "{}", relay(131));
     config.routing.order = order;
-    // Past them, with no limit set: GitHub's machine at its price; for a public repository, free (GitHub counts none
-    // of its minutes).
+    // Past them, with no limit set: GitHub's machine.
     config.routing.order[0] = Pool { free: Some(false), ..Pool::of("github") };
-    assert_eq!((goes_as(&config, 128, "superci/cpu=2").as_str(), job(128)["usd_per_hour"].as_f64()), ("github", Some(0.36)));
-    public.set(true);
-    assert_eq!((goes_as(&config, 129, "superci/cpu=2").as_str(), job(129)["usd_per_hour"].as_f64()), ("github", Some(0.0)));
-    public.set(false);
+    assert_eq!(goes_as(&config, 128, "superci/cpu=2"), "github");
     config.routing.order[0] = Pool::of("github");
     // (Within the hour: nothing read again.)
     let asked = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
@@ -10067,6 +10013,176 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert!(j["cloud"] != "groundbox" && gone.0.calls.borrow().iter().filter(|c| c.1.ends_with("/dispatches")).count() == 1, "{j}");
 }
 
+/// A relay's exchange with GitHub as Test's relay had it (2026-12-13; its tokens, names and ids taken out, the job
+/// handed over cut to what a relay reads): its token, its session at the broker, the job request, its acknowledgement,
+/// the job acquired from the run service, ending it, and closing the session.
+const RELAY_RECORDED: &str = include_str!("fixtures/runner/relay.json");
+
+/// The recorded answer to one of a relay's calls, by its method and address (its query left out).
+fn relay_recorded(method: &str, url: &str) -> Option<Response> {
+    let all: serde_json::Value = serde_json::from_str(RELAY_RECORDED).unwrap();
+    let x = all.as_array().unwrap().iter().find(|x| x["method"] == method && x["url"] == url.split('?').next().unwrap_or_default())?;
+    let status = x["status"].as_u64().unwrap() as u16;
+    Some(match &x["answer"] { serde_json::Value::String(t) if t.is_empty() => Response::new(status, "application/json", ""), v => Response::new(status, "application/json", v.to_string()) })
+}
+
+/// The job handed over as recorded: of the run of `repo`, private or not.
+fn relay_job_message(repo: &str, private: bool) -> serde_json::Value {
+    let mut job: serde_json::Value = serde_json::from_slice(&relay_recorded("POST", "https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob").unwrap().body).unwrap();
+    for e in job["contextData"]["github"]["d"].as_array_mut().unwrap() {
+        match e["k"].as_str() {
+            Some("repository") => e["v"] = serde_json::json!(repo),
+            Some("event") => for r in e["v"]["d"][0]["v"]["d"].as_array_mut().unwrap() { if r["k"] == "private" { r["v"] = serde_json::json!(private) } else if r["k"] == "full_name" { r["v"] = serde_json::json!(repo) } },
+            _ => {}
+        }
+    }
+    job
+}
+
+/// The job handed over with nothing of its run (the relay then goes by GitHub's event).
+fn relay_job_message_of_its_run() -> serde_json::Value {
+    let mut job = relay_job_message("acme/app", false);
+    job["contextData"] = serde_json::json!({});
+    job
+}
+
+/// A relay's runner configuration as GitHub gives one: the runner service's, with GitHub's broker and token address.
+fn relay_jit() -> String {
+    let jit = superci_core::runner_service::jit_config("https://pipelinesghubeus25.actions.githubusercontent.com/abc", "relay");
+    let part = |v: &serde_json::Value| -> serde_json::Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
+    let mut all = part(&serde_json::json!(jit));
+    let (mut runner, mut creds) = (part(&all[".runner"]), part(&all[".credentials"]));
+    runner["ServerUrlV2"] = serde_json::json!("https://broker.actions.githubusercontent.com/");
+    creds["Data"]["AuthorizationUrl"] = serde_json::json!("https://pipelinesghubeus25.actions.githubusercontent.com/abc/_apis/oauth2/token");
+    (all[".runner"], all[".credentials"]) = (serde_json::json!(STANDARD.encode(runner.to_string())), serde_json::json!(STANDARD.encode(creds.to_string())));
+    STANDARD.encode(all.to_string())
+}
+
+/// GitHub's answers to a relay's runner: its registration, the latest runner's version, then the recorded exchange,
+/// the job handed over at once and with nothing of its run.
+fn relay_github(r: &Request, body: &str) -> Option<Response> {
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("POST", u) if u.ends_with("/actions/runners/generate-jitconfig") && body.contains("/relay") => answer(201, serde_json::json!({ "encoded_jit_config": relay_jit(), "runner": { "id": 77 } })),
+        ("POST", u) if u.ends_with("/generate-jitconfig") => None,
+        ("GET", "https://api.github.com/repos/actions/runner/releases/latest") => answer(200, serde_json::json!({ "tag_name": "v2.339.0" })),
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, relay_job_message_of_its_run()),
+        (m, u) => relay_recorded(m, u),
+    }
+}
+
+#[test]
+fn a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label() {
+    use std::cell::Cell;
+    // GitHub as a relay's runner meets it (recorded): a just-in-time runner, a token, a session at the broker, the
+    // job handed over (none, at first, or never), acknowledged, acquired from the run service (of the run of a
+    // repository, private or public) and ended through its own connection; and the organization's Apps (Blacksmith's
+    // installed) and plan, for a runner service's room.
+    let (empty, never, repo, private) = (Cell::new(0u32), Cell::new(false), RefCell::new("acme/app".to_string()), Cell::new(true));
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("GET", "https://broker.actions.githubusercontent.com/message") if never.get() || empty.get() > 0 => { empty.set(empty.get().saturating_sub(1)); Some(Response::new(202, "application/json", "")) }
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, relay_job_message(&repo.borrow(), private.get())),
+        _ if relay_github(r, body).is_some() => relay_github(r, body),
+        ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": "free" } })),
+        ("GET", u) if u.starts_with("https://api.github.com/orgs/acme/installations") => answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }] })),
+        ("DELETE", u) if u.contains("/actions/runners/") => Some(Response::new(204, "application/json", "")),
+        _ => None,
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
+    let run = |config: &Config, r: Request| run_label(&store, &clouds, &wakes, &cache, config, r);
+    let relay = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("relay:{id}")]).unwrap();
+    let ended = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).last().unwrap_or_default();
+    let calls = |what: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(what)).count();
+    // A relay for 4 CPUs: Blacksmith, first in the order, has that machine and room. The relay's runner registers
+    // under the relay's own label, takes the job, and ends it with Blacksmith's label for the job after it; no
+    // machine of SuperCI's, no job kept, its session closed.
+    assert_eq!(run(&config, labelled("queued", 1, "acme/app", None, "superci/cpu=4/relay")).status, 202);
+    let jit = clouds.0.calls.borrow().iter().find(|c| c.1.ends_with("/generate-jitconfig")).cloned().unwrap();
+    let jit: serde_json::Value = serde_json::from_str(&jit.2).unwrap();
+    assert_eq!((jit["labels"][0].as_str(), jit["name"].as_str().is_some_and(|n| n.ends_with("-relay-1"))), (Some("superci/cpu=4/relay"), true), "{jit}");
+    let done = ended();
+    assert_eq!((done["conclusion"].as_str(), done["outputs"]["runner"]["value"].as_str(), done["planId"].as_str(), done["jobId"].as_str()), (Some("succeeded"), Some("blacksmith-4vcpu-ubuntu-2404"), Some("a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba"), Some("20a7bc8d-af51-5fc6-b111-22ae73feea32")), "{done}");
+    let r = relay(1);
+    assert_eq!((r["state"].as_str(), r["asked"].as_str(), r["routed"].as_str(), r["place"].as_str()), (Some("routed"), Some("superci/cpu=4"), Some("blacksmith-4vcpu-ubuntu-2404"), Some("blacksmith")), "{r}");
+    assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("relay-live:1") && calls("DELETE") == 1 && store.3.borrow().contains_key("relay:1"), "kept a week, no longer live");
+    // (GitHub telling of it again, or of its end: nothing more.)
+    run(&config, labelled("queued", 1, "acme/app", None, "superci/cpu=4/relay"));
+    run(&config, labelled("completed", 1, "acme/app", Some("x"), "superci/cpu=4/relay"));
+    assert_eq!((calls("/generate-jitconfig"), relay(1)["state"].as_str()), (1, Some("routed")));
+    // GitHub's broker with no job at first: asked again until it hands one over.
+    empty.set(2);
+    run(&config, labelled("queued", 2, "acme/app", None, "superci/cpu=4/relay"));
+    assert_eq!(relay(2)["state"], "routed");
+    // A machine Blacksmith has not (6 CPUs): SuperCI's own label, for its own row to start.
+    run(&config, labelled("queued", 3, "acme/app", None, "superci/cpu=6/relay"));
+    assert_eq!((ended()["outputs"]["runner"]["value"].as_str(), relay(3)["place"].as_str()), (Some("superci/cpu=6"), Some("cloudflare")));
+    // Blacksmith running as many as its row allows, as GitHub tells of its jobs: the next row.
+    config.routing.order[0].max_jobs = Some(1);
+    store.0.borrow_mut().insert("vendor-live:acme:blacksmith:500".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
+    run(&config, labelled("queued", 4, "acme/app", None, "superci/cpu=4/relay"));
+    assert_eq!(relay(4)["place"], "cloudflare");
+    config.routing.order[0].max_jobs = None;
+    // A label that can never run: the relay fails, saying why on the run's page, and the job after it is skipped.
+    run(&config, labelled("queued", 5, "acme/app", None, "superci/cpu=999/relay"));
+    let done = ended();
+    assert_eq!((done["conclusion"].as_str(), relay(5)["state"].as_str()), (Some("failed"), Some("refused")), "{done}");
+    assert!(done["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("999")) && done["annotations"][0]["level"] == "failure", "{done}");
+    // A public repository not allowed on your own machines: Blacksmith's machine only; with none, the relay fails
+    // saying how to allow it.
+    *repo.borrow_mut() = "acme/site-public".into();
+    private.set(false);
+    run(&config, labelled("queued", 6, "acme/site-public", None, "superci/cpu=6/relay"));
+    assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("public repository")) && relay(6)["state"] == "refused", "{}", relay(6));
+    run(&config, labelled("queued", 7, "acme/site-public", None, "superci/cpu=4/relay"));
+    assert_eq!(relay(7)["routed"], "blacksmith-4vcpu-ubuntu-2404");
+    // Allowed: its own rows too.
+    config.routing.public_repos = vec!["acme/site-public".into()];
+    run(&config, labelled("queued", 8, "acme/site-public", None, "superci/cpu=6/relay"));
+    assert_eq!(relay(8)["routed"], "superci/cpu=6");
+    *repo.borrow_mut() = "acme/app".into();
+    private.set(true);
+    // A queue's rules: a repository pinned elsewhere, or a run its rules do not take, gets the label asked for back,
+    // and SuperCI's own path says why.
+    config.records.queues = vec![superci_core::plane::Queue { name: "vendor".into(), order: vec!["blacksmith".into()], allow: superci_core::plane::Allow { repos: vec!["acme/other".into()], ..Default::default() }, ..Default::default() }];
+    run(&config, labelled("queued", 9, "acme/app", None, "superci/queue=vendor/relay"));
+    assert_eq!((relay(9)["routed"].as_str(), relay(9)["note"].is_string()), (Some("superci/queue=vendor"), true), "{}", relay(9));
+    config.records.queues.clear();
+    // GitHub handing the runner no job: the relay fails, its runner taken out.
+    never.set(true);
+    let deleted = calls("DELETE");
+    run(&config, labelled("queued", 10, "acme/app", None, "superci/cpu=4/relay"));
+    assert!(relay(10)["state"] == "failed" && relay(10)["error"].as_str().is_some_and(|e| e.contains("no job")) && calls("DELETE") > deleted, "{}", relay(10));
+    never.set(false);
+    // Ended at GitHub before it was taken (cancelled): failed, said so.
+    store.0.borrow_mut().insert("relay:11".into(), serde_json::json!({ "job_id": 11, "repo": "acme/app", "installation_id": 42, "label": "superci/relay", "state": "queued", "at_ms": 1_790_000_000_000u64 }).to_string());
+    run(&config, labelled("completed", 11, "acme/app", None, "superci/relay"));
+    assert!(relay(11)["state"] == "failed" && relay(11)["error"].as_str().is_some_and(|e| e.contains("before the relay took it")), "{}", relay(11));
+    // The sweep: a relay whose later work never came is taken; one stopped part way has its runner taken out and is
+    // taken again, three times at most.
+    let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
+    let stuck = |id: u64, state: &str, ago: u64, tries: u32| {
+        store.0.borrow_mut().insert(format!("relay:{id}"), serde_json::json!({ "job_id": id, "repo": "acme/app", "installation_id": 42, "app_id": 99, "label": "superci/cpu=4/relay", "state": state, "at_ms": 1_790_000_000_000u64 - ago, "runner_id": 70, "tries": tries }).to_string());
+        store.0.borrow_mut().insert(format!("relay-live:{id}"), String::new());
+    };
+    stuck(12, "queued", 120_000, 0);
+    stuck(13, "taking", 600_000, 0);
+    stuck(14, "taking", 600_000, 2);
+    stuck(15, "taking", 10_000, 0);
+    stuck(16, "routed", 10_000, 0);
+    store.0.borrow_mut().insert("relay-live:17".into(), String::new());
+    sweep(&config);
+    assert_eq!((relay(12)["state"].as_str(), relay(13)["state"].as_str(), relay(13)["tries"].as_u64()), (Some("routed"), Some("routed"), Some(1)));
+    assert!(relay(14)["state"] == "failed" && relay(14)["error"].as_str().is_some_and(|e| e.contains("3 times")), "{}", relay(14));
+    assert_eq!(relay(15)["state"], "taking");
+    let live: Vec<String> = store.0.borrow().keys().filter(|k| k.starts_with("relay-live:")).cloned().collect();
+    assert_eq!(live, ["relay-live:15"]);
+}
+
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
 
 /// Every other test of this file, as written, run again for each call to a fake cloud and each store operation it
@@ -10080,6 +10196,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let tests: &[Swept] = tests![
         online_only_public_documents_and_a_yes_no_health,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
+        a_relay_job_routes_the_job_after_it_by_the_order_and_ends_with_its_label,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,

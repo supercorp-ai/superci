@@ -7545,12 +7545,9 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
     let form = |repo: &str, action: &str, label: &str, extra: &str| format!(r#"<form method="post" action="/routing"{}><input type="hidden" name="action" value="{action}"><input type="hidden" name="back" value="{}"><input type="hidden" name="repo" value="{}">{extra}<button class="button secondary sm">{label}</button></form>"#, if extra.is_empty() { "" } else { r#" target="_blank""# }, x.word, esc(repo));
     let mut all: Vec<String> = repos.unwrap_or_default().to_vec();
     for c in &carriers { if !all.iter().any(|r| r.eq_ignore_ascii_case(c)) { all.push(c.clone()) } }
-    // First the repositories with the carrier, then those whose jobs ask for SuperCI (seen lately) without it, then
-    // the rest; past eight, the rest folded away behind a search.
+    // First the repositories with the carrier, then the rest; past eight, the rest folded away behind a search.
     let has = |repo: &str| carriers.iter().any(|c| c.eq_ignore_ascii_case(repo));
-    let jobs = v.jobs();
-    let uses = |repo: &str| jobs.iter().any(|j| j["repo"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(repo)));
-    all.sort_by_key(|r| (!has(r), !uses(r), r.to_ascii_lowercase()));
+    all.sort_by_key(|r| (!has(r), r.to_ascii_lowercase()));
     let row = |repo: &String| {
         let (said, end) = if has(repo) { (pill("good", "Has the carrier"), form(repo, "carrier_remove", "Remove", "")) } else {
             let said = r#"<small>No carrier: its runs from a computer go to the next runner in their queue</small>"#.to_string();
@@ -7558,7 +7555,7 @@ fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option
         };
         format!(r#"<div class="pick" data-name="{}">{}<span><strong>{}</strong>{said}</span><span class="pick-end">{end}</span></div>"#, esc(&repo.to_ascii_lowercase()), logo("github", 32), esc(repo))
     };
-    let first = all.iter().take_while(|r| has(r) || uses(r)).count();
+    let first = all.iter().take_while(|r| has(r)).count();
     let rows = if all.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else if all.len() <= 8 { format!(r#"<div class="picks">{}</div>"#, all.iter().map(row).collect::<String>()) } else {
         let top = if first == 0 { String::new() } else { format!(r#"<div class="picks">{}</div>"#, all[..first].iter().map(row).collect::<String>()) };
         let rest = &all[first..];
@@ -10648,10 +10645,10 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
         assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
-        // On Providers: needing a carrier (none in any repository yet), its App to install first, taken out of the order;
-        // GitHub's own, with no App.
+        // On Providers: connected (jobs reach it through relays: nothing to set up in each repository), its App to
+        // install first, taken out of the order; GitHub's own, with no App.
         let card = |w: &str| service_card(&view, x(w));
-        assert!(card("blacksmith").contains("Needs a carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
+        assert!(card("blacksmith").contains("Connected") && !card("blacksmith").contains("carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
         assert!(card("groundbox").contains("Install its App") && card("groundbox").contains("Groundbox · taken out"));
         assert!(card("github").contains("own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"), "{}", card("github"));
         // Its own logo, as an image of its own.
@@ -10720,33 +10717,34 @@ mod tests {
         // it on (filled in); one with the carrier the App no longer sees, too. No list: a repository named instead.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web", "acme/old"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         let card = carriers_card(&repos, vendor("blacksmith").unwrap(), Some(&["acme/web".to_string(), "acme/app".to_string()]));
-        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "its jobs go to the next runner", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "its runs from a computer go to the next runner", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
         // (Those with the carrier first; eight or fewer: all shown, nothing folded.)
         assert!(card.find("acme/old") < card.find("acme/web") && card.find("acme/web") < card.find("acme/app") && !card.contains("owner/name") && !card.contains("<details"));
-        // Past eight: the carriers, then those whose jobs ask for SuperCI without it (marked), the rest folded behind
-        // a search; with neither, the rest open.
+        // Past eight: the carriers, the rest folded behind a search; with none, the rest open.
         let many: Vec<String> = (0..10).map(|i| format!("acme/r{i}")).collect();
         let used = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/r7"] }, "jobs": [{ "repo": "acme/r5", "state": "passed" }] })), ..view.clone() };
         let card = carriers_card(&used, vendor("github").unwrap(), Some(&many));
         let (top, rest) = card.split_once("<details").unwrap();
-        assert!(top.find("acme/r7") < top.find("acme/r5") && top.contains("Needs the carrier") && top.contains("Its jobs ask for SuperCI") && !top.contains("acme/r0"), "{top}");
-        assert!(rest.starts_with(r#" class="more"><summary>8 more repositories</summary><input class="dlg-search""#) && rest.contains("acme/r0") && rest.contains(r#"data-name="acme/r9""#), "{rest}");
+        assert!(top.contains("acme/r7") && !top.contains("acme/r5") && !top.contains("acme/r0"), "{top}");
+        assert!(rest.starts_with(r#" class="more"><summary>9 more repositories</summary><input class="dlg-search""#) && rest.contains("acme/r0") && rest.contains(r#"data-name="acme/r9""#), "{rest}");
         let card = carriers_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }, vendor("github").unwrap(), Some(&many));
         assert!(card.contains(r#"<details class="more" open><summary>10 more repositories</summary>"#), "{card}");
-        let most = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": (1..8).map(|i| format!("acme/r{i}")).collect::<Vec<_>>() }, "jobs": [{ "repo": "acme/r0" }] })), ..view.clone() };
+        let most = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": (0..8).map(|i| format!("acme/r{i}")).collect::<Vec<_>>() } })), ..view.clone() };
         let card = carriers_card(&most, vendor("github").unwrap(), Some(&many[..9]));
         assert!(card.contains(r#"<details class="more"><summary>1 more repository</summary>"#) && card.contains("acme/r8"), "{card}");
         assert!(carrier_link("acme/app", "release/1").starts_with("https://github.com/acme/app/new/release%2F1?filename=.github/workflows/superci.yml&value=%23%20SuperCI"));
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         assert!(carriers_card(&none, vendor("github").unwrap(), Some(&[])).contains("None yet") && carriers_card(&none, vendor("github").unwrap(), None).contains(r#"placeholder="owner/name""#));
-        // On its page (with the list), and on Providers: in how many repositories, or that it needs one.
+        // On its page (with the list): how a job reaches it, a relay in front of it with the label, then its carriers,
+        // for runs from a computer. One that takes no carried jobs: the relay alone.
         let (i, p) = repos.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
-        assert!(service_page(&repos, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[])).contains("<h2>Carriers</h2>"));
-        assert!(service_card(&repos, vendor("blacksmith").unwrap()).contains("its carrier in 2 repositories") && service_card(&none, vendor("github").unwrap()).contains("Needs a carrier"));
-        let one = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/web"] } })), ..view.clone() };
-        // (One that takes no carried jobs: no carrier said, none needed.)
-        assert!(!service_card(&none, vendor("avrea").unwrap()).contains("carrier") && !service_card(&one, vendor("avrea").unwrap()).contains("carrier"));
-        assert!(service_card(&one, vendor("github").unwrap()).contains("its carrier in 1 repository") && !service_page(&repos, vendor("avrea").unwrap(), i, &p, &HashMap::new(), None, None).contains("<h2>Carriers</h2>"));
+        let page_of = |w: &str| service_page(&repos, vendor(w).unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
+        let bs = page_of("blacksmith");
+        assert!(bs.contains("<h2>Jobs</h2>") && bs.contains("uses: supercorp-ai/superci/.github/workflows/relay.yml@v0") && bs.contains("with: { runs-on: superci }") && bs.contains("runs-on: ${{ needs.superci.outputs.runner }}") && bs.contains("<h2>Runs from a computer</h2>"), "{bs}");
+        assert!(bs.find("<h2>Jobs</h2>") < bs.find("<h2>Runs from a computer</h2>"));
+        assert!(page_of("avrea").contains("<h2>Jobs</h2>") && !page_of("avrea").contains("<h2>Runs from a computer</h2>"));
+        // (On Providers: nothing of carriers, however many repositories have one.)
+        assert!(!service_card(&repos, vendor("blacksmith").unwrap()).contains("carrier") && !service_card(&none, vendor("github").unwrap()).contains("carrier"));
         // Taken out of the order: said so, and no menu.
         let off = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }, { "cloud": "groundbox", "off": true }] } })), ..view.clone() };
         let gb = service_page(&off, vendor("groundbox").unwrap(), 1, &Pool { off: true, ..Pool::of("groundbox") }, &HashMap::new(), None, None);

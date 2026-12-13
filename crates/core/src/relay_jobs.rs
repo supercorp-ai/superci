@@ -21,8 +21,10 @@ pub struct Relay {
     pub label: String,
     #[serde(default)] pub name: String,
     #[serde(default)] pub workflow: String,
-    /// queued, taking, routed, failed.
+    /// queued, taking, routed, refused (its label can never run), failed.
     pub state: String,
+    /// How many times it was taken (again, by the sweep, when an earlier try never ended).
+    #[serde(default, skip_serializing_if = "is_zero")] pub tries: u32,
     pub at_ms: u64,
     /// When GitHub made the job, and when the relay ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub queued_ms: Option<u64>,
@@ -39,8 +41,17 @@ pub struct Relay {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub steps: Vec<(String, u64)>,
 }
 
-/// How long the relay's runner waits for GitHub to hand it a job.
+fn is_zero(n: &u32) -> bool { *n == 0 }
+
+/// How long the relay's runner waits for GitHub to hand it a job, and how many times it asks at most.
 const RELAY_WAIT_MS: u64 = 20_000;
+const RELAY_ASKS: u32 = 10;
+/// How long a relay is kept once it ended; how long one not ended may be before the sweep takes it again (queued: its
+/// later work never came; taking: it stopped part way), and how many tries it gets.
+const RELAY_KEPT_MS: u64 = 7 * 86_400_000;
+const RELAY_QUEUED_MS: u64 = 60_000;
+const RELAY_TAKING_MS: u64 = 180_000;
+const RELAY_TRIES: u32 = 3;
 /// How long the latest runner version is kept, once read.
 const VERSION_KEPT_MS: u64 = 6 * 3_600_000;
 
@@ -59,8 +70,9 @@ impl<'a> ControlPlane<'a> {
         let key = format!("relay:{}", ev.job_id);
         let r = Relay { job_id: ev.job_id, run_id: ev.run_id, repo: ev.repo.clone(), installation_id: ev.installation_id, app_id: Some(app.id), public: ev.public,
             label: ev.label.clone(), name: ev.name.clone(), workflow: ev.workflow.clone(), state: "queued".into(), at_ms: self.clock.now_ms(), queued_ms: ev.created_ms, ..Default::default() };
-        // (Once, however many deliveries of the event come.)
+        // (Once, however many deliveries of the event come; marked live for the sweep until it ends.)
         if !self.store.put_if_absent(&key, crate::io::json(&r)).await? { return Ok(()) }
+        self.store.put_until(&format!("relay-live:{}", ev.job_id), String::new(), r.at_ms + RELAY_KEPT_MS).await?;
         if self.timer.later(&format!("relay {}", ev.job_id)) { return Ok(()) }
         self.relay(&key).await
     }
@@ -72,10 +84,53 @@ impl<'a> ControlPlane<'a> {
         if r.state == "queued" || r.state == "taking" {
             r.state = "failed".into();
             r.error.get_or_insert_with(|| format!("ended at GitHub ({}) before the relay took it", ev.conclusion.as_deref().unwrap_or("cancelled")));
-            r.ended_ms = Some(self.clock.now_ms());
-            put_json(self.store, &key, &r).await?;
+            self.relay_end(&key, &mut r).await?;
         }
         Ok(())
+    }
+
+    /// A relay that ended: kept a week, no longer live.
+    async fn relay_end(&self, key: &str, r: &mut Relay) -> Result<()> {
+        let now = self.clock.now_ms();
+        r.ended_ms = Some(now);
+        self.store.put_until(key, crate::io::json(&*r), now + RELAY_KEPT_MS).await?;
+        self.store.delete(&format!("relay-live:{}", r.job_id)).await
+    }
+
+    /// From the sweep: each relay not ended. One whose later work never came is taken now; one stopped part way
+    /// has its runner taken out and is taken again, a few times at most.
+    pub(super) async fn relays_left(&self) -> Result<()> {
+        let now = self.clock.now_ms();
+        for (live, _) in self.store.list("relay-live:").await? {
+            let key = format!("relay:{}", live.trim_start_matches("relay-live:"));
+            let Some(mut r) = get_json::<Relay>(self.store, &key).await? else { self.store.delete(&live).await?; continue };
+            let since = now.saturating_sub(r.at_ms);
+            match r.state.as_str() {
+                "queued" if since >= RELAY_QUEUED_MS => self.relay(&key).await?,
+                "taking" if since >= RELAY_TAKING_MS => {
+                    self.relay_unregister(&r).await;
+                    r.runner_id = None;
+                    if r.tries + 1 >= RELAY_TRIES {
+                        r.state = "failed".into();
+                        r.error = Some(format!("stopped part way {} times", r.tries + 1));
+                        self.relay_end(&key, &mut r).await?;
+                    } else {
+                        (r.state, r.tries, r.at_ms) = ("queued".into(), r.tries + 1, now);
+                        put_json(self.store, &key, &r).await?;
+                        self.relay(&key).await?;
+                    }
+                }
+                "queued" | "taking" => {}
+                _ => self.store.delete(&live).await?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes a relay's runner out at GitHub (it keeps an idle just-in-time runner registered).
+    async fn relay_unregister(&self, r: &Relay) {
+        let (Some(id), Some(app)) = (r.runner_id, r.app_id.and_then(|id| self.config.apps().find(|a| a.id == id)).or(self.config.app.as_ref())) else { return };
+        if let Ok(token) = self.installation_token(app, r.installation_id).await { let _ = github::delete_runner(self.http, &app.api(), &token, &Self::owner_of(app), &r.repo, id).await; }
     }
 
     fn relay_step(&self, r: &mut Relay, what: &str) { r.steps.push((what.to_string(), self.clock.now_ms().saturating_sub(r.at_ms))) }
@@ -99,13 +154,10 @@ impl<'a> ControlPlane<'a> {
         if let Err(e) = taken {
             r.state = "failed".into();
             r.error = Some(e);
-            // (Its runner, if it took no job, is taken out: GitHub keeps an idle just-in-time runner.)
-            if let Some(id) = r.runner_id {
-                if let Ok(token) = self.installation_token(app, r.installation_id).await { let _ = github::delete_runner(self.http, &app.api(), &token, &owner, &r.repo, id).await; }
-            }
+            // (Its runner, if it took no job, is taken out.)
+            self.relay_unregister(&r).await;
         }
-        r.ended_ms = Some(self.clock.now_ms());
-        put_json(self.store, key, &r).await
+        self.relay_end(key, &mut r).await
     }
 
     async fn runner_version(&self, api: &str) -> String {
@@ -127,9 +179,11 @@ impl<'a> ControlPlane<'a> {
         self.relay_step(r, "session");
         let done: Result<()> = async {
             let until = self.clock.now_ms() + RELAY_WAIT_MS;
+            let mut asks = 0;
             let req = loop {
                 if let Some(req) = relay::message(self.http, &mut broker, &token, &session, &version).await? { break req }
-                if self.clock.now_ms() >= until { return Err(format!("GitHub handed the relay's runner no job in {} s", RELAY_WAIT_MS / 1000)) }
+                asks += 1;
+                if self.clock.now_ms() >= until || asks >= RELAY_ASKS { return Err(format!("GitHub handed the relay's runner no job in {} s", RELAY_WAIT_MS / 1000)) }
             };
             self.relay_step(r, "message");
             if let Err(e) = relay::acknowledge(self.http, &broker, &token, &session, &version, &req).await { r.note = Some(format!("acknowledge: {e}")) }
