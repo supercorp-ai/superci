@@ -18,7 +18,9 @@ const LAYERS_PORT: u16 = 81;
 
 /// An image's layers to unpack: each one's digest, and the folder taken from it alone (empty: all of it).
 #[derive(Clone, Debug)]
-pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String }
+/// (`into`: the folder its files go under, none: the root; `touch`: empty files made once it is unpacked; `codeql`: the
+/// CodeQL GitHub's image has, `<version>/<arch>` as its tool cache keeps it, when its image says.)
+pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String, pub into: String, pub touch: Vec<String>, pub codeql: Option<String> }
 
 /// Where a registry is asked: `https://HOST`, or in a debug build `SUPERCI_HOST_REGISTRY` (a test's own registry, for
 /// every name).
@@ -133,24 +135,59 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
-    Ok(Layers { digest, layers, only: only.to_string() })
+    let codeql = m["annotations"]["dev.superci.codeql"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
+    Ok(Layers { digest, layers, only: only.to_string(), into: String::new(), touch: vec![], codeql })
+}
+
+#[cfg(debug_assertions)]
+fn github_api() -> String { std::env::var("SUPERCI_HOST_GITHUB").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| "https://api.github.com".into()) }
+#[cfg(not(debug_assertions))]
+fn github_api() -> String { "https://api.github.com".into() }
+
+/// GitHub's CodeQL bundle (`version/arch` as an image says it; x64 alone has one), fetched from GitHub by this computer
+/// (its terms allow no copies given on, so no image carries it), checked by the digest GitHub says, and put where
+/// GitHub's image keeps it: its tool cache, with the files that say it is whole.
+pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
+    let (version, arch) = at.split_once('/').filter(|(v, a)| *a == "x64" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+        .ok_or_else(|| format!("no CodeQL bundle for {at}"))?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(600))).build().into();
+    let release: serde_json::Value = agent.get(&format!("{}/repos/github/codeql-action/releases/tags/codeql-bundle-v{version}", github_api())).header("accept", "application/vnd.github+json").call().step().map_err(|e| format!("CodeQL {version}: {e}"))?
+        .body_mut().read_json().step().map_err(|e| format!("CodeQL {version}: {e}"))?;
+    let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == "codeql-bundle-linux64.tar.gz").ok_or_else(|| format!("CodeQL {version}: GitHub has no bundle for it"))?;
+    let (d, url) = (asset["digest"].as_str().unwrap_or_default().to_string(), asset["browser_download_url"].as_str().unwrap_or_default().to_string());
+    if !d.starts_with("sha256:") { return Err(format!("CodeQL {version}: GitHub says no digest for its bundle")) }
+    std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
+    let file = blobs.join(d.replace(':', "-"));
+    if !file.exists() {
+        eprintln!("Getting CodeQL {version} from GitHub.");
+        let mut r = agent.get(&url).call().step().map_err(|e| format!("CodeQL {version}: {e}"))?;
+        if r.status() != 200 { return Err(format!("CodeQL {version}: {}", r.status())) }
+        keep(r.body_mut().with_config().limit(u64::MAX).reader(), &format!("CodeQL {version}"), &d, &file)?;
+    }
+    let into = format!("opt/hostedtoolcache/CodeQL/{version}/x64");
+    Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, codeql: None })
 }
 
 /// A layer fetched into `file`, checked by its digest `d`.
 fn fetch(reg: &mut Registry, reference: &str, d: &str, file: &Path) -> Result<(), String> {
     let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
     if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
+    keep(r.body_mut().with_config().limit(u64::MAX).reader(), &format!("{reference}: layer {d}"), d, file)
+}
+
+/// What `body` gives kept in `file`, when its digest is `d` (`what`: it, for what is said when not).
+fn keep(mut body: impl Read, what: &str, d: &str, file: &Path) -> Result<(), String> {
     let part = file.with_extension("part");
     let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
-    let (mut hash, mut b, mut body) = (Sha256::new(), vec![0; 1 << 20], r.body_mut().with_config().limit(u64::MAX).reader());
+    let (mut hash, mut b) = (Sha256::new(), vec![0; 1 << 20]);
     loop {
-        let n = body.read(&mut b).step().map_err(|e| format!("{reference}: layer {d}: {e}"))?;
+        let n = body.read(&mut b).step().map_err(|e| format!("{what}: {e}"))?;
         if n == 0 { break }
         hash.update(&b[..n]);
         out.write_all(&b[..n]).step().map_err(|e| e.to_string())?;
     }
     let got = format!("sha256:{:x}", hash.finalize());
-    if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{reference}: layer {d} came as {got}")) }
+    if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{what} came as {got}")) }
     std::fs::rename(&part, file).step().map_err(|e| e.to_string())
 }
 
@@ -188,7 +225,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     let part = disk.with_extension("part");
     std::fs::File::create(&part).and_then(|f| f.set_len((size * 4).max(4 << 30).next_multiple_of(1 << 20))).step().map_err(|e| e.to_string())?;
     let at = serve_blobs(blobs.to_path_buf()).step().map_err(|e| e.to_string())?;
-    let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only })).collect::<Vec<_>>()).collect();
+    let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only, "into": i.into, "touch": i.touch })).collect::<Vec<_>>()).collect();
     let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
     let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;

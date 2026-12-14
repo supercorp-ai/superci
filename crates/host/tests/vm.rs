@@ -330,3 +330,98 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
 fn kept_log(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
     std::fs::read_dir(folder.join("logs")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&format!("-{name}.log")))).unwrap_or_default()
 }
+
+/// A tar.gz of `files` (path, contents), made by the system's tar: its bytes and digest.
+fn targz(files: &[(&str, &str)]) -> (Vec<u8>, String) {
+    let dir = temp("targz");
+    for (p, c) in files { let at = dir.join("in").join(p); std::fs::create_dir_all(at.parent().unwrap()).unwrap(); std::fs::write(at, c).unwrap() }
+    let out = dir.join("out.tar.gz");
+    assert!(Command::new("tar").args(["-czf", out.to_str().unwrap(), "-C", dir.join("in").to_str().unwrap(), "."]).status().unwrap().success());
+    let bytes = std::fs::read(&out).unwrap();
+    let sum = String::from_utf8(Command::new("sha256sum").arg(&out).output().unwrap().stdout).unwrap();
+    (bytes, format!("sha256:{}", sum.split_whitespace().next().unwrap()))
+}
+
+/// A stand-in for a registry and GitHub's API at once: each path's status and body, changed as a test goes.
+fn stand_in(routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>>) -> String {
+    use std::io::Write;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    std::thread::spawn(move || for c in l.incoming().flatten() {
+        let routes = routes.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = r.read_line(&mut first);
+            loop { let mut h = String::new(); if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() { break } }
+            let path = first.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let (status, body) = routes.lock().unwrap().get(&path).cloned().unwrap_or((404, br#"{"message":"Not Found"}"#.to_vec()));
+            let mut c = c;
+            let _ = c.write_all(&[format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes(), body].concat());
+        });
+    });
+    url
+}
+
+/// GitHub's CodeQL, where the image says GitHub's has it: fetched from GitHub by the computer itself (no image carries
+/// it), checked by the digest GitHub says, and put in the disk's tool cache as GitHub's image keeps it; each way that
+/// can fail said, and no disk made.
+#[test]
+fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
+    let Some(kit) = kit() else { return };
+    let routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>> = Default::default();
+    let url = stand_in(routes.clone());
+    let (layer, layer_digest) = targz(&[("etc/passwd", "root:x:0:0:root:/root:/bin/bash\n"), ("etc/group", "root:x:0:\n")]);
+    let (bundle, bundle_digest) = targz(&[("codeql/codeql", "#!/bin/sh\necho codeql\n")]);
+    let manifest = |codeql: &str| serde_json::json!({ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": layer_digest, "size": layer.len() }],
+        "annotations": { "dev.superci.codeql": codeql } }).to_string().into_bytes();
+    let release = |digest: Option<&str>, at: &str| serde_json::json!({ "assets": [{ "name": "codeql-bundle-linux64.tar.gz", "digest": digest, "browser_download_url": format!("{url}{at}") }] }).to_string().into_bytes();
+    let (man, tag) = ("/v2/actions/actions-runner/manifests/latest".to_string(), "/repos/github/codeql-action/releases/tags/codeql-bundle-v2.27.6".to_string());
+    {
+        let mut r = routes.lock().unwrap();
+        r.insert(format!("/v2/actions/actions-runner/blobs/{layer_digest}"), (200, layer.clone()));
+        r.insert("/bundle".into(), (200, bundle.clone()));
+        r.insert("/broken".into(), (500, vec![]));
+    }
+    let folder = temp("codeql");
+    let disk = |github: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
+            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let set = |m: &str, rel: Option<(u16, Vec<u8>)>| {
+        let mut r = routes.lock().unwrap();
+        r.insert(man.clone(), (200, manifest(m)));
+        match rel { Some(v) => { r.insert(tag.clone(), v); } None => { r.remove(&tag); } }
+    };
+    for (codeql, rel, github, says) in [
+        ("2.27.6/arm64", None, url.as_str(), "no CodeQL bundle for 2.27.6/arm64"),
+        ("x64", None, url.as_str(), "no CodeQL bundle for x64"),
+        ("/x64", None, url.as_str(), "no CodeQL bundle for /x64"),
+        ("a;b/x64", None, url.as_str(), "no CodeQL bundle for a;b/x64"),
+        ("2.27.6/x64", None, "http://127.0.0.1:9", "CodeQL 2.27.6: "),
+        ("2.27.6/x64", Some((200, b"not json".to_vec())), url.as_str(), "CodeQL 2.27.6: "),
+        ("2.27.6/x64", None, url.as_str(), "CodeQL 2.27.6: GitHub has no bundle for it"),
+        ("2.27.6/x64", Some((200, release(None, "/bundle"))), url.as_str(), "GitHub says no digest for its bundle"),
+        ("2.27.6/x64", Some((200, release(Some(&bundle_digest), "/broken"))), url.as_str(), "CodeQL 2.27.6: 500"),
+        ("2.27.6/x64", Some((200, serde_json::json!({ "assets": [{ "name": "codeql-bundle-linux64.tar.gz", "digest": bundle_digest, "browser_download_url": "http://127.0.0.1:9/x" }] }).to_string().into_bytes())), url.as_str(), "CodeQL 2.27.6: "),
+        ("2.27.6/x64", Some((200, release(Some(&format!("sha256:{}", "0".repeat(64))), "/bundle"))), url.as_str(), &format!("CodeQL 2.27.6 came as {bundle_digest}")),
+    ] {
+        set(codeql, rel);
+        let (made, _, said) = disk(github);
+        assert!(!made && said.contains(says), "{codeql}: {said}");
+        assert!(std::fs::read_dir(folder.join("disks")).map_or(true, |d| d.count() == 0), "{said}");
+    }
+    // Fetched, checked and put in the tool cache, with the files that say it is whole; made again, fetched no more.
+    set("2.27.6/x64", Some((200, release(Some(&bundle_digest), "/bundle"))));
+    let (made, path, said) = disk(&url);
+    assert!(made && said.contains("Getting CodeQL 2.27.6 from GitHub."), "{said}");
+    let ls = |p: &str| String::from_utf8_lossy(&Command::new("debugfs").args(["-R", &format!("ls -p {p}"), &path]).output().unwrap().stdout).to_string();
+    assert!(ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql").contains("/codeql/"), "{}", ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql"));
+    let cached = ls("/opt/hostedtoolcache/CodeQL/2.27.6");
+    assert!(cached.contains("/x64.complete/") && ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64").contains("/pinned-version/"), "{cached}");
+    routes.lock().unwrap().remove("/bundle");
+    let (made, _, said) = disk(&url);
+    assert!(made && !said.contains("Getting CodeQL"), "{said}");
+}

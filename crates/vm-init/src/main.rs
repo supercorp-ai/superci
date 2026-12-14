@@ -89,6 +89,14 @@ mod linux {
     }
 
     #[test]
+    fn a_layers_folder_and_files_are_inside_the_image_or_refused() {
+        use crate::disks::inside;
+        use std::path::Path;
+        assert_eq!((inside(""), inside("opt/hostedtoolcache/CodeQL/2.27.6/x64")), (Ok(Path::new("")), Ok(Path::new("opt/hostedtoolcache/CodeQL/2.27.6/x64"))));
+        for out in ["../etc", "/etc", "opt/../../etc"] { assert!(inside(out).is_err(), "{out}") }
+    }
+
+    #[test]
     fn only_the_foreground_jobs_exit_ends_the_wait() {
         let mut events = [Ok((7, 0)), Err(std::io::Error::from_raw_os_error(libc::EINTR)), Ok((9, 3 << 8))].into_iter();
         assert_eq!(reap_until(9, || events.next().unwrap()).unwrap().code(), Some(3));
@@ -271,7 +279,13 @@ mod disks {
             let layers = said["layers"].as_array().cloned().unwrap_or_default();
             // (Each layer said as it is done: a long build shows how far it is.)
             let n = layers.iter().enumerate().try_fold(0, |n, (i, layer)| {
-                let got = unpack(layer["url"].as_str().unwrap_or_default(), layer["only"].as_str().unwrap_or_default(), Path::new("/image"))?;
+                // (Under its folder, when it says one: CodeQL's bundle, in the tool cache; then the files that say so.)
+                let into = Path::new("/image").join(inside(layer["into"].as_str().unwrap_or_default())?);
+                std::fs::create_dir_all(&into).step().map_err(|e| format!("{}: {e}", into.display()))?;
+                let got = unpack(layer["url"].as_str().unwrap_or_default(), layer["only"].as_str().unwrap_or_default(), &into)?;
+                for t in layer["touch"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    std::fs::write(Path::new("/image").join(inside(t)?), "").step().map_err(|e| format!("{t}: {e}"))?;
+                }
                 println!("layer {} of {} unpacked", i + 1, layers.len());
                 Ok::<u64, String>(n + got)
             })?;
@@ -284,6 +298,12 @@ mod disks {
         // SAFETY: sync(2) and umount(2).
         unsafe { libc::sync(); libc::umount(c("/image").as_ptr()) };
         Some(done.map(|n| format!("build: {disk} made, {n} files")).map_err(|e| format!("build: {e}")))
+    }
+
+    /// A path inside the image as a layer says it (none: its root); one that would leave it, refused.
+    pub(crate) fn inside(path: &str) -> Result<&Path, String> {
+        let p = Path::new(path);
+        if p.components().all(|c| matches!(c, Component::Normal(_))) { Ok(p) } else { Err(format!("{path}: not inside the image")) }
     }
 
     /// Installs the packages while the image is writable, using its own distribution's signed apt indexes.

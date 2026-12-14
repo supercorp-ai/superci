@@ -659,6 +659,8 @@ fn disk(args: &Args) -> Result<()> {
     let blobs = folder.join("blobs");
     let pull = |r: &str, only: &str| { eprintln!("Pulling {r}."); image::pull(r, only, &blobs).map_err(Fail::Failed) };
     let mut images = vec![pull(image, "")?];
+    // (GitHub's CodeQL, where its image says GitHub's has it: fetched from GitHub by this computer itself.)
+    if let Some(at) = images[0].codeql.clone() { images.push(image::codeql(&at, &blobs).map_err(Fail::Failed).step()?) }
     if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
     let made = image::disk(&kit, &images, &blobs, &folder.join("disks"), packages).map_err(Fail::Failed).step()?;
