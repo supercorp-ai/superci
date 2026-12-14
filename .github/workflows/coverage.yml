@@ -285,6 +285,8 @@ jobs:
     # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 60
+    # (actions: read, for the parts' list this run made.)
+    permissions: { contents: read, actions: read }
     strategy:
       fail-fast: false
       matrix:
@@ -302,12 +304,18 @@ jobs:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
           save-rust-cache: ${{ matrix.save }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: coverage-parts
-          # (Outside the checkout: supercov counts what is in it as the source a run measured, and each part's would
-          # differ.)
-          path: ${{ runner.temp }}/parts
+      # (Through GitHub's API with gh, not the download-artifact action: ~60 parts setting up at once had GitHub refuse
+      # that action's download with 429, failing a part before its first step. Outside the checkout: supercov counts
+      # what is in it as the source a run measured, and each part's would differ.)
+      - name: The parts' list
+        env: { GH_TOKEN: "${{ github.token }}" }
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n coverage-parts -D "$RUNNER_TEMP/parts" && exit 0
+            rm -rf "$RUNNER_TEMP/parts"; echo "Not got ($i of 5), again in 20 s."; sleep 20
+          done
+          exit 1
       - name: Measure part ${{ matrix.part }} on ${{ matrix.arch }}
         env:
           SUPERCI_SWEEP_FAULTS: "1"
