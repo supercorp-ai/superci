@@ -1764,7 +1764,8 @@ fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
             for path in ["/v2/library/alpine/manifests/3", &layer] { let _ = agent.get(&format!("{mirror}{path}")).call(); }
             // (Asked again once it is kept, to be given from the computer: it is kept just after it is given on.)
             let kept = format!("sha256-{}", sha(b"a layer").trim_start_matches("sha256:"));
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            // (Four runs at once on a busy runner: a second was not always enough.)
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !found(&node_dir, &kept) && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)) }
             let _ = agent.get(&format!("{mirror}{layer}")).call();
         }

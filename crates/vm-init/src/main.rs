@@ -41,9 +41,8 @@ mod linux {
         mounts(true);
         console();
         // (Both opened now: the job's root, switched to later, need not have them.)
-        if let (Ok(out), Ok(info)) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo")) {
-            std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
-        }
+        let (out, info) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"));
+        std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
         let network = network();
         say(&format!("network: {network}"));
         let config = config();
@@ -73,7 +72,9 @@ mod linux {
     /// What the job uses of the VM's memory, said each `every` on the VM's second console (`/dev/hvc1`, where its
     /// computer gives one: a Mac's), in MB, a line each: the computer gives the VM back what it no longer needs (its
     /// file cache beyond that) and keeps it. Ends when it can say no more.
-    fn memory_reports(mut out: impl Write, mut info: impl Read + std::io::Seek, every: Duration) {
+    fn memory_reports(out: std::io::Result<impl Write>, info: std::io::Result<impl Read + std::io::Seek>, every: Duration) {
+        // (No second console, as where its computer gives none: nothing to say.)
+        let (Ok(mut out), Ok(mut info)) = (out, info) else { return };
         loop {
             let mut said = String::new();
             let read = info.rewind().and_then(|()| info.read_to_string(&mut said));
@@ -99,13 +100,16 @@ mod linux {
         }
         let info = "MemTotal:       16384000 kB\nMemFree:          1000 kB\nMemAvailable:   12288000 kB\n";
         let mut console = Console(vec![], 2);
-        memory_reports(&mut console, std::io::Cursor::new(info.as_bytes().to_vec()), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(info.as_bytes().to_vec())), Duration::ZERO);
         assert_eq!(String::from_utf8(console.0).unwrap(), "4000\n4000\n");
         // Its meminfo unreadable, or without either line: nothing said.
         let mut console = Console(vec![], 2);
-        memory_reports(&mut console, std::io::Cursor::new(vec![0xff]), Duration::ZERO);
-        memory_reports(&mut console, std::io::Cursor::new(b"MemTotal: 1 kB\n".to_vec()), Duration::ZERO);
-        memory_reports(&mut console, std::io::Cursor::new(b"MemAvailable: 1 kB\n".to_vec()), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(vec![0xff])), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(b"MemTotal: 1 kB\n".to_vec())), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(b"MemAvailable: 1 kB\n".to_vec())), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(b"MemTotal:\nMemAvailable: 1 kB\n".to_vec())), Duration::ZERO);
+        // (No second console, or no meminfo: nothing said.)
+        memory_reports(Err::<&mut Console, _>(std::io::ErrorKind::NotFound.into()), Ok(std::io::Cursor::new(info.as_bytes().to_vec())), Duration::ZERO);
         assert!(console.0.is_empty());
         assert_eq!(used_mb("MemTotal: 1024 kB\nMemAvailable: 4096 kB"), Some(0));
     }

@@ -383,7 +383,8 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     // The most memory each of its ended jobs used, as its VM said: kept with the job (see `history`).
     for (name, mb) in v["peaks"].as_object().into_iter().flatten() {
         let (Some(mb), Some((_, _, o))) = (mb.as_u64(), mine.iter().find(|(_, _, o)| o.name == *name)) else { continue };
-        crate::history::peak(store, o.job.trim_start_matches("job:"), mb, now).await?;
+        // (A peak not kept loses only that line of the job's record: the computer's ask goes on.)
+        let _ = crate::history::peak(store, o.job.trim_start_matches("job:"), mb, now).await;
     }
     for (key, kept, offer) in &mine {
         let mut offer = offer.clone();
