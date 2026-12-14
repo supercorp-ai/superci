@@ -624,7 +624,9 @@ ExecStart=/run/superci/superci-init memory
         let args = [c(SYSTEMD), c("--unit=multi-user.target"), c("--show-status=false")];
         let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
         ptrs.push(std::ptr::null());
-        let envp: [*const libc::c_char; 1] = [std::ptr::null()];
+        // (A plain terminal: systemd asks a console it takes for a terminal of its size and colors, into the job's log.)
+        let term = c("TERM=dumb");
+        let envp: [*const libc::c_char; 2] = [term.as_ptr(), std::ptr::null()];
         // SAFETY: execve(2) with null-terminated arrays of valid strings; returns only on failure.
         unsafe { libc::execve(ptrs[0], ptrs.as_ptr(), envp.as_ptr()) };
         Err(format!("not started: {}", std::io::Error::last_os_error()))

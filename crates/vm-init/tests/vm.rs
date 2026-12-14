@@ -665,6 +665,7 @@ fn a_layer_goes_under_the_folder_it_says_with_the_files_it_says() {
     }
 }
 
+/// (iptables the legacy way: the Linux VMs' kernel, Cloud Hypervisor's, has no nf_tables.)
 /// An Ubuntu 26.04 image with systemd, Docker, a sysctl of GitHub's and a unit not enabled, made with Docker (CI's) from
 /// Ubuntu's own: its files as one layer. None where there is no Docker (then skipped, unless this run skips nothing).
 fn systemd_image() -> Option<Vec<u8>> {
@@ -677,7 +678,7 @@ fn systemd_image() -> Option<Vec<u8>> {
         let dir = folder("systemd-image");
         let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
         std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && update-alternatives --set iptables /usr/sbin/iptables-legacy && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
 RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
  && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
 "#)).unwrap();
