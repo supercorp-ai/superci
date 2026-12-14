@@ -14,7 +14,7 @@ out, arch = sys.argv[1], sys.argv[2]
 # Never in the image: the system's live folders, the runner (superci-host puts its own), the machine's own state.
 LEFT_OUT = [
     "proc", "sys", "dev", "run", "tmp", "mnt", "boot", "lost+found", "media", "srv", "snap", "swapfile",
-    "home/runner/work", "home/runner/actions-runner", "home/runner/.ssh", "root/.ssh", "home/runner/.docker/config.json",
+    "home/runner/work", "home/runner/actions-runner", "home/runner/.ssh", "root/.ssh", "root/.azure", "home/runner/.docker/config.json",
     "opt/hca", "opt/runner-cache", "opt/volume-initializer", "opt/post-generation",
     "var/lib/waagent", "var/lib/cloud", "var/lib/docker", "var/lib/containerd", "var/log", "var/tmp", "var/cache/apt/archives",
     "etc/ssh/ssh_host_*", "etc/machine-id", "var/lib/dbus/machine-id", "etc/hostname", "etc/hosts", "etc/resolv.conf",
