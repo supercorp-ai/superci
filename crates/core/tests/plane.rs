@@ -6222,6 +6222,11 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     let (status, got) = call("copy-get", serde_json::json!({ "token": github_job_token_scp(reads, "77", "Actions.Results:5e1f-run:2-job"), "name": "tests" }));
     assert!(status == 200 && got["size"] == 9 && got["pieces"][0]["url"].as_str().unwrap().contains("/p0?"), "{got}");
     assert_eq!(call("copy-get", serde_json::json!({ "token": github_job_token_scp(writes, "77", "Actions.Results:77aa-run:1-job"), "name": "tests" })).0, 404);
+    // A job of the run in another region is not: GitHub's is quicker there, and crossing regions costs.
+    let north = "machine-cache-link-00000000north";
+    store.0.borrow_mut().insert(format!("cachem:{north}"), serde_json::json!({ "region": "eu-north-1", "arch": "x86_64", "until": u64::MAX / 4, "runner": "" }).to_string());
+    let elsewhere = run(Request::new("POST", &format!("{PLANE_URL}/cache/{north}/copy-get")).with_body(serde_json::json!({ "token": job, "name": "tests" }).to_string()));
+    assert_eq!((elsewhere.status, json(&elsewhere)["why"].as_str().unwrap_or_default().starts_with("the copy is in ")), (404, true), "{}", elsewhere.body_text());
     assert_eq!(call("copy-delete", serde_json::json!({ "token": job, "name": "tests" })), (200, serde_json::json!({ "ok": true, "removed": 1 })));
     assert_eq!(call("copy-get", serde_json::json!({ "token": job, "name": "tests" })).0, 404, "deleted");
     // On a machine whose region makes no address: no link to write or read its pieces.
