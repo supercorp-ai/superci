@@ -3914,9 +3914,9 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
         j["images"] = serde_json::json!({});
         store.insert(key, j.to_string());
     }
+    // (The page before says "Docker images": its going is waited for.)
     b.goto(&page);
-    b.wait(&shows("Status"));
-    assert!(!b.text("main").contains("Docker images"), "{}", b.text("main"));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Docker images')", shows("Status")));
     seen_in_browser(&served);
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -3998,9 +3998,8 @@ fn a_jobs_page_says_each_step_of_its_start_and_its_runner_as_its_machine_said() 
             store.insert(key.clone(), j.to_string());
         }
         b.goto(&page);
-        b.wait(&shows("Status"));
-        let main = b.text("main");
-        for s in said { assert!(main.contains(s), "{s}: {main}") }
+        // (The page before says "Status" too, so each of this one's words is waited for.)
+        for s in said { b.wait(&shows(s)) }
     }
     // Not its first choice, on the jobs list: the types AWS had no spot machine of, where and at what price.
     b.click("a.chip", "Jobs");

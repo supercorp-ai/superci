@@ -7547,7 +7547,10 @@ impl<'a> ControlPlane<'a> {
                         Ok(Response::json(&serde_json::json!({ "ok": true, "size": done.size })))
                     }
                     "copy-get" => {
+                        // (A copy in another region's bucket is slower to read than GitHub's, and AWS charges for
+                        // what crosses regions: there, GitHub's.)
                         let Ok(Some(hit)) = cache::lookup(self.store, &access, &key, &[], v, now).await else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no copy here" })).with_status(404)) };
+                        if hit.entry.region != region { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": format!("the copy is in {}", hit.entry.region) })).with_status(404)) }
                         let _ = cache::used(self.store, &hit, now).await;
                         let prefix = hit.entry.prefix(&access.ns);
                         let pieces = hit.entry.pieces.iter().map(|(p, size)| Ok(serde_json::json!({ "url": link("GET", &hit.entry.region, &format!("{prefix}/{p}"))?, "size": size }))).collect::<Result<Vec<_>>>()?;

@@ -234,10 +234,15 @@ done
 T "superci-layers started again while Docker runs; then everything started again"
 pull $ALPINE
 docker run -d --name live $ALPINE sleep 600 > /dev/null
-pkill -x superci-layers; sleep 0.5
+pkill -x superci-layers
+for i in $(seq 50); do pgrep -x superci-layers > /dev/null || break; sleep 0.1; done
+# (The old socket is left behind: the new one is waited for, not it.)
+rm -f /run/superci-layers.sock
 layers
-for i in $(seq 100); do [ -S /run/superci-layers.sock ] && break; sleep 0.1; done; sleep 0.5
-docker run --rm $ALPINE echo "a container after superci-layers came back" 
+for i in $(seq 100); do [ -S /run/superci-layers.sock ] && break; sleep 0.1; done
+# (containerd dials a plugin it lost again on its own backoff, at most 3 s apart: refused till then.)
+for i in $(seq 10); do docker run --rm $ALPINE true 2> /dev/null && break; sleep 0.5; done
+docker run --rm $ALPINE echo "a container after superci-layers came back"
 docker exec live echo "the running container kept going"
 docker rm -f live > /dev/null
 stop; start superci
