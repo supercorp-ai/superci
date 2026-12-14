@@ -307,7 +307,8 @@ fn a_runs_artifacts_say_each_answer_of_the_control_plane_as_twirp_does() {
 
 /// A GitHub job's artifacts, kept at GitHub and copied here, with each answer of GitHub's service and the control
 /// plane: GitHub refusing or not reached at each step, its upload address not a link; the copy refused, not reached or
-/// not finished (GitHub's answer then the job's, no copy); a copy given back with its pieces said amiss.
+/// not finished (GitHub's answer then the job's, no copy); a copy given back with its pieces said amiss, not whole, or
+/// broken off as it is read (GitHub's link then); one GitHub no longer has (never the copy).
 #[test]
 fn a_github_jobs_artifacts_say_githubs_answers_whatever_the_copy_meets() {
     let stand = Stand::start();
@@ -335,17 +336,50 @@ fn a_github_jobs_artifacts_say_githubs_answers_whatever_the_copy_meets() {
     assert_eq!(call(port, "PUT", &up, &[], b"zip").0, 200);
     assert_eq!(stand.objects.lock().unwrap().get("gh-c").map(Vec::as_slice), Some(&b"zip"[..]));
     assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "c" })).1["ok"], true);
+    // GitHub has it (its own link), then the copy here.
+    let signed = "ArtifactService/GetSignedArtifactURL";
+    let at_github = format!("{}/o/gh-c?sig=2", stand.url());
+    stand.instead("POST", signed, Answer::Json(200, json!({ "signed_url": at_github })), None);
     let (_, got) = artifacts("GetSignedArtifactURL", json!({ "name": "c" }));
     assert_eq!(call(port, "GET", &path_of(port, &got["signed_url"]), &[], b"").2, b"zip");
+    // A piece not in the bucket, or the bucket not reached: GitHub's link, and the copy let go.
+    for piece in [format!("{}/o/missing", stand.url()), "http://127.0.0.1:9/o/x".to_string()] {
+        stand.instead("POST", "/copy-get", Answer::Json(200, json!({ "ok": true, "size": 3, "pieces": [{ "url": format!("{}/o/gh-c", stand.url()), "size": 3 }, { "url": piece, "size": 3 }] })), Some(1));
+        let before = stand.asked.lock().unwrap().iter().filter(|a| a.ends_with("/copy-delete")).count();
+        assert_eq!(artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["signed_url"], at_github.as_str());
+        assert_eq!(stand.asked.lock().unwrap().iter().filter(|a| a.ends_with("/copy-delete")).count(), before + 1);
+    }
+    // Gone after it was given: broken off, and asked again (from where it broke off, or all), GitHub's.
+    stand.instead("POST", "/copy-get", Answer::Json(200, json!({ "ok": true, "size": 3, "pieces": [{ "url": format!("{}/o/late", stand.url()), "size": 3 }] })), Some(1));
+    stand.objects.lock().unwrap().insert("late".into(), b"zip".to_vec());
+    let late = path_of(port, &artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["signed_url"]);
+    stand.objects.lock().unwrap().remove("late");
+    assert_ne!(call(port, "GET", &late, &[], b"").2, b"zip");
+    for range in [&[("range", "bytes=1-2")][..], &[]] {
+        let (status, head, _) = call(port, "GET", &late, range, b"");
+        assert!(status == 307 && head.contains(&format!("location: {at_github}")), "{head}");
+    }
+    // GitHub no longer has it, or says no link: its answer; the copy not asked for.
+    for answer in [Answer::Json(404, json!({ "code": "not_found" })), Answer::Json(200, json!({}))] {
+        stand.calm();
+        stand.instead("POST", signed, answer.clone(), Some(1));
+        let before = stand.asked.lock().unwrap().iter().filter(|a| a.ends_with("/copy-get")).count();
+        let (status, said) = artifacts("GetSignedArtifactURL", json!({ "name": "c" }));
+        assert!((status, said.clone()) == (404, json!({ "code": "not_found" })) || (status, said.clone()) == (200, json!({})), "{status} {said}");
+        assert_eq!(stand.asked.lock().unwrap().iter().filter(|a| a.ends_with("/copy-get")).count(), before);
+    }
+    stand.instead("POST", signed, Answer::Json(200, json!({ "signed_url": at_github })), None);
     // Given back with its pieces said amiss (one with no size, one with no address): what can be read.
     stand.instead("POST", "/copy-get", Answer::Json(200, json!({ "ok": true, "pieces": [{ "url": "x" }, { "size": 1 }] })), Some(1));
     assert!(artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["signed_url"].as_str().unwrap().contains("/superci/d/"));
     // Not here, or the control plane not reached: GitHub's.
     for answer in [Answer::Json(404, json!({ "why": "no copy here" })), Answer::Drop] {
-        stand.instead("POST", "/copy-get", answer, None);
-        assert!(artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["github"].is_string());
         stand.calm();
+        stand.instead("POST", signed, Answer::Json(200, json!({ "signed_url": at_github })), None);
+        stand.instead("POST", "/copy-get", answer, None);
+        assert_eq!(artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["signed_url"], at_github.as_str());
     }
+    stand.calm();
     // The copy's end refused, or not reached: GitHub's answer all the same.
     for answer in [Answer::Json(400, json!({ "why": "its pieces are not there" })), Answer::Drop] {
         stand.instead("POST", create, theirs("d"), Some(1));
@@ -372,7 +406,6 @@ fn a_github_jobs_artifacts_say_githubs_answers_whatever_the_copy_meets() {
     // GitHub not reached as it is finished, listed or deleted: none of its answers to give.
     for op in ["FinalizeArtifact", "GetSignedArtifactURL", "DeleteArtifact"] {
         stand.instead("POST", &format!("ArtifactService/{op}"), Answer::Drop, None);
-        if op == "GetSignedArtifactURL" { stand.instead("POST", "/copy-get", Answer::Json(404, json!({})), None); }
         assert!(artifacts(op, json!({ "name": "e" })).0 >= 500, "{op}");
         stand.calm();
     }

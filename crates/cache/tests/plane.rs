@@ -225,7 +225,8 @@ fn gitlabs_runner_cache_is_kept_for_the_job_its_runner_runs_and_read_by_its_bran
 }
 
 /// GitHub's results service and its blob storage, standing in: every request it was sent (method and path), and the
-/// blob each upload made of its blocks. A block whose bytes are `refused` gets a 500.
+/// blob each upload made of its blocks. A block whose bytes are `refused` gets a 500; an artifact named `expired`
+/// GitHub no longer has.
 fn githubs_artifacts() -> (String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -251,6 +252,8 @@ fn githubs_artifacts() -> (String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u8>>>)
                 (404, br#"{"code":"not_found"}"#.to_vec())
             } else if target.ends_with("/FinalizeArtifact") {
                 (200, br#"{"ok":true,"artifact_id":"7"}"#.to_vec())
+            } else if target.ends_with("/GetSignedArtifactURL") && body.windows(7).any(|w| w == b"expired") {
+                (404, br#"{"code":"not_found","msg":"artifact not found"}"#.to_vec())
             } else if target.ends_with("/GetSignedArtifactURL") {
                 (200, format!(r#"{{"signed_url":"{base}/blob/github"}}"#).into_bytes())
             } else if target.starts_with("/blob/") && method == "PUT" {
@@ -327,11 +330,11 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     let (_, done) = artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": "tests", "size": "19" }));
     assert_eq!(done["artifact_id"], "7", "GitHub's answer: {done}");
 
-    // A later job of the run is given the copy here; GitHub is not asked.
+    // A later job of the run is given the copy here, once GitHub says it has the artifact.
     let (_, got) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" }));
     let local = path(got["signed_url"].as_str().unwrap()).expect("the copy here");
     assert_eq!(call(port, "GET", &local, &[], b"").2, b"the tests, compiled");
-    assert_eq!(asked("GetSignedArtifactURL"), 0);
+    assert_eq!(asked("GetSignedArtifactURL"), 1);
     // Another run's job: from GitHub. The run's list: GitHub's.
     let (_, theirs) = artifacts(&other, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" }));
     assert!(theirs["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{theirs}");
@@ -368,5 +371,42 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     assert_eq!(call(port, "GET", &path(one["signed_url"].as_str().unwrap()).expect("the copy here"), &[], b"").2, b"one piece");
     // Not deleted at GitHub: the copy is kept.
     assert_eq!(artifacts(&build, "DeleteArtifact", serde_json::json!({ "name": "gone" })).0, 404);
+
+    // Kept here, and in two pieces: what each makes in the bucket.
+    let mut put = |name: &str| {
+        let before = served.github.objects();
+        let (_, made) = artifacts(&build, "CreateArtifact", serde_json::json!({ "name": name }));
+        let upload = path(made["signed_upload_url"].as_str().unwrap()).unwrap();
+        assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=EEE"), &[], b"first half, ").0, 201);
+        assert_eq!(call(port, "PUT", &format!("{upload}?comp=block&blockid=FFF"), &[], b"second half").0, 201);
+        assert_eq!(call(port, "PUT", &format!("{upload}?comp=blocklist"), &[], b"<BlockList><Latest>EEE</Latest><Latest>FFF</Latest></BlockList>").0, 201);
+        assert_eq!(artifacts(&build, "FinalizeArtifact", serde_json::json!({ "name": name })).1["artifact_id"], "7");
+        let mut pieces: Vec<String> = served.github.objects().into_iter().filter(|o| !before.contains(o)).map(|(k, _)| k).collect();
+        pieces.sort();
+        assert_eq!(pieces.len(), 2, "{name}: {pieces:?}");
+        pieces
+    };
+    // GitHub no longer has it (its retention ended): GitHub's answer, never the copy.
+    put("expired");
+    let (status, expired) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "expired" }));
+    assert_eq!((status, expired["code"].as_str()), (404, Some("not_found")), "{expired}");
+    // A piece of the copy gone from the bucket (its age rule, a hand) while the control plane still lists it: GitHub's
+    // link, and the copy is let go.
+    let half = put("half");
+    served.github.remove_object(&half[1]);
+    let (_, broken) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "half" }));
+    assert!(broken["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{broken}");
+    served.github.put_object(&half[1], b"second half");
+    let (_, again) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "half" }));
+    assert!(again["signed_url"].as_str().unwrap().ends_with("/blob/github"), "let go: {again}");
+    // Gone after the job was given the copy here: what it was given breaks off, and its asks again go to GitHub.
+    let late = put("late");
+    let (_, given) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "late" }));
+    let local = path(given["signed_url"].as_str().unwrap()).expect("the copy here");
+    served.github.remove_object(&late[1]);
+    assert_ne!(call(port, "GET", &local, &[], b"").2, b"first half, second half");
+    let (status, head, _) = call(port, "GET", &local, &[("x-ms-range", "bytes=0-4")], b"");
+    assert_eq!(status, 307);
+    assert!(head.contains(&format!("location: {github}/blob/github")), "{head}");
     let _ = std::fs::remove_dir_all(&dir);
 }

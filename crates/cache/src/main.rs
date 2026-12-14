@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -195,9 +195,8 @@ struct State {
     uploads: Mutex<HashMap<String, Upload>>,
     /// Told when a block of an upload is in the bucket.
     stored: Condvar,
-    /// What is given at a download address (a cache hit, an artifact: what it is, in words, and its pieces' links and
-    /// sizes), by the id in the address.
-    downloads: Mutex<HashMap<String, (String, Vec<(String, u64)>)>>,
+    /// What is given at a download address (a cache hit, an artifact), by the id in the address.
+    downloads: Mutex<HashMap<String, Download>>,
     /// Saves that went to GitHub's own cache (the control plane could not be reached): key and version.
     elsewhere: Mutex<HashSet<(String, String)>>,
     ids: AtomicU64,
@@ -283,7 +282,7 @@ impl State {
                         let pieces: Vec<(String, u64)> = hit["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                         let matched = hit["key"].as_str().unwrap_or(&key).to_string();
                         let id = self.id();
-                        self.downloads.lock().unwrap().insert(id.clone(), (format!("restore {matched}"), pieces));
+                        self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("restore {matched}"), pieces, None));
                         eprintln!("restore {key}: found {matched} ({})", mb(hit["size"].as_u64().unwrap_or(0)));
                         Ok(json_reply(json!({ "ok": true, "signed_download_url": format!("{}/superci/d/{id}", self.base), "matched_key": matched })))
                     }
@@ -391,16 +390,25 @@ impl State {
                 }
                 Ok(reply)
             }
-            "GetSignedArtifactURL" => match self.plane("copy-get", json!({ "token": token, "name": name })) {
-                Ok((200, v)) => {
-                    let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
-                    let id = self.id();
-                    self.downloads.lock().unwrap().insert(id.clone(), (format!("artifact {name}"), pieces));
-                    eprintln!("artifact {name}: the copy here ({})", mb(v["size"].as_u64().unwrap_or(0)));
-                    Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
+            // GitHub's answer first (an artifact GitHub no longer has is not given from here); the copy here when it is
+            // whole, with GitHub's link kept for a piece that cannot be read after all.
+            "GetSignedArtifactURL" => {
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let reply = Response::bytes(status, &kind, body);
+                let Some(theirs) = said["signed_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
+                let Ok((200, v)) = self.plane("copy-get", json!({ "token": token, "name": name })) else { return Ok(reply) };
+                let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
+                if let Err(e) = self.whole(&pieces) {
+                    eprintln!("artifact {name}: the copy here is not whole ({e}), GitHub's");
+                    let _ = self.plane("copy-delete", json!({ "token": token, "name": name }));
+                    return Ok(reply)
                 }
-                _ => self.forward(req, original, rest),
-            },
+                let id = self.id();
+                self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces, Some(theirs.to_string())));
+                eprintln!("artifact {name}: the copy here ({})", mb(v["size"].as_u64().unwrap_or(0)));
+                Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
+            }
             "DeleteArtifact" => {
                 let reply = self.forward(req, original, rest)?;
                 if reply.status == 200 { let _ = self.plane("copy-delete", json!({ "token": token, "name": name })); }
@@ -461,7 +469,7 @@ impl State {
                 Ok(v) => {
                     let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                     let id = self.id();
-                    self.downloads.lock().unwrap().insert(id.clone(), (format!("artifact {name}"), pieces));
+                    self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces, None));
                     Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
                 }
                 Err((404, why)) => twirp(404, "not_found", &why),
@@ -757,8 +765,32 @@ impl State {
     /// A hit, as one stream (GitHub's client reads one from an address that is not Azure's), or the part of it a
     /// range asks for (BuildKit's reads from where it needs), fetched from the bucket many parts at a time and given on
     /// in order.
+    /// Whether each piece is in the bucket at its size (its last byte read, all at once): a copy's pieces can be gone
+    /// (the bucket's age rule, a hand) while the control plane still lists it.
+    fn whole(&self, pieces: &[(String, u64)]) -> Result<(), String> {
+        let next = AtomicU64::new(0);
+        let failed = Mutex::new(None);
+        std::thread::scope(|s| (0..self.workers.min(pieces.len())).for_each(|_| { s.spawn(|| loop {
+            let i = next.fetch_add(1, Ordering::Relaxed) as usize;
+            let Some((link, size)) = pieces.get(i).filter(|_| failed.lock().unwrap().is_none()) else { return };
+            if *size == 0 { continue }
+            let last = size - 1;
+            match self.agent.get(&stand_in(link)).header("range", &format!("bytes={last}-{last}")).call() {
+                Ok(r) if r.status().as_u16() == 206 => {}
+                Ok(r) => { *failed.lock().unwrap() = Some(format!("piece {} of {}: the bucket said {}", i + 1, pieces.len(), r.status())) }
+                Err(e) => { *failed.lock().unwrap() = Some(format!("piece {} of {}: {e}", i + 1, pieces.len())) }
+            }
+        }); }));
+        failed.into_inner().unwrap().map_or(Ok(()), Err)
+    }
+
     fn download(&self, req: &Request, id: &str) -> Response {
-        let Some((what, pieces)) = self.downloads.lock().unwrap().get(id).cloned() else { return empty(404) };
+        let Some(Download { what, pieces, github, broken }) = self.downloads.lock().unwrap().get(id).cloned() else { return empty(404) };
+        // (A piece of the copy could not be read: the job's asks again, at GitHub.)
+        if let Some(theirs) = github.filter(|_| broken.load(Ordering::Relaxed)) {
+            eprintln!("{what}: a piece here could not be read, GitHub's");
+            return empty(307).with_headers(vec![("location".into(), theirs)])
+        }
         let size: u64 = pieces.iter().map(|(_, s)| s).sum();
         let mut headers = azure_headers();
         // (An artifact is the zip `upload-artifact` made, said as GitHub's storage says it: `download-artifact` unpacks
@@ -772,7 +804,7 @@ impl State {
         };
         if req.method == "HEAD" { return Response::stream(status, Box::new(std::io::empty()), len).with_headers(headers) }
         let reader = Parallel::start(self.agent.clone(), parts(&pieces, first, len), self.workers);
-        Response::stream(status, Box::new(Said { inner: reader, what, len, given: 0, began: Instant::now(), first }), len).with_headers(headers)
+        Response::stream(status, Box::new(Said { inner: reader, what, len, given: 0, began: Instant::now(), first, broken }), len).with_headers(headers)
     }
 }
 
@@ -810,10 +842,23 @@ fn base64url(s: &str) -> Vec<u8> {
 }
 
 /// A download that says, once it is over, how it went (a whole one, or a large part).
-struct Said<R: Read> { inner: R, what: String, len: u64, given: u64, began: Instant, first: u64 }
+struct Said<R: Read> { inner: R, what: String, len: u64, given: u64, began: Instant, first: u64, broken: Arc<AtomicBool> }
+
+/// A download address's: what it is, in words; its pieces' links and sizes; for a copy of a GitHub job's artifact,
+/// GitHub's own link, where its asks go once a piece here could not be read (`broken`).
+#[derive(Clone)]
+struct Download { what: String, pieces: Vec<(String, u64)>, github: Option<String>, broken: Arc<AtomicBool> }
+
+impl Download {
+    fn new(what: String, pieces: Vec<(String, u64)>, github: Option<String>) -> Download { Download { what, pieces, github, broken: Default::default() } }
+}
 
 impl<R: Read> Read for Said<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> { let n = self.inner.read(buf)?; self.given += n as u64; Ok(n) }
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf).inspect_err(|_| self.broken.store(true, Ordering::Relaxed))?;
+        self.given += n as u64;
+        Ok(n)
+    }
 }
 
 impl<R: Read> Drop for Said<R> {
