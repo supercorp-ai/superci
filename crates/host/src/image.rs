@@ -20,7 +20,7 @@ const LAYERS_PORT: u16 = 81;
 #[derive(Clone, Debug)]
 /// (`into`: the folder its files go under, none: the root; `touch`: empty files made once it is unpacked; `codeql`: the
 /// CodeQL GitHub's image has, `<version>/<arch>` as its tool cache keeps it, when its image says.)
-pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String, pub into: String, pub touch: Vec<String>, pub codeql: Option<String> }
+pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String, pub into: String, pub touch: Vec<String>, pub codeql: Option<String>, pub boot: bool }
 
 /// Where a registry is asked: `https://HOST`, or in a debug build `SUPERCI_HOST_REGISTRY` (a test's own registry, for
 /// every name).
@@ -94,25 +94,34 @@ fn manifest(reference: &str) -> Result<(Registry, String, serde_json::Value), St
     Ok((reg, digest, m))
 }
 
-/// An image's digest (as `pull` keeps it) and its layers' size (this computer's architecture), as its registry says
-/// them: what pulling it fetches.
-pub fn size(reference: &str) -> Result<(String, u64), String> {
+/// An image's digest (as `pull` keeps it), its layers' size (this computer's architecture), as its registry says
+/// them (what pulling it fetches), and whether it boots with its own systemd (`boots`).
+pub fn size(reference: &str) -> Result<(String, u64, bool), String> {
     let (_, digest, m) = manifest(reference)?;
-    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum()))
+    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum(), boots(&m)))
+}
+
+/// Whether an image's jobs boot it with its own systemd, as GitHub's runner boots (SuperCI's copy of GitHub's image
+/// says so: `dev.superci.boot=systemd`); others are run by superci-init alone.
+fn boots(m: &serde_json::Value) -> bool { m["annotations"]["dev.superci.boot"] == "systemd" }
+
+/// Whether a disk's jobs boot with its image's systemd: its name says (`disk_name`).
+pub fn boots_systemd(disk: &str) -> bool { disk.ends_with(".systemd.ext4")
 }
 
 /// How a disk is made (GitHub's runner account added where an image has none, since 2): a disk made otherwise is made
 /// again.
 const DISK_SETUP: u32 = 2;
 
-/// The name of the disk of these images (each one's digest and the folder taken from it), as `disk` keeps it.
-pub fn disk_name(images: &[(&str, &str)], packages: &[&str]) -> String {
+/// The name of the disk of these images (each one's digest and the folder taken from it), as `disk` keeps it; one whose
+/// jobs boot with the image's systemd says so (`.systemd.ext4`), for the jobs started on it.
+pub fn disk_name(images: &[(&str, &str)], packages: &[&str], boot: bool) -> String {
     let mut setup = format!("{DISK_SETUP} {}", images.iter().map(|(d, only)| format!("{d}:{only}")).collect::<Vec<_>>().join(" "));
     if !packages.is_empty() {
         setup.push_str(" apt:");
         setup.push_str(&packages.join(","));
     }
-    format!("{:x}.ext4", Sha256::digest(setup))
+    format!("{:x}{}.ext4", Sha256::digest(setup), if boot { ".systemd" } else { "" })
 }
 
 /// An image's layers (this computer's architecture), each kept in `blobs` (checked by its digest; one kept already
@@ -136,7 +145,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
     let codeql = m["annotations"]["dev.superci.codeql"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
-    Ok(Layers { digest, layers, only: only.to_string(), into: String::new(), touch: vec![], codeql })
+    Ok(Layers { digest, layers, only: only.to_string(), into: String::new(), touch: vec![], codeql, boot: boots(&m) })
 }
 
 #[cfg(debug_assertions)]
@@ -164,8 +173,8 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
         if r.status() != 200 { return Err(format!("CodeQL {version}: {}", r.status())) }
         keep(r.body_mut().with_config().limit(u64::MAX).reader(), &format!("CodeQL {version}"), &d, &file)?;
     }
-    let into = format!("opt/hostedtoolcache/CodeQL/{version}/x64");
-    Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, codeql: None })
+    let into = format!("opt/hostedtoolcache/CodeQL/{version}/{arch}");
+    Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, codeql: None, boot: false })
 }
 
 /// A layer fetched into `file`, checked by its digest `d`.
@@ -216,7 +225,7 @@ fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
 /// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image), kept
 /// in `disks` by their digests; one made already is reused. Its path.
 pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path, packages: &[&str]) -> Result<PathBuf, String> {
-    let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>(), packages);
+    let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>(), packages, images.first().is_some_and(|i| i.boot));
     let disk = disks.join(&name);
     if disk.exists() { return Ok(disk) }
     std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;

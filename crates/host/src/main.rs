@@ -677,19 +677,19 @@ fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?), image_of(args));
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
-    let (digest, size) = image::size(image).map_err(Fail::Failed).step()?;
+    let (digest, size, boot) = image::size(image).map_err(Fail::Failed).step()?;
     let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
     // The Slim 26.04 base lacks the system ICU library GitHub's .NET runner needs.
     let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
-    let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _)| (d.as_str(), "home/runner/"))).collect();
-    if !folder.join("disks").join(image::disk_name(&parts, packages)).exists() {
+    let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _)| (d.as_str(), "home/runner/"))).collect();
+    if !folder.join("disks").join(image::disk_name(&parts, packages, boot)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
         let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);
         let (gb, free) = (need(size), free_gb(&folder).unwrap_or(u64::MAX));
         if free < gb + job + DISK_KEPT_GB {
             let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
-            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
+            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b, _)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
             return Err(Fail::Failed(format!("{name} needs about {gb} GB and a job {job} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, lower --disk-gb{slim}")))
         }
     }

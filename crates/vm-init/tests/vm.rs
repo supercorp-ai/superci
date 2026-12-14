@@ -67,7 +67,7 @@ fn carry_evidence(root: &Path) {
 /// What a VM is given besides its root: its disks (each writable or not), and values for its init (on the kernel's
 /// command line).
 #[derive(Default, Clone)]
-struct Given { disks: Vec<(PathBuf, bool)>, env: Vec<String> }
+struct Given { disks: Vec<(PathBuf, bool)>, env: Vec<String>, most_s: u64 }
 
 /// A VM booted from `root` on the network device at `net` (none: without one), until it ends (a minute at most):
 /// what its console said.
@@ -105,10 +105,11 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     let errors = BufReader::new(ch.stderr.take().unwrap());
     let errors = std::thread::spawn(move || errors.lines().map_while(Result::ok).map(|l| format!("cloud-hypervisor: {l}")).collect::<Vec<_>>());
     let pid = ch.id() as i32;
+    let most = if given.most_s == 0 { 60 } else { given.most_s };
     let watch = std::thread::spawn(move || {
         let t = Instant::now();
         // SAFETY: signals to the VM's process, which this test started.
-        while t.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(100)); if unsafe { libc::kill(pid, 0) } != 0 { return } }
+        while t.elapsed() < Duration::from_secs(most) { std::thread::sleep(Duration::from_millis(100)); if unsafe { libc::kill(pid, 0) } != 0 { return } }
         unsafe { libc::kill(pid, libc::SIGKILL) };
     });
     let mut lines: Vec<String> = BufReader::new(ch.stdout.take().unwrap()).lines().map_while(Result::ok).inspect(|l| eprintln!("vm: {l}")).collect();
@@ -415,7 +416,7 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     let at = layers(here, image_layers(&std::fs::read(&mke2fs).unwrap()));
     let (image, own) = (disk(&dir, "image.raw", 128), disk(&dir, "own.raw", 128));
     let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![] });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![], most_s: 0 });
     network.stack.stop();
     for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 26 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
@@ -470,7 +471,7 @@ fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(Socket
     let at = layers(here, served);
     let (image, own) = (disk(&dir, "image.raw", 64), disk(&dir, "own.raw", 64));
     let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0 });
     network.stack.stop();
     assert!(said(&lines, "power off"), "{lines:#?}");
     Some((lines, image))
@@ -662,4 +663,139 @@ fn a_layer_goes_under_the_folder_it_says_with_the_files_it_says() {
         let (lines, _) = make(name, served(), |at| under(at, into, &touch), vec![]).unwrap();
         assert!(said(&lines, says) && !said(&lines, "build: /dev/vda made"), "{name}: {lines:#?}");
     }
+}
+
+/// An Ubuntu 26.04 image with systemd, Docker, a sysctl of GitHub's and a unit not enabled, made with Docker (CI's) from
+/// Ubuntu's own: its files as one layer. None where there is no Docker (then skipped, unless this run skips nothing).
+fn systemd_image() -> Option<Vec<u8>> {
+    static MADE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        if !Command::new("docker").arg("info").output().is_ok_and(|o| o.status.success()) {
+            if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no Docker here, and this run skips nothing") }
+            return None;
+        }
+        let dir = folder("systemd-image");
+        let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
+        std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
+ && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
+"#)).unwrap();
+        let tag = format!("superci-test-systemd:{}", std::process::id());
+        let built = Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap();
+        assert!(built.success(), "the test's systemd image was not built");
+        let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
+        let tar = Command::new("docker").args(["export", &id]).output().unwrap().stdout;
+        let _ = Command::new("docker").args(["rm", &id]).output();
+        let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        Some(gz.finish().unwrap())
+    }).clone()
+}
+
+/// The job's script for a systemd boot: what a job relies on at GitHub, each said on a line of its own.
+const SYSTEMD_JOB: &str = r#"for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done
+echo "pid1=$(cat /proc/1/comm)"
+echo "docker=$(docker info --format '{{.CgroupDriver}} {{.RegistryConfig.Mirrors}}')"
+systemctl start hello && echo "hello=$(cat /run/hello)"
+echo "nofile=$(ulimit -n) maps=$(sysctl -n vm.max_map_count)"
+echo "active=$(systemctl is-active dbus systemd-journald systemd-logind docker | tr '\n' ,)"
+echo "failed=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ,)"
+echo "masked=$(systemctl show -p LoadState --value serial-getty@ttyS0.service systemd-networkd.service | tr '\n' ,)"
+journalctl -b -q --no-pager -n 1 >/dev/null && echo journal=yes
+mkdir /c && cp -L --parents /bin/true $(ldd /bin/true | grep -o '/[^ ]*') /c && tar -C /c -c . | docker import - t >/dev/null && docker run --rm t /bin/true && echo container=ran
+exit 3"#;
+
+/// A job on an image with systemd, asked to boot it: systemd becomes PID 1 and the job its unit, with what GitHub's
+/// runner has when a job starts (Docker with the computer's mirror and systemd's cgroups, a unit started on asking,
+/// the image's sysctls, GitHub's limits, D-Bus, journald, logind, no unit failed, masked what is the cloud's); a
+/// container runs; the job's exit is said and the VM powers off; the job starts soon after systemd does.
+#[test]
+fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
+    let (Some(kit), Some(mke2fs), Some(image)) = (kit(), mke2fs(), systemd_image()) else { return };
+    let dir = folder("systemd");
+    let root = disk_root(&dir, &mke2fs);
+    let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
+    let at = layers(here, vec![("/1.tar.gz", image)]);
+    let (base, own) = (disk(&dir, "image.raw", 2048), disk(&dir, "own.raw", 2048));
+    let config = serde_json::json!({
+        "build": { "disk": "/dev/vda", "layers": [{ "url": format!("http://{at}/1.tar.gz") }] },
+        "root": { "base": "/dev/vda", "own": "/dev/vdb" },
+        "run": ["/bin/bash", "-c", SYSTEMD_JOB],
+        "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
+        "boot": "systemd",
+        "docker": { "registry-mirrors": ["http://169.254.169.254:83"], "insecure-registries": ["169.254.169.254:83"] },
+    });
+    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], env: vec![], most_s: 240 });
+    network.stack.stop();
+    for s in ["systemd from here on", "running /bin/bash", "pid1=systemd", "docker=systemd [http://169.254.169.254:83/]", "hello=started", "nofile=65536 maps=1048576",
+        "active=active,active,active,active,", "failed=,", "masked=masked,masked,", "journal=yes", "container=ran", "ended: exit status: 3", "power off"] {
+        assert!(said(&lines, s), "{s}: {lines:#?}");
+    }
+    // (Soon after systemd starts: its own start, without the cloud's, before the job's.)
+    let at_line = |what: &str| mended(&lines).lines().find(|l| l.contains(what)).and_then(|l| l.split_once('[')?.1.split_once("s]")?.0.parse::<f64>().ok()).unwrap();
+    let (handed, ran) = (at_line("systemd from here on"), at_line("running /bin/bash"));
+    assert!(ran - handed < 5.0, "the job started {:.2} s after systemd did", ran - handed);
+}
+
+/// Asked to boot with systemd where the image has none: said, and the job runs as without it.
+#[test]
+fn a_job_asked_to_boot_with_systemd_on_an_image_without_it_runs_all_the_same() {
+    let Some((lines, _)) = make("no-systemd", vec![("/1.tar.gz", layer(&[("etc/passwd", 'f', b"runner:x:1:1::/:/bin/sh\n")]))], |at| {
+        let mut c = build(at, &["/1.tar.gz"]);
+        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb" });
+        c["run"] = serde_json::json!(["/nothing"]);
+        c["boot"] = "systemd".into();
+        c
+    }, vec![]) else { return };
+    assert!(said(&lines, "systemd: the image has none; the job runs without it") && said(&lines, "running /nothing") && said(&lines, "not started"), "{lines:#?}");
+}
+
+/// A small image with a program where systemd would be, for the steps before systemd starts: each failing in turn is
+/// said and the job runs without it; systemd that cannot be started (not a program) is said, the job runs all the same.
+#[test]
+fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without_it() {
+    let Some(mke2fs) = mke2fs() else { return };
+    let tool = std::fs::read(&mke2fs).unwrap();
+    let served = move |systemd: char| vec![("/1.tar.gz", layer(&[
+        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/docker/", 'd', b""), ("etc/docker/daemon.json", 'f', br#"{"log-driver":"local"}"#),
+        ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool), ("lib/", 'd', b""), ("lib/systemd/", 'd', b""), ("lib/systemd/systemd", systemd, &tool),
+    ]))];
+    let config = |at: SocketAddrV4| {
+        let mut c = build(at, &["/1.tar.gz"]);
+        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb" });
+        c["run"] = serde_json::json!(["/sbin/tool", "-V"]);
+        c["boot"] = "systemd".into();
+        c["docker"] = serde_json::json!({ "registry-mirrors": ["http://169.254.169.254:83"] });
+        c
+    };
+    // Not a program: not started, said; the job runs. (No Docker settings given: the image's kept as they are.)
+    let Some((lines, _)) = make("systemd-not-a-program", served('f'), |at| { let mut c = config(at); c.as_object_mut().unwrap().remove("docker"); c }, vec![]) else { return };
+    assert!(said(&lines, "systemd: not started: Permission denied (os error 13); the job runs without it") && said(&lines, "ended: exit status: 0"), "{lines:#?}");
+    // (Started: the program in its place ends at once, so the VM with it, and the steps before are said.)
+    let dir = folder("systemd-steps");
+    let (kit, root) = (kit().unwrap(), disk_root(&dir, &mke2fs));
+    let here = own_addresses().into_iter().find(|a| !a.is_loopback()).unwrap();
+    let at = layers(here, served('x'));
+    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env: vec!["SUPERCI_INIT_FAULTS=1".into()], most_s: 30 });
+    network.stack.stop();
+    assert!(said(&lines, "systemd from here on") && !said(&lines, "running /sbin/tool"), "{lines:#?}");
+    // (Up to systemd's start: the program in its place ending, the VM may start again.)
+    let mended = mended(&lines);
+    let all: Vec<String> = mended[..mended.find("systemd from here on").unwrap()].lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect();
+    // (Those of handing over: after the root's, before systemd.)
+    let first = all.iter().position(|s| { let n: u32 = s.split(':').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0); s.starts_with("crates/vm-init/src/main.rs") && n > handover_from() }).unwrap();
+    let steps = all[first..].to_vec();
+    assert!(steps.len() >= 8, "{steps:?}");
+    by_four(steps, move |step| {
+        let Some((lines, _)) = make(&format!("systemd-{}", step.replace(['/', ':'], "-")), served('x'), config, vec![format!("SUPERCI_INIT_FAULT={step}")]) else { return };
+        assert!(said(&lines, &format!("{step} failed, as the test asked; the job runs without it")) && said(&lines, "ended: exit status: 0"), "{step}: {lines:#?}");
+    });
+}
+
+/// The line where superci-init's handing over to systemd starts (`mod boot`): its steps are those after it.
+fn handover_from() -> u32 {
+    include_str!("../src/main.rs").lines().position(|l| l.starts_with("mod boot")).unwrap() as u32
 }

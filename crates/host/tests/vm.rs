@@ -428,3 +428,65 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
     let (made, _, said) = disk(&url);
     assert!(made && !said.contains("Getting CodeQL"), "{said}");
 }
+
+/// Ubuntu 26.04 with systemd and Docker, made with Docker (CI's) from Ubuntu's own, as one layer: its bytes and digest.
+/// None where there is no Docker (then skipped, unless this run skips nothing).
+fn systemd_layer() -> Option<(Vec<u8>, String)> {
+    if !Command::new("docker").arg("info").output().is_ok_and(|o| o.status.success()) {
+        if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no Docker here, and this run skips nothing") }
+        return None;
+    }
+    let dir = temp("systemd-image");
+    let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
+    std::fs::write(dir.join("Dockerfile"), format!("FROM {base}\nRUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && useradd -m -u 1001 runner\n")).unwrap();
+    let tag = format!("superci-test-host-systemd:{}", std::process::id());
+    assert!(Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap().success(), "the test's systemd image was not built");
+    let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
+    let tar = dir.join("layer.tar");
+    assert!(Command::new("docker").args(["export", "-o", tar.to_str().unwrap(), &id]).status().unwrap().success());
+    let _ = Command::new("docker").args(["rm", &id]).output();
+    assert!(Command::new("gzip").args(["-1", "-n", tar.to_str().unwrap()]).status().unwrap().success());
+    let gz = dir.join("layer.tar.gz");
+    let sum = String::from_utf8(Command::new("sha256sum").arg(&gz).output().unwrap().stdout).unwrap();
+    Some((std::fs::read(&gz).unwrap(), format!("sha256:{}", sum.split_whitespace().next().unwrap())))
+}
+
+/// An image that says its jobs boot with its own systemd (`dev.superci.boot=systemd`, as SuperCI's copy of GitHub's
+/// image says): its disk says so in its name, apart from the same image's disk without it, and a job on it boots with
+/// systemd as PID 1 and Docker started by it with the computer's mirror; one without the label runs as before.
+#[test]
+fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so() {
+    let (Some(kit), Some((layer, digest))) = (kit(), systemd_layer()) else { return };
+    let routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>> = Default::default();
+    let url = stand_in(routes.clone());
+    let manifest = |boot: Option<&str>| serde_json::json!({ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": digest, "size": layer.len() }],
+        "annotations": boot.map(|b| serde_json::json!({ "dev.superci.boot": b })).unwrap_or_default() }).to_string().into_bytes();
+    routes.lock().unwrap().insert(format!("/v2/actions/actions-runner/blobs/{digest}"), (200, layer.clone()));
+    let folder = temp("systemd");
+    let disk = |boot: Option<&str>| {
+        routes.lock().unwrap().insert("/v2/actions/actions-runner/manifests/latest".into(), (200, manifest(boot)));
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=4"])
+            .env("SUPERCI_HOST_REGISTRY", &url).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let (plain, booted) = (disk(None), disk(Some("systemd")));
+    assert!(!plain.ends_with(".systemd.ext4") && booted.ends_with(".systemd.ext4") && Path::new(&plain).exists(), "{plain} {booted}");
+    // (Another value: not a boot superci-init knows, so the disk without it.)
+    assert_eq!(disk(Some("upstart")), plain);
+    let job = |disk: &str| {
+        let dir = temp("systemd-job");
+        std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": disk, "disk_gb": 4, "max_minutes": 2, "cpu": 2, "memory_mb": 1024,
+            "script": "[ -d /run/systemd/system ] && for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done; echo \"pid1=$(cat /proc/1/comm) mirror=$(docker info --format '{{.RegistryConfig.Mirrors}}' 2>&1)\"",
+            "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())]).output().unwrap();
+        let console = std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
+        assert!(o.status.success() && console.contains("ended: exit status: 0"), "{o:?}\n{console}");
+        console
+    };
+    let console = job(&booted);
+    assert!(console.contains("systemd from here on") && console.contains("pid1=systemd mirror=[http://169.254.169.254:83/]"), "{console}");
+    let console = job(&plain);
+    assert!(!console.contains("systemd from here on") && console.contains("pid1=") && !console.contains("pid1=systemd"), "{console}");
+}

@@ -1672,9 +1672,10 @@ const RUN_AS_RUNNER: &str = "sudo -u runner -H ";
 const DOCKER_GROUP: &str = "usermod -aG docker runner";
 const VM_NAME: &str = r#"grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
 
-/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub.
-const VM_DOCKER: &str = r#"jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
-(dockerd >/var/log/dockerd.log 2>&1 &)"#;
+/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub; where its image's systemd runs, systemd
+/// started Docker already, with the mirror superci-init wrote in.
+const VM_DOCKER: &str = r#"[ -d /run/systemd/system ]||{ jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
+(dockerd >/var/log/dockerd.log 2>&1 &); }"#;
 
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";

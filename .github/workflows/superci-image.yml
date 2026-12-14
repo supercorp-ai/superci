@@ -13,7 +13,7 @@ concurrency: { group: superci-image, cancel-in-progress: false }
 env:
   REPO: ghcr.io/supercorp-ai/superci-image
   # (How it is packed: a newer one copies GitHub's version again, as the packer changed what it holds.)
-  SETUP: "4"
+  SETUP: "5"
 jobs:
   copy:
     strategy:
