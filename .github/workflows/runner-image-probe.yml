@@ -1,0 +1,22 @@
+name: Runner image probe
+on:
+  push:
+    branches: [claude/runner-image]
+    paths: [.github/workflows/runner-image-probe.yml]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          cat /imagegeneration/imagedata.json || true
+          df -h / /mnt 2>/dev/null
+          for t in pigz zstd skopeo crane oras docker; do printf '%s: ' $t; command -v $t || echo none; done
+          sudo du -xs --block-size=1M /* 2>/dev/null | sort -n | tail -15
+          sudo du -xs --block-size=1M /usr/* /opt/* /usr/local/* /usr/share/* /home/runner/* 2>/dev/null | sort -n | tail -25
+          ls /opt/hostedtoolcache
+          id runner; nproc; free -g
