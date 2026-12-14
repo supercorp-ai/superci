@@ -30,6 +30,8 @@ pub struct Record {
     /// CPUs.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub place: Option<Place>,
     #[serde(default)] pub steps: Vec<Step>,
+    /// The most memory it used (MB), where its VM said (see `peak`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub memory_peak_mb: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -74,7 +76,7 @@ pub fn of_event(payload: &serde_json::Value) -> Option<Record> {
         queued_ms: at(&job["created_at"]).unwrap_or(started_ms), started_ms, ended_ms,
         runner: job["runner_name"].as_str().filter(|r| !r.is_empty()).map(str::to_string),
         labels: job["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
-        place: None, steps,
+        place: None, steps, memory_peak_mb: None,
     })
 }
 
@@ -87,7 +89,9 @@ pub async fn keep(store: &dyn Store, r: &Record, now: u64) -> Result<()> {
 
 /// A job's record, by its id, with what its `superci-cache` moved (the first `MOVED_MAX`, and how many more).
 pub async fn of_job(store: &dyn Store, job_id: u64) -> Result<(Option<Record>, Option<Data>)> {
-    let record = match store.get(&format!("historyjob:{job_id}")).await? { Some(key) => get_json::<Record>(store, &key).await?, None => None };
+    let mut record = match store.get(&format!("historyjob:{job_id}")).await? { Some(key) => get_json::<Record>(store, &key).await?, None => None };
+    // (Its memory's peak, said after its record was kept.)
+    if let (Some(r), Some(mb)) = (record.as_mut(), get_json::<u64>(store, &format!("peak:{job_id}")).await?) { r.memory_peak_mb = Some(mb) }
     let mut all: Vec<Moved> = store.list(&format!("moved:{job_id}:")).await?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
     if all.is_empty() { return Ok((record, None)) }
     let more = all.len().saturating_sub(MOVED_MAX) as u64;
@@ -98,4 +102,10 @@ pub async fn of_job(store: &dyn Store, job_id: u64) -> Result<(Option<Record>, O
 /// A transfer its `superci-cache` said, kept with the job's (each under its own key: two at once are both kept).
 pub async fn moved(store: &dyn Store, job_id: u64, m: &Moved, now: u64) -> Result<()> {
     store.put_until(&format!("moved:{job_id}:{now:013}-{}", crate::crypto::random_id(8)), crate::io::json(m), now + KEPT_MS).await
+}
+
+/// The most memory a job used, as its VM said once it ended (a computer of your own's, where its VM can say), kept with
+/// the job's (by its key's id: `job:` left off).
+pub async fn peak(store: &dyn Store, job: &str, mb: u64, now: u64) -> Result<()> {
+    store.put_until(&format!("peak:{job}"), mb.to_string(), now + KEPT_MS).await
 }

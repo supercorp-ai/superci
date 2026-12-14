@@ -530,6 +530,21 @@ fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fi
     }
 }
 
+/// A computer says the most memory each of its ended jobs used (its VM's init said): kept with that job, for its record;
+/// a peak of a job none of its own, or not a number, is left.
+#[test]
+fn a_computer_says_the_most_memory_each_job_used_and_it_is_kept_with_the_job() {
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(1), &[]);
+    let id = queued(&served, "superci");
+    let name = hello(&served, &key, room(1), &[])["work"][0]["name"].as_str().unwrap().to_string();
+    let (status, said) = ask(&served, "/hosts/hello", Some(&key), json!({ "room": room(1), "running": [], "peaks": { name.clone(): 3100, "superci-someone-elses": 900, "x": "much" } }));
+    assert_eq!(status, 200, "{said}");
+    let peaks: Vec<(String, Value)> = served.store.under("peak:");
+    assert_eq!(peaks, vec![(format!("peak:{id}"), json!(3100))]);
+}
+
 /// How long the control plane keeps what a computer has not taken yet: a code waiting to be approved ten minutes (and
 /// it says until when), a job offered to it the longest a job may run and a day more; the store ends each then.
 #[test]

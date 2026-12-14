@@ -505,7 +505,10 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     }
     let said = text(&["jobs", "retrieve", &job_id]);
     for line in ["It waited 1m 15s for its start.", "It read 378 MB from this computer's disk in 1.5 s.", "It wrote 12 MB to the region's bucket in 1m 01s."] { assert!(said.contains(line), "{line}: {said}") }
-    assert!(!said.contains("not counted"), "{said}");
+    assert!(!said.contains("not counted") && !said.contains("of memory"), "{said}");
+    // (And the most memory it used, once its computer said.)
+    served.store.0.lock().unwrap().insert(format!("peak:{job_id}"), "3000".into());
+    assert!(text(&["jobs", "retrieve", &job_id]).contains("It used at most 3.1 GB of memory."));
     for i in 3..103 { served.store.0.lock().unwrap().insert(format!("moved:{job_id}:{i:013}-a"), serde_json::json!({ "kind": "cache", "way": "read", "name": "deps", "bytes": 1, "ms": 1, "from": "bucket" }).to_string()); }
     let job = json(&home, &["jobs", "retrieve", &job_id, "--bytes=200"]).1;
     assert_eq!((job["record"]["started_ms"].as_u64(), job["moved"]["more"].as_u64()), (Some(75_000), Some(3)), "{job}");

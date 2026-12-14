@@ -97,12 +97,25 @@ fn a_macs_job_runs_its_machines_script_as_root_in_a_linux_vm_of_its_own_and_ends
     // (Its folder: its computer's id in its CI, then its name.)
     let dir = std::fs::read_dir(folder.join("jobs")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().ends_with(&format!("-{name}"))).unwrap();
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
+    // (What the VM keeps of its 4 GB as it runs: its init says what the job uses, and its balloon takes back the rest.)
+    let kept_file = dir.join("memory_mb");
+    let watched = std::thread::spawn(move || {
+        let mut least = u64::MAX;
+        let end = Instant::now() + Duration::from_secs(240);
+        while kept_file.parent().is_some_and(Path::exists) && Instant::now() < end {
+            if let Some(mb) = std::fs::read_to_string(&kept_file).ok().and_then(|s| s.trim().parse::<u64>().ok()) { least = least.min(mb) }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        least
+    });
     until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"), console);
     until(Duration::from_secs(120), "the job's script said nothing", || console().lines().any(|l| l.starts_with("overlay ")), console);
     // (The test kit's runner config is no runner GitHub knows: the runner ends at once, then the script, and the VM.)
     let ended = line_with(&rx, "Job ", Duration::from_secs(120));
     assert!(ended == format!("Job {name} ended.") || ended == format!("Job {name} stopped."), "{ended}: {}", console());
     until(Duration::from_secs(10), "its folder is kept", || !dir.exists(), String::new);
+    let least = watched.join().unwrap();
+    assert!(least < 4096, "its VM kept all its memory as it ran (least said: {least})");
     // Its console kept once its VM and folder are gone: its runner started as the runner's user, the VM's name known
     // (GitHub's runner image gives root no sudo).
     let kept = std::fs::read_to_string(kept_log(&folder, &name)).unwrap_or_default();

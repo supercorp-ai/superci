@@ -361,6 +361,11 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     let running: Vec<&str> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let (mut work, mut stop) = (vec![], vec![]);
     let mine: Vec<(String, String, Offer)> = store.list(&format!("hwork:{}:", host.id)).await?.into_iter().filter_map(|(k, v)| serde_json::from_str(&v).ok().map(|o| (k, v, o))).collect();
+    // The most memory each of its ended jobs used, as its VM said: kept with the job (see `history`).
+    for (name, mb) in v["peaks"].as_object().into_iter().flatten() {
+        let (Some(mb), Some((_, _, o))) = (mb.as_u64(), mine.iter().find(|(_, _, o)| o.name == *name)) else { continue };
+        crate::history::peak(store, o.job.trim_start_matches("job:"), mb, now).await?;
+    }
     for (key, kept, offer) in &mine {
         let mut offer = offer.clone();
         let runs = running.contains(&offer.name.as_str());
