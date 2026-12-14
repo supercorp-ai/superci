@@ -1,0 +1,34 @@
+name: systemd probe
+on:
+  push:
+    branches: [claude/runner-image]
+    paths: [.github/workflows/systemd-probe.yml]
+permissions: {}
+jobs:
+  probe:
+    strategy: { matrix: { os: [ubuntu-26.04, ubuntu-26.04-arm, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - run: |
+          set +e
+          echo "== pid1: $(cat /proc/1/comm)  uptime: $(cut -d' ' -f1 /proc/uptime)"
+          echo "== analyze"; systemd-analyze; systemd-analyze critical-chain --no-pager | head -30
+          echo "== blame"; systemd-analyze blame --no-pager | head -40
+          echo "== running services"; systemctl list-units --type=service --state=running --no-pager --no-legend | awk '{print $1}'
+          echo "== running sockets"; systemctl list-units --type=socket --state=running,listening --no-pager --no-legend | awk '{print $1}'
+          echo "== enabled"; systemctl list-unit-files --state=enabled --no-pager --no-legend | awk '{print $1}'
+          echo "== disabled but installed (startable)"; systemctl list-unit-files --type=service --state=disabled --no-pager --no-legend | awk '{print $1}'
+          echo "== timers"; systemctl list-timers --all --no-pager --no-legend | awk '{print $(NF-1)}'
+          echo "== runner unit"; cat /proc/$PPID/cgroup; ps -o pid,ppid,user,cmd -p $(pgrep -f Runner.Listener | head -1)
+          echo "== session"; loginctl list-sessions --no-pager; ls -la /run/user; echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS=$DBUS_SESSION_BUS_ADDRESS INVOCATION_ID=$INVOCATION_ID"
+          echo "== dbus"; ls -la /run/dbus/system_bus_socket
+          echo "== docker"; docker info --format '{{.CgroupDriver}} {{.CgroupVersion}} {{.Driver}} {{.SecurityOptions}}'; cat /etc/docker/daemon.json
+          echo "== cgroup"; mount | grep cgroup; cat /sys/fs/cgroup/cgroup.subtree_control
+          echo "== sysctl"; sysctl vm.max_map_count fs.inotify.max_user_watches fs.inotify.max_user_instances kernel.unprivileged_userns_clone net.ipv4.ip_forward fs.file-max 2>&1
+          echo "== limits"; ulimit -a
+          echo "== docker restart time"; s=$(date +%s.%N); sudo systemctl restart docker; e=$(date +%s.%N); echo "restart: $(echo "$e - $s" | bc) s"
+          echo "== dockerd cold"; sudo systemctl stop docker docker.socket containerd; s=$(date +%s.%N); (sudo dockerd >/tmp/d.log 2>&1 &); until docker info >/dev/null 2>&1; do sleep 0.05; done; e=$(date +%s.%N); echo "cold dockerd ready: $(echo "$e - $s" | bc) s"
+          echo "== mysql/postgres start"; for u in mysql postgresql; do s=$(date +%s.%N); sudo systemctl start $u; e=$(date +%s.%N); echo "$u: $? in $(echo "$e - $s" | bc) s"; done
+          echo "== udev"; ls /run/udev | head -3; ls -la /dev/kvm /dev/fuse 2>&1
+          echo "== hostname/time"; hostnamectl 2>&1 | head -4; timedatectl 2>&1 | head -6
