@@ -43,7 +43,7 @@ jobs:
           # (`ubuntu26-20261129.15.1-amd64`: GitHub's version of it, each architecture its own.)
           tag="${{ matrix.ubuntu }}-$version-${{ matrix.arch }}"
           echo "${{ matrix.ubuntu }}-${{ matrix.arch }}=$tag" >> "$GITHUB_OUTPUT"
-          had=$(skopeo inspect --creds "x:$GH_TOKEN" "docker://$REPO:$tag" 2> /dev/null | jq -r '.Labels["dev.superci.setup"] // ""')
+          had=$(skopeo inspect --retry-times 5 --retry-delay 30s --creds "x:$GH_TOKEN" "docker://$REPO:$tag" 2> /dev/null | jq -r '.Labels["dev.superci.setup"] // ""')
           if [ "$had" = "$SETUP" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "$tag copied already"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - if: steps.tag.outputs.have != '1'
@@ -52,7 +52,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           dir=/mnt/image
-          sudo skopeo copy --retry-times 3 --dest-creds "x:$GH_TOKEN" "oci:$dir:image" "docker://$REPO:${{ steps.tag.outputs.tag }}"
+          sudo skopeo copy --retry-times 5 --retry-delay 30s --dest-creds "x:$GH_TOKEN" "oci:$dir:image" "docker://$REPO:${{ steps.tag.outputs.tag }}"
   # (Both architectures under one name: the newest of each.)
   name:
     needs: copy
@@ -68,6 +68,8 @@ jobs:
           AMD64: ${{ needs.copy.outputs[format('{0}-amd64', matrix.ubuntu)] }}
           ARM64: ${{ needs.copy.outputs[format('{0}-arm64', matrix.ubuntu)] }}
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u x --password-stdin
-          docker buildx imagetools create -t "$REPO:${{ matrix.ubuntu }}" "$REPO:$AMD64" "$REPO:$ARM64"
-          docker buildx imagetools inspect "$REPO:${{ matrix.ubuntu }}"
+          # (ghcr.io refusing for a while, 429 or a 5xx: asked again, 30 s apart, five times.)
+          again() { for i in 1 2 3 4 5; do "$@" && return; echo "Failed ($i of 5), again in 30 s."; sleep 30; done; return 1; }
+          again sh -c 'echo "$GH_TOKEN" | docker login ghcr.io -u x --password-stdin'
+          again docker buildx imagetools create -t "$REPO:${{ matrix.ubuntu }}" "$REPO:$AMD64" "$REPO:$ARM64"
+          again docker buildx imagetools inspect "$REPO:${{ matrix.ubuntu }}"
