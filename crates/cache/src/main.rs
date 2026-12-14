@@ -263,6 +263,19 @@ impl State {
         if blob.is_some() { reply.with_headers(azure_headers()) } else { reply }
     }
 
+    /// A transfer of the job's, told to the control plane for the job's record (see the plane's `history`): a cache
+    /// entry or an artifact, read or written, its size and time. Where it went is the control plane's to say. Not
+    /// told: nothing changes.
+    fn tell(&self, token: &str, kind: &str, way: &str, name: &str, bytes: u64, ms: u64) {
+        let _ = self.agent.post(&format!("{}/moved", self.plane)).header("content-type", "application/json").send(moved(token, kind, way, name, bytes, ms).to_string());
+    }
+
+    /// A download's, told once it has all been given (see `Told`).
+    fn told(&self, token: &str, kind: &str, name: &str, pieces: &[(String, u64)]) -> Told {
+        let size = pieces.iter().map(|(_, s)| s).sum();
+        Told { agent: self.agent.clone(), url: format!("{}/moved", self.plane), body: moved(token, kind, "read", name, size, 0), size, given: AtomicU64::new(0), began: Mutex::new(None), done: AtomicBool::new(false) }
+    }
+
     /// A call to the control plane's cache (see `superci_core::plane`'s `cache_route`): its status and answer.
     fn plane(&self, what: &str, body: Value) -> Result<(u16, Value), String> {
         // (Asked three times, waiting a little longer each time.)
@@ -301,7 +314,7 @@ impl State {
                         let pieces: Vec<(String, u64)> = hit["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                         let matched = hit["key"].as_str().unwrap_or(&key).to_string();
                         let id = self.id();
-                        self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("restore {matched}"), pieces, None));
+                        self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("restore {matched}"), pieces.clone(), None, self.told(&token, "cache", &matched, &pieces)));
                         eprintln!("restore {key}: found {matched} ({})", mb(hit["size"].as_u64().unwrap_or(0)));
                         Ok(json_reply(json!({ "ok": true, "signed_download_url": format!("{}/superci/d/{id}", self.base), "matched_key": matched })))
                     }
@@ -353,6 +366,7 @@ impl State {
                         self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
                         let secs = began.elapsed().as_secs_f64();
                         eprintln!("save {key}: saved, {} in {secs:.1} s ({:.0} MB/s)", mb(size), size as f64 / 1e6 / secs.max(0.001));
+                        self.tell(&token, "cache", "write", &key, size, (secs * 1000.0) as u64);
                         Ok(json_reply(json!({ "ok": true, "entry_id": "1" })))
                     }
                     other => { eprintln!("save {key}: not finished ({other:?})"); Ok(json_reply(json!({ "ok": false }))) }
@@ -427,7 +441,10 @@ impl State {
                         let size: u64 = pieces.iter().map(|(_, s)| s).sum();
                         let list: Vec<Value> = pieces.iter().map(|(n, s)| json!([n, s])).collect();
                         match self.plane("copy-finish", json!({ "token": token, "name": name, "pieces": list })) {
-                            Ok((200, _)) => eprintln!("artifact {name}: at GitHub, and kept here, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64()),
+                            Ok((200, _)) => {
+                                eprintln!("artifact {name}: at GitHub, and kept here, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64());
+                                self.tell(token, "artifact", "write", &name, size, began.elapsed().as_millis() as u64);
+                            }
                             other => eprintln!("artifact {name}: at GitHub; no copy here ({})", said_why(&other)),
                         }
                     }
@@ -450,7 +467,7 @@ impl State {
                     return Ok(reply)
                 }
                 let id = self.id();
-                self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces, Some(theirs.to_string())));
+                self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces.clone(), Some(theirs.to_string()), self.told(token, "artifact", &name, &pieces)));
                 eprintln!("artifact {name}: the copy here ({})", mb(v["size"].as_u64().unwrap_or(0)));
                 Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
             }
@@ -519,6 +536,7 @@ impl State {
                     Ok(v) => {
                         self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
                         eprintln!("artifact {name}: kept, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64());
+                        self.tell(token, "artifact", "write", &name, size, began.elapsed().as_millis() as u64);
                         Ok(json_reply(json!({ "ok": true, "artifact_id": v["id"].as_u64().unwrap_or(1).to_string() })))
                     }
                     Err((s, why)) => twirp(s.max(400), "internal", &why),
@@ -540,7 +558,7 @@ impl State {
                 Ok(v) => {
                     let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                     let id = self.id();
-                    self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces, None));
+                    self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces.clone(), None, self.told(token, "artifact", &name, &pieces)));
                     Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
                 }
                 Err((404, why)) => twirp(404, "not_found", &why),
@@ -859,7 +877,7 @@ impl State {
     }
 
     fn download(&self, req: &Request, id: &str) -> Response {
-        let Some(Download { what, pieces, github, broken }) = self.downloads.lock().unwrap().get(id).cloned() else { return empty(404) };
+        let Some(Download { what, pieces, github, broken, told }) = self.downloads.lock().unwrap().get(id).cloned() else { return empty(404) };
         // (A piece of the copy could not be read: the job's asks again, at GitHub.)
         if let Some(theirs) = github.filter(|_| broken.load(Ordering::Relaxed)) {
             eprintln!("{what}: a piece here could not be read, GitHub's");
@@ -878,7 +896,7 @@ impl State {
         };
         if req.method == "HEAD" { return Response::stream(status, Box::new(std::io::empty()), len).with_headers(headers) }
         let reader = Parallel::start(self.agent.clone(), parts(&pieces, first, len), self.workers);
-        Response::stream(status, Box::new(Said { inner: reader, what, len, given: 0, began: Instant::now(), first, broken }), len).with_headers(headers)
+        Response::stream(status, Box::new(Said { inner: reader, what, len, given: 0, began: Instant::now(), first, broken, told }), len).with_headers(headers)
     }
 }
 
@@ -893,6 +911,11 @@ fn parts(pieces: &[(String, u64)], first: u64, len: u64) -> Vec<(String, u64, u6
         start += size;
     }
     out
+}
+
+/// A `moved` call's body (see `State::tell`).
+fn moved(token: &str, kind: &str, way: &str, name: &str, bytes: u64, ms: u64) -> Value {
+    json!({ "token": token, "moved": { "kind": kind, "way": way, "name": name, "bytes": bytes, "ms": ms } })
 }
 
 /// What the control plane said, for a line of the log.
@@ -916,15 +939,31 @@ fn base64url(s: &str) -> Vec<u8> {
 }
 
 /// A download that says, once it is over, how it went (a whole one, or a large part).
-struct Said<R: Read> { inner: R, what: String, len: u64, given: u64, began: Instant, first: u64, broken: Arc<AtomicBool> }
+struct Said<R: Read> { inner: R, what: String, len: u64, given: u64, began: Instant, first: u64, broken: Arc<AtomicBool>, told: Arc<Told> }
 
 /// A download address's: what it is, in words; its pieces' links and sizes; for a copy of a GitHub job's artifact,
 /// GitHub's own link, where its asks go once a piece here could not be read (`broken`).
 #[derive(Clone)]
-struct Download { what: String, pieces: Vec<(String, u64)>, github: Option<String>, broken: Arc<AtomicBool> }
+struct Download { what: String, pieces: Vec<(String, u64)>, github: Option<String>, broken: Arc<AtomicBool>, told: Arc<Told> }
+
+/// A download's transfer, told to the control plane once all of it has been given (for the job's record: see the
+/// plane's `history`): the call to make, its size, and how much of it has been given since when. Not told: nothing
+/// changes.
+struct Told { agent: ureq::Agent, url: String, body: Value, size: u64, given: AtomicU64, began: Mutex<Option<Instant>>, done: AtomicBool }
+
+impl Told {
+    /// Bytes given at one ask, begun at `began`; told when they make the whole.
+    fn given(&self, n: u64, began: Instant) {
+        let first = *self.began.lock().unwrap().get_or_insert(began);
+        if self.given.fetch_add(n, Ordering::Relaxed) + n < self.size || self.done.swap(true, Ordering::Relaxed) { return }
+        let mut body = self.body.clone();
+        body["moved"]["ms"] = (first.elapsed().as_millis() as u64).into();
+        let _ = self.agent.post(&self.url).header("content-type", "application/json").send(body.to_string());
+    }
+}
 
 impl Download {
-    fn new(what: String, pieces: Vec<(String, u64)>, github: Option<String>) -> Download { Download { what, pieces, github, broken: Default::default() } }
+    fn new(what: String, pieces: Vec<(String, u64)>, github: Option<String>, told: Told) -> Download { Download { what, pieces, github, broken: Default::default(), told: Arc::new(told) } }
 }
 
 impl<R: Read> Read for Said<R> {
@@ -937,6 +976,7 @@ impl<R: Read> Read for Said<R> {
 
 impl<R: Read> Drop for Said<R> {
     fn drop(&mut self) {
+        self.told.given(self.given, self.began);
         if self.first != 0 && self.len <= 64 << 20 { return }
         let secs = self.began.elapsed().as_secs_f64();
         eprintln!("{}: {} {} in {secs:.1} s ({:.0} MB/s)", self.what, if self.given == self.len { "given" } else { "broken off after" }, mb(self.given), self.given as f64 / 1e6 / secs.max(0.001));

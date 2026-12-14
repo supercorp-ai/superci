@@ -6237,6 +6237,76 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     assert_eq!(on_far("copy-sign", serde_json::json!({ "token": job, "name": "far", "names": ["p0"] })), 500);
     assert_eq!(on_far("copy-finish", serde_json::json!({ "token": job, "name": "far", "pieces": [["p0", 1]] })), 200);
     assert_eq!(on_far("copy-get", serde_json::json!({ "token": job, "name": "far" })), 500);
+
+    // A transfer its `superci-cache` says, kept with the job its machine was started for, where it went said here: the
+    // region's bucket, or on a computer of your own, a cache entry on it. Not a transfer, or no GitHub job's machine:
+    // refused.
+    let moved = |link: &str, m: serde_json::Value| { let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/moved")).with_body(serde_json::json!({ "token": main, "moved": m }).to_string())); (r.status, json(&r)) };
+    let read = serde_json::json!({ "kind": "artifact", "way": "read", "name": "tests", "bytes": 9, "ms": 12, "from": "github" });
+    assert_eq!(moved(&link, read.clone()), (200, serde_json::json!({ "ok": true })));
+    assert_eq!(moved(&link, serde_json::json!({ "kind": "cache" })).0, 400);
+    assert_eq!(moved(north, read.clone()).0, 404);
+    let host = "machine-cache-link-000000000host";
+    store.0.borrow_mut().insert(format!("cachem:{host}"), serde_json::json!({ "region": "host-office", "arch": "x86_64", "until": u64::MAX / 4, "runner": "", "job": "job:7" }).to_string());
+    for kind in ["cache", "artifact"] { assert_eq!(moved(host, serde_json::json!({ "kind": kind, "way": "write", "name": "deps", "bytes": 5, "ms": 3 })).0, 200) }
+    let kept: Vec<serde_json::Value> = store.0.borrow().iter().filter(|(k, _)| k.starts_with("moved:7:")).map(|(_, v)| serde_json::from_str(v).unwrap()).collect();
+    let mut places: Vec<(String, String)> = kept.iter().map(|m| (m["kind"].as_str().unwrap().into(), m["from"].as_str().unwrap().into())).collect();
+    places.sort();
+    assert_eq!(places, [("artifact".into(), "bucket".into()), ("artifact".into(), "bucket".into()), ("cache".into(), "here".into())]);
+}
+
+/// A signed `workflow_job` event, as GitHub sends it.
+fn signed_event(payload: serde_json::Value) -> Request {
+    let payload = payload.to_string();
+    let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+    Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
+}
+
+/// Every job GitHub says has ended leaves a record, whatever ran it: its wait, each step's time (from the job's start),
+/// where it ran when a machine of SuperCI's ran it. Kept by the job's key, the same end said again kept once; shown
+/// with the job's log, with what its `superci-cache` moved (the first hundred, and how many more).
+#[test]
+fn every_job_that_ends_leaves_a_record_of_where_its_time_went() {
+    let (store, http, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let ended = |id: u64, labels: serde_json::Value, action: &str, completed: Option<&str>| serde_json::json!({ "action": action, "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+        "workflow_job": { "id": id, "run_id": 3, "run_attempt": 2, "name": "test (1, x64)", "workflow_name": "CI/main", "labels": labels, "runner_name": "GitHub Actions 7", "conclusion": "success",
+            "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:00:05Z", "completed_at": completed,
+            "steps": [{ "name": "Set up job", "conclusion": "success", "started_at": "2026-12-14T10:00:05Z", "completed_at": "2026-12-14T10:00:07Z" },
+                { "name": "Test", "conclusion": "failure", "started_at": "2026-12-14T10:00:07Z", "completed_at": "2026-12-14T10:01:07Z" },
+                { "name": "Skipped", "conclusion": "skipped", "started_at": null, "completed_at": null }] } });
+    // A job of GitHub's own runners: kept, by its key (a `/` in a name kept apart).
+    run(signed_event(ended(501, serde_json::json!(["ubuntu-latest"]), "completed", Some("2026-12-14T10:01:10Z"))));
+    let at = |k: &str| store.0.borrow().get(k).cloned();
+    let key = at("historyjob:501").expect("its record's place");
+    assert!(key.starts_with("history:acme%2Fapp/CI%2Fmain/test (1, x64)/") && key.ends_with("-501"), "{key}");
+    let r: serde_json::Value = serde_json::from_str(&at(&key).unwrap()).unwrap();
+    assert_eq!((r["queued_ms"].as_u64(), r["started_ms"].as_u64(), r["attempt"].as_u64(), r["runner"].as_str(), r["labels"][0].as_str(), r["place"].is_null()),
+        (Some(1_797_242_400_000), Some(1_797_242_405_000), Some(2), Some("GitHub Actions 7"), Some("ubuntu-latest"), true), "{r}");
+    assert_eq!(r["steps"], serde_json::json!([{ "name": "Set up job", "conclusion": "success", "at_ms": 0, "ms": 2000 }, { "name": "Test", "conclusion": "failure", "at_ms": 2000, "ms": 60_000 }]));
+    // Not ended, or its end not said: none.
+    for (id, action, completed) in [(502, "in_progress", Some("2026-12-14T10:01:10Z")), (503, "completed", None)] {
+        run(signed_event(ended(id, serde_json::json!(["ubuntu-latest"]), action, completed)));
+        assert!(at(&format!("historyjob:{id}")).is_none(), "{id}");
+    }
+    // A job a machine of SuperCI's ran: where.
+    run(webhook("queued", None));
+    run(signed_event(ended(7, serde_json::json!(["superci"]), "completed", Some("2026-12-14T10:01:10Z"))));
+    let r: serde_json::Value = serde_json::from_str(&at(&at("historyjob:7").unwrap()).unwrap()).unwrap();
+    assert_eq!((r["place"]["runner"].as_str(), r["place"]["region"].as_str(), r["place"]["machine_type"].is_string()), (Some("aws"), Some("us-east-1"), true), "{r}");
+    // Shown with its log, with what it moved: the first hundred, and how many more.
+    for i in 0..101 { store.0.borrow_mut().insert(format!("moved:7:{i:013}-x"), serde_json::json!({ "kind": "cache", "way": "read", "name": "deps", "bytes": 1, "ms": 1, "from": "bucket" }).to_string()); }
+    let log = json(&run(get("/job/log?id=7").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!((log["record"]["job_id"].as_u64(), log["moved"]["moved"].as_array().map(Vec::len), log["moved"]["more"].as_u64()), (Some(7), Some(100), Some(1)), "{log}");
+    // None moved and not ended: neither said.
+    run(job_event("queued", 8, "acme/app", None));
+    let log = json(&run(get("/job/log?id=8").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!((log["record"].is_null(), log["moved"].is_null()), (true, true), "{log}");
 }
 
 #[test]

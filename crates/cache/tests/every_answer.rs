@@ -20,7 +20,7 @@ enum Answer { Json(u16, Value), Raw(Vec<u8>), Drop, Slow(u64) }
 /// What a request is answered with instead is said by `instead`: the first that matches its method and a part of its
 /// path, taken `times` times (none: every time).
 #[derive(Clone, Default)]
-struct Stand { port: u16, objects: Arc<Mutex<HashMap<String, Vec<u8>>>>, entries: Arc<Mutex<HashMap<String, Value>>>, instead: Arc<Mutex<Vec<(String, String, Answer, Option<usize>)>>>, asked: Arc<Mutex<Vec<String>>> }
+struct Stand { port: u16, objects: Arc<Mutex<HashMap<String, Vec<u8>>>>, entries: Arc<Mutex<HashMap<String, Value>>>, instead: Arc<Mutex<Vec<(String, String, Answer, Option<usize>)>>>, asked: Arc<Mutex<Vec<String>>>, moved: Arc<Mutex<Vec<Value>>> }
 
 impl Stand {
     fn start() -> Stand {
@@ -101,6 +101,8 @@ impl Stand {
         let mut e = self.entries.lock().unwrap();
         let pieces_of = |p: &Value| p.as_array().unwrap().iter().map(|x| json!({ "url": link(x[0].as_str().unwrap()), "size": x[1] })).collect::<Vec<_>>();
         let reply = match what.as_str() {
+            // (A transfer told for the job's record: kept, to be looked at.)
+            "moved" => { self.moved.lock().unwrap().push(b["moved"].clone()); json!({ "ok": true }) }
             "begin" | "artifact-begin" => json!({ "ok": true }),
             "tool-begin" => json!({ "ok": true, "url": link("p00000") }),
             "sign" | "tool-sign" | "artifact-sign" => json!({ "ok": true, "urls": b["names"].as_array().unwrap().iter().map(|n| link(n.as_str().unwrap())).collect::<Vec<_>>() }),
@@ -260,6 +262,41 @@ fn githubs_cache_service_says_each_answer_of_the_control_plane_as_github_would()
     assert_eq!(cache(GITHUB_TOKEN, "Other", json!({})).1["ok"], true);
     assert_eq!(twirp(port, GITHUB_TOKEN, "ArtifactService", "CreateArtifact", json!({ "name": "x" })).1["github"], "twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact");
     assert_eq!(cache(COMPUTER_TOKEN, "Other", json!({})).0, 501);
+}
+
+/// Each transfer told to the control plane for the job's record: a save once finished, an artifact once kept, a
+/// download once all of it is given (in ranges, or at once), not one only begun.
+#[test]
+fn each_transfer_is_told_for_the_jobs_record() {
+    let stand = Stand::start();
+    let (port, _p) = serve(&stand, &[]);
+    let cache = |op: &str, body: Value| twirp(port, COMPUTER_TOKEN, "CacheService", op, body);
+    let artifacts = |op: &str, body: Value| twirp(port, COMPUTER_TOKEN, "ArtifactService", op, body);
+    // (A download's is told once it has been given: a moment after its client has it all.)
+    let told_by = |n: usize| { for _ in 0..50 { if stand.moved.lock().unwrap().len() >= n { break } std::thread::sleep(Duration::from_millis(40)) } stand.moved.lock().unwrap().len() };
+    let key = json!({ "key": "deps", "version": "v1" });
+    let (_, made) = cache("CreateCacheEntry", key.clone());
+    assert_eq!(call(port, "PUT", &path_of(port, &made["signed_upload_url"]), &[], b"archive").0, 201);
+    assert_eq!(cache("FinalizeCacheEntryUpload", key.clone()).1["ok"], true);
+    let (_, found) = cache("GetCacheEntryDownloadURL", key.clone());
+    let at = path_of(port, &found["signed_download_url"]);
+    assert_eq!(call(port, "GET", &at, &[("range", "bytes=0-3")], b"").2, b"arch");
+    assert_eq!(told_by(2), 1, "only begun: not yet");
+    assert_eq!(call(port, "GET", &at, &[("range", "bytes=4-6")], b"").2, b"ive");
+    assert_eq!(told_by(2), 2);
+    let (_, made) = artifacts("CreateArtifact", json!({ "name": "report" }));
+    assert_eq!(call(port, "PUT", &path_of(port, &made["signed_upload_url"]), &[], b"zip").0, 201);
+    assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "report" })).1["ok"], true);
+    let (_, signed) = artifacts("GetSignedArtifactURL", json!({ "name": "report" }));
+    let at = path_of(port, &signed["signed_url"]);
+    assert_eq!(call(port, "GET", &at, &[], b"").2, b"zip");
+    assert_eq!(told_by(4), 4);
+    // (Given again: told once.)
+    assert_eq!(call(port, "GET", &at, &[], b"").2, b"zip");
+    assert_eq!(told_by(5), 4);
+    let told: Vec<(String, String, String, u64)> = stand.moved.lock().unwrap().iter().map(|m| (m["kind"].as_str().unwrap().into(), m["way"].as_str().unwrap().into(), m["name"].as_str().unwrap().into(), m["bytes"].as_u64().unwrap())).collect();
+    assert_eq!(told, [("cache".into(), "write".into(), "deps".into(), 7), ("cache".into(), "read".into(), "deps".into(), 7), ("artifact".into(), "write".into(), "report".into(), 3), ("artifact".into(), "read".into(), "report".into(), 3)]);
+    assert!(stand.moved.lock().unwrap().iter().all(|m| m["ms"].is_u64()));
 }
 
 /// A run from a computer's artifacts with each answer of the control plane: kept and listed (by name, by id), read,

@@ -2904,7 +2904,9 @@ impl<'a> ControlPlane<'a> {
                 other => if live.is_empty() { other } else { source = "what its machine sent"; Ok(live) },
             }
         };
-        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps }))) };
+        // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
+        let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
+        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved }))) };
         // (Four MB at most: what the runtimes answer with, written as JSON, stays within their six.)
         let want = q("bytes").and_then(|b| b.parse::<usize>().ok()).unwrap_or(200_000).clamp(1_000, 4_000_000);
         // Its steps' shape (which run in the background, in a parallel group, wait for which), as its runner was
@@ -2926,7 +2928,7 @@ impl<'a> ControlPlane<'a> {
                 if at > 0 { cut = true; s["text"] = String::from_utf8_lossy(&text[at..]).into_owned().into() }
             }
             let body = serde_json::json!({ "log": String::from_utf8_lossy(&log[from..]), "bytes": log.len(), "truncated": from > 0 || cut, "steps": steps, "shape": shape,
-                "source": source, "last_line_at": last_time(&log), "running": active(&j) }).to_string();
+                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved }).to_string();
             if body.len() <= ANSWER_MAX || budget <= 1_000 { return Ok(Response::new(200, "application/json", body)) }
             budget /= 2;
         }
@@ -3382,6 +3384,8 @@ impl<'a> ControlPlane<'a> {
         self.timer.wake_in(300_000).await?;
         // (A vendor's job: counted toward its free minutes.)
         self.count_vendor_job(&payload).await;
+        // (Every job's record, whatever ran it: see `history`.)
+        self.keep_record(&payload).await;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
         // A route job: answered here, with no machine (see `route`).
         if self.is_route(&ev.label) {
@@ -3399,6 +3403,15 @@ impl<'a> ControlPlane<'a> {
             _ => {}
         }
         Ok(Response::text(202, "ok"))
+    }
+
+    /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
+    async fn keep_record(&self, payload: &serde_json::Value) {
+        let Some(mut r) = crate::history::of_event(payload) else { return };
+        if let Ok(Some(j)) = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await {
+            r.place = Some(crate::history::Place { runner: j.cloud, computer: j.computer, region: j.region, machine_type: j.machine_type, cpu: j.cpu });
+        }
+        let _ = crate::history::keep(self.store, &r, self.clock.now_ms()).await;
     }
 
     /// A GitLab project's job event: a pending job with this control plane's label in its tags gets a machine; later
@@ -7440,6 +7453,15 @@ impl<'a> ControlPlane<'a> {
         // `machine_access`); everything else, with the job's own token.
         let access = if what.starts_with("tool-") { self.machine_access(&machine).await } else { self.cache_access(body["token"].as_str().unwrap_or_default(), plane_url, now).await };
         let mut access = match access? { Ok(a) => a, Err(e) => return refuse(&e) };
+        // A transfer of its job's (see `history::Moved`), kept with the job its machine was started for.
+        if what == "moved" {
+            let Some(job_id) = machine.job.strip_prefix("job:").and_then(|id| id.parse::<u64>().ok()) else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "no job of GitHub's" })).with_status(404)) };
+            let Ok(mut m) = serde_json::from_value::<crate::history::Moved>(body["moved"].clone()) else { return Ok(Response::json(&serde_json::json!({ "ok": false, "why": "not a transfer" })).with_status(400)) };
+            // (Where: a computer's own cache entries are on it, the rest in the region's bucket; see below.)
+            m.from = if crate::hosts::is_cache_region(&machine.region) && m.kind == "cache" { "here" } else { "bucket" }.into();
+            crate::history::moved(self.store, job_id, &m, now).await?;
+            return Ok(Response::json(&serde_json::json!({ "ok": true })))
+        }
         // A job on one of your own computers keeps its entries on that computer: their own namespace (another
         // computer's are not there), and in place of a link, the object's name, which its cache node serves.
         // A run's artifacts from one of your own computers are kept as a cloud machine's are, in this control plane's
