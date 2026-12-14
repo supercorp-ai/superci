@@ -109,3 +109,14 @@ pub async fn moved(store: &dyn Store, job_id: u64, m: &Moved, now: u64) -> Resul
 pub async fn peak(store: &dyn Store, job: &str, mb: u64, now: u64) -> Result<()> {
     store.put_until(&format!("peak:{job}"), mb.to_string(), now + KEPT_MS).await
 }
+
+/// How many of a job's last runs its memory is foreseen from.
+pub const PEAKS_SEEN: usize = 5;
+
+/// The most memory a job (by its repository, workflow and name) is foreseen to use (MB): the highest its last
+/// `PEAKS_SEEN` runs' VMs said; none, when none of them said.
+pub async fn memory_peak(store: &dyn Store, repo: &str, workflow: &str, name: &str) -> Result<Option<u64>> {
+    let ids: Vec<String> = store.list_last(&prefix(repo, workflow, name), PEAKS_SEEN).await?.into_iter()
+        .filter_map(|(_, v)| serde_json::from_str::<Record>(&v).ok()).map(|r| format!("peak:{}", r.job_id)).collect();
+    Ok(store.get_many(&ids).await?.into_iter().flatten().filter_map(|v| v.parse::<u64>().ok()).max())
+}

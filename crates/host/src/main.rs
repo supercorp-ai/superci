@@ -239,6 +239,9 @@ impl Give {
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
         if self.github_sizing { room["github_sizing"] = true.into() }
+        // (A Mac's Linux VMs give back the memory their jobs do not use: a job is counted at what its runs used.)
+        #[cfg(target_os = "macos")]
+        { room["grows"] = true.into() }
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
         if left.is_some() {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
