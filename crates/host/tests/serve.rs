@@ -70,10 +70,11 @@ fn with_computers() -> Served {
 }
 
 /// A stand-in for a job's VM (`SUPERCI_HOST_VM`): it keeps the work it is given beside itself (`<it>.<name>.work`),
-/// and runs until `<it>.<name>.done` is there, or for ever.
+/// and runs until `<it>.<name>.done` is there (then says in its folder that its job used at most 2 GB, as a VM's init
+/// does), or for ever.
 fn vm(dir: &std::path::Path, ends: bool) -> String {
     let at = dir.join(if ends { "vm" } else { "forever" });
-    let wait = if ends { r#"while [ ! -e "$0.$1.done" ]; do sleep 0.05; done"# } else { "while :; do sleep 0.05; done" };
+    let wait = if ends { r#"while [ ! -e "$0.$1.done" ]; do sleep 0.05; done; echo 2048 > "$2/peak_mb""# } else { "while :; do sleep 0.05; done" };
     std::fs::write(&at, format!("#!/bin/sh\ncat > \"$0.$1.work\"\n{wait}\n")).unwrap();
     #[cfg(unix)] std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     at.display().to_string()
@@ -134,7 +135,9 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     let name = line_seen(&rx, "started.", &served).trim_start_matches("Job ").trim_end_matches(" started.").to_string();
     std::fs::write(format!("{program}.{name}.done"), "").unwrap();
     assert_eq!(line_with(&rx, "ended."), format!("Job {name} ended."));
-    let _ = id;
+    // The most memory it used, as its VM said: told its CI, kept with the job.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while served.store.under("peak:") != vec![(format!("peak:{id}"), serde_json::json!(2048))] { assert!(std::time::Instant::now() < end, "no peak kept: {:?}", served.store.under("peak:")); std::thread::sleep(std::time::Duration::from_millis(20)) }
     // Paused from its app (a file in its folder): no room said, with why, until it is gone.
     std::fs::write(folder.join("paused"), "").unwrap();
     until("paused", &|s| s["state"] == "paused" && s["room"]["jobs"] == 0);
@@ -1761,7 +1764,8 @@ fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
             for path in ["/v2/library/alpine/manifests/3", &layer] { let _ = agent.get(&format!("{mirror}{path}")).call(); }
             // (Asked again once it is kept, to be given from the computer: it is kept just after it is given on.)
             let kept = format!("sha256-{}", sha(b"a layer").trim_start_matches("sha256:"));
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            // (Four runs at once on a busy runner: a second was not always enough.)
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !found(&node_dir, &kept) && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)) }
             let _ = agent.get(&format!("{mirror}{layer}")).call();
         }
