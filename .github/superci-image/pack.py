@@ -33,6 +33,27 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
         runner = os.path.dirname(os.path.dirname(exe)).lstrip("/")
         if runner and runner not in LEFT_OUT: LEFT_OUT.append(runner); print(f"The runner's folder, left out: /{runner}", flush=True)
 
+# What GitHub's runner has as a job starts, recorded in the image (`/etc/superci/github-runner.json`) for a job booted
+# from it to be compared with: the services running, the system's settings, the limits the runner's jobs get (its
+# listener's), Docker's cgroup driver. (Read before packing, so in the image.)
+def run(*argv):
+    try: return subprocess.run(argv, capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError): return ""
+listener = next((pid for pid in filter(str.isdigit, os.listdir("/proc")) if b"Runner.Listener" in (open(f"/proc/{pid}/cmdline", "rb").read() if os.path.exists(f"/proc/{pid}/cmdline") else b"")), None)
+limits = {}
+for line in (open(f"/proc/{listener}/limits").read().splitlines()[1:] if listener else []):
+    name, soft = line[:26].strip(), line[26:47].strip()
+    if name in ("Max open files", "Max stack size", "Max core file size", "Max processes", "Max locked memory"): limits[name] = soft
+facts = {
+    "services": sorted(run("systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain").split()[0::5]),
+    "sysctl": {k: run("sysctl", "-n", k) for k in ("vm.max_map_count", "fs.inotify.max_user_watches", "fs.inotify.max_user_instances", "fs.file-max", "kernel.pid_max", "net.core.somaxconn", "vm.swappiness")},
+    "limits": limits,
+    "docker": run("docker", "info", "--format", "{{.CgroupDriver}} {{.CgroupVersion}}"),
+}
+os.makedirs("/etc/superci", exist_ok=True)
+json.dump(facts, open("/etc/superci/github-runner.json", "w"), indent=1, sort_keys=True)
+print(f"GitHub's runner: {len(facts['services'])} services running, {facts['docker']}", flush=True)
+
 # What is looked for in every file as it is packed: the job's own token (never to be in the image, nor any file the
 # runner keeps its credentials in) and what looks like a key or token, said by file and kind (never the value).
 TOKEN = os.environ.get("TOKEN", "").encode()
