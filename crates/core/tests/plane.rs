@@ -10798,7 +10798,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_kept_before_the_run_index_are_put_in_it_over_several_sweeps,
         runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more,
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
-        a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for
+        a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
+        every_job_that_ends_leaves_a_record_of_where_its_time_went
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
