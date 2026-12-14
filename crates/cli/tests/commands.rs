@@ -493,6 +493,23 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     assert!(job["truncated"] == false && log.contains("test 1 passed") && log.contains("test 12 passed"), "{job}");
     let said = text(&["jobs", "retrieve", &job_id]);
     assert!(said.contains("its machine was asked for") && said.contains("test 1 passed") && said.contains("test 12 passed"), "{said}");
+    // Where its time went, once its record is kept (see the control plane's `history`): its wait, and what its
+    // `superci-cache` moved, by way and place (the first hundred transfers, the rest counted).
+    {
+        let mut kept = served.store.0.lock().unwrap();
+        kept.insert(format!("historyjob:{job_id}"), "history:acme%2Fapp/CI/tests/1".into());
+        kept.insert("history:acme%2Fapp/CI/tests/1".into(), serde_json::json!({ "job_id": 1, "run_id": 1, "attempt": 1, "repo": "acme/app", "workflow": "CI", "name": "tests", "queued_ms": 0, "started_ms": 75_000, "ended_ms": 90_000 }).to_string());
+        for (i, (way, from, bytes, ms)) in [("read", "here", 377_000_000u64, 1_200u64), ("read", "here", 1_000_000, 300), ("write", "bucket", 12_000_000, 61_000)].into_iter().enumerate() {
+            kept.insert(format!("moved:{job_id}:{i:013}-a"), serde_json::json!({ "kind": "artifact", "way": way, "name": "build", "bytes": bytes, "ms": ms, "from": from }).to_string());
+        }
+    }
+    let said = text(&["jobs", "retrieve", &job_id]);
+    for line in ["It waited 1m 15s for its start.", "It read 378 MB from this computer's disk in 1.5 s.", "It wrote 12 MB to the region's bucket in 1m 01s."] { assert!(said.contains(line), "{line}: {said}") }
+    assert!(!said.contains("not counted"), "{said}");
+    for i in 3..103 { served.store.0.lock().unwrap().insert(format!("moved:{job_id}:{i:013}-a"), serde_json::json!({ "kind": "cache", "way": "read", "name": "deps", "bytes": 1, "ms": 1, "from": "bucket" }).to_string()); }
+    let job = json(&home, &["jobs", "retrieve", &job_id, "--bytes=200"]).1;
+    assert_eq!((job["record"]["started_ms"].as_u64(), job["moved"]["more"].as_u64()), (Some(75_000), Some(3)), "{job}");
+    assert!(text(&["jobs", "retrieve", &job_id]).contains("It moved 3 more, not counted here."));
 
     // Signed in: the control planes of the account, the images jobs run on in each region, the order of providers.
     let planes = json(&home, &["planes", "list"]).1;

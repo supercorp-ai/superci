@@ -22,13 +22,36 @@ pub fn view(job: &Value, got: &Value, going: bool) -> Value {
     let count = |k: &str| steps.iter().map(|s| s.lines.iter().filter(|l| l.1 == k).count()).sum::<usize>();
     let (errors, warnings) = (count("e"), count("w"));
     let shaped = shaped(steps, got["shape"].as_array().map(Vec::as_slice).unwrap_or_default());
-    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings,
+    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got),
         "steps": shaped.iter().map(|(s, shape)| {
             let mut v = json!({ "name": s.name, "state": s.state, "ms": s.ms, "lines": s.lines.iter().map(|(t, k, h)| json!([t, k, h])).collect::<Vec<_>>() });
             if let Some(o) = shape.as_object() { for (k, x) in o { v[k] = x.clone() } }
             v
         }).collect::<Vec<_>>() })
 }
+
+/// What a job's record says besides its steps (see the control plane's `history`): how long it waited for its start,
+/// and what its `superci-cache` moved, by way and place ("read 377 MB from this computer's disk in 1.2 s").
+pub fn facts(got: &Value) -> Vec<String> {
+    let mut out = vec![];
+    let r = &got["record"];
+    if let (Some(q), Some(s)) = (r["queued_ms"].as_u64(), r["started_ms"].as_u64()) { out.push(format!("waited {} for its start", time_words(s.saturating_sub(q)))) }
+    let mut sums: std::collections::BTreeMap<(String, String), (u64, u64)> = Default::default();
+    for m in got["moved"]["moved"].as_array().into_iter().flatten() {
+        let sum = sums.entry((m["way"].as_str().unwrap_or_default().to_string(), m["from"].as_str().unwrap_or_default().to_string())).or_default();
+        (sum.0, sum.1) = (sum.0 + m["bytes"].as_u64().unwrap_or(0), sum.1 + m["ms"].as_u64().unwrap_or(0));
+    }
+    for ((way, from), (bytes, ms)) in sums {
+        let place = if from == "here" { "this computer's disk" } else { "the region's bucket" };
+        let (did, to) = if way == "read" { ("read", "from") } else { ("wrote", "to") };
+        out.push(format!("{did} {} {to} {place} in {}", crate::dashboard::size_words(bytes), time_words(ms)));
+    }
+    if let Some(more) = got["moved"]["more"].as_u64().filter(|n| *n > 0) { out.push(format!("moved {more} more, not counted here")) }
+    out
+}
+
+/// A time in words: tenths of seconds under a minute, else minutes and seconds.
+fn time_words(ms: u64) -> String { if ms < 60_000 { format!("{:.1} s", ms as f64 / 1000.0) } else { format!("{}m {:02}s", ms / 60_000, ms % 60_000 / 1000) } }
 
 /// The steps with their shape (`bg`: runs in the background; `child`: a step of the parallel group just before it;
 /// `group`: a parallel group's own row, with how many steps it has; `control`: `wait`, `wait-all` or `cancel`, with

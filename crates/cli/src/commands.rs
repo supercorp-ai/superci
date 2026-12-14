@@ -584,6 +584,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if let Some(choice) = words["choice"].as_str() { said.push(format!("{choice}.")) }
             if let Some(images) = words["images"].as_str() { said.push(format!("Docker images: {images}.")) }
             said.extend(job_start_lines(&j));
+            // Where its time went (see the control plane's `history`).
+            said.extend(crate::log_view::facts(&got).into_iter().map(|f| format!("It {f}.")));
             match got["log"].as_str() {
                 Some(log) => {
                     said.push(if got["truncated"] == true { format!("The end of its log ({} bytes in all):", got["bytes"]) } else { "Its log:".to_string() });
@@ -592,7 +594,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 }
                 None => said.push(format!("No log: {}.", got["error"].as_str().unwrap_or("the control plane gave none").trim_end_matches('.'))),
             }
-            Ok(Done { said, data: json!({ "job": words, "log": got["log"], "truncated": got["truncated"], "log_error": got["error"] }) })
+            Ok(Done { said, data: json!({ "job": words, "log": got["log"], "truncated": got["truncated"], "log_error": got["error"], "record": got["record"], "moved": got["moved"] }) })
         }
         ("runs", "create") => {
             let Some(workflow) = args.get("workflow") else { return usage("Say which workflow: `superci runs create --workflow=.github/workflows/ci.yml` (and --job=NAME when it has several jobs).") };
