@@ -678,7 +678,7 @@ fn systemd_image() -> Option<Vec<u8>> {
         let dir = folder("systemd-image");
         let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
         std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{"iptables":false,"ip6tables":false,"bridge":"none"}' > /etc/docker/daemon.json
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json
 RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
  && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
 "#)).unwrap();
