@@ -163,6 +163,13 @@ fn tidy(folder: &Path, joined: &[Kept], vms: &mut Vms) {
     for key in gone { vms.stop(&key); }
 }
 
+/// How often a newer jobs' image is looked for (`SUPERCI_HOST_IMAGE_CHECK_MS` in a debug build).
+fn image_check() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("SUPERCI_HOST_IMAGE_CHECK_MS").ok().and_then(|v| v.parse().ok()) { return Duration::from_millis(ms) }
+    Duration::from_secs(6 * 3600)
+}
+
 /// How long to wait between two asks (`SUPERCI_HOST_EVERY_MS` in tests), else `default_s`.
 fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPERCI_HOST_EVERY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(default_s * 1000)) }
 
@@ -881,6 +888,8 @@ fn serve(args: &Args) -> Result<()> {
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
     let (mut disk_short, mut macos_short) = (None, None);
+    // (A newer image looked for now and then: made beside the one in use, see below.)
+    let (mut next_disk, mut looked, next_said) = (None::<Disk>, std::time::Instant::now(), Said::default());
     let mut round = 0usize;
     let ended = loop {
         // (Joined beside it, or left, by another command: as it is now. What a CI left goes with it.)
@@ -891,6 +900,17 @@ fn serve(args: &Args) -> Result<()> {
         // meanwhile.)
         let free = free_gb(&folder);
         if room_again(&vms.disk, free, &mut disk_short) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said).0 }
+        // A newer image (GitHub's, each week): made beside the one in use, taken once it is made; jobs running keep
+        // the disk they began on. One that cannot be made leaves the one in use.
+        if next_disk.is_none() && looked.elapsed() >= image_check() && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) {
+            next_disk = Some(make_disk(args, &folder, give.job_disk_gb, &next_said).0);
+            looked = std::time::Instant::now();
+        }
+        let made = next_disk.as_ref().and_then(|n| n.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(made) = made {
+            if made.is_ok() { vms.disk = next_disk.clone().unwrap_or_default() }
+            next_disk = None;
+        }
         if room_again(&vms.macos, free, &mut macos_short) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
         // after its caches are cleared).

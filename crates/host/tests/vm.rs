@@ -42,10 +42,13 @@ fn serving_disks(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32) -
     serving_image(plane, folder, kit, disk_gb, "ghcr.io/actions/actions-runner:latest")
 }
 
-fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) {
+fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) { serving_with(plane, folder, kit, disk_gb, image, &[]) }
+
+/// The same, with this environment besides.
+fn serving_with(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str, envs: &[(&str, &str)]) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
     c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), &format!("--image={image}")])
-        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -122,6 +125,21 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     // (GitHub's runner image gives root no sudo).
     let kept = std::fs::read_to_string(kept_log(&folder, &name)).unwrap_or_default();
     assert!(kept.contains("] ended: ") && !kept.contains("sudoers") && !kept.contains("unable to resolve host"), "{kept}");
+    let _ = service.kill();
+    let _ = service.wait();
+
+    // A newer image looked for now and then: the same one found made, kept; one that cannot be made leaves the one in
+    // use, and jobs still start.
+    let (mut service, rx) = serving_with(&served.url, &folder, None, 4, "ghcr.io/actions/actions-runner:latest", &[("SUPERCI_HOST_IMAGE_CHECK_MS", "300")]);
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
+    line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
+    std::fs::remove_dir_all(folder.join("blobs")).unwrap();
+    std::fs::write(folder.join("blobs"), "").unwrap();
+    // (One looked for just before is made still: the next is not.)
+    while line_with(&rx, "The job image's disk", Duration::from_secs(120)) == "The job image's disk is made." {}
+    assert_eq!(std::fs::read_dir(folder.join("disks")).unwrap().count(), 1);
+    until(Duration::from_secs(20), "its room went", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
     let _ = service.kill();
     let _ = service.wait();
 }
