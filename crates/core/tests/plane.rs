@@ -6279,7 +6279,8 @@ fn every_job_that_ends_leaves_a_record_of_where_its_time_went() {
             "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:00:05Z", "completed_at": completed,
             "steps": [{ "name": "Set up job", "conclusion": "success", "started_at": "2026-12-14T10:00:05Z", "completed_at": "2026-12-14T10:00:07Z" },
                 { "name": "Test", "conclusion": "failure", "started_at": "2026-12-14T10:00:07Z", "completed_at": "2026-12-14T10:01:07Z" },
-                { "name": "Skipped", "conclusion": "skipped", "started_at": null, "completed_at": null }] } });
+                { "name": "Skipped", "conclusion": "skipped", "started_at": null, "completed_at": null },
+                { "name": "Cut short", "started_at": "2026-12-14T10:01:07Z", "completed_at": null }, { "started_at": "2026-12-14T10:01:07Z", "completed_at": "2026-12-14T10:01:08Z" }] } });
     // A job of GitHub's own runners: kept, by its key (a `/` in a name kept apart).
     run(signed_event(ended(501, serde_json::json!(["ubuntu-latest"]), "completed", Some("2026-12-14T10:01:10Z"))));
     let at = |k: &str| store.0.borrow().get(k).cloned();
@@ -6293,6 +6294,14 @@ fn every_job_that_ends_leaves_a_record_of_where_its_time_went() {
     for (id, action, completed) in [(502, "in_progress", Some("2026-12-14T10:01:10Z")), (503, "completed", None)] {
         run(signed_event(ended(id, serde_json::json!(["ubuntu-latest"]), action, completed)));
         assert!(at(&format!("historyjob:{id}")).is_none(), "{id}");
+    }
+    // Its id, its run's or its repository's not said: none.
+    for (id, gone) in [(504, "/workflow_job/id"), (505, "/workflow_job/run_id"), (506, "/repository/full_name")] {
+        let mut e = ended(id, serde_json::json!(["ubuntu-latest"]), "completed", Some("2026-12-14T10:01:10Z"));
+        let (at_, key) = gone.rsplit_once('/').unwrap();
+        e.pointer_mut(at_).unwrap().as_object_mut().unwrap().remove(key);
+        run(signed_event(e));
+        assert!(at(&format!("historyjob:{id}")).is_none(), "{gone}");
     }
     // A job a machine of SuperCI's ran: where.
     run(webhook("queued", None));

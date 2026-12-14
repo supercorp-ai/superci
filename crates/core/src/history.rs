@@ -59,7 +59,7 @@ pub fn prefix(repo: &str, workflow: &str, name: &str) -> String { format!("histo
 
 /// A job's record from its `workflow_job` event, once it has ended (None: not ended, or not said in full).
 pub fn of_event(payload: &serde_json::Value) -> Option<Record> {
-    let job = payload.get("workflow_job")?;
+    let job = &payload["workflow_job"];
     if payload["action"] != "completed" { return None }
     let at = |v: &serde_json::Value| v.as_str().and_then(crate::aws::parse_iso_ms);
     let (started_ms, ended_ms) = (at(&job["started_at"])?, at(&job["completed_at"])?);
