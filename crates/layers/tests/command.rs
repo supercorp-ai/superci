@@ -39,9 +39,11 @@ fn serve(dir: &std::path::Path, args: &[String], env: &[(&str, &str)]) -> Servic
         format!("--index={}", dir.join("index.json").display()), format!("--containerd={}", dir.join("none.sock").display())]).args(args)
         .stderr(std::fs::File::create(dir.join("log")).unwrap());
     for (k, v) in env { c.env(k, v); }
-    let s = Service(c.spawn().unwrap(), dir.to_path_buf());
+    let mut s = Service(c.spawn().unwrap(), dir.to_path_buf());
     let until = Instant::now() + Duration::from_secs(20);
-    while !s.socket().exists() { assert!(Instant::now() < until, "{}", s.log()); std::thread::sleep(Duration::from_millis(20)) }
+    // (Up once its socket takes a connection, not once the file is there: it is made a moment before it listens. One
+    // that ended meanwhile is given back as it is.)
+    while std::os::unix::net::UnixStream::connect(s.socket()).is_err() && s.0.try_wait().unwrap().is_none() { assert!(Instant::now() < until, "{}", s.log()); std::thread::sleep(Duration::from_millis(20)) }
     s
 }
 
