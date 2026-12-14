@@ -414,6 +414,81 @@ fn a_github_jobs_artifacts_say_githubs_answers_whatever_the_copy_meets() {
     assert!(stand.asked.lock().unwrap().iter().any(|a| a.ends_with("/copy-delete")));
 }
 
+/// GitHub's own faults with a run's artifacts, as `upload-artifact`'s `overwrite` meets them (seen on GitHub's runners,
+/// 8 of 20): its list leaves out an artifact just finished (then the delete is passed over, and the name refused), and
+/// its delete by name takes another attempt's artifact of the name (then this one's name is refused). What was
+/// finished here is listed until GitHub lists it or it is deleted; a name refused after this job deleted it is deleted
+/// again and asked for again, a few times; anything else is GitHub's answer as it is.
+#[test]
+fn a_github_jobs_artifacts_are_listed_and_overwritten_despite_githubs_lag() {
+    let stand = Stand::start();
+    let (port, _p) = serve(&stand, &[]);
+    let artifacts = |op: &str, body: Value| twirp(port, GITHUB_TOKEN, "ArtifactService", op, body);
+    let with = |extra: Value| { let mut b = json!({ "workflow_run_backend_id": "run1", "workflow_job_run_backend_id": "job1" }); for (k, v) in extra.as_object().unwrap() { b[k] = v.clone() } b };
+    let (list, finalize, create) = ("ArtifactService/ListArtifacts", "ArtifactService/FinalizeArtifact", "ArtifactService/CreateArtifact");
+    let deletes = || stand.asked.lock().unwrap().iter().filter(|a| a.ends_with("/DeleteArtifact")).count();
+    // Finished at GitHub, which lists nothing yet: listed as GitHub lists one, by its name or id (wrapped or not, a
+    // number or text); not by another name or id, nor for another run.
+    stand.instead("POST", finalize, Answer::Json(200, json!({ "ok": true, "artifact_id": "41" })), Some(1));
+    assert_eq!(artifacts("FinalizeArtifact", with(json!({ "name": "over", "size": "6", "hash": { "value": "sha256:ab" } }))).1["artifact_id"], "41");
+    stand.instead("POST", list, Answer::Json(200, json!({ "artifacts": [] })), None);
+    let listed = artifacts("ListArtifacts", with(json!({ "name_filter": { "value": "over" } }))).1;
+    let a = &listed["artifacts"][0];
+    assert_eq!((a["workflow_run_backend_id"].as_str(), a["workflow_job_run_backend_id"].as_str(), a["database_id"].as_str(), a["name"].as_str(), a["size"].as_str(), a["digest"].as_str()),
+        (Some("run1"), Some("job1"), Some("41"), Some("over"), Some("6"), Some("sha256:ab")), "{listed}");
+    assert!(a["created_at"].as_str().unwrap().ends_with('Z'), "{listed}");
+    assert_eq!(artifacts("ListArtifacts", with(json!({ "id_filter": 41 }))).1["artifacts"][0]["name"], "over");
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1["artifacts"].as_array().unwrap().len(), 1);
+    for other in [json!({ "name_filter": "other" }), json!({ "id_filter": "7" }), json!({ "workflow_run_backend_id": "run2" })] {
+        assert_eq!(artifacts("ListArtifacts", with(other.clone())).1, json!({ "artifacts": [] }), "{other}");
+    }
+    // GitHub refusing the list: its answer. Once GitHub lists it, GitHub's list alone (also when it leaves it out again).
+    stand.calm();
+    stand.instead("POST", list, Answer::Json(500, json!({ "msg": "busy" })), Some(1));
+    stand.instead("POST", list, Answer::Json(200, json!({ "artifacts": [{ "database_id": "41", "name": "over" }] })), Some(1));
+    stand.instead("POST", list, Answer::Json(200, json!({ "artifacts": [] })), None);
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))), (500, json!({ "msg": "busy" })));
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1["artifacts"].as_array().unwrap().len(), 1);
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1, json!({ "artifacts": [] }));
+    // Not finished at GitHub, or finished with no id said: not listed.
+    stand.instead("POST", finalize, Answer::Json(500, json!({})), Some(1));
+    stand.instead("POST", finalize, Answer::Json(200, json!({ "ok": true })), Some(1));
+    for name in ["refused", "unsaid"] { artifacts("FinalizeArtifact", with(json!({ "name": name }))); }
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1, json!({ "artifacts": [] }));
+    // Deleted here: not listed (GitHub's delete refused: still listed).
+    stand.instead("POST", finalize, Answer::Json(200, json!({ "ok": true, "artifact_id": "42" })), Some(1));
+    artifacts("FinalizeArtifact", with(json!({ "name": "gone" })));
+    stand.instead("POST", "ArtifactService/DeleteArtifact", Answer::Json(404, json!({})), Some(1));
+    assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "gone" }))).0, 404);
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1["artifacts"][0]["name"], "gone");
+    assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "gone" }))).0, 200);
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1, json!({ "artifacts": [] }));
+    // Its name refused after that delete: deleted again and asked for again, till taken.
+    let theirs = Answer::Json(200, json!({ "ok": true, "signed_upload_url": format!("{}/o/gh-gone?sig=1", stand.url()) }));
+    stand.instead("POST", create, Answer::Json(409, json!({ "code": "already_exists" })), Some(2));
+    stand.instead("POST", create, theirs.clone(), Some(1));
+    let before = deletes();
+    assert!(artifacts("CreateArtifact", with(json!({ "name": "gone" }))).1["signed_upload_url"].is_string());
+    assert_eq!(deletes(), before + 2);
+    // Made again, a name refused later is GitHub's answer; as is one never deleted here.
+    for name in ["gone", "never"] {
+        stand.instead("POST", create, Answer::Json(409, json!({ "code": "already_exists" })), Some(1));
+        assert_eq!(artifacts("CreateArtifact", with(json!({ "name": name }))), (409, json!({ "code": "already_exists" })), "{name}");
+    }
+    assert_eq!(deletes(), before + 2);
+    // Refused after each of the tries: GitHub's answer.
+    assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "stuck" }))).0, 200);
+    stand.instead("POST", create, Answer::Json(409, json!({ "code": "already_exists" })), None);
+    assert_eq!(artifacts("CreateArtifact", with(json!({ "name": "stuck" }))).0, 409);
+    assert_eq!(deletes(), before + 2 + 1 + 5);
+    // GitHub not reached for the delete again: none of its answers to give.
+    stand.calm();
+    assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "far" }))).0, 200);
+    stand.instead("POST", create, Answer::Json(409, json!({})), Some(1));
+    stand.instead("POST", "ArtifactService/DeleteArtifact", Answer::Drop, None);
+    assert!(artifacts("CreateArtifact", with(json!({ "name": "far" }))).0 >= 500);
+}
+
 /// Turbo, Nx, Bazel and GitLab's runner with each answer of the control plane and the bucket: not reached, refused,
 /// there already; a large output in pieces (more links asked for, refused, too few); a piece the bucket will not take;
 /// the end refused. What each tool is told is what it expects.

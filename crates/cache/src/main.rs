@@ -155,7 +155,7 @@ fn serve(externals: &Path) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(Duration::from_secs(900)))
         .max_idle_connections(256).max_idle_connections_per_host(64).build().into();
     let workers = std::thread::available_parallelism().map(|n| n.get() * 2).unwrap_or(8).clamp(8, 32);
-    let state = Arc::new(State { plane, base: base.clone(), github, agent, workers, uploads: Default::default(), stored: Condvar::new(), downloads: Default::default(), elsewhere: Default::default(), ids: AtomicU64::new(1) });
+    let state = Arc::new(State { plane, base: base.clone(), github, agent, workers, uploads: Default::default(), stored: Condvar::new(), downloads: Default::default(), elsewhere: Default::default(), finished: Default::default(), deleted: Default::default(), ids: AtomicU64::new(1) });
     let (at, next) = (externals.join(ADDRESS), externals.join(format!(".{ADDRESS}")));
     std::fs::write(&next, &base).and_then(|_| std::fs::rename(&next, &at)).map_err(|e| format!("{}: {e}", at.display()))?;
     eprintln!("serving GitHub's cache at {host}:{port}");
@@ -199,8 +199,20 @@ struct State {
     downloads: Mutex<HashMap<String, Download>>,
     /// Saves that went to GitHub's own cache (the control plane could not be reached): key and version.
     elsewhere: Mutex<HashSet<(String, String)>>,
+    /// A GitHub job's artifacts finished through here that GitHub has not listed yet (see `copies`).
+    finished: Mutex<Vec<Finished>>,
+    /// Names of a GitHub run's artifacts this job deleted at GitHub and has not made again (see `copies`).
+    deleted: Mutex<HashSet<(String, String)>>,
     ids: AtomicU64,
 }
+
+/// An artifact finished at GitHub through here: as GitHub lists one (its run and job, its id, name, size, digest and
+/// when it was made).
+struct Finished { listed: Value, run: String, name: String }
+
+/// Times a name GitHub still refuses after its delete is deleted again and asked for again (a while apart, longer
+/// each time: 0.2 s, then 0.4 s…, 3 s in all).
+const AGAIN: u64 = 5;
 
 fn json_reply(v: Value) -> Response { Response::bytes(200, "application/json", v.to_string().into_bytes()) }
 fn empty(status: u16) -> Response { Response::bytes(status, "text/plain", vec![]) }
@@ -221,6 +233,13 @@ fn rfc3339(ms: u64) -> String {
 
 /// A line for finding a fault, when `SUPERCI_CACHE_DEBUG` is set.
 fn debug(line: &str) { if std::env::var_os("SUPERCI_CACHE_DEBUG").is_some() { eprintln!("{line}") } }
+
+/// A field of a request of GitHub's artifact service as text: wrapped (`{"value": …}`) or not, as protobuf's JSON
+/// allows; a number as its digits; else empty.
+fn field(asked: &Value, k: &str) -> String {
+    let v = if asked[k].is_object() { &asked[k]["value"] } else { &asked[k] };
+    v.as_str().map(str::to_string).or(v.as_u64().map(|n| n.to_string())).unwrap_or_default()
+}
 
 fn mb(n: u64) -> String { format!("{:.0} MB", n as f64 / 1e6) }
 
@@ -354,8 +373,24 @@ impl State {
         let name = asked["name"]["value"].as_str().or(asked["name"].as_str()).unwrap_or_default().to_string();
         match what {
             "CreateArtifact" => {
-                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let url = format!("{}/{rest}", original.trim_end_matches('/'));
+                let (mut status, mut kind, mut body) = self.sent_on(req, &url)?;
+                // Refused as there already, just after this job deleted it (`upload-artifact`'s `overwrite`): GitHub's
+                // delete takes one artifact of the name in the run, not always this attempt's, and is not always
+                // done at once. Deleted again, and asked for again, a while apart.
+                let run = field(asked, "workflow_run_backend_id");
+                let lately = self.deleted.lock().unwrap().contains(&(run.clone(), name.clone()));
+                let mut tries = 0;
+                while status == 409 && lately && tries < AGAIN {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(200 * tries));
+                    let delete = json!({ "workflow_run_backend_id": run, "workflow_job_run_backend_id": field(asked, "workflow_job_run_backend_id"), "name": name });
+                    let (gone, _, _) = self.sent_with(req, &url.replace("/CreateArtifact", "/DeleteArtifact"), delete.to_string().into_bytes())?;
+                    eprintln!("artifact {name}: still at GitHub after its delete; deleted again ({gone})");
+                    (status, kind, body) = self.sent_on(req, &url)?;
+                }
                 let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                if status == 200 { self.deleted.lock().unwrap().remove(&(run, name.clone())); }
                 let reply = Response::bytes(status, &kind, body);
                 let Some(theirs) = said["signed_upload_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
                 match self.plane("copy-begin", json!({ "token": token, "name": name })) {
@@ -373,7 +408,17 @@ impl State {
                 }
             }
             "FinalizeArtifact" => {
-                let reply = self.forward(req, original, rest)?;
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let id = field(&said, "artifact_id");
+                if status == 200 && !id.is_empty() {
+                    let run = field(asked, "workflow_run_backend_id");
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                    let listed = json!({ "workflow_run_backend_id": run, "workflow_job_run_backend_id": field(asked, "workflow_job_run_backend_id"), "database_id": id, "name": name,
+                        "size": field(asked, "size"), "created_at": rfc3339(now), "digest": field(asked, "hash") });
+                    self.finished.lock().unwrap().push(Finished { listed, run, name: name.clone() });
+                }
+                let reply = Response::bytes(status, &kind, body);
                 let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| u.github.is_some() && !u.done && u.key == name).map(|(id, u)| (id.clone(), u.order.clone(), u.failed.clone(), u.began)) };
                 let Some((id, order, failed, began)) = found else { return Ok(reply) };
                 self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
@@ -411,8 +456,33 @@ impl State {
             }
             "DeleteArtifact" => {
                 let reply = self.forward(req, original, rest)?;
-                if reply.status == 200 { let _ = self.plane("copy-delete", json!({ "token": token, "name": name })); }
+                if reply.status == 200 {
+                    let run = field(asked, "workflow_run_backend_id");
+                    self.finished.lock().unwrap().retain(|f| !(f.run == run && f.name == name));
+                    self.deleted.lock().unwrap().insert((run, name.clone()));
+                    let _ = self.plane("copy-delete", json!({ "token": token, "name": name }));
+                }
                 Ok(reply)
+            }
+            // GitHub's list, with what was finished here lately that it leaves out: its list lags an artifact for a
+            // moment, and `upload-artifact`'s `overwrite` takes one not listed as none (and is then refused it).
+            "ListArtifacts" => {
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let mut said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let run = field(asked, "workflow_run_backend_id");
+                let (by_name, by_id) = (field(asked, "name_filter"), field(asked, "id_filter"));
+                if status != 200 { return Ok(Response::bytes(status, &kind, body)) }
+                // (Once GitHub lists one, its list is the one to go by.)
+                let theirs = said["artifacts"].as_array().cloned().unwrap_or_default();
+                let missing: Vec<Value> = {
+                    let mut finished = self.finished.lock().unwrap();
+                    finished.retain(|f| !theirs.iter().any(|a| a["database_id"] == f.listed["database_id"]));
+                    finished.iter().filter(|f| f.run == run && (by_name.is_empty() || f.name == by_name) && (by_id.is_empty() || f.listed["database_id"] == by_id.as_str())).map(|f| f.listed.clone()).collect()
+                };
+                if missing.is_empty() { return Ok(Response::bytes(status, &kind, body)) }
+                for m in &missing { eprintln!("artifact {}: not in GitHub's list yet; listed", m["name"].as_str().unwrap_or_default()) }
+                said["artifacts"] = Value::Array(theirs.into_iter().chain(missing).collect());
+                Ok(json_reply(said))
             }
             _ => self.forward(req, original, rest),
         }
@@ -635,13 +705,16 @@ impl State {
     }
 
     /// The request as it came, to `url`: its answer's status, kind and body.
-    fn sent_on(&self, req: &Request, url: &str) -> Result<(u16, String, Vec<u8>), String> {
+    fn sent_on(&self, req: &Request, url: &str) -> Result<(u16, String, Vec<u8>), String> { self.sent_with(req, url, req.body.clone()) }
+
+    /// The request's method and headers with another body, to `url`: its answer's status, kind and body.
+    fn sent_with(&self, req: &Request, url: &str, body: Vec<u8>) -> Result<(u16, String, Vec<u8>), String> {
         let mut out = ureq::http::Request::builder().method(req.method.as_str()).uri(url);
         for (name, value) in &req.headers {
             if ["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect"].contains(&name.as_str()) { continue }
             out = out.header(name.as_str(), value.as_str());
         }
-        let r = self.agent.run(out.body(req.body.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let r = self.agent.run(out.body(body).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
         let body = r.into_body().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
