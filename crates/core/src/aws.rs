@@ -1672,9 +1672,11 @@ const RUN_AS_RUNNER: &str = "sudo -u runner -H ";
 const DOCKER_GROUP: &str = "usermod -aG docker runner";
 const VM_NAME: &str = r#"grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
 
-/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub.
+/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub, then waited for — a VM has
+/// no systemd to bring the daemon up, and a job's service container can arrive before dockerd is listening.
 const VM_DOCKER: &str = r#"jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
-(dockerd >/var/log/dockerd.log 2>&1 &)"#;
+(dockerd >/var/log/dockerd.log 2>&1 &)
+for i in $(seq 1 150); do docker info >/dev/null 2>&1 && break; sleep 0.2; done"#;
 
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";
@@ -2146,6 +2148,9 @@ mod tests {
             assert!(vm.contains("SuperCI run %s") && vm.contains("/tmp/superci-history.sh ./run.sh --jitconfig abc"));
             assert_eq!(vm.contains("/tmp/superci-check.sh || exit 1"), check.is_some());
             assert!(vm.contains("timeout 1 head -c 2048"));
+            // Docker is started and waited for before the runner starts, as on a machine with systemd: a VM's job can
+            // bring a service container up before dockerd is listening.
+            assert!(vm.find("dockerd >/var/log/dockerd.log").unwrap() < vm.find("docker info").unwrap() && vm.find("docker info").unwrap() < vm.find("./run.sh").unwrap(), "{vm}");
             assert!(with_cache(vm, "http://host/cache").unwrap().contains("superci-history.sh"));
         }
         let mac = mac_vm_script(&Work::Fail { jit: "abc".into(), why: "eA==".into() }, 10).unwrap();
