@@ -429,8 +429,8 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
     assert!(made && !said.contains("Getting CodeQL"), "{said}");
 }
 
-/// Ubuntu 26.04 with systemd and Docker, made with Docker (CI's) from Ubuntu's own, as one layer: its bytes and digest. (iptables
-/// the legacy way: the Linux VMs' kernel, Cloud Hypervisor's, has no nf_tables.)
+/// Ubuntu 26.04 with systemd and Docker, made with Docker (CI's) from Ubuntu's own, as one layer: its bytes and digest. (Docker
+/// without its own network: the Linux VMs' kernel, Cloud Hypervisor's, has no NAT for it.)
 /// None where there is no Docker (then skipped, unless this run skips nothing).
 fn systemd_layer() -> Option<(Vec<u8>, String)> {
     if !Command::new("docker").arg("info").output().is_ok_and(|o| o.status.success()) {
@@ -439,7 +439,7 @@ fn systemd_layer() -> Option<(Vec<u8>, String)> {
     }
     let dir = temp("systemd-image");
     let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
-    std::fs::write(dir.join("Dockerfile"), format!("FROM {base}\nRUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && update-alternatives --set iptables /usr/sbin/iptables-legacy && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy && useradd -m -u 1001 runner\n")).unwrap();
+    std::fs::write(dir.join("Dockerfile"), format!("FROM {base}\nRUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{"iptables":false,"ip6tables":false,"bridge":"none"}' > /etc/docker/daemon.json && useradd -m -u 1001 runner\n")).unwrap();
     let tag = format!("superci-test-host-systemd:{}", std::process::id());
     assert!(Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap().success(), "the test's systemd image was not built");
     let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
