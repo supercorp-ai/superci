@@ -19,6 +19,10 @@ LEFT_OUT = [
     "var/lib/waagent", "var/lib/cloud", "var/lib/docker", "var/lib/containerd", "var/log", "var/tmp", "var/cache/apt/archives",
     "etc/ssh/ssh_host_*", "etc/machine-id", "var/lib/dbus/machine-id", "etc/hostname", "etc/hosts", "etc/resolv.conf",
     "var/lib/systemd/random-seed", "var/lib/sudo",
+    # Software whose terms allow no copies given on: the Android SDK (its licence: no redistribution), CodeQL (GitHub's
+    # CodeQL terms), Google Chrome and Microsoft Edge with its driver (their EULAs). A computer fetches these itself.
+    "usr/local/lib/android", "opt/hostedtoolcache/CodeQL", "opt/google/chrome", "opt/microsoft/msedge",
+    "usr/local/share/edge_driver",
 ]
 
 def own_folders(parent, at_least_mb):
