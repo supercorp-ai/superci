@@ -463,6 +463,14 @@ fn a_github_jobs_artifacts_are_listed_and_overwritten_despite_githubs_lag() {
     assert_eq!(artifacts("ListArtifacts", with(json!({}))).1["artifacts"][0]["name"], "gone");
     assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "gone" }))).0, 200);
     assert_eq!(artifacts("ListArtifacts", with(json!({}))).1, json!({ "artifacts": [] }));
+    // The same name finished in another run: still listed there after this run's is deleted.
+    for (run, id) in [("run2", "43"), ("run1", "44")] {
+        stand.instead("POST", finalize, Answer::Json(200, json!({ "ok": true, "artifact_id": id })), Some(1));
+        artifacts("FinalizeArtifact", with(json!({ "name": "both", "workflow_run_backend_id": run })));
+    }
+    assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "both" }))).0, 200);
+    assert_eq!(artifacts("ListArtifacts", with(json!({}))).1, json!({ "artifacts": [] }));
+    assert_eq!(artifacts("ListArtifacts", with(json!({ "workflow_run_backend_id": "run2" }))).1["artifacts"][0]["database_id"], "43");
     // Its name refused after that delete: deleted again and asked for again, till taken.
     let theirs = Answer::Json(200, json!({ "ok": true, "signed_upload_url": format!("{}/o/gh-gone?sig=1", stand.url()) }));
     stand.instead("POST", create, Answer::Json(409, json!({ "code": "already_exists" })), Some(2));
@@ -481,6 +489,15 @@ fn a_github_jobs_artifacts_are_listed_and_overwritten_despite_githubs_lag() {
     stand.instead("POST", create, Answer::Json(409, json!({ "code": "already_exists" })), None);
     assert_eq!(artifacts("CreateArtifact", with(json!({ "name": "stuck" }))).0, 409);
     assert_eq!(deletes(), before + 2 + 1 + 5);
+    // Any other of GitHub's artifact calls: GitHub's answer as it is.
+    stand.instead("POST", "ArtifactService/MigrateArtifact", Answer::Json(200, json!({ "ok": true, "moved": 1 })), Some(1));
+    assert_eq!(artifacts("MigrateArtifact", with(json!({ "name": "old" }))), (200, json!({ "ok": true, "moved": 1 })));
+    // GitHub not reached for the ask again after deleting again: none of its answers to give.
+    stand.calm();
+    assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "near" }))).0, 200);
+    stand.instead("POST", create, Answer::Json(409, json!({})), Some(1));
+    stand.instead("POST", create, Answer::Drop, None);
+    assert!(artifacts("CreateArtifact", with(json!({ "name": "near" }))).0 >= 500);
     // GitHub not reached for the delete again: none of its answers to give.
     stand.calm();
     assert_eq!(artifacts("DeleteArtifact", with(json!({ "name": "far" }))).0, 200);

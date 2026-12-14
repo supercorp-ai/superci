@@ -480,7 +480,8 @@ impl State {
                     finished.iter().filter(|f| f.run == run && (by_name.is_empty() || f.name == by_name) && (by_id.is_empty() || f.listed["database_id"] == by_id.as_str())).map(|f| f.listed.clone()).collect()
                 };
                 if missing.is_empty() { return Ok(Response::bytes(status, &kind, body)) }
-                for m in &missing { eprintln!("artifact {}: not in GitHub's list yet; listed", m["name"].as_str().unwrap_or_default()) }
+                let names: Vec<&str> = missing.iter().map(|m| m["name"].as_str().unwrap_or_default()).collect();
+                eprintln!("artifacts not in GitHub's list yet, listed: {}", names.join(", "));
                 said["artifacts"] = Value::Array(theirs.into_iter().chain(missing).collect());
                 Ok(json_reply(said))
             }
