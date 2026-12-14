@@ -650,7 +650,7 @@ fn a_layer_goes_under_the_folder_it_says_with_the_files_it_says() {
     let x64 = "opt/hostedtoolcache/CodeQL/2.27.6/x64";
     let Some((lines, image)) = make("under", served(), |at| under(at, x64, &[&format!("{x64}/pinned-version"), &format!("{x64}.complete")]), vec![]) else { return };
     assert!(said(&lines, "build: /dev/vda made, 3 files"), "{lines:#?}");
-    assert_eq!(names(&image, "/opt/hostedtoolcache/CodeQL/2.27.6"), ["x64/", "x64.complete"]);
+    assert_eq!(names(&image, "/opt/hostedtoolcache/CodeQL/2.27.6"), ["x64.complete", "x64/"]);
     assert_eq!(names(&image, &format!("/{x64}")), ["codeql/", "pinned-version"]);
     assert_eq!(debugfs(&image, &format!("cat /{x64}/codeql/codeql")), "codeql");
     for (name, into, touch, says) in [
