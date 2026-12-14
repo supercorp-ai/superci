@@ -632,3 +632,34 @@ fn each_step_of_making_a_disk_and_switching_to_it_failing_is_said() {
         assert!(said(&lines, &format!("{step} failed, as the test asked")), "{step}: {lines:#?}");
     });
 }
+
+/// A layer put under a folder of its own (GitHub's CodeQL, in the tool cache) with the empty files that say it is
+/// whole; a folder or file that would leave the image refused, and one that cannot be made said: no disk then.
+#[test]
+fn a_layer_goes_under_the_folder_it_says_with_the_files_it_says() {
+    let served = || vec![
+        ("/1.tar.gz", layer(&[("etc/passwd", 'f', b"runner:x:1:1::/:/bin/sh\n")])),
+        ("/2.tar.gz", layer(&[("codeql/", 'd', b""), ("codeql/codeql", 'f', b"codeql")])),
+    ];
+    let under = |at: SocketAddrV4, into: &str, touch: &[&str]| {
+        let mut c = build(at, &["/1.tar.gz", "/2.tar.gz"]);
+        c["build"]["layers"][1]["into"] = into.into();
+        c["build"]["layers"][1]["touch"] = serde_json::json!(touch);
+        c
+    };
+    let x64 = "opt/hostedtoolcache/CodeQL/2.27.6/x64";
+    let Some((lines, image)) = make("under", served(), |at| under(at, x64, &[&format!("{x64}/pinned-version"), &format!("{x64}.complete")]), vec![]) else { return };
+    assert!(said(&lines, "build: /dev/vda made, 3 files"), "{lines:#?}");
+    assert_eq!(names(&image, "/opt/hostedtoolcache/CodeQL/2.27.6"), ["x64/", "x64.complete"]);
+    assert_eq!(names(&image, &format!("/{x64}")), ["codeql/", "pinned-version"]);
+    assert_eq!(debugfs(&image, &format!("cat /{x64}/codeql/codeql")), "codeql");
+    for (name, into, touch, says) in [
+        ("under-out", "../x", vec![], "build: ../x: not inside the image"),
+        ("under-file", "etc/passwd/x", vec![], "Not a directory"),
+        ("touch-out", "t", vec!["/x"], "build: /x: not inside the image"),
+        ("touch-none", "t", vec!["no/such/x"], "build: no/such/x: No such file or directory"),
+    ] {
+        let (lines, _) = make(name, served(), |at| under(at, into, &touch), vec![]).unwrap();
+        assert!(said(&lines, says) && !said(&lines, "build: /dev/vda made"), "{name}: {lines:#?}");
+    }
+}

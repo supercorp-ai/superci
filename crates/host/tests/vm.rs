@@ -138,6 +138,8 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     std::fs::write(folder.join("blobs"), "").unwrap();
     // (One looked for just before is made still: the next is not.)
     while line_with(&rx, "The job image's disk", Duration::from_secs(120)) == "The job image's disk is made." {}
+    // (Looked for again: the one that could not be made was let go of, and the one in use kept.)
+    line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
     assert_eq!(std::fs::read_dir(folder.join("disks")).unwrap().count(), 1);
     until(Duration::from_secs(20), "its room went", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
     let _ = service.kill();
@@ -400,6 +402,7 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
         ("x64", None, url.as_str(), "no CodeQL bundle for x64"),
         ("/x64", None, url.as_str(), "no CodeQL bundle for /x64"),
         ("a;b/x64", None, url.as_str(), "no CodeQL bundle for a;b/x64"),
+        ("2.27.6-rc/x64", None, url.as_str(), "CodeQL 2.27.6-rc: GitHub has no bundle for it"),
         ("2.27.6/x64", None, "http://127.0.0.1:9", "CodeQL 2.27.6: "),
         ("2.27.6/x64", Some((200, b"not json".to_vec())), url.as_str(), "CodeQL 2.27.6: "),
         ("2.27.6/x64", None, url.as_str(), "CodeQL 2.27.6: GitHub has no bundle for it"),

@@ -140,7 +140,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
 }
 
 #[cfg(debug_assertions)]
-fn github_api() -> String { std::env::var("SUPERCI_HOST_GITHUB").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| "https://api.github.com".into()) }
+fn github_api() -> String { std::env::var("SUPERCI_HOST_GITHUB").unwrap_or(String::from("https://api.github.com")) }
 #[cfg(not(debug_assertions))]
 fn github_api() -> String { "https://api.github.com".into() }
 
@@ -156,7 +156,7 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
     let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == "codeql-bundle-linux64.tar.gz").ok_or_else(|| format!("CodeQL {version}: GitHub has no bundle for it"))?;
     let (d, url) = (asset["digest"].as_str().unwrap_or_default().to_string(), asset["browser_download_url"].as_str().unwrap_or_default().to_string());
     if !d.starts_with("sha256:") { return Err(format!("CodeQL {version}: GitHub says no digest for its bundle")) }
-    std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
+    // (Its image's layers pulled first: the folder is there.)
     let file = blobs.join(d.replace(':', "-"));
     if !file.exists() {
         eprintln!("Getting CodeQL {version} from GitHub.");
