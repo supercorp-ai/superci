@@ -86,7 +86,7 @@ said = {g["group"]: g["detail"] for g in json.load(open("/imagegeneration/imaged
 image = dict(l.split(": ", 1) for l in said["Runner Image"].splitlines() if ": " in l)
 # (CodeQL as GitHub's tool cache keeps it, `<version>/<arch>`: fetched by the computer, never in the image.)
 codeql = sorted(f"{v}/{a}" for v in os.listdir("/opt/hostedtoolcache/CodeQL") for a in os.listdir(f"/opt/hostedtoolcache/CodeQL/{v}") if not a.endswith(".complete")) if os.path.isdir("/opt/hostedtoolcache/CodeQL") else []
-labels = {"dev.superci.github-image": image.get("Image", ""), "dev.superci.github-version": image.get("Version", ""), "dev.superci.codeql": " ".join(codeql),
+labels = {"dev.superci.github-image": image.get("Image", ""), "dev.superci.github-version": image.get("Version", ""), "dev.superci.codeql": " ".join(codeql), "dev.superci.setup": os.environ.get("SETUP", ""),
           "org.opencontainers.image.source": "https://github.com/supercorp-ai/superci"}
 env = [l.strip() for l in open("/etc/environment") if "=" in l and not l.startswith("#")]
 config = blob({"architecture": arch, "os": "linux", "config": {"Env": [e.replace('"', "") for e in env], "Labels": labels},

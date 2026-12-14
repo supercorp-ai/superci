@@ -12,6 +12,8 @@ permissions: {}
 concurrency: { group: superci-image, cancel-in-progress: false }
 env:
   REPO: ghcr.io/supercorp-ai/superci-image
+  # (How it is packed: a newer one copies GitHub's version again, as the packer changed what it holds.)
+  SETUP: "2"
 jobs:
   copy:
     strategy:
@@ -41,14 +43,15 @@ jobs:
           # (`ubuntu26-20261129.15.1-amd64`: GitHub's version of it, each architecture its own.)
           tag="${{ matrix.ubuntu }}-$version-${{ matrix.arch }}"
           echo "${{ matrix.ubuntu }}-${{ matrix.arch }}=$tag" >> "$GITHUB_OUTPUT"
-          if skopeo inspect --raw --creds "x:$GH_TOKEN" "docker://$REPO:$tag" > /dev/null 2>&1; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "$tag copied already"; fi
+          had=$(skopeo inspect --creds "x:$GH_TOKEN" "docker://$REPO:$tag" 2> /dev/null | jq -r '.Labels["dev.superci.setup"] // ""')
+          if [ "$had" = "$SETUP" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "$tag copied already"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - if: steps.tag.outputs.have != '1'
-        run: sudo python3 .github/superci-image/pack.py /mnt/image ${{ matrix.arch }} 2>&1 || sudo python3 .github/superci-image/pack.py "$RUNNER_TEMP/../image" ${{ matrix.arch }}
+        run: sudo SETUP=$SETUP python3 .github/superci-image/pack.py /mnt/image ${{ matrix.arch }}
       - if: steps.tag.outputs.have != '1'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          dir=/mnt/image; [ -f $dir/index.json ] || dir="$RUNNER_TEMP/../image"
+          dir=/mnt/image
           sudo skopeo copy --retry-times 3 --dest-creds "x:$GH_TOKEN" "oci:$dir:image" "docker://$REPO:${{ steps.tag.outputs.tag }}"
   # (Both architectures under one name: the newest of each.)
   name:
