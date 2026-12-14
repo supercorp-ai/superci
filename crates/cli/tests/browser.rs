@@ -1893,9 +1893,10 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     let (mut child, link) = dashboard(&home);
     // (Once its read has begun: the first page may come before it.)
     until("its role being read", || page_of(&link).contains("Checking its role"));
+    // (Never said, while it is read again or once it has been: AWS refuses one read alone.)
     for _ in 0..12 {
         let p = page_of(&link);
-        assert!(!p.contains("RequestExpired") && p.contains("Checking its role"), "{p}");
+        assert!(!p.contains("RequestExpired") && !p.contains("Request has expired"), "{p}");
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let _ = child.kill();

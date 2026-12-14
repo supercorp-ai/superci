@@ -308,9 +308,12 @@ mod disks {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions("/upper/tmp", std::fs::Permissions::from_mode(0o1777)).step().map_err(|e| e.to_string())?;
             mount("/upper/tmp", "/newroot/tmp", "", libc::MS_BIND, "")?;
-            // Docker's files on the job's own disk itself (its overlay2 cannot be on an overlay), as on a machine.
-            for d in ["/upper/docker", "/newroot/var/lib/docker"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
-            mount("/upper/docker", "/newroot/var/lib/docker", "", libc::MS_BIND, "")?;
+            // Docker's files and containerd's (where Docker keeps images since its containerd store) on the job's own
+            // disk itself: their overlay mounts cannot be on an overlay. As on a machine.
+            for (own, at) in [("/upper/docker", "/newroot/var/lib/docker"), ("/upper/containerd", "/newroot/var/lib/containerd")] {
+                for d in [own, at] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
+                mount(own, at, "", libc::MS_BIND, "")?;
+            }
             // EROFS can mount image files directly from ext4. Give a fresh runner workspace the job's own disk.
             // An image that provides its own workspace keeps its files and layout.
             let home = Path::new("/newroot/home/runner");
