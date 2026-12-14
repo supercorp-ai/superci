@@ -237,7 +237,7 @@ impl Give {
         let image = vms.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|i| i.is_ok());
         let macos = self.macos_jobs > 0 && image == Some(true);
         let jobs = if vms.ready() || macos { self.jobs } else { 0 };
-        let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.memory_mb));
+        let (cpus, memory_mb) = vms.running.values().fold((0, 0), |(c, m), v| (c + v.cpu, m + v.kept_mb()));
         // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
         let free = vms.free_gb();
         let left = self.disk_left(vms);
@@ -246,11 +246,20 @@ impl Give {
         let mut room = json!({ "jobs": jobs.saturating_sub(vms.running.len() as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
         if self.github_sizing { room["github_sizing"] = true.into() }
+        // (A Mac's Linux VMs give back the memory their jobs do not use: a job is counted at what its runs used.)
+        #[cfg(target_os = "macos")]
+        { room["grows"] = true.into() }
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
         if left.is_some() {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
         }
-        let notes = vms.notes(self.macos_jobs);
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut notes = vms.notes(self.macos_jobs);
+        #[cfg(target_os = "macos")]
+        if short_of_memory() {
+            room["jobs"] = 0.into();
+            notes.push("No further jobs while this Mac is short of memory.".into());
+        }
         if !notes.is_empty() { room["notes"] = notes.into() }
         if !vms.ready() { room["linux_jobs"] = 0.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
@@ -271,7 +280,31 @@ impl Give {
 
 /// A job's VM running here: its process, its size, its folder (none for a stand-in's), when it ends at the latest,
 /// and whether it is macOS.
-struct Vm { proc: Proc, disk_gb: u64, cpu: u32, memory_mb: u64, dir: Option<PathBuf>, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
+struct Vm { proc: Proc, disk_gb: u64, cpu: u32, memory_mb: u64, dir: PathBuf, until: std::time::Instant, macos: bool, about: About, host: String, name: String }
+
+impl Vm {
+    /// The memory it keeps now (MB): what its VM says it keeps (a Mac's Linux VM, by its balloon), else all it was given.
+    fn kept_mb(&self) -> u64 { kept_of(&self.dir, self.memory_mb) }
+}
+
+/// The most memory a VM's job used, as its folder's file says (`vm::PEAK_FILE`), when it says.
+fn peak_of(dir: &Path) -> Option<u64> { std::fs::read_to_string(dir.join(crate::vm::PEAK_FILE)).ok()?.trim().parse().ok() }
+
+/// What a VM in `dir` keeps of the `given_mb` it was given: what its folder's file says (`vm::KEPT_FILE`), at most all;
+/// all, when it says nothing.
+fn kept_of(dir: &Path, given_mb: u64) -> u64 {
+    let said = std::fs::read_to_string(dir.join(crate::vm::KEPT_FILE)).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    said.map_or(given_mb, |k| k.min(given_mb))
+}
+
+/// Whether this Mac is short of memory now (its memory pressure above normal): it takes no further job until it is not.
+#[cfg(target_os = "macos")]
+fn short_of_memory() -> bool {
+    let (mut level, mut size) = (0i32, std::mem::size_of::<i32>());
+    // SAFETY: a known name, and an int's room for its value.
+    let read = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut level).cast(), &raw mut size, std::ptr::null_mut(), 0) };
+    read == 0 && level > 1
+}
 
 /// GitHub can assign a different job with the same label. Only use the runner's first complete announcement
 /// for display. Keep the runner name for stopping and adopting this VM.
@@ -339,7 +372,9 @@ type Said = std::sync::Arc<std::sync::Mutex<String>>;
 
 /// The jobs' VMs running here, by their runner's name; the folder their folders are in; the disk they boot from, and
 /// the macOS jobs' image's folder.
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said }
+/// (`peaks`: the most memory each ended job used (by its CI, its runner's name: MB), as its VM's init said it, till its
+/// CI is told.)
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said, peaks: std::collections::BTreeMap<String, serde_json::Map<String, Value>> }
 
 /// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
 /// and its work on its input.
@@ -355,7 +390,7 @@ struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default() } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default(), peaks: Default::default() } }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (its image's disk made).
     fn free_gb(&self) -> Option<u64> {
@@ -393,9 +428,13 @@ impl Vms {
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
         let (child, dir) = match stand_in() {
             Some(program) => {
-                let mut child = std::process::Command::new(program).arg(&name).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().step().map_err(|e| e.to_string())?;
+                // (A folder of its own, as a VM's: what it says there is read as a VM's is.)
+                let dir = self.jobs.join(job_key(&k.host, &name));
+                std::fs::create_dir_all(&dir).step().map_err(|e| e.to_string())?;
+                let mut child = std::process::Command::new(program).arg(&name).arg(&dir).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().step()
+                    .map_err(|e| { let _ = std::fs::remove_dir_all(&dir); e.to_string() })?;
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
-                (child, None)
+                (child, dir)
             }
             None => {
                 // (A job of either OS, on its image: made, or why not.)
@@ -411,7 +450,7 @@ impl Vms {
                 let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb }) }
                     else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry }) };
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
-                self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?
+                (self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?, dir)
             }
         };
         self.running.insert(job_key(&k.host, &name), Vm { proc: Proc::Started(child), disk_gb, cpu, memory_mb, dir, until, macos, about, host: k.host.clone(), name: name.clone() });
@@ -420,7 +459,7 @@ impl Vms {
 
     /// A job's process (`job --dir`), in a process group of its own, what it is kept for its adoption.
     #[allow(clippy::too_many_arguments)]
-    fn job_process(&self, dir: &Path, name: &str, host: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<(std::process::Child, Option<PathBuf>), String> {
+    fn job_process(&self, dir: &Path, name: &str, host: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<std::process::Child, String> {
         use std::os::unix::process::CommandExt;
         let log = std::fs::File::create(dir.join("job.log")).step().map_err(|e| e.to_string())?;
         let me = std::env::current_exe().step().map_err(|e| e.to_string())?;
@@ -434,7 +473,7 @@ impl Vms {
             .stdin(lock).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step().map_err(|e| e.to_string())?;
         let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone(), host: host.to_string() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
-        Ok((child, Some(dir.to_path_buf())))
+        Ok(child)
     }
 
     /// The jobs a service before this one started that still run (by their folders): taken on, the others' folders
@@ -454,7 +493,7 @@ impl Vms {
                         std::fs::read(dir.join("job.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                             .and_then(|j| j["disk_gb"].as_u64()).unwrap_or(u64::MAX)
                     };
-                    self.running.insert(job_key(&s.host, &s.name), Vm { disk_gb, proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir: Some(dir), until, macos: s.macos, about: s.about, host: s.host, name: s.name });
+                    self.running.insert(job_key(&s.host, &s.name), Vm { disk_gb, proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir, until, macos: s.macos, about: s.about, host: s.host, name: s.name });
                 }
                 _ => { let _ = std::fs::remove_dir_all(&dir); }
             }
@@ -478,7 +517,9 @@ impl Vms {
                 libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
             },
         }
-        if let Some(d) = &vm.dir { keep_console(&self.jobs.with_file_name("logs"), key, d, (vm.cpu, vm.memory_mb, vm.disk_gb)); let _ = std::fs::remove_dir_all(d); }
+        keep_console(&self.jobs.with_file_name("logs"), key, &vm.dir, (vm.cpu, vm.memory_mb, vm.disk_gb));
+        if let Some(mb) = peak_of(&vm.dir) { self.peaks.entry(vm.host.clone()).or_default().insert(vm.name.clone(), mb.into()); }
+        let _ = std::fs::remove_dir_all(&vm.dir);
         true
     }
 
@@ -955,11 +996,14 @@ fn serve(args: &Args) -> Result<()> {
         round = round.wrapping_add(1);
         for k in joined.iter().cycle().skip(round % joined.len().max(1)).take(joined.len()) {
             let running: Vec<&String> = vms.running.values().filter(|v| v.host == k.host).map(|v| &v.name).collect();
-            let hello = json!({ "version": env!("CARGO_PKG_VERSION"), "room": room_now(&vms), "running": running, "stored": stored.get(&k.host).cloned().unwrap_or_else(|| json!({})), "making": steps });
+            // (Its ended jobs' memory peaks, till it has been told.)
+            let peaks = vms.peaks.get(&k.host).cloned().unwrap_or_default();
+            let hello = json!({ "version": env!("CARGO_PKG_VERSION"), "room": room_now(&vms), "running": running, "stored": stored.get(&k.host).cloned().unwrap_or_else(|| json!({})), "making": steps, "peaks": peaks });
             let was_down = down.get(&k.host).copied().unwrap_or(false);
             match ask(&k.plane, "/hosts/hello", Some(&k.key), &hello) {
                 Ok((200, said)) => {
                     down.insert(k.host.clone(), false);
+                    vms.peaks.remove(&k.host);
                     if said["clear"] == true {
                         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
                         println!("The caches of {} are cleared, as asked.", k.runner);
@@ -1026,7 +1070,7 @@ fn serve(args: &Args) -> Result<()> {
             }
         }
         let joined = joins(&folder);
-        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": v.dir.as_deref().and_then(assigned_title).as_deref().unwrap_or(&v.about.title), "started_ms": v.about.started_ms })).collect();
+        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": assigned_title(&v.dir).as_deref().unwrap_or(&v.about.title), "started_ms": v.about.started_ms })).collect();
         let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
@@ -1223,6 +1267,19 @@ mod tests {
         assert_eq!(super::ubuntu_of(super::FULL_IMAGE), ["ubuntu26"]);
         assert_eq!(super::ubuntu_of("ghcr.io/catthehacker/ubuntu:act-24.04"), ["ubuntu24"]);
         assert_eq!(super::ubuntu_of("ghcr.io/acmeci/image:1"), ["ubuntu24", "ubuntu26"]);
+    }
+
+    #[test]
+    fn a_vm_counts_as_what_its_folder_says_it_keeps_at_most_all_it_was_given() {
+        let dir = std::env::temp_dir().join(format!("superci-host-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(super::kept_of(&dir, 16384), 16384, "nothing said: all");
+        let file = dir.join(crate::vm::KEPT_FILE);
+        for (said, kept) in [("3548\n", 3548), ("99999", 16384), ("half", 16384)] {
+            std::fs::write(&file, said).unwrap();
+            assert_eq!(super::kept_of(&dir, 16384), kept, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use super::*;

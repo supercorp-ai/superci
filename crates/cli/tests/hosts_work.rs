@@ -530,6 +530,62 @@ fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fi
     }
 }
 
+/// A computer whose VMs give back the memory their jobs do not use (a Mac's, `grows`): a job whose last runs used less
+/// than it asks for is counted at what they used, half again and 2 GB, so more run at once; one whose runs never said,
+/// or on a computer whose VMs keep all they are given, at all it asks for.
+#[test]
+fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "arm64");
+    let grows = json!({ "jobs": 3, "cpus": 12, "memory_mb": 9000, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "grows": true });
+    hello(&served, &key, grows.clone(), &[]);
+    // (Its runs never said: all 16 GB, more than is free.)
+    let first = queued(&served, "superci/arch=arm64");
+    assert_eq!(job(&served, first)["error"], "waiting: computers has no computer with room for it now");
+    // Its last run's VM said it used 1000 MB at most: counted at 3548 MB, two at once in 9000 MB.
+    let j = job(&served, first);
+    let at = superci_core::history::prefix(j["repo"].as_str().unwrap(), j["workflow"].as_str().unwrap(), j["name"].as_str().unwrap());
+    {
+        let mut m = served.store.0.lock().unwrap();
+        m.insert(format!("{at}0000000000001-900"), json!({ "job_id": 900, "run_id": 1, "attempt": 1, "repo": j["repo"], "workflow": j["workflow"], "name": j["name"], "queued_ms": 0, "started_ms": 1, "ended_ms": 1 }).to_string());
+        m.insert("peak:900".into(), "1000".into());
+    }
+    served.upkeep();
+    let second = queued(&served, "superci/arch=arm64");
+    let third = queued(&served, "superci/arch=arm64");
+    assert!(job(&served, first)["cloud"] == "computers" && job(&served, second)["cloud"] == "computers", "{}", job(&served, first));
+    assert_eq!(job(&served, third)["error"], "waiting: computers has no computer with room for it now");
+    let counted: Vec<Value> = served.store.under("hwork:").into_iter().map(|(_, o)| o["counted_mb"].clone()).collect();
+    assert_eq!(counted, [json!(3548), json!(3548)]);
+    // (Taken by the computer, counted the same.)
+    assert_eq!(hello(&served, &key, grows.clone(), &[])["work"].as_array().map(Vec::len), Some(2));
+    // A computer whose VMs keep all they are given: the same job at all it asks for.
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "arm64");
+    let mut whole = grows;
+    whole["grows"] = false.into();
+    hello(&served, &key, whole, &[]);
+    served.store.0.lock().unwrap().insert(format!("{at}0000000000001-900"), json!({ "job_id": 900, "run_id": 1, "attempt": 1, "repo": j["repo"], "workflow": j["workflow"], "name": j["name"], "queued_ms": 0, "started_ms": 1, "ended_ms": 1 }).to_string());
+    served.store.0.lock().unwrap().insert("peak:900".into(), "1000".into());
+    let id = queued(&served, "superci/arch=arm64");
+    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+}
+
+/// A computer says the most memory each of its ended jobs used (its VM's init said): kept with that job, for its record;
+/// a peak of a job none of its own, or not a number, is left.
+#[test]
+fn a_computer_says_the_most_memory_each_job_used_and_it_is_kept_with_the_job() {
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    hello(&served, &key, room(1), &[]);
+    let id = queued(&served, "superci");
+    let name = hello(&served, &key, room(1), &[])["work"][0]["name"].as_str().unwrap().to_string();
+    let (status, said) = ask(&served, "/hosts/hello", Some(&key), json!({ "room": room(1), "running": [], "peaks": { name.clone(): 3100, "superci-someone-elses": 900, "x": "much" } }));
+    assert_eq!(status, 200, "{said}");
+    let peaks: Vec<(String, Value)> = served.store.under("peak:");
+    assert_eq!(peaks, vec![(format!("peak:{id}"), json!(3100))]);
+}
+
 /// How long the control plane keeps what a computer has not taken yet: a code waiting to be approved ten minutes (and
 /// it says until when), a job offered to it the longest a job may run and a day more; the store ends each then.
 #[test]

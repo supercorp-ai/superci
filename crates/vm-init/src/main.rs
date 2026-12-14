@@ -40,6 +40,9 @@ mod linux {
         let say = |what: &str| println!("superci-init [{:.3}s] {what}", started.elapsed().as_secs_f64());
         mounts(true);
         console();
+        // (Both opened now: the job's root, switched to later, need not have them.)
+        let (out, info) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"));
+        std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
         let network = network();
         say(&format!("network: {network}"));
         let config = config();
@@ -64,6 +67,51 @@ mod linux {
         // the console, as a terminal's output waits to be sent: a power off cut a last line in half, its end lost.)
         // SAFETY: plain system calls; the VM ends here.
         unsafe { (libc::tcdrain(2), libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
+    }
+
+    /// What the job uses of the VM's memory, said each `every` on the VM's second console (`/dev/hvc1`, where its
+    /// computer gives one: a Mac's), in MB, a line each: the computer gives the VM back what it no longer needs (its
+    /// file cache beyond that) and keeps it. Ends when it can say no more.
+    fn memory_reports(out: std::io::Result<impl Write>, info: std::io::Result<impl Read + std::io::Seek>, every: Duration) {
+        // (No second console, as where its computer gives none: nothing to say.)
+        let (Ok(mut out), Ok(mut info)) = (out, info) else { return };
+        loop {
+            let mut said = String::new();
+            let read = info.rewind().and_then(|()| info.read_to_string(&mut said));
+            let Some(used) = read.ok().and_then(|_| used_mb(&said)) else { return };
+            if writeln!(out, "{used}").is_err() { return }
+            std::thread::sleep(every);
+        }
+    }
+
+    /// In use, from /proc/meminfo: all of it less what is available (free, and file cache it can drop), in MB.
+    fn used_mb(meminfo: &str) -> Option<u64> {
+        let kb = |key: &str| meminfo.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
+        Some(kb("MemTotal:")?.saturating_sub(kb("MemAvailable:")?) / 1024)
+    }
+
+    #[test]
+    fn the_memory_in_use_is_said_each_time_until_it_cannot_be() {
+        // (A console that takes two lines, then is gone.)
+        struct Console(Vec<u8>, usize);
+        impl Write for Console {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { if self.1 == 0 { return Err(std::io::ErrorKind::BrokenPipe.into()) } self.0.extend_from_slice(b); if b.ends_with(b"\n") { self.1 -= 1 } Ok(b.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let info = "MemTotal:       16384000 kB\nMemFree:          1000 kB\nMemAvailable:   12288000 kB\n";
+        let mut console = Console(vec![], 2);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(info.as_bytes().to_vec())), Duration::ZERO);
+        assert_eq!(String::from_utf8(console.0).unwrap(), "4000\n4000\n");
+        // Its meminfo unreadable, or without either line: nothing said.
+        let mut console = Console(vec![], 2);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(vec![0xff])), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(b"MemTotal: 1 kB\n".to_vec())), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(b"MemAvailable: 1 kB\n".to_vec())), Duration::ZERO);
+        memory_reports(Ok(&mut console), Ok(std::io::Cursor::new(b"MemTotal:\nMemAvailable: 1 kB\n".to_vec())), Duration::ZERO);
+        // (No second console, or no meminfo: nothing said.)
+        memory_reports(Err::<&mut Console, _>(std::io::ErrorKind::NotFound.into()), Ok(std::io::Cursor::new(info.as_bytes().to_vec())), Duration::ZERO);
+        assert!(console.0.is_empty());
+        assert_eq!(used_mb("MemTotal: 1024 kB\nMemAvailable: 4096 kB"), Some(0));
     }
 
     /// As PID 1 we inherit orphaned descendants. Reap them while waiting for the foreground job.

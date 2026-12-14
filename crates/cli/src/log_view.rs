@@ -36,6 +36,7 @@ pub fn facts(got: &Value) -> Vec<String> {
     let mut out = vec![];
     let r = &got["record"];
     if let (Some(q), Some(s)) = (r["queued_ms"].as_u64(), r["started_ms"].as_u64()) { out.push(format!("waited {} for its start", time_words(s.saturating_sub(q)))) }
+    if let Some(mb) = r["memory_peak_mb"].as_u64() { out.push(format!("used at most {} of memory", crate::dashboard::size_words(mb * 1_048_576))) }
     let mut sums: std::collections::BTreeMap<(String, String), (u64, u64)> = Default::default();
     for m in got["moved"]["moved"].as_array().into_iter().flatten() {
         let sum = sums.entry((m["way"].as_str().unwrap_or_default().to_string(), m["from"].as_str().unwrap_or_default().to_string())).or_default();
