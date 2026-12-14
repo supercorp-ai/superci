@@ -2,6 +2,11 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.23.9 — 2026-12-14
+- A job's artifacts are also kept where the job ran: on the computer's disk, or in the region's bucket on AWS. Later jobs of the same run there read that copy instead of downloading from GitHub (a 377 MB artifact in 1–4 s instead of 58–169 s; 400 MB in 1–4 s on AWS). Uploads still go to GitHub first, and GitHub's answer is the one the job gets. A copy is given only while GitHub still has the artifact, every piece of it is there, and the job runs in the copy's own region; otherwise the job downloads from GitHub, and a piece that cannot be read sends it to GitHub too.
+- `upload-artifact`'s `overwrite: true` no longer fails now and then with "already exists". GitHub lists a just-finished artifact a moment late, and on a re-run its delete sometimes takes another attempt's artifact of the same name; SuperCI lists the artifact itself until GitHub does, and deletes and asks again when refused right after its own delete.
+- Your own computers keep caches and artifacts in up to half their free disk, always leaving 30 GB free, shared by every CI on the computer (before: 20 GB per CI). `--cache-gb` sets a limit, and SuperCI for Mac has a "Caches and artifacts" setting.
+
 ## 0.23.8 — 2026-12-13
 - The relay is now the route job: `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`, the same `jobs:` list and the same `runs-on` output. Its runner label ends in `/route`. If you added `relay.yml` since 0.23.7, change that one line and run `superci planes update`. `relay.yml` is gone.
 
