@@ -7,7 +7,7 @@ Layers by folder (big tool folders each their own), in a fixed order; what is th
 secret-ish (keys, the hosted agent, logs, the job's work folder) is left out. The version GitHub says is kept as the
 image's labels.
 """
-import hashlib, json, os, subprocess, sys
+import concurrent.futures, hashlib, json, os, subprocess, sys, time
 
 out, arch = sys.argv[1], sys.argv[2]
 
@@ -19,10 +19,9 @@ LEFT_OUT = [
     "var/lib/waagent", "var/lib/cloud", "var/lib/docker", "var/lib/containerd", "var/log", "var/tmp", "var/cache/apt/archives",
     "etc/ssh/ssh_host_*", "etc/machine-id", "var/lib/dbus/machine-id", "etc/hostname", "etc/hosts", "etc/resolv.conf",
     "var/lib/systemd/random-seed", "var/lib/sudo",
-    # Software whose terms allow no copies given on: the Android SDK (its licence: no redistribution), CodeQL (GitHub's
-    # CodeQL terms), Google Chrome and Microsoft Edge with its driver (their EULAs). A computer fetches these itself.
-    "usr/local/lib/android", "opt/hostedtoolcache/CodeQL", "opt/google/chrome", "opt/microsoft/msedge",
-    "usr/local/share/edge_driver",
+    # CodeQL: GitHub's CodeQL terms allow no copies given on (others' images leave it out too). A computer fetches it
+    # itself from GitHub, the version GitHub's image has (see the labels).
+    "opt/hostedtoolcache/CodeQL",
 ]
 
 def own_folders(parent, at_least_mb):
@@ -46,14 +45,17 @@ layers = [(p, [q for q in apart if q.startswith(p + "/")]) for p in apart]
 layers.append((".", apart))
 
 os.makedirs(f"{out}/blobs/sha256", exist_ok=True)
-diff_ids, descriptors = [], []
-for path, inner in layers:
-    tmp = f"{out}/layer.tar.gz"
+
+def pack(i, path, inner):
+    """One layer packed: its blob's digest and size, its tar's digest. (Several at once: the runner's disk reads slowly
+    one file after another, quicker side by side.)"""
+    started = time.time()
+    tmp = f"{out}/layer-{i}.tar.gz"
     excludes = [f"--exclude=./{x}" for x in LEFT_OUT + inner]
     tar = subprocess.Popen(["tar", "--create", "--file=-", "--one-file-system", "--numeric-owner", "--xattrs", "--sort=name",
                             "--ignore-failed-read", "--warning=no-file-changed", "--warning=no-file-removed", "--warning=no-file-ignored",
                             *excludes, "-C", "/", f"./{path}" if path != "." else "."], stdout=subprocess.PIPE)
-    gz = subprocess.Popen(["pigz", "-6"], stdin=subprocess.PIPE, stdout=open(tmp, "wb"))
+    gz = subprocess.Popen(["pigz", "-p", "2", "-6"], stdin=subprocess.PIPE, stdout=open(tmp, "wb"))
     diff = hashlib.sha256()
     while chunk := tar.stdout.read(1 << 20):
         diff.update(chunk)
@@ -66,10 +68,13 @@ for path, inner in layers:
         while chunk := f.read(1 << 20): h.update(chunk)
     digest, size = h.hexdigest(), os.path.getsize(tmp)
     os.replace(tmp, f"{out}/blobs/sha256/{digest}")
-    diff_ids.append(f"sha256:{diff.hexdigest()}")
-    descriptors.append({"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": f"sha256:{digest}", "size": size,
-                        "annotations": {"dev.superci.folder": "/" if path == "." else f"/{path}"}})
-    print(f"{path}: {size >> 20} MB", flush=True)
+    print(f"{path}: {size >> 20} MB in {time.time() - started:.0f} s", flush=True)
+    return (f"sha256:{diff.hexdigest()}", {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": f"sha256:{digest}", "size": size,
+                                           "annotations": {"dev.superci.folder": "/" if path == "." else f"/{path}"}})
+
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    done = list(pool.map(lambda a: pack(*a), [(i, p, inner) for i, (p, inner) in enumerate(layers)]))
+diff_ids, descriptors = [d for d, _ in done], [l for _, l in done]
 
 def blob(obj):
     b = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
@@ -79,7 +84,9 @@ def blob(obj):
 
 said = {g["group"]: g["detail"] for g in json.load(open("/imagegeneration/imagedata.json"))}
 image = dict(l.split(": ", 1) for l in said["Runner Image"].splitlines() if ": " in l)
-labels = {"dev.superci.github-image": image.get("Image", ""), "dev.superci.github-version": image.get("Version", ""),
+# (CodeQL as GitHub's tool cache keeps it, `<version>/<arch>`: fetched by the computer, never in the image.)
+codeql = sorted(f"{v}/{a}" for v in os.listdir("/opt/hostedtoolcache/CodeQL") for a in os.listdir(f"/opt/hostedtoolcache/CodeQL/{v}") if not a.endswith(".complete")) if os.path.isdir("/opt/hostedtoolcache/CodeQL") else []
+labels = {"dev.superci.github-image": image.get("Image", ""), "dev.superci.github-version": image.get("Version", ""), "dev.superci.codeql": " ".join(codeql),
           "org.opencontainers.image.source": "https://github.com/supercorp-ai/superci"}
 env = [l.strip() for l in open("/etc/environment") if "=" in l and not l.startswith("#")]
 config = blob({"architecture": arch, "os": "linux", "config": {"Env": [e.replace('"', "") for e in env], "Labels": labels},
