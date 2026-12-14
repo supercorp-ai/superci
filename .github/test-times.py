@@ -84,6 +84,8 @@ def deal(times_path, tests_path, n, arm=0):
         sys.exit("Could not identify all x64 test programs")
     x64 = {x for prog, x in rows if binary(prog) in special}
     x64.add("a_layer_from_the_store_is_served_and_mounted_again_after_a_restart")
+    # (The test kit's own check that a measured run has Chrome: ARM's runners have none.)
+    x64.add("tests::a_run_that_skips_nothing_has_chrome_and_the_cloudflare_control_plane")
     parts, totals = spread(names, cost, n, x64, arm)
     # Keep one test per compatible program so each part measures the same sources.
     programs = {}
