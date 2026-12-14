@@ -773,8 +773,8 @@ impl State {
         std::thread::scope(|s| (0..self.workers.min(pieces.len())).for_each(|_| { s.spawn(|| loop {
             let i = next.fetch_add(1, Ordering::Relaxed) as usize;
             let Some((link, size)) = pieces.get(i).filter(|_| failed.lock().unwrap().is_none()) else { return };
-            if *size == 0 { continue }
-            let last = size - 1;
+            // (A piece is never empty: one would be said amiss, and GitHub's taken.)
+            let last = size.saturating_sub(1);
             match self.agent.get(&stand_in(link)).header("range", &format!("bytes={last}-{last}")).call() {
                 Ok(r) if r.status().as_u16() == 206 => {}
                 Ok(r) => { *failed.lock().unwrap() = Some(format!("piece {} of {}: the bucket said {}", i + 1, pieces.len(), r.status())) }
