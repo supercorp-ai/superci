@@ -65,14 +65,14 @@ mod linux {
         let status = match config.as_ref().and_then(|c| c["run"].as_array().filter(|r| !r.is_empty() && !failed).cloned()) {
             Some(run) => {
                 let argv: Vec<String> = run.iter().map(|a| a.as_str().unwrap_or_default().to_string()).collect();
-                say(&format!("running {}", argv[0]));
                 let env = config.as_ref().and_then(|c| c["env"].as_object().cloned()).unwrap_or_default();
-                // (As the image's machine boots, where it asks to and can: systemd from here on, the job its unit. Not
-                // started: said, and the job runs as below.)
+                // (As the image's machine boots, where it asks to and can: systemd from here on, the job its unit, which
+                // says it runs. Not started: said, and the job runs as below.)
                 if let Some(c) = config.as_ref().filter(|c| c["boot"] == "systemd") {
                     let Err(e) = crate::boot::systemd(&argv, &env, &c["docker"]);
                     say(&format!("systemd: {e}; the job runs without it"));
                 }
+                say(&format!("running {}", argv[0]));
                 std::process::Command::new(&argv[0]).args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
                     .spawn().and_then(|job| wait_for_job(job.id())).map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
             }
@@ -329,7 +329,8 @@ mod disks {
             for (_, at) in std::env::vars().filter(|(k, _)| k.starts_with("SUPERCOV_RUST_EVIDENCE_DIR")) {
                 let inside = format!("/newroot{at}");
                 let _ = std::fs::create_dir_all(&inside);
-                let _ = mount(&at, &inside, "", libc::MS_BIND, "");
+                // SAFETY: mount(2) with valid strings. (Not a step: only measured runs have it, nothing a job needs.)
+                unsafe { libc::mount(c(&at).as_ptr(), c(&inside).as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) };
             }
             std::env::set_current_dir("/newroot").step().map_err(|e| e.to_string())?;
             mount(".", "/", "", libc::MS_MOVE, "")?;
@@ -569,6 +570,8 @@ mod boot {
         "networkd-dispatcher.service", "systemd-resolved.service", "chrony.service", "systemd-timesyncd.service",
         // A terminal on the console (the job's output is there) and first-boot questions; disks and their checks.
         "getty@tty1.service", "serial-getty@ttyS0.service", "serial-getty@hvc0.service", "console-getty.service", "systemd-firstboot.service",
+        // No modules to load: the VM's kernel has what it needs built in.
+        "systemd-modules-load.service",
         "multipathd.service", "multipathd.socket", "udisks2.service", "lvm2-monitor.service", "iscsid.service", "iscsid.socket", "open-iscsi.service",
         "ModemManager.service", "e2scrub_reap.service", "xfs_scrub_all.service", "secureboot-db.service", "grub-common.service", "grub-initrd-fallback.service",
         // Timers and upkeep a job's few minutes have no use for.

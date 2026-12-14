@@ -685,8 +685,12 @@ RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysc
         let built = Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap();
         assert!(built.success(), "the test's systemd image was not built");
         let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
-        let tar = Command::new("docker").args(["export", &id]).output().unwrap().stdout;
+        let at = dir.join("layer.tar");
+        assert!(Command::new("docker").args(["export", "-o", at.to_str().unwrap(), &id]).status().unwrap().success());
         let _ = Command::new("docker").args(["rm", &id]).output();
+        // (Without Docker's mark of a container, which no machine's image has: systemd would take the VM for one.)
+        assert!(Command::new("tar").args(["--delete", "-f", at.to_str().unwrap(), ".dockerenv"]).status().unwrap().success());
+        let tar = std::fs::read(&at).unwrap();
         let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
         gz.write_all(&tar).unwrap();
         Some(gz.finish().unwrap())
@@ -701,7 +705,8 @@ systemctl start hello && echo "hello=$(cat /run/hello)"
 echo "nofile=$(ulimit -n) maps=$(sysctl -n vm.max_map_count)"
 echo "active=$(systemctl is-active dbus systemd-journald systemd-logind docker | tr '\n' ,)"
 echo "failed=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ,)"
-echo "masked=$(systemctl show -p LoadState --value serial-getty@ttyS0.service systemd-networkd.service | tr '\n' ,)"
+echo "masked=$(systemctl show -p LoadState --value serial-getty@ttyS0.service systemd-networkd.service | grep . | tr '\n' ,)"
+systemctl is-active -q docker || journalctl -b --no-pager -u docker -u containerd | tail -n 30
 journalctl -b -q --no-pager -n 1 >/dev/null && echo journal=yes
 mkdir /c && cp -L --parents /bin/true $(ldd /bin/true | grep -o '/[^ ]*') /c && tar -C /c -c . | docker import - t >/dev/null && docker run --rm t /bin/true && echo container=ran
 exit 3"#;
@@ -759,7 +764,7 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
     let Some(mke2fs) = mke2fs() else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
     let served = move |systemd: char| vec![("/1.tar.gz", layer(&[
-        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/docker/", 'd', b""), ("etc/docker/daemon.json", 'f', br#"{"log-driver":"local"}"#),
+        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("etc/docker/", 'd', b""), ("etc/docker/daemon.json", 'f', br#"{"log-driver":"local"}"#),
         ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool), ("lib/", 'd', b""), ("lib/systemd/", 'd', b""), ("lib/systemd/systemd", systemd, &tool),
     ]))];
     let config = |at: SocketAddrV4| {

@@ -445,6 +445,8 @@ fn systemd_layer() -> Option<(Vec<u8>, String)> {
     let tar = dir.join("layer.tar");
     assert!(Command::new("docker").args(["export", "-o", tar.to_str().unwrap(), &id]).status().unwrap().success());
     let _ = Command::new("docker").args(["rm", &id]).output();
+    // (Without Docker's mark of a container, which no machine's image has: systemd would take the VM for one.)
+    assert!(Command::new("tar").args(["--delete", "-f", tar.to_str().unwrap(), ".dockerenv"]).status().unwrap().success());
     assert!(Command::new("gzip").args(["-1", "-n", tar.to_str().unwrap()]).status().unwrap().success());
     let gz = dir.join("layer.tar.gz");
     let sum = String::from_utf8(Command::new("sha256sum").arg(&gz).output().unwrap().stdout).unwrap();
@@ -471,10 +473,6 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
         assert!(o.status.success(), "{o:?}");
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
-    let (plain, booted) = (disk(None), disk(Some("systemd")));
-    assert!(!plain.ends_with(".systemd.ext4") && booted.ends_with(".systemd.ext4") && Path::new(&plain).exists(), "{plain} {booted}");
-    // (Another value: not a boot superci-init knows, so the disk without it.)
-    assert_eq!(disk(Some("upstart")), plain);
     let job = |disk: &str| {
         let dir = temp("systemd-job");
         std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": disk, "disk_gb": 4, "max_minutes": 2, "cpu": 2, "memory_mb": 1024,
@@ -485,8 +483,14 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
         assert!(o.status.success() && console.contains("ended: exit status: 0"), "{o:?}\n{console}");
         console
     };
+    // (A newer disk made, the one before is tidied away: each made, then its job run.)
+    let booted = disk(Some("systemd"));
+    assert!(booted.ends_with(".systemd.ext4"), "{booted}");
     let console = job(&booted);
     assert!(console.contains("systemd from here on") && console.contains("pid1=systemd mirror=[http://169.254.169.254:83/]"), "{console}");
+    // Another value, not a boot superci-init knows, or none: the disk without it, its jobs as before.
+    let plain = disk(Some("upstart"));
+    assert!(plain.ends_with(".ext4") && !plain.ends_with(".systemd.ext4") && disk(None) == plain, "{plain}");
     let console = job(&plain);
     assert!(!console.contains("systemd from here on") && console.contains("pid1=") && !console.contains("pid1=systemd"), "{console}");
 }
