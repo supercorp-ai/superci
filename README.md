@@ -1,4 +1,4 @@
-![SuperCI, the open-source CI router, sends 2 of 100 Linux jobs to your Mac, 20 to Cloudflare and 78 to AWS Spot.](./superci.jpg)
+![SuperCI, the open-source CI router, sends 2 of 100 Linux jobs to your Mac, 20 to Cloudflare and 78 to AWS Spot.](https://raw.githubusercontent.com/supercorp-ai/superci/main/superci.jpg)
 
 # SuperCI
 
