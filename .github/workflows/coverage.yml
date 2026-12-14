@@ -268,7 +268,7 @@ jobs:
           test -n "$TESTS"
           if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
           # shellcheck disable=SC2086
-          npx -y supercov@5.1.2 -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
+          npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -327,7 +327,7 @@ jobs:
             (( ${#sweeps[@]} > 0 ))
             tests+=("${sweeps[@]}")
           fi
-          npx -y supercov@5.1.2 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
+          npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -360,7 +360,7 @@ jobs:
           merge-multiple: true
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
-        run: npx -y supercov@5.1.2 merge
+        run: npx -y supercov@latest merge
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
@@ -429,7 +429,7 @@ jobs:
           set -- --plan --json --plan-shards 96
           if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
-          npx -y supercov@5.1.2 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
+          npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
           # Keep at least half the VM disk for tools, Cargo, the switched builds and results.
           arch=x64
           mib=$(du -sm .supercov/runs | cut -f1)
@@ -495,7 +495,7 @@ jobs:
             df -h .
           fi
           code=0
-          npx -y supercov@5.1.2 runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
+          npx -y supercov@latest runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
           # Preserve partial progress for a later pass if this worker ran out of time.
           if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
             for file in .supercov/runs/*/strong-mutation.json; do
@@ -503,7 +503,7 @@ jobs:
             done
           fi
           jq '.summary' "share/summary-$SHARD.json"
-          npx -y supercov@5.1.2 runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
+          npx -y supercov@latest runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
           jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
           exit "$code"
       - uses: actions/upload-artifact@v4
