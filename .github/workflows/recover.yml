@@ -1,0 +1,38 @@
+name: Recover
+
+# A job GitHub could not set up (an action's download refused with 429 when many parts start at once, a runner lost
+# before its first step) ran none of its steps: it is run again, with what depends on it. One at a time (GitHub runs
+# none while another of the run is run again), waited for here (a run started again with this workflow's token starts
+# no workflow of its own): the next once that is done, five times at most. A job that failed in its
+# own steps is never run again here, so a test that fails now and then is not passed by asking again.
+on:
+  workflow_run:
+    workflows: [Coverage, Test, SuperCI image]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Jobs not set up, run again
+        run: |
+          not_set_up() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=latest&per_page=100" \
+              -q '.jobs[] | select(.conclusion == "failure" and ((.steps | length) == 0 or (.steps[0].name == "Set up job" and .steps[0].conclusion == "failure"))) | "\(.id) \(.name)"'
+          }
+          for time in 1 2 3 4 5; do
+            ids=$(not_set_up)
+            if [ -z "$ids" ]; then echo "Every failed job ran its steps: nothing to run again."; exit 0; fi
+            echo "Run again: $(echo "$ids" | head -1)"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/jobs/$(echo "$ids" | head -1 | cut -d' ' -f1)/rerun"
+            sleep 20
+            until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" -q .status)" = completed ]; do sleep 60; done
+          done
