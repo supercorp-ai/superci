@@ -2,9 +2,6 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
-- Jobs that use Docker at once (service containers, container jobs) no longer fail now and then on your own computers. A job's VM has no systemd, so Docker started beside the runner and a job could reach it first. Each Linux job now waits for Docker before its first step, while the runner starts, so it costs no time unless the job gets there first. The same wait covers AWS's restart of Docker. Thanks @nathanpalmer (#108).
-
 ## 0.23.9 — 2026-12-14
 - A job's artifacts are also kept where the job ran: on the computer's disk, or in the region's bucket on AWS. Later jobs of the same run there read that copy instead of downloading from GitHub (a 377 MB artifact in 1–4 s instead of 58–169 s; 400 MB in 1–4 s on AWS). Uploads still go to GitHub first, and GitHub's answer is the one the job gets. A copy is given only while GitHub still has the artifact, every piece of it is there, and the job runs in the copy's own region; otherwise the job downloads from GitHub, and a piece that cannot be read sends it to GitHub too.
 - `upload-artifact`'s `overwrite: true` no longer fails now and then with "already exists". GitHub lists a just-finished artifact a moment late, and on a re-run its delete sometimes takes another attempt's artifact of the same name; SuperCI lists the artifact itself until GitHub does, and deletes and asks again when refused right after its own delete.
