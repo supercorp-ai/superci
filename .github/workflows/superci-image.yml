@@ -23,7 +23,7 @@ jobs:
           - { ubuntu: ubuntu24, runner: ubuntu-24.04, arch: amd64 }
           - { ubuntu: ubuntu24, runner: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions: { contents: read, packages: write }
     outputs:
       ubuntu26-amd64: ${{ steps.tag.outputs.ubuntu26-amd64 }}
