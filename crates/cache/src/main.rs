@@ -167,10 +167,13 @@ fn serve(externals: &Path) -> Result<(), String> {
 /// client's block id), then their order.
 /// Blocks are taken at once and put in the bucket beside, so many at a time (`pending`; what failed, `failed`).
 /// Kept once finished (`done`: nothing more is taken for it), so that a request on its way still finds it.
-struct Upload { token: String, key: String, version: String, artifact: bool, links: std::collections::VecDeque<(String, String)>, next: u32, blocks: HashMap<String, (String, u64)>, order: Option<Vec<(String, u64)>>, began: Instant, pending: usize, failed: Option<String>, done: bool }
+struct Upload { token: String, key: String, version: String, artifact: bool, links: std::collections::VecDeque<(String, String)>, next: u32, blocks: HashMap<String, (String, u64)>, order: Option<Vec<(String, u64)>>, began: Instant, pending: usize, failed: Option<String>, done: bool,
+    /// A copy of a GitHub job's artifact: GitHub's own upload link, where each request goes first (GitHub's answer is
+    /// the client's); what is kept here is only the copy, given up quietly when it cannot be kept.
+    github: Option<String> }
 
 impl Upload {
-    fn new(token: String, key: String, version: String, artifact: bool) -> Upload { Upload { token, key, version, artifact, links: Default::default(), next: 0, blocks: HashMap::new(), order: None, began: Instant::now(), pending: 0, failed: None, done: false } }
+    fn new(token: String, key: String, version: String, artifact: bool) -> Upload { Upload { token, key, version, artifact, links: Default::default(), next: 0, blocks: HashMap::new(), order: None, began: Instant::now(), pending: 0, failed: None, done: false, github: None } }
 }
 
 /// What every upload's lookup says: an upload, once begun, is never taken out (see `Upload`).
@@ -319,7 +322,7 @@ impl State {
             },
             Some("FinalizeCacheEntryUpload") => {
                 if self.elsewhere.lock().unwrap().contains(&(key.clone(), version.clone())) { return on() }
-                let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| !u.artifact && !u.done && u.key == key && u.version == version && u.order.is_some()).map(|(id, u)| (id.clone(), u.token.clone(), u.order.clone().unwrap_or_default(), u.began)) };
+                let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| !u.artifact && u.github.is_none() && !u.done && u.key == key && u.version == version && u.order.is_some()).map(|(id, u)| (id.clone(), u.token.clone(), u.order.clone().unwrap_or_default(), u.began)) };
                 let Some((id, token, pieces, began)) = found else { eprintln!("save {key}: finished before its upload"); return Ok(json_reply(json!({ "ok": false }))) };
                 let size: u64 = pieces.iter().map(|(_, s)| s).sum();
                 if asked["size_bytes"].as_str().and_then(|s| s.parse::<u64>().ok()).or(asked["size_bytes"].as_u64()).is_some_and(|said| said != size) {
@@ -339,8 +342,71 @@ impl State {
             }
             _ => match rest.strip_prefix(ARTIFACTS) {
                 Some(what) if !github => self.artifacts(what, &token, &asked),
-                _ => on(),
+                Some(what) => self.copies(req, &original, rest, what, &token, &asked),
+                None => on(),
             },
+        }
+    }
+
+    /// A job of GitHub's artifacts: kept at GitHub as without SuperCI (GitHub's answers are the job's), and a copy
+    /// where the job runs (this computer's folder, the region's bucket), which the run's later jobs here are given in
+    /// place of GitHub's download. Any trouble with the copy only means there is none.
+    fn copies(&self, req: &Request, original: &str, rest: &str, what: &str, token: &str, asked: &Value) -> Result<Response, String> {
+        let name = asked["name"]["value"].as_str().or(asked["name"].as_str()).unwrap_or_default().to_string();
+        match what {
+            "CreateArtifact" => {
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let reply = Response::bytes(status, &kind, body);
+                let Some(theirs) = said["signed_upload_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
+                match self.plane("copy-begin", json!({ "token": token, "name": name })) {
+                    Ok((200, _)) => {
+                        let id = self.id();
+                        let mut up = Upload::new(token.to_string(), name.clone(), String::new(), false);
+                        up.github = Some(theirs.to_string());
+                        self.uploads.lock().unwrap().insert(id.clone(), up);
+                        eprintln!("artifact {name}: to GitHub, and a copy here");
+                        let mut mine = said.clone();
+                        mine["signed_upload_url"] = format!("{}/superci/u/{id}", self.base).into();
+                        Ok(json_reply(mine))
+                    }
+                    other => { eprintln!("artifact {name}: to GitHub only ({})", said_why(&other)); Ok(reply) }
+                }
+            }
+            "FinalizeArtifact" => {
+                let reply = self.forward(req, original, rest)?;
+                let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| u.github.is_some() && !u.done && u.key == name).map(|(id, u)| (id.clone(), u.order.clone(), u.failed.clone(), u.began)) };
+                let Some((id, order, failed, began)) = found else { return Ok(reply) };
+                self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
+                match (reply.status, order, failed) {
+                    (200, Some(pieces), None) => {
+                        let size: u64 = pieces.iter().map(|(_, s)| s).sum();
+                        let list: Vec<Value> = pieces.iter().map(|(n, s)| json!([n, s])).collect();
+                        match self.plane("copy-finish", json!({ "token": token, "name": name, "pieces": list })) {
+                            Ok((200, _)) => eprintln!("artifact {name}: at GitHub, and kept here, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64()),
+                            other => eprintln!("artifact {name}: at GitHub; no copy here ({})", said_why(&other)),
+                        }
+                    }
+                    (status, _, failed) => eprintln!("artifact {name}: no copy here (GitHub said {status}{})", failed.map(|f| format!("; {f}")).unwrap_or_default()),
+                }
+                Ok(reply)
+            }
+            "GetSignedArtifactURL" => match self.plane("copy-get", json!({ "token": token, "name": name })) {
+                Ok((200, v)) => {
+                    let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
+                    let id = self.id();
+                    self.downloads.lock().unwrap().insert(id.clone(), (format!("artifact {name}"), pieces));
+                    eprintln!("artifact {name}: the copy here ({})", mb(v["size"].as_u64().unwrap_or(0)));
+                    Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
+                }
+                _ => self.forward(req, original, rest),
+            },
+            "DeleteArtifact" => {
+                let reply = self.forward(req, original, rest)?;
+                if reply.status == 200 { let _ = self.plane("copy-delete", json!({ "token": token, "name": name })); }
+                Ok(reply)
+            }
+            _ => self.forward(req, original, rest),
         }
     }
 
@@ -551,8 +617,18 @@ impl State {
 
     /// A call that is not the cache's, sent on to where the job's runner meant it to go, as it came.
     fn forward(&self, req: &Request, original: &str, rest: &str) -> Result<Response, String> {
-        let url = format!("{}/{rest}", original.trim_end_matches('/'));
-        let mut out = ureq::http::Request::builder().method(req.method.as_str()).uri(&url);
+        self.forward_url(req, &format!("{}/{rest}", original.trim_end_matches('/')))
+    }
+
+    /// The request as it came, to `url`: its answer.
+    fn forward_url(&self, req: &Request, url: &str) -> Result<Response, String> {
+        let (status, kind, body) = self.sent_on(req, url)?;
+        Ok(Response::bytes(status, &kind, body))
+    }
+
+    /// The request as it came, to `url`: its answer's status, kind and body.
+    fn sent_on(&self, req: &Request, url: &str) -> Result<(u16, String, Vec<u8>), String> {
+        let mut out = ureq::http::Request::builder().method(req.method.as_str()).uri(url);
         for (name, value) in &req.headers {
             if ["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect"].contains(&name.as_str()) { continue }
             out = out.header(name.as_str(), value.as_str());
@@ -561,12 +637,31 @@ impl State {
         let status = r.status().as_u16();
         let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
         let body = r.into_body().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
-        Ok(Response::bytes(status, &kind, body))
+        Ok((status, kind, body))
+    }
+
+    /// An upload: kept here (`keep`); a GitHub job's artifact, first sent on to GitHub as it came, whose answer the job
+    /// gets, and kept here as a copy unless that fails (then the copy is given up, the job unaffected).
+    fn upload(self: &Arc<Self>, req: &Request, id: &str, query: &str) -> Result<Response, String> {
+        let theirs = self.uploads.lock().unwrap().get(id).and_then(|u| u.github.clone());
+        let Some(theirs) = theirs else { return self.keep(req, id, query) };
+        if req.method != "PUT" { return Ok(empty(405)) }
+        let url = if query.is_empty() { theirs } else { format!("{theirs}&{query}") };
+        let given = self.forward_url(req, &url)?;
+        let give_up = |why: String| { self.uploads.lock().unwrap().get_mut(id).expect(KEPT).failed.get_or_insert(why); };
+        if !(200..300).contains(&given.status) { give_up(format!("GitHub said {}", given.status)); return Ok(given) }
+        if self.uploads.lock().unwrap().get(id).is_some_and(|u| u.failed.is_some()) { return Ok(given) }
+        match self.keep(req, id, query) {
+            Ok(r) if r.status < 300 => {}
+            Ok(r) => give_up(format!("kept here: {}", r.status)),
+            Err(e) => give_up(e),
+        }
+        Ok(given)
     }
 
     /// GitHub's client uploading an entry as to Azure's blob storage: one piece (`PUT`), or blocks
     /// (`?comp=block&blockid=…`) and then their order (`?comp=blocklist`). Each piece goes to the bucket as it comes.
-    fn upload(self: &Arc<Self>, req: &Request, id: &str, query: &str) -> Result<Response, String> {
+    fn keep(self: &Arc<Self>, req: &Request, id: &str, query: &str) -> Result<Response, String> {
         if req.method != "PUT" { return Ok(empty(405)) }
         let q: HashMap<String, String> = query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (unpercent(k), unpercent(v))).collect();
         if !self.uploads.lock().unwrap().get(id).is_some_and(|u| !u.done) { return Ok(empty(404)) }
@@ -631,7 +726,8 @@ impl State {
             if let Some(l) = up.links.pop_front() { return Ok(l) }
             let names: Vec<String> = (up.next..up.next + LINKS_AT_A_TIME).map(|n| format!("p{n:05}")).collect();
             up.next += LINKS_AT_A_TIME;
-            if up.artifact { ("artifact-sign", json!({ "token": up.token, "name": up.key, "names": names }), names) } else { ("sign", json!({ "token": up.token, "key": up.key, "version": up.version, "names": names }), names) }
+            if up.github.is_some() { ("copy-sign", json!({ "token": up.token, "name": up.key, "names": names }), names) }
+            else if up.artifact { ("artifact-sign", json!({ "token": up.token, "name": up.key, "names": names }), names) } else { ("sign", json!({ "token": up.token, "key": up.key, "version": up.version, "names": names }), names) }
         };
         let (status, said) = self.plane(op, body)?;
         let urls: Vec<String> = said["urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(str::to_string)).collect();
@@ -691,6 +787,11 @@ fn parts(pieces: &[(String, u64)], first: u64, len: u64) -> Vec<(String, u64, u6
         start += size;
     }
     out
+}
+
+/// What the control plane said, for a line of the log.
+fn said_why(r: &Result<(u16, Value), String>) -> String {
+    match r { Ok((s, v)) => format!("{s} {}", v["why"].as_str().unwrap_or_default()).trim().to_string(), Err(e) => e.clone() }
 }
 
 /// Whether a job's token is GitHub's (RS256, from GitHub's token service; a run from a computer's is its control

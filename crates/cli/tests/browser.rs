@@ -3902,9 +3902,9 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
             j["images"] = images;
             store.insert(key, j.to_string());
         }
+        // (The same address again: what it says waited for, not the page there before, which says "Docker images" too.)
         b.goto(&page);
-        b.wait(&shows("Docker images"));
-        assert!(b.text("main").contains(said), "{said}: {}", b.text("main"));
+        b.wait(&shows(said));
     }
     // Nothing used: no line said.
     {

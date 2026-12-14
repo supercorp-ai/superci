@@ -112,6 +112,11 @@ impl Stand {
             "artifact-get" => match e.get(&k) { Some(p) => json!({ "pieces": pieces_of(p) }), None => return (404, "application/json", json!({ "why": "no such artifact" }).to_string().into_bytes()) },
             "artifacts" => json!({ "artifacts": e.keys().filter(|k| k.starts_with("artifact:") && !k.ends_with(":meta")).map(|k| json!({ "id": 7, "name": &k["artifact:".len()..], "size": 3, "made": 1_790_000_000_000u64 })).collect::<Vec<_>>() }),
             "artifact-delete" => json!({ "id": 7 }),
+            // (A GitHub job's artifact's copy: kept as a cache entry is.)
+            "copy-begin" | "copy-delete" => json!({ "ok": true }),
+            "copy-sign" => json!({ "ok": true, "urls": b["names"].as_array().unwrap().iter().map(|n| link(n.as_str().unwrap())).collect::<Vec<_>>() }),
+            "copy-finish" => { e.insert(k.clone(), b["pieces"].clone()); json!({ "ok": true }) }
+            "copy-get" => match e.get(&k) { Some(p) => json!({ "ok": true, "size": 3, "pieces": pieces_of(p) }), None => return (404, "application/json", json!({ "why": "no copy here" }).to_string().into_bytes()) },
             _ => json!({}),
         };
         (200, "application/json", reply.to_string().into_bytes())
@@ -298,6 +303,82 @@ fn a_runs_artifacts_say_each_answer_of_the_control_plane_as_twirp_does() {
     artifacts("CreateArtifact", json!({ "name": "empty" }));
     assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "empty" })).1["msg"], "finished before its upload");
     assert_eq!(artifacts("Migrate", json!({})).0, 501);
+}
+
+/// A GitHub job's artifacts, kept at GitHub and copied here, with each answer of GitHub's service and the control
+/// plane: GitHub refusing or not reached at each step, its upload address not a link; the copy refused, not reached or
+/// not finished (GitHub's answer then the job's, no copy); a copy given back with its pieces said amiss.
+#[test]
+fn a_github_jobs_artifacts_say_githubs_answers_whatever_the_copy_meets() {
+    let stand = Stand::start();
+    let (port, _p) = serve(&stand, &[]);
+    let artifacts = |op: &str, body: Value| twirp(port, GITHUB_TOKEN, "ArtifactService", op, body);
+    let theirs = |name: &str| Answer::Json(200, json!({ "ok": true, "signed_upload_url": format!("{}/o/gh-{name}?sig=1", stand.url()) }));
+    let create = "ArtifactService/CreateArtifact";
+    // GitHub refusing, or not reached: its answer, or none (no copy begun either way).
+    stand.instead("POST", create, Answer::Json(500, json!({ "msg": "busy" })), Some(1));
+    assert_eq!(artifacts("CreateArtifact", json!({ "name": "a" })), (500, json!({ "msg": "busy" })));
+    stand.instead("POST", create, Answer::Drop, None);
+    assert!(artifacts("CreateArtifact", json!({ "name": "a" })).0 >= 500);
+    stand.calm();
+    // The copy refused, or the control plane not reached: GitHub's own address, so nothing comes here.
+    for answer in [Answer::Json(403, json!({ "why": "no copy is kept of this job's artifacts" })), Answer::Drop] {
+        stand.instead("POST", create, theirs("b"), Some(1));
+        stand.instead("POST", "/copy-begin", answer, None);
+        assert!(artifacts("CreateArtifact", json!({ "name": "b" })).1["signed_upload_url"].as_str().unwrap().contains("/o/gh-b?sig=1"));
+        stand.calm();
+    }
+    // Copied: a piece put whole, at GitHub and here; finished at GitHub, the copy finished too; given back here.
+    stand.instead("POST", create, theirs("c"), Some(1));
+    let (_, made) = artifacts("CreateArtifact", json!({ "name": { "value": "c" } }));
+    let up = path_of(port, &made["signed_upload_url"]);
+    assert_eq!(call(port, "PUT", &up, &[], b"zip").0, 200);
+    assert_eq!(stand.objects.lock().unwrap().get("gh-c").map(Vec::as_slice), Some(&b"zip"[..]));
+    assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "c" })).1["ok"], true);
+    let (_, got) = artifacts("GetSignedArtifactURL", json!({ "name": "c" }));
+    assert_eq!(call(port, "GET", &path_of(port, &got["signed_url"]), &[], b"").2, b"zip");
+    // Given back with its pieces said amiss (one with no size, one with no address): what can be read.
+    stand.instead("POST", "/copy-get", Answer::Json(200, json!({ "ok": true, "pieces": [{ "url": "x" }, { "size": 1 }] })), Some(1));
+    assert!(artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["signed_url"].as_str().unwrap().contains("/superci/d/"));
+    // Not here, or the control plane not reached: GitHub's.
+    for answer in [Answer::Json(404, json!({ "why": "no copy here" })), Answer::Drop] {
+        stand.instead("POST", "/copy-get", answer, None);
+        assert!(artifacts("GetSignedArtifactURL", json!({ "name": "c" })).1["github"].is_string());
+        stand.calm();
+    }
+    // The copy's end refused, or not reached: GitHub's answer all the same.
+    for answer in [Answer::Json(400, json!({ "why": "its pieces are not there" })), Answer::Drop] {
+        stand.instead("POST", create, theirs("d"), Some(1));
+        let (_, made) = artifacts("CreateArtifact", json!({ "name": "d" }));
+        assert_eq!(call(port, "PUT", &path_of(port, &made["signed_upload_url"]), &[], b"zip").0, 200);
+        stand.instead("POST", "/copy-finish", answer, None);
+        assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "d" })).1["ok"], true);
+        stand.calm();
+    }
+    // No link to keep it here (the control plane refusing): at GitHub all the same; no copy.
+    stand.instead("POST", create, theirs("f"), Some(1));
+    let (_, made) = artifacts("CreateArtifact", json!({ "name": "f" }));
+    stand.instead("POST", "/copy-sign", Answer::Json(400, json!({ "why": "piece names" })), None);
+    assert_eq!(call(port, "PUT", &path_of(port, &made["signed_upload_url"]), &[], b"zip").0, 200);
+    stand.calm();
+    assert_eq!(stand.objects.lock().unwrap().get("gh-f").map(Vec::as_slice), Some(&b"zip"[..]));
+    assert_eq!(artifacts("FinalizeArtifact", json!({ "name": "f" })).1["ok"], true);
+    // GitHub's upload address not reached: the job told so; the copy given up.
+    stand.instead("POST", create, theirs("e"), Some(1));
+    let (_, made) = artifacts("CreateArtifact", json!({ "name": "e" }));
+    stand.instead("PUT", "/o/gh-e", Answer::Drop, None);
+    assert!(call(port, "PUT", &path_of(port, &made["signed_upload_url"]), &[], b"zip").0 >= 500);
+    stand.calm();
+    // GitHub not reached as it is finished, listed or deleted: none of its answers to give.
+    for op in ["FinalizeArtifact", "GetSignedArtifactURL", "DeleteArtifact"] {
+        stand.instead("POST", &format!("ArtifactService/{op}"), Answer::Drop, None);
+        if op == "GetSignedArtifactURL" { stand.instead("POST", "/copy-get", Answer::Json(404, json!({})), None); }
+        assert!(artifacts(op, json!({ "name": "e" })).0 >= 500, "{op}");
+        stand.calm();
+    }
+    // Deleted at GitHub: the copy too.
+    assert_eq!(artifacts("DeleteArtifact", json!({ "name": "c" })).1["ok"], true);
+    assert!(stand.asked.lock().unwrap().iter().any(|a| a.ends_with("/copy-delete")));
 }
 
 /// Turbo, Nx, Bazel and GitLab's runner with each answer of the control plane and the bucket: not reached, refused,

@@ -25,7 +25,7 @@ mod macos;
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N] [--total-disk-gb=N]
-                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
+                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
@@ -40,6 +40,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         capacity. Using all of it can slow down this computer and its jobs.
         --total-disk-gb limits the combined virtual size of running job disks. Shared images and caches
         use separate space. Without this flag only free disk space and the per-job limits apply.
+        --cache-gb limits what jobs' caches and artifact copies keep, all CIs together; without it, up
+        to half the free disk, always leaving 30 GB free.
         --github-sizing=true uses GitHub's standard Linux sizes for public and private jobs.
         --image: the jobs' image: full (GitHub's tools, about 45 GB), slim (fewer tools, about 3 GB) or
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
@@ -197,7 +199,9 @@ const MACOS_DISK_GB: u64 = 100;
 
 /// Limits on concurrent jobs, each VM and all VMs together.
 #[derive(Clone, Debug, PartialEq)]
-struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32 }
+struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32,
+    /// The most its caches may keep, in GB (`--cache-gb`, SuperCI for Mac's setting); else as `cache_gb` says.
+    cache_gb: Option<u64> }
 
 impl Give {
     fn of(args: &Args, cpus: u32, memory_mb: u64) -> Result<Give> {
@@ -213,7 +217,8 @@ impl Give {
         };
         let total_disk_gb = args.get("total-disk-gb").map(|_| number("total-disk-gb", 0, 1_024_000)).transpose().step()?;
         Ok(Give { github_sizing: args.get("github-sizing") == Some("true"), total_disk_gb, jobs: number("shared-jobs", number("jobs", 2, 64).step()?, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
-            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()? })
+            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()?,
+            cache_gb: args.get("cache-gb").map(|_| number("cache-gb", 0, 1_024_000)).transpose().step()? })
     }
     // Sparse disks can fill up later. Charge their entire size until the VM ends.
     fn disk_left(&self, vms: &Vms) -> Option<u64> {
@@ -367,7 +372,7 @@ impl Vms {
 
     /// Starts a job's VM of the CI `k`, with its work; why not, when it could not. Its process is in a process group of
     /// its own, so it outlives this service (updated, or started again), and ends with its VM.
-    fn start(&mut self, job: &Value, k: &Kept, disk_left: Option<u64>) -> std::result::Result<String, String> {
+    fn start(&mut self, job: &Value, k: &Kept, disk_left: Option<u64>, cache_most: Option<u64>) -> std::result::Result<String, String> {
         use std::os::unix::process::CommandExt;
         let name = job["name"].as_str().unwrap_or_default().to_string();
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
@@ -393,8 +398,11 @@ impl Vms {
                 // (Its CI's own cache and mirror: no other CI's.)
                 let folder = self.jobs.parent().unwrap_or(&self.jobs);
                 let (cache, registry) = (own(folder, "cache", &k.host), own(folder, "registry", &k.host));
-                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB }) }
-                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": CACHE_GB, "registry": registry }) };
+                // (What its cache may keep: its share of what every CI's caches here may, theirs counted.)
+                let (all, mine) = (cache::kept_gb(&folder.join("cache")), cache::kept_gb(&cache));
+                let cache_gb = cache_gb(self.free_gb(), all, cache_most).saturating_sub(all.saturating_sub(mine));
+                let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb }) }
+                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry }) };
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
                 self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?
             }
@@ -687,6 +695,17 @@ fn macos_image(args: &Args) -> Result<()> {
 
 /// The most the jobs' cache keeps on this computer, in GB (the least recently used goes first).
 const CACHE_GB: u64 = 20;
+/// Disk never taken for caches: what is free stays at least this.
+const CACHE_KEEPS_FREE_GB: u64 = 30;
+
+/// What this computer's caches may keep, in GB, with `kept_gb` kept now: up to half the disk free with them counted,
+/// never leaving under `CACHE_KEEPS_FREE_GB` free, at most `most` when set (its owner's choice, which may be none).
+/// Free space not known: `most`, else `CACHE_GB`.
+fn cache_gb(free_gb: Option<u64>, kept_gb: u64, most: Option<u64>) -> u64 {
+    let Some(free) = free_gb else { return most.unwrap_or(CACHE_GB) };
+    let room = free + kept_gb;
+    (room / 2).min(room.saturating_sub(CACHE_KEEPS_FREE_GB)).min(most.unwrap_or(u64::MAX))
+}
 const NO_VM: &str = "this computer has no VM to run it in yet";
 /// GitHub's full image, as the community keeps it (Ubuntu 26.04 with the tools of GitHub's runners), as GitHub's
 /// `ubuntu-latest` is 26.04.
@@ -926,7 +945,7 @@ fn serve(args: &Args) -> Result<()> {
                     }
                     for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(&job_key(&k.host, name)) { println!("Job {name} stopped.") } }
                     for job in said["work"].as_array().into_iter().flatten() {
-                        match vms.start(job, k, give.disk_left(&vms)) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
+                        match vms.start(job, k, give.disk_left(&vms), give.cache_gb) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
                     }
                     if let Some(v) = said["version"].as_str() { versions.push(v.to_string()) }
                 }
@@ -1143,6 +1162,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn caches_keep_up_to_half_the_free_disk_never_leaving_under_30_gb_free_and_at_most_the_owners_limit() {
+        // 200 GB free, 10 kept: half of 210.
+        assert_eq!(cache_gb(Some(200), 10, None), 105);
+        // 40 GB free, none kept: 10 (30 stays free), not 20.
+        assert_eq!(cache_gb(Some(40), 0, None), 10);
+        // Under 30 free: nothing more, what is kept goes down to it.
+        assert_eq!(cache_gb(Some(20), 5, None), 0);
+        // The owner's limit.
+        assert_eq!(cache_gb(Some(500), 0, Some(50)), 50);
+        assert_eq!(cache_gb(Some(500), 0, Some(0)), 0);
+        // Free space not known: the limit, else 20 GB.
+        assert_eq!((cache_gb(None, 3, Some(7)), cache_gb(None, 3, None)), (7, CACHE_GB));
+    }
+
     #[test]
     fn a_partial_announcement_waits_for_the_rest_and_a_missing_backup_is_reported() {
         let dir = std::env::temp_dir().join(format!("superci-status-{}", std::process::id()));
