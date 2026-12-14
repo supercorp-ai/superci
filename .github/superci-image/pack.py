@@ -7,7 +7,7 @@ Layers by folder (big tool folders each their own), in a fixed order; what is th
 secret-ish (keys, the hosted agent, logs, the job's work folder) is left out. The version GitHub says is kept as the
 image's labels.
 """
-import concurrent.futures, hashlib, json, os, subprocess, sys, time
+import concurrent.futures, hashlib, json, os, re, subprocess, sys, threading, time
 
 out, arch = sys.argv[1], sys.argv[2]
 
@@ -23,6 +23,77 @@ LEFT_OUT = [
     # itself from GitHub, the version GitHub's image has (see the labels).
     "opt/hostedtoolcache/CodeQL",
 ]
+
+# The runner running this job (GitHub's puts it where its version says, outside home/runner/actions-runner at times):
+# its folder left out whole, with its credentials.
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try: exe = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")[0].decode()
+    except OSError: continue
+    if exe.endswith(("/bin/Runner.Worker", "/bin/Runner.Listener")):
+        runner = os.path.dirname(os.path.dirname(exe)).lstrip("/")
+        if runner and runner not in LEFT_OUT: LEFT_OUT.append(runner); print(f"The runner's folder, left out: /{runner}", flush=True)
+
+# What is looked for in every file as it is packed: the job's own token (never to be in the image, nor any file the
+# runner keeps its credentials in) and what looks like a key or token, said by file and kind (never the value).
+TOKEN = os.environ.get("TOKEN", "").encode()
+FOUND, FAIL = {}, []
+LOOKS = [("GitHub token", re.compile(rb"gh[pousr]_[A-Za-z0-9]{36}")), ("GitHub fine-grained token", re.compile(rb"github_pat_[A-Za-z0-9_]{82}")),
+         ("AWS access key", re.compile(rb"AKIA[0-9A-Z]{16}")), ("private key", re.compile(rb"-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----")),
+         ("Azure storage key", re.compile(rb"AccountKey=[A-Za-z0-9+/]{40}")), ("Slack token", re.compile(rb"xox[abprs]-[0-9A-Za-z-]{10,}"))]
+NAMES = re.compile(r"(^|/)(\.credentials|\.credentials_rsaparams|\.runner|\.git-credentials|\.netrc|\.pypirc|\.vault-token|id_rsa|id_ecdsa|id_ed25519|"
+                   r"\.aws/credentials|\.azure/[^/]+\.json|\.kube/config|\.config/gh/hosts\.yml|\.docker/config\.json)$")
+RUNNER_FILES = re.compile(r"(^|/)(\.credentials|\.credentials_rsaparams|\.runner)$")
+lock = threading.Lock()
+
+def found(name, kind):
+    with lock:
+        FOUND.setdefault(kind, set()).add(name)
+        if kind == "the job's token" or (kind == "file" and RUNNER_FILES.search(name)): FAIL.append(f"{kind}: /{name}")
+
+class Scan:
+    """A tar stream's files followed as it goes by, each one's bytes looked through (a match across two chunks seen
+    by the tail kept from the one before)."""
+    def __init__(self): self.head, self.left, self.pad, self.name, self.long, self.take, self.tail = b"", 0, 0, "", None, None, b""
+    def feed(self, b):
+        i = 0
+        while i < len(b):
+            if self.left or self.pad:
+                if self.left:
+                    n = min(self.left, len(b) - i)
+                    part = b[i:i + n]
+                    if self.take is not None: self.take += part
+                    else: self.look(self.tail + part); self.tail = (self.tail + part)[-256:]
+                    self.left -= n; i += n
+                    if not self.left: self.ended()
+                else:
+                    n = min(self.pad, len(b) - i); self.pad -= n; i += n
+                continue
+            n = min(512 - len(self.head), len(b) - i)
+            self.head += b[i:i + n]; i += n
+            if len(self.head) == 512: self.header(self.head); self.head = b""
+    def header(self, h):
+        if not h.strip(b"\0"): return
+        raw = h[124:136]
+        size = int.from_bytes(raw[1:], "big") if raw[0] & 0x80 else int(raw.strip(b"\0 ") or b"0", 8)
+        kind = h[156:157]
+        name = self.long or ((h[345:500].rstrip(b"\0") + b"/" if h[345:500].strip(b"\0") else b"") + h[0:100].rstrip(b"\0")).decode("utf-8", "replace")
+        self.long = None
+        self.name, self.left, self.pad, self.tail = name.removeprefix("./").lstrip("/"), size, (-size) % 512, b""
+        self.take = b"" if kind in (b"L", b"x", b"K") else None
+        self.kind = kind
+        if kind not in (b"L", b"x", b"K") and NAMES.search(self.name): found(self.name, "file")
+        if not size: self.ended()
+    def ended(self):
+        if self.take is None: return
+        if self.kind == b"L": self.long = self.take.rstrip(b"\0").decode("utf-8", "replace")
+        elif self.kind == b"x":
+            for rec in self.take.split(b"\n"):
+                if b" path=" in rec: self.long = rec.split(b" path=", 1)[1].decode("utf-8", "replace")
+        self.take = None
+    def look(self, b):
+        if TOKEN and TOKEN in b: found(self.name, "the job's token")
+        for kind, r in LOOKS:
+            if r.search(b): found(self.name, kind)
 
 def own_folders(parent, at_least_mb):
     """The folders under `parent` of at least that size, biggest first: each a layer of its own."""
@@ -56,10 +127,11 @@ def pack(i, path, inner):
                             "--ignore-failed-read", "--warning=no-file-changed", "--warning=no-file-removed", "--warning=no-file-ignored",
                             *excludes, "-C", "/", f"./{path}" if path != "." else "."], stdout=subprocess.PIPE)
     gz = subprocess.Popen(["pigz", "-p", "2", "-6"], stdin=subprocess.PIPE, stdout=open(tmp, "wb"))
-    diff = hashlib.sha256()
+    diff, scan = hashlib.sha256(), Scan()
     while chunk := tar.stdout.read(1 << 20):
         diff.update(chunk)
         gz.stdin.write(chunk)
+        scan.feed(chunk)
     gz.stdin.close()
     # (tar's 1: files changed as it read them, as on a running machine; anything else is a failure.)
     if tar.wait() not in (0, 1) or gz.wait() != 0: sys.exit(f"packing {path} failed")
@@ -75,6 +147,13 @@ def pack(i, path, inner):
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     done = list(pool.map(lambda a: pack(*a), [(i, p, inner) for i, (p, inner) in enumerate(layers)]))
 diff_ids, descriptors = [d for d, _ in done], [l for _, l in done]
+
+# What was found, by kind: kept beside the image for its run's artifact; the job's token or the runner's credentials
+# in it, and it is not given on.
+json.dump({k: sorted(v) for k, v in FOUND.items()}, open(f"{out}/../secrets-{arch}.json", "w"), indent=1)
+for kind, names in sorted(FOUND.items()):
+    print(f"Found ({kind}): {len(names)} files" + "".join(f"\n  /{n}" for n in sorted(names)[:40]) + ("\n  ..." if len(names) > 40 else ""), flush=True)
+if FAIL: sys.exit("Not given on, as it holds:\n  " + "\n  ".join(FAIL))
 
 def blob(obj):
     b = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
