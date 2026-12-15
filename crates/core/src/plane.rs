@@ -42,6 +42,10 @@ pub fn max_minutes(cloud: &str) -> u32 {
     match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => 5 * 24 * 60 }
 }
 
+/// Why a job of a public repository not allowed here (Settings) is refused: what its page says, with its Allow button
+/// (the dashboard knows the refusal by it).
+pub const PUBLIC_REFUSED: &str = "a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds";
+
 /// What the runtime gives a control plane: its id and label, and (once set up on the user's machine) the App and AWS connect
 /// token from its secrets.
 #[derive(Clone)]
@@ -4251,7 +4255,7 @@ impl<'a> ControlPlane<'a> {
         // repository, and never for a run from outside it (a fork's pull request, pull_request_target). In doubt, not.
         if ev.public {
             let refused = if !self.config.routing.allows_public(&ev.repo) {
-                Some("a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds".to_string())
+                Some(PUBLIC_REFUSED.to_string())
             } else {
                 let token = self.installation_token(app, ev.installation_id).await;
                 let outside = match &token {

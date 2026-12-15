@@ -1172,10 +1172,6 @@ fn spot_limit_notice(jobs: &[serde_json::Value]) -> String {
 }
 
 /// Why a job did not run (or waits), in plain words: what the control plane recorded, without its machinery.
-/// How the control plane begins the reason of a job refused for being in a public repository not allowed to run here
-/// (superci_core's plane says it so).
-const PUBLIC_REFUSED: &str = "a public repository: allow it";
-
 fn plain_reason(j: &serde_json::Value) -> String {
     let state = j["state"].as_str().unwrap_or_default();
     let place = cloud_name(j["cloud"].as_str().unwrap_or_default()).to_string();
@@ -5986,7 +5982,7 @@ impl Dashboard {
             else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}On {} ›</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
         let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, esc(&w)) } else { String::new() } };
         // A job refused for being in a public repository not allowed here: allowing it is one press, back to this page.
-        let allow = match (j["error"].as_str().is_some_and(|e| e.starts_with(PUBLIC_REFUSED)), j["repo"].as_str()) {
+        let allow = match (j["error"].as_str() == Some(superci_core::plane::PUBLIC_REFUSED), j["repo"].as_str()) {
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
             _ => String::new(),
         };

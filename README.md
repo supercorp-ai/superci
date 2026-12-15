@@ -18,7 +18,7 @@ jobs:
     runs-on: superci
 ```
 
-No cloud account yet? Start on Modal, whose Starter plan includes $30 of compute a month (about 5,300 minutes on 2 CPUs): sign in with Modal in the dashboard. Jobs that use Docker, need Arm or come from GitLab run on AWS or Cloudflare instead.
+No cloud account yet? Start on Modal, whose Starter plan includes $30 of compute a month (about 5,300 minutes on 2 CPUs): sign in with Modal in the dashboard. Modal runs no Docker and no Arm: jobs that use Docker or come from GitLab go to AWS or Cloudflare, Arm ones to AWS.
 
 Each job gets a machine of its own, of the size its label asks for (`superci/cpu=16`, `superci/arch=arm64`, `superci/gpu=any`, `superci/os=windows`), and the machine is gone when the job ends. You pay your cloud's prices; there is no service of ours in between.
 
