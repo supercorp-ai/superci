@@ -605,6 +605,11 @@ esac
     let (lines, disk) = make("apt-kmod", vec![("/1.tar.gz", layer(&with_modules))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
     assert!(said(&lines, "modules of 1.0: not indexed (the image has no depmod)") && said(&lines, "build: /dev/vda made"), "{lines:#?}");
     assert_eq!(debugfs(&disk, "cat /installed"), "kmod\n");
+    // Ubuntu's archive not answering: kmod not installed, said, the modules unindexed, the disk made all the same.
+    let failing = String::from_utf8_lossy(apt).replace("echo kmod > /installed", "exit 8");
+    let without: Vec<(&str, char, &[u8])> = with_modules.iter().map(|e| if e.0 == "bin/apt-get" { ("bin/apt-get", 'x', failing.as_bytes()) } else { *e }).collect();
+    let (lines, _) = make("apt-kmod-fails", vec![("/1.tar.gz", layer(&without))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+    assert!(said(&lines, "kmod not installed: apt: exit status: 8") && said(&lines, "modules of 1.0: not indexed (the image has no depmod)") && said(&lines, "build: /dev/vda made"), "{lines:#?}");
 }
 
 /// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it

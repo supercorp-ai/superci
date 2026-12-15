@@ -427,12 +427,16 @@ mod disks {
                 Ok::<u64, String>(n + got)
             })?;
             runner_user(Path::new("/image"))?;
-            let mut packages: Vec<&str> = said["packages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let packages: Vec<&str> = said["packages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             // (Kernel modules to index and no depmod to index them, nor modprobe to load them: Ubuntu's kmod, where the
             // image has apt, as GitHub's runner has it.)
             let image = Path::new("/image");
-            if !unindexed(image).is_empty() && depmod(image).is_none() && ["usr/bin/apt-get", "bin/apt-get"].iter().any(|a| image.join(a).exists()) { packages.push("kmod") }
             if !packages.is_empty() { install_packages(&packages)? }
+            // (Wanted, not needed: one apt cannot get, as when Ubuntu's archive does not answer, leaves the modules
+            // unindexed, the disk made all the same.)
+            if !unindexed(image).is_empty() && depmod(image).is_none() && ["usr/bin/apt-get", "bin/apt-get"].iter().any(|a| image.join(a).exists()) {
+                if let Err(e) = install_packages(&["kmod"]) { println!("kmod not installed: {e}") }
+            }
             index_modules(image)?;
             Ok::<u64, String>(n)
         })();
