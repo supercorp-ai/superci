@@ -483,7 +483,7 @@ fn systemd_layer() -> Option<(Vec<u8>, String)> {
     let dir = temp("systemd-image");
     let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
     std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json && useradd -m -u 1001 runner
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json && useradd -m -u 1001 runner && printf '[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/primer.service && ln -s /etc/systemd/system/primer.service /etc/systemd/system/multi-user.target.wants/primer.service
 "#)).unwrap();
     let tag = format!("superci-test-host-systemd:{}", std::process::id());
     assert!(Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap().success(), "the test's systemd image was not built");
@@ -522,7 +522,7 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
     let job = |disk: &str| {
         let dir = temp("systemd-job");
         std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": disk, "disk_gb": 4, "max_minutes": 2, "cpu": 2, "memory_mb": 1024,
-            "script": "[ -d /run/systemd/system ] && for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done; echo \"pid1=$(cat /proc/1/comm) mirror=$(docker info --format '{{.RegistryConfig.Mirrors}}' 2>&1)\"",
+            "script": "[ -d /run/systemd/system ] && for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done; echo \"pid1=$(cat /proc/1/comm) mirror=$(docker info --format '{{.RegistryConfig.Mirrors}}' 2>&1) primer=$(systemctl show -p LoadState --value primer.service 2>&1)\"",
             "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())]).output().unwrap();
         let console = std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
@@ -533,7 +533,7 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
     let booted = disk(Some("systemd"));
     assert!(booted.ends_with(".systemd.ext4"), "{booted}");
     let console = job(&booted);
-    assert!(console.contains("systemd from here on") && console.contains("pid1=systemd mirror=[http://169.254.169.254:83/]"), "{console}");
+    assert!(console.contains("systemd from here on") && console.contains("pid1=systemd mirror=[http://169.254.169.254:83/] primer=masked"), "{console}");
     // Another value, not a boot superci-init knows, or none: the disk without it, its jobs as before.
     let plain = disk(Some("upstart"));
     assert!(plain.ends_with(".ext4") && !plain.ends_with(".systemd.ext4") && disk(None) == plain, "{plain}");

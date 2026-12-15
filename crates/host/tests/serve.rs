@@ -1416,8 +1416,8 @@ fn failing_kit() -> std::path::PathBuf {
 /// and full ones (Ubuntu 26.04's, and 24.04's).
 fn images() -> Vec<Route> {
     [image_routes("acme/app", "1", &[(b"layer one", GZIP)], true), image_routes("actions/actions-runner", "latest", &[(b"the runner", GZIP)], false),
-        image_routes("catthehacker/ubuntu", "act-26.04", &[(&[1u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-26.04", &[(&[2u8; 3000], GZIP)], false),
-        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[4u8; 3000], GZIP)], false)].concat()
+        image_routes("catthehacker/ubuntu", "act-26.04", &[(&[1u8; 3000], GZIP)], false), image_routes("supercorp-ai/superci-image", "ubuntu26", &[(&[2u8; 3000], GZIP)], false),
+        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("supercorp-ai/superci-image", "ubuntu24", &[(&[4u8; 3000], GZIP)], false)].concat()
 }
 
 /// The builder VM and registry are stand-ins. Give their host a fixed amount of free space
@@ -1470,9 +1470,9 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let (_, said) = disk(&reg, &temp("room"), &["--image=slim", "--job-disk-gb=16000"]);
     assert!(said.trim_end().ends_with("lower --disk-gb"), "{said}");
     // (Either on Ubuntu 24.04, by its name.)
-    for (image, named) in [("full24", "full-24.04"), ("slim24", "act-24.04")] {
+    for (image, named) in [("full24", "supercorp-ai/superci-image:ubuntu24"), ("slim24", "catthehacker/ubuntu:act-24.04")] {
         let (_, said) = disk(&reg, &temp("room"), &[&format!("--image={image}"), "--job-disk-gb=16000"]);
-        assert!(said.contains(&format!("ghcr.io/catthehacker/ubuntu:{named} needs about 1 GB")), "{said}");
+        assert!(said.contains(&format!("ghcr.io/{named} needs about 1 GB")), "{said}");
     }
 
     // What a registry answers that is no image this computer takes, each said.
@@ -1528,7 +1528,7 @@ fn saying_kit(said: &str) -> std::path::PathBuf {
 fn disks_made_before_githubs_kernel_are_made_again() {
     let free = disk_test_space();
     let reg = registry(images(), None, "");
-    for (image, tag) in [("slim", "act-26.04"), ("full", "full-26.04")] {
+    for (image, tag) in [("slim", "act-26.04"), ("full", "ubuntu26")] {
         let folder = temp(image);
         let disks = folder.join("disks");
         std::fs::create_dir_all(&disks).unwrap();

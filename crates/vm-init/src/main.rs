@@ -678,6 +678,9 @@ mod boot {
     const SYSTEMD: &str = "/lib/systemd/systemd";
     const OWN: &str = "/run/superci";
     const UNITS: &str = "/run/systemd/system";
+    /// Where the masks go: before /etc/systemd/system in systemd's order (/run/systemd/system comes after it, so a unit
+    /// an image enables in /etc, as GitHub's runner image enables its own agents, would win over a mask there).
+    const MASKS: &str = "/run/systemd/system.control";
 
     /// Not started where GitHub's runner does not run them either, or where a VM has nothing for them (masked: as if
     /// they were not there). A unit the image does not have is masked all the same: nothing.
@@ -760,7 +763,7 @@ ExecStart=/run/superci/superci-init memory
         // (Each write a step of its own, named where it is written.)
         #[track_caller]
         fn write(root: &Path, p: &str, text: &str) -> Result<(), String> { std::fs::write(root.join(p.trim_start_matches('/')), text).step().map_err(|e| format!("{p}: {e}")) }
-        for d in [OWN, UNITS, "/run/systemd/system/multi-user.target.wants", "/etc/docker"] { std::fs::create_dir_all(at(d)).step().map_err(|e| format!("{d}: {e}"))? }
+        for d in [OWN, UNITS, MASKS, "/run/systemd/system/multi-user.target.wants", "/etc/docker"] { std::fs::create_dir_all(at(d)).step().map_err(|e| format!("{d}: {e}"))? }
         std::fs::copy("/proc/self/exe", at("/run/superci/superci-init")).step().map_err(|e| format!("superci-init: {e}"))?;
         write(root, "/run/superci/job.json", &json!({ "run": argv, "env": env }).to_string())?;
         use std::os::unix::fs::PermissionsExt;
@@ -772,7 +775,7 @@ ExecStart=/run/superci/superci-init memory
         // (The memory reports too: ending at once where the VM has no second console for them.)
         write(root, "/run/systemd/system/superci-memory.service", &format!("{MEMORY_UNIT}{measured}"))?;
         std::os::unix::fs::symlink("../superci-memory.service", at("/run/systemd/system/multi-user.target.wants/superci-memory.service")).step().map_err(|e| format!("its unit: {e}"))?;
-        for unit in MASKED { std::os::unix::fs::symlink("/dev/null", at(&format!("{UNITS}/{unit}"))).step().map_err(|e| format!("{unit}: {e}"))? }
+        for unit in MASKED { std::os::unix::fs::symlink("/dev/null", at(&format!("{MASKS}/{unit}"))).step().map_err(|e| format!("{unit}: {e}"))? }
         // (Docker's settings merged into the image's own, before docker.service reads them.)
         if let Some(settings) = docker.as_object().filter(|d| !d.is_empty()) {
             let mut own: Map<String, Value> = std::fs::read_to_string(at("/etc/docker/daemon.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
