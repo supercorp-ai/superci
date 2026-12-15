@@ -74,7 +74,7 @@ mod linux {
                 }
                 say(&format!("running {}", argv[0]));
                 std::process::Command::new(&argv[0]).args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
-                    .spawn().and_then(|job| wait_for_job(job.id())).map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
+                    .spawn().and_then(|job| wait_for_job(job.id())).map_or_else(not_started, ended)
             }
             None if failed => "no job: its disk was not made".to_string(),
             None => format!("no job: {}", config.map_or("no config".into(), |c| c.to_string())),
@@ -86,6 +86,11 @@ mod linux {
         // SAFETY: plain system calls; the VM ends here.
         unsafe { (libc::tcdrain(2), libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
     }
+
+    /// How a job ended, as superci-init says it (systemd's unit for it says it so too).
+    pub fn ended(s: std::process::ExitStatus) -> String { format!("ended: {s}") }
+    /// A job that did not start, as superci-init says it.
+    pub fn not_started(e: std::io::Error) -> String { format!("not started: {e}") }
 
     /// The memory reports, run by systemd where it is PID 1 (`boot`): as `run` gives them.
     pub fn memory() {
@@ -329,12 +334,12 @@ mod disks {
             }
             // (A measured run's evidence folders, where its probes write as they run: reachable in the job's root too,
             // for this program run again there, as a job's unit is under systemd.)
-            for (_, at) in std::env::vars().filter(|(k, _)| k.starts_with("SUPERCOV_RUST_EVIDENCE_DIR")) {
+            std::env::vars().filter(|(k, _)| k.starts_with("SUPERCOV_RUST_EVIDENCE_DIR")).for_each(|(_, at)| {
                 let inside = format!("/newroot{at}");
                 let _ = std::fs::create_dir_all(&inside);
                 // SAFETY: mount(2) with valid strings. (Not a step: only measured runs have it, nothing a job needs.)
                 unsafe { libc::mount(c(&at).as_ptr(), c(&inside).as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) };
-            }
+            });
             std::env::set_current_dir("/newroot").step().map_err(|e| e.to_string())?;
             mount(".", "/", "", libc::MS_MOVE, "")?;
             // SAFETY: chroot(2) into the folder just moved to /.
@@ -639,49 +644,48 @@ ExecStart=/run/superci/superci-init memory
     /// units and masks for this boot, Docker's settings, an fstab with nothing to wait for, the machine's own id.
     pub fn ready(argv: &[String], env: &Map<String, Value>, docker: &Value, root: &Path) -> Result<(), String> {
         let at = |p: &str| root.join(p.trim_start_matches('/'));
-        let write = |p: &str, text: &str| std::fs::write(at(p), text).step().map_err(|e| format!("{p}: {e}"));
+        // (Each write a step of its own, named where it is written.)
+        #[track_caller]
+        fn write(root: &Path, p: &str, text: &str) -> Result<(), String> { std::fs::write(root.join(p.trim_start_matches('/')), text).step().map_err(|e| format!("{p}: {e}")) }
         for d in [OWN, UNITS, "/run/systemd/system/multi-user.target.wants", "/etc/docker"] { std::fs::create_dir_all(at(d)).step().map_err(|e| format!("{d}: {e}"))? }
         std::fs::copy("/proc/self/exe", at("/run/superci/superci-init")).step().map_err(|e| format!("superci-init: {e}"))?;
-        write("/run/superci/job.json", &json!({ "run": argv, "env": env }).to_string())?;
+        write(root, "/run/superci/job.json", &json!({ "run": argv, "env": env }).to_string())?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(at("/run/superci/job.json"), std::fs::Permissions::from_mode(0o600)).step().map_err(|e| format!("job.json: {e}"))?;
-        // (A measured run's values, as superci-layers gives its containers them: the job's unit is this program too.)
+        // (A measured run's values, as superci-layers gives its containers them: the units run this program too.)
         let measured: String = std::env::vars().filter(|(k, _)| k.starts_with("SUPERCOV_")).map(|(k, v)| format!("Environment=\"{k}={v}\"\n")).collect();
-        write("/run/systemd/system/superci-job.service", &format!("{JOB_UNIT}{measured}"))?;
+        write(root, "/run/systemd/system/superci-job.service", &format!("{JOB_UNIT}{measured}"))?;
         std::os::unix::fs::symlink("../superci-job.service", at("/run/systemd/system/multi-user.target.wants/superci-job.service")).step().map_err(|e| format!("its unit: {e}"))?;
         // (The memory reports too: ending at once where the VM has no second console for them.)
-        write("/run/systemd/system/superci-memory.service", MEMORY_UNIT)?;
+        write(root, "/run/systemd/system/superci-memory.service", &format!("{MEMORY_UNIT}{measured}"))?;
         std::os::unix::fs::symlink("../superci-memory.service", at("/run/systemd/system/multi-user.target.wants/superci-memory.service")).step().map_err(|e| format!("its unit: {e}"))?;
         for unit in MASKED { std::os::unix::fs::symlink("/dev/null", at(&format!("{UNITS}/{unit}"))).step().map_err(|e| format!("{unit}: {e}"))? }
         // (Docker's settings merged into the image's own, before docker.service reads them.)
         if let Some(settings) = docker.as_object().filter(|d| !d.is_empty()) {
             let mut own: Map<String, Value> = std::fs::read_to_string(at("/etc/docker/daemon.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             own.extend(settings.clone());
-            write("/etc/docker/daemon.json", &Value::Object(own).to_string())?;
+            write(root, "/etc/docker/daemon.json", &Value::Object(own).to_string())?;
         }
-        write("/etc/fstab", "")?;
+        write(root, "/etc/fstab", "")?;
         let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid").step().map_err(|e| format!("machine-id: {e}"))?;
-        write("/etc/machine-id", &format!("{}\n", id.trim().replace('-', "")))?;
+        write(root, "/etc/machine-id", &format!("{}\n", id.trim().replace('-', "")))?;
         Ok(())
     }
 
     /// The VM's time since it started (`/proc/uptime`), as superci-init's lines say it.
-    fn uptime() -> f64 { std::fs::read_to_string("/proc/uptime").ok().and_then(|u| u.split_whitespace().next()?.parse().ok()).unwrap_or_default() }
+    fn uptime() -> f64 { std::fs::read_to_string("/proc/uptime").ok().and_then(|u| u.split_whitespace().next().and_then(|t| t.parse().ok())).unwrap_or_default() }
 
     /// The job, run by its unit: as superci-init runs it without systemd, the same lines said, then the VM powered off.
     pub fn job() {
         let say = |what: &str| println!("superci-init [{:.3}s] {what}", uptime());
         let job: Value = std::fs::read_to_string("/run/superci/job.json").ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let argv: Vec<String> = job["run"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
-        let status = match argv.split_first() {
-            Some((program, args)) => {
-                say(&format!("running {program}"));
-                let env = job["env"].as_object().cloned().unwrap_or_default();
-                std::process::Command::new(program).args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
-                    .status().map_or_else(|e| format!("not started: {e}"), |s| format!("ended: {s}"))
-            }
-            None => "no job: none given to its unit".to_string(),
-        };
+        // (Never none: `ready` wrote the job superci-init was given, one with a program.)
+        let program = argv.first().cloned().unwrap_or_default();
+        say(&format!("running {program}"));
+        let env = job["env"].as_object().cloned().unwrap_or_default();
+        let status = std::process::Command::new(&program).args(&argv[1.min(argv.len())..]).env_clear().envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap_or_default())))
+            .status().map_or_else(crate::linux::not_started, crate::linux::ended);
         say(&status);
         say("power off");
         // SAFETY: plain system calls; the VM ends here, as superci-init ends it without systemd.

@@ -228,6 +228,13 @@ fn a_job_in_a_vm_gets_its_config_once_the_internet_and_nothing_else() {
 }
 
 #[test]
+fn superci_init_run_elsewhere_than_a_jobs_vm_says_what_it_is_for() {
+    // (Not PID 1, and asked for neither of what systemd runs it again for.)
+    let out = Command::new(env!("CARGO_BIN_EXE_superci-init")).arg("help").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "superci-init: PID 1 in a job's VM, or `job` or `memory` there\n");
+}
+
+#[test]
 fn a_vm_without_a_network_says_so_and_ends_without_a_job() {
     let Some(kit) = kit() else { return };
     let dir = folder("alone");
