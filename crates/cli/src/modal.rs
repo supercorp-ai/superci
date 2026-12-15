@@ -21,14 +21,14 @@ const CLIENT_TYPE: &str = "9";
 /// whose version it cannot read ("Could not determine the SDK version for client type CLIENT_TYPE_LIBMODAL_GO"); a
 /// deploy creates one in a workspace that has none of SuperCI's yet. When Modal comes to stop taking a release, it says
 /// so beside its answers first (see `heard`).
-const LIBMODAL_VERSION: &str = "modal-go/0.11.1";
+const LIBMODAL_VERSION: &str = "modal-go/0.12.0";
 /// Modal's Python client the deploys run (`modal deploy` in a sandbox, and so the control plane's and launchers' own
 /// client), and the image builder version every image is built with, the deploy's and theirs (`MODAL_IMAGE_BUILDER_VERSION`):
 /// tested together. A client builds with the workspace's own version unless told, and refuses one newer than it knows,
 /// which is any new workspace's once Modal has a newer one ("This version of the modal client supports the following
 /// image builder versions": 1.6.0 in a workspace on 2026.10). Told, every workspace builds alike, however old or new.
 /// scripts/modal-drift.py holds the pair to Modal's: the version among the client's, and none newer out.
-const MODAL_CLIENT: &str = "1.6.3";
+const MODAL_CLIENT: &str = "1.7.0";
 const IMAGE_BUILDER: &str = "2026.10";
 
 /// The image `modal` runs in for a deploy: Python with Modal's client.
