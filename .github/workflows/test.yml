@@ -517,16 +517,13 @@ jobs:
       - name: Mac app settings and capacity
         if: inputs.only == ''
         run: swift test --package-path apps/mac
-      # What superci-host carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs, and the kernel
-      # (built in Docker once per version and config, kept on that Mac).
+      # What superci-host carries for its VMs, for arm64 Linux: superci-init, superci-cache, mke2fs. (Their kernel,
+      # GitHub's, it gets from Ubuntu itself.)
       - name: The VM's programs
         run: |
           cargo zigbuild --release --target aarch64-unknown-linux-musl -p superci-init -p superci-cache
           scripts/mke2fs/build.sh aarch64 target/vm/aarch64
           cp target/aarch64-unknown-linux-musl/release/superci-init target/aarch64-unknown-linux-musl/release/superci-cache target/vm/aarch64/
-          kept="$HOME/.cache/superci-mac/kernel-$(cat scripts/kernel/build.sh scripts/kernel/config-arm64 | shasum -a 256 | cut -c1-16)"
-          [ -f "$kept/vmlinux" ] || scripts/kernel/build.sh "$kept"
-          cp "$kept/vmlinux" target/vm/aarch64/vmlinux
       - name: The tests
         env:
           SUPERCI_NO_SKIPS: "1"

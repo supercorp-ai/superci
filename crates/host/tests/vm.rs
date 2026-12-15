@@ -4,7 +4,8 @@
 //!
 //! Needs the programs `./build.sh` makes for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`, in the checkout
 //! `SUPERCI_BUILT` names where set), which the program carries: the first test's computer gets the rest of its kit
-//! itself; the second's is CI's (`SUPERCI_VM_KIT`).
+//! itself, and GitHub's kernel from Ubuntu; the others' are CI's (`SUPERCI_VM_KIT`: its Cloud Hypervisor, and the
+//! kernel's packages served from its `ubuntu/` as Ubuntu's archive).
 #![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -13,9 +14,9 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use superci_testkit::serve;
 
-/// The kit: Cloud Hypervisor and its kernel from CI's, superci-init and mke2fs as `./build.sh` made them.
+/// The kit: Cloud Hypervisor from CI's, superci-init and mke2fs as `./build.sh` made them.
 fn kit() -> Option<PathBuf> {
-    let ch = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| k.join("cloud-hypervisor").exists() && k.join("vmlinux").exists());
+    let ch = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| k.join("cloud-hypervisor").exists() && k.join("ubuntu").exists());
     // (A coverage tool builds from a copy of the sources: `SUPERCI_BUILT` names the checkout `./build.sh` built in.)
     let root = std::env::var("SUPERCI_BUILT").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let made = root.join("target/vm/x86_64");
@@ -24,8 +25,33 @@ fn kit() -> Option<PathBuf> {
         return None;
     };
     let kit = temp("kit");
-    for (from, name) in [(&ch, "cloud-hypervisor"), (&ch, "vmlinux"), (&made, "superci-init"), (&made, "mke2fs")] { std::os::unix::fs::symlink(from.join(name).canonicalize().unwrap(), kit.join(name)).unwrap() }
+    for (from, name) in [(&ch, "cloud-hypervisor"), (&made, "superci-init"), (&made, "mke2fs")] { std::os::unix::fs::symlink(from.join(name).canonicalize().unwrap(), kit.join(name)).unwrap() }
     Some(kit)
+}
+
+/// Ubuntu's archive as CI's kit has it (`SUPERCI_VM_KIT`'s `ubuntu/`: GitHub's kernel's packages), served on this
+/// computer: its address.
+fn ubuntu() -> String {
+    static AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    AT.get_or_init(|| {
+        use std::io::{Read, Write};
+        let dir = PathBuf::from(std::env::var("SUPERCI_VM_KIT").unwrap()).join("ubuntu");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut c in l.incoming().flatten() {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let mut head = [0u8; 4096];
+                let n = c.read(&mut head).unwrap_or(0);
+                let path = String::from_utf8_lossy(&head[..n]).split_whitespace().nth(1).unwrap_or_default().trim_start_matches('/').to_string();
+                match std::fs::File::open(dir.join(&path)).ok().filter(|_| !path.contains('/')) {
+                    Some(mut f) => { let _ = write!(c, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", f.metadata().unwrap().len()); let _ = std::io::copy(&mut f, &mut c); }
+                    None => { let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"); }
+                }
+            });
+        });
+        at
+    }).clone()
 }
 
 fn temp(what: &str) -> PathBuf {
@@ -42,10 +68,16 @@ fn serving_disks(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32) -
     serving_image(plane, folder, kit, disk_gb, "ghcr.io/actions/actions-runner:latest")
 }
 
-fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) {
+fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) { serving_with(plane, folder, kit, disk_gb, image, &[]) }
+
+/// The same, with this environment besides.
+fn serving_with(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str, envs: &[(&str, &str)]) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
     c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), &format!("--image={image}")])
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (Given CI's kit: GitHub's kernel from its packages there too. Else all fetched, the kernel from Ubuntu itself.)
+    if kit.is_some() { c.env("SUPERCI_HOST_UBUNTU", ubuntu()); }
+    c.envs(envs.iter().copied());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -96,10 +128,13 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
         format!("{}: {files:?}\n{}", e.file_name().to_string_lossy(), ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n"))
     }).collect::<Vec<_>>().join("\n");
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "the builder said: {}", builder());
-    let disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-    assert!(disks.len() == 1 && disks[0].ends_with(".ext4"), "{disks:?}");
+    // (The disk, and GitHub's kernel beside it: from Ubuntu, unpacked.)
+    let mut disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    disks.sort();
+    assert!(disks.len() == 2 && disks[0].ends_with(".ext4") && disks[1] == format!("{}.kernel", disks[0]), "{disks:?}");
+    assert!(["vmlinuz", "modules/overlay.ko.zst"].iter().all(|f| folder.join("disks").join(&disks[1]).join(f).is_file()));
     let kit = folder.join("kit").join(env!("CARGO_PKG_VERSION"));
-    assert!(["cloud-hypervisor", "vmlinux", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| kit.join(f).is_file()), "its kit: {:?}", std::fs::read_dir(&kit).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
+    assert!(["cloud-hypervisor", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| kit.join(f).is_file()), "its kit: {:?}", std::fs::read_dir(&kit).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
     until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
 
     // A job: its VM boots the image under a disk of its own and runs the machine's script as root there.
@@ -122,6 +157,24 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     // (GitHub's runner image gives root no sudo).
     let kept = std::fs::read_to_string(kept_log(&folder, &name)).unwrap_or_default();
     assert!(kept.contains("] ended: ") && !kept.contains("sudoers") && !kept.contains("unable to resolve host"), "{kept}");
+    let _ = service.kill();
+    let _ = service.wait();
+
+    // A newer image looked for now and then: the same one found made, kept; one that cannot be made leaves the one in
+    // use, and jobs still start.
+    let (mut service, rx) = serving_with(&served.url, &folder, None, 4, "ghcr.io/actions/actions-runner:latest", &[("SUPERCI_HOST_IMAGE_CHECK_MS", "300")]);
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
+    line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
+    std::fs::remove_dir_all(folder.join("blobs")).unwrap();
+    std::fs::write(folder.join("blobs"), "").unwrap();
+    // (One looked for just before is made still: the next is not.)
+    while line_with(&rx, "The job image's disk", Duration::from_secs(120)) == "The job image's disk is made." {}
+    // (Looked for again: the one that could not be made was let go of, and the one in use kept.)
+    line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
+    // (The disk in use and its kernel.)
+    assert_eq!(std::fs::read_dir(folder.join("disks")).unwrap().count(), 2);
+    until(Duration::from_secs(20), "its room went", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
     let _ = service.kill();
     let _ = service.wait();
 }
@@ -268,6 +321,11 @@ fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String {
     let dir = temp("job");
     let image = dir.join("image.raw");
     std::fs::File::create(&image).unwrap().set_len(1 << 20).unwrap();
+    // (Its kernel beside it, as a disk made has it.)
+    std::fs::create_dir_all(dir.join("image.raw.kernel/modules")).unwrap();
+    let ci = PathBuf::from(std::env::var("SUPERCI_VM_KIT").unwrap());
+    std::fs::copy(ci.join("vmlinuz"), dir.join("image.raw.kernel/vmlinuz")).unwrap();
+    std::fs::copy(ci.join("modules/overlay.ko.zst"), dir.join("image.raw.kernel/modules/overlay.ko.zst")).unwrap();
     // (With its cache node and Docker Hub mirror, as the service gives them.)
     std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256,
         "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
@@ -285,6 +343,11 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
     let Some(kit) = kit() else { return };
     // Its time over as it starts: its VM ended, so said.
     let said = a_job(&kit, &[]);
+    assert!(said.contains("The job's VM its longest time passed."), "{said}");
+    // (So on a computer whose KVM gives its VMs none of their own: the VM without it.)
+    let no = temp("nested").join("nested");
+    std::fs::write(&no, "N\n").unwrap();
+    let said = a_job(&kit, &[("SUPERCI_HOST_NESTED", no.to_str().unwrap())]);
     assert!(said.contains("The job's VM its longest time passed."), "{said}");
     // A folder with no job in it: said.
     let out = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", temp("nojob").display()), &format!("--kit={}", kit.display())]).output().unwrap();
@@ -311,4 +374,169 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
 /// A job's console kept once it ended: `logs/<its computer's id in its CI>-<its name>.log`.
 fn kept_log(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
     std::fs::read_dir(folder.join("logs")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&format!("-{name}.log")))).unwrap_or_default()
+}
+
+/// A tar.gz of `files` (path, contents), made by the system's tar: its bytes and digest.
+fn targz(files: &[(&str, &str)]) -> (Vec<u8>, String) {
+    let dir = temp("targz");
+    for (p, c) in files { let at = dir.join("in").join(p); std::fs::create_dir_all(at.parent().unwrap()).unwrap(); std::fs::write(at, c).unwrap() }
+    let out = dir.join("out.tar.gz");
+    assert!(Command::new("tar").args(["-czf", out.to_str().unwrap(), "-C", dir.join("in").to_str().unwrap(), "."]).status().unwrap().success());
+    let bytes = std::fs::read(&out).unwrap();
+    let sum = String::from_utf8(Command::new("sha256sum").arg(&out).output().unwrap().stdout).unwrap();
+    (bytes, format!("sha256:{}", sum.split_whitespace().next().unwrap()))
+}
+
+/// A stand-in for a registry and GitHub's API at once: each path's status and body, changed as a test goes.
+fn stand_in(routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>>) -> String {
+    use std::io::Write;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    std::thread::spawn(move || for c in l.incoming().flatten() {
+        let routes = routes.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = r.read_line(&mut first);
+            loop { let mut h = String::new(); if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() { break } }
+            let path = first.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let (status, body) = routes.lock().unwrap().get(&path).cloned().unwrap_or((404, br#"{"message":"Not Found"}"#.to_vec()));
+            let mut c = c;
+            let _ = c.write_all(&[format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes(), body].concat());
+        });
+    });
+    url
+}
+
+/// GitHub's CodeQL, where the image says GitHub's has it: fetched from GitHub by the computer itself (no image carries
+/// it), checked by the digest GitHub says, and put in the disk's tool cache as GitHub's image keeps it; each way that
+/// can fail said, and no disk made.
+#[test]
+fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
+    let Some(kit) = kit() else { return };
+    let routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>> = Default::default();
+    let url = stand_in(routes.clone());
+    let (layer, layer_digest) = targz(&[("etc/passwd", "root:x:0:0:root:/root:/bin/bash\n"), ("etc/group", "root:x:0:\n")]);
+    let (bundle, bundle_digest) = targz(&[("codeql/codeql", "#!/bin/sh\necho codeql\n")]);
+    let manifest = |codeql: &str| serde_json::json!({ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": layer_digest, "size": layer.len() }],
+        "annotations": { "dev.superci.codeql": codeql } }).to_string().into_bytes();
+    let release = |digest: Option<&str>, at: &str| serde_json::json!({ "assets": [{ "name": "codeql-bundle-linux64.tar.gz", "digest": digest, "browser_download_url": format!("{url}{at}") }] }).to_string().into_bytes();
+    let (man, tag) = ("/v2/actions/actions-runner/manifests/latest".to_string(), "/repos/github/codeql-action/releases/tags/codeql-bundle-v2.27.6".to_string());
+    {
+        let mut r = routes.lock().unwrap();
+        r.insert(format!("/v2/actions/actions-runner/blobs/{layer_digest}"), (200, layer.clone()));
+        r.insert("/bundle".into(), (200, bundle.clone()));
+        r.insert("/broken".into(), (500, vec![]));
+    }
+    let folder = temp("codeql");
+    let disk = |github: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
+            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let set = |m: &str, rel: Option<(u16, Vec<u8>)>| {
+        let mut r = routes.lock().unwrap();
+        r.insert(man.clone(), (200, manifest(m)));
+        match rel { Some(v) => { r.insert(tag.clone(), v); } None => { r.remove(&tag); } }
+    };
+    for (codeql, rel, github, says) in [
+        ("2.27.6/arm64", None, url.as_str(), "no CodeQL bundle for 2.27.6/arm64"),
+        ("x64", None, url.as_str(), "no CodeQL bundle for x64"),
+        ("/x64", None, url.as_str(), "no CodeQL bundle for /x64"),
+        ("a;b/x64", None, url.as_str(), "no CodeQL bundle for a;b/x64"),
+        ("2.27.6-rc/x64", None, url.as_str(), "CodeQL 2.27.6-rc: GitHub has no bundle for it"),
+        ("2.27.6/x64", None, "http://127.0.0.1:9", "CodeQL 2.27.6: "),
+        ("2.27.6/x64", Some((200, b"not json".to_vec())), url.as_str(), "CodeQL 2.27.6: "),
+        ("2.27.6/x64", None, url.as_str(), "CodeQL 2.27.6: GitHub has no bundle for it"),
+        ("2.27.6/x64", Some((200, release(None, "/bundle"))), url.as_str(), "GitHub says no digest for its bundle"),
+        ("2.27.6/x64", Some((200, release(Some(&bundle_digest), "/broken"))), url.as_str(), "CodeQL 2.27.6: 500"),
+        ("2.27.6/x64", Some((200, serde_json::json!({ "assets": [{ "name": "codeql-bundle-linux64.tar.gz", "digest": bundle_digest, "browser_download_url": "http://127.0.0.1:9/x" }] }).to_string().into_bytes())), url.as_str(), "CodeQL 2.27.6: "),
+        ("2.27.6/x64", Some((200, release(Some(&format!("sha256:{}", "0".repeat(64))), "/bundle"))), url.as_str(), &format!("CodeQL 2.27.6 came as {bundle_digest}")),
+    ] {
+        set(codeql, rel);
+        let (made, _, said) = disk(github);
+        assert!(!made && said.contains(says), "{codeql}: {said}");
+        assert!(std::fs::read_dir(folder.join("disks")).map_or(true, |d| d.count() == 0), "{said}");
+    }
+    // Fetched, checked and put in the tool cache, with the files that say it is whole; made again, fetched no more.
+    set("2.27.6/x64", Some((200, release(Some(&bundle_digest), "/bundle"))));
+    let (made, path, said) = disk(&url);
+    assert!(made && said.contains("Getting CodeQL 2.27.6 from GitHub."), "{said}");
+    let ls = |p: &str| String::from_utf8_lossy(&Command::new("debugfs").args(["-R", &format!("ls -p {p}"), &path]).output().unwrap().stdout).to_string();
+    assert!(ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql").contains("/codeql/"), "{}", ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql"));
+    let cached = ls("/opt/hostedtoolcache/CodeQL/2.27.6");
+    assert!(cached.contains("/x64.complete/") && ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64").contains("/pinned-version/"), "{cached}");
+    routes.lock().unwrap().remove("/bundle");
+    let (made, _, said) = disk(&url);
+    assert!(made && !said.contains("Getting CodeQL"), "{said}");
+}
+
+/// Ubuntu 26.04 with systemd and Docker, made with Docker (CI's) from Ubuntu's own, as one layer: its bytes and digest. (Docker
+/// without its own network: the Linux VMs' kernel, Cloud Hypervisor's, has no NAT for it.)
+/// None where there is no Docker (then skipped, unless this run skips nothing).
+fn systemd_layer() -> Option<(Vec<u8>, String)> {
+    if !Command::new("docker").arg("info").output().is_ok_and(|o| o.status.success()) {
+        if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no Docker here, and this run skips nothing") }
+        return None;
+    }
+    let dir = temp("systemd-image");
+    let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
+    std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json && useradd -m -u 1001 runner
+"#)).unwrap();
+    let tag = format!("superci-test-host-systemd:{}", std::process::id());
+    assert!(Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap().success(), "the test's systemd image was not built");
+    let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
+    let tar = dir.join("layer.tar");
+    assert!(Command::new("docker").args(["export", "-o", tar.to_str().unwrap(), &id]).status().unwrap().success());
+    let _ = Command::new("docker").args(["rm", &id]).output();
+    // (Without Docker's mark of a container, which no machine's image has: systemd would take the VM for one.)
+    assert!(Command::new("tar").args(["--delete", "-f", tar.to_str().unwrap(), ".dockerenv"]).status().unwrap().success());
+    assert!(Command::new("gzip").args(["-1", "-n", tar.to_str().unwrap()]).status().unwrap().success());
+    let gz = dir.join("layer.tar.gz");
+    let sum = String::from_utf8(Command::new("sha256sum").arg(&gz).output().unwrap().stdout).unwrap();
+    Some((std::fs::read(&gz).unwrap(), format!("sha256:{}", sum.split_whitespace().next().unwrap())))
+}
+
+/// An image that says its jobs boot with its own systemd (`dev.superci.boot=systemd`, as SuperCI's copy of GitHub's
+/// image says): its disk says so in its name, apart from the same image's disk without it, and a job on it boots with
+/// systemd as PID 1 and Docker started by it with the computer's mirror; one without the label runs as before.
+#[test]
+fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so() {
+    let (Some(kit), Some((layer, digest))) = (kit(), systemd_layer()) else { return };
+    let routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>> = Default::default();
+    let url = stand_in(routes.clone());
+    let manifest = |boot: Option<&str>| serde_json::json!({ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": digest, "size": layer.len() }],
+        "annotations": boot.map(|b| serde_json::json!({ "dev.superci.boot": b })).unwrap_or_default() }).to_string().into_bytes();
+    routes.lock().unwrap().insert(format!("/v2/actions/actions-runner/blobs/{digest}"), (200, layer.clone()));
+    let folder = temp("systemd");
+    let disk = |boot: Option<&str>| {
+        routes.lock().unwrap().insert("/v2/actions/actions-runner/manifests/latest".into(), (200, manifest(boot)));
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=4"])
+            .env("SUPERCI_HOST_REGISTRY", &url).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let job = |disk: &str| {
+        let dir = temp("systemd-job");
+        std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": disk, "disk_gb": 4, "max_minutes": 2, "cpu": 2, "memory_mb": 1024,
+            "script": "[ -d /run/systemd/system ] && for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done; echo \"pid1=$(cat /proc/1/comm) mirror=$(docker info --format '{{.RegistryConfig.Mirrors}}' 2>&1)\"",
+            "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())]).output().unwrap();
+        let console = std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
+        assert!(o.status.success() && console.contains("ended: exit status: 0"), "{o:?}\n{console}");
+        console
+    };
+    // (A newer disk made, the one before is tidied away: each made, then its job run.)
+    let booted = disk(Some("systemd"));
+    assert!(booted.ends_with(".systemd.ext4"), "{booted}");
+    let console = job(&booted);
+    assert!(console.contains("systemd from here on") && console.contains("pid1=systemd mirror=[http://169.254.169.254:83/]"), "{console}");
+    // Another value, not a boot superci-init knows, or none: the disk without it, its jobs as before.
+    let plain = disk(Some("upstart"));
+    assert!(plain.ends_with(".ext4") && !plain.ends_with(".systemd.ext4") && disk(None) == plain, "{plain}");
+    let console = job(&plain);
+    assert!(!console.contains("systemd from here on") && console.contains("pid1=") && !console.contains("pid1=systemd"), "{console}");
 }

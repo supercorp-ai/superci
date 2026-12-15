@@ -7324,7 +7324,8 @@ fn each_kind_of_label_asks_aws_for_the_machine_the_table_says() {
                 let types: Vec<String> = (1..=20).filter_map(|i| { let t = field(l, &format!("InstanceType.{i}")); (!t.is_empty()).then_some(t) }).chain([field(l, "InstanceType")]).filter(|t| !t.is_empty()).collect();
                 let disks: Vec<String> = (1..=4).filter_map(|i| { let gb = field(l, &format!("BlockDeviceMapping.{i}.Ebs.VolumeSize")); (!gb.is_empty()).then(|| format!("{} {gb} GB", field(l, &format!("BlockDeviceMapping.{i}.DeviceName")))) }).collect();
                 let script = user_data_of(l);
-                let parts: Vec<&str> = [("ramdisk", "tmpfs"), ("nvme", "nvme"), ("hello", "/hello?"), ("notice", "/interrupted?"), ("layers", "superci-layers")].into_iter().filter(|(_, m)| script.contains(m)).map(|(n, _)| n).collect();
+                // (Each part by text random base64 in the script never has: a space, `?` or `-`.)
+                let parts: Vec<&str> = [("ramdisk", "mount -t tmpfs"), ("hello", "/hello?"), ("notice", "/interrupted?"), ("layers", "superci-layers")].into_iter().filter(|(_, m)| script.contains(m)).map(|(n, _)| n).collect();
                 (types.join(","), disks.join(", "), parts.join(" "))
             }
             None => Default::default(),

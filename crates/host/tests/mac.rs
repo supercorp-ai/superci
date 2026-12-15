@@ -1,9 +1,9 @@
-//! A job in a VM of its own on "this computer" when it is a Mac: Apple's Virtualization framework boots the kernel
-//! superci-host carries, the image's disk is made in a builder VM, and a job's script runs as root on it with the
-//! internet and nothing else.
+//! A job in a VM of its own on "this computer" when it is a Mac: Apple's Virtualization framework boots GitHub's own
+//! kernel (fetched from Ubuntu), the image's disk is made in a builder VM, and a job's script runs as root on it with
+//! the internet and nothing else.
 //!
-//! Needs what superci-host carries for its VMs (`target/vm/aarch64`: `superci-init`, `mke2fs`, and the kernel from
-//! `scripts/kernel/build.sh target/vm/aarch64`), and a Mac with Apple silicon: CI's own Mac, the Mac workflow.
+//! Needs what superci-host carries for its VMs (`target/vm/aarch64`: `superci-init`, `mke2fs`), and a Mac with Apple
+//! silicon: CI's own Mac, the Mac workflow.
 #![cfg(target_os = "macos")]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use superci_testkit::serve;
 /// Whether superci-host was built with its VMs' programs here; when not, a run that skips nothing fails.
 fn carried() -> bool {
     let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vm/aarch64");
-    let all = ["superci-init", "mke2fs", "vmlinux"].iter().all(|f| made.join(f).exists());
+    let all = ["superci-init", "mke2fs"].iter().all(|f| made.join(f).exists());
     if !all && std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no VM programs here (target/vm/aarch64), and this run skips nothing") }
     all
 }
@@ -79,14 +79,16 @@ fn a_macs_job_runs_its_machines_script_as_root_in_a_linux_vm_of_its_own_and_ends
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let approved = agent.post(&format!("{}/hosts/approve", served.url)).header("authorization", &format!("Bearer {}", served.key)).send(serde_json::json!({ "code": code, "runner": "computers" }).to_string()).unwrap();
     assert_eq!(approved.status(), 200);
-    // Its kit is what it carries (nothing fetched: the Mac's kernel is SuperCI's own), and the image's disk is made in a
-    // builder VM.
+    // Its kit is what it carries (nothing fetched: GitHub's kernel is the disk's, from Ubuntu), and the image's disk is
+    // made in a builder VM, booting that kernel.
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(420))));
     let builder = || std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| std::fs::read_to_string(e.path().join("console.log")).unwrap_or_default()).collect::<Vec<_>>().join("\n");
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "the builder said: {}", builder());
     let kit = folder.join("kit").join(env!("CARGO_PKG_VERSION"));
     let files: Vec<String> = std::fs::read_dir(&kit).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-    assert!(["vmlinux", "vmlinux.SOURCE", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| files.contains(&f.to_string())) && !files.contains(&"cloud-hypervisor".to_string()), "its kit: {files:?}");
+    assert!(["superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| files.contains(&f.to_string())) && !files.contains(&"cloud-hypervisor".to_string()), "its kit: {files:?}");
+    let kernels: Vec<PathBuf> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".kernel")).collect();
+    assert!(kernels.len() == 1 && kernels[0].join("vmlinuz").is_file() && kernels[0].join("modules/overlay.ko.zst").is_file(), "{kernels:?}");
     until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
 
     // A job (arm64, as this computer: a job of the other architecture is not offered it): its VM boots the image under

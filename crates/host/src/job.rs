@@ -34,11 +34,17 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     let kit = &crate::vm::Kit::find(kit).step()?;
     let own = dir.join("own.raw");
     std::fs::File::create(&own).and_then(|f| f.set_len(job["disk_gb"].as_u64().unwrap_or(60) << 30)).step().map_err(|e| format!("its disk: {e}"))?;
-    let config = json!({
+    let mut config = json!({
         "root": { "base": "/dev/vda", "own": "/dev/vdb" },
         "run": ["/bin/bash", "-c", job["script"].as_str().unwrap_or_default()],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
+    // (A disk whose image boots with its own systemd: booted so, Docker's settings written in before it starts, as the
+    // job's script writes them where superci-init alone runs it.)
+    if crate::image::boots_systemd(job["disk"].as_str().unwrap_or_default()) {
+        config["boot"] = "systemd".into();
+        config["docker"] = json!({ "registry-mirrors": [format!("http://169.254.169.254:{}", crate::mirror::PORT)], "insecure-registries": [format!("169.254.169.254:{}", crate::mirror::PORT)], "max-concurrent-downloads": 16 });
+    }
     // Its cache node and its Docker Hub mirror (the layers its jobs pulled, kept by digest), at the metadata address.
     let (text, gb) = (|k: &str| job[k].as_str().unwrap_or_default().to_string(), job["cache_gb"].as_u64().unwrap_or(20));
     let forward = vec![
@@ -47,6 +53,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     ];
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
+        kernel: crate::kernel::beside(Path::new(job["disk"].as_str().unwrap_or_default())),
         disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],
         config: config.to_string().into_bytes(), forward, dir: dir.to_path_buf(),
         most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),

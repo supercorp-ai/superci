@@ -1639,7 +1639,7 @@ exit 1
 }
 
 /// What a job's VM on one of your own computers runs, as root in the job's image: what an AWS machine runs at start
-/// (`runner_user_data`), with Docker started by it (the VM's init is SuperCI's, no systemd).
+/// (`runner_user_data`), with Docker started by it where the image boots no systemd of its own (`VM_DOCKER`).
 /// Docker is pointed at the computer's Docker Hub mirror (superci-host's `mirror`; the image's own settings kept).
 /// Its runner is started with runuser, not sudo (GitHub's runner image gives root no sudo), and the VM's name is known
 /// to itself (sudo in a job's steps asks for it).
@@ -1674,10 +1674,11 @@ const RUN_AS_RUNNER: &str = "sudo -u runner -H ";
 const DOCKER_GROUP: &str = "usermod -aG docker runner";
 const VM_NAME: &str = r#"grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
 
-/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub. A VM has no systemd to bring
-/// it up at boot: it starts beside the runner, and the job's started hook waits for it (`DOCKER_READY`, #108).
-const VM_DOCKER: &str = r#"jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
-(dockerd >/var/log/dockerd.log 2>&1 &)"#;
+/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub. Where its image's systemd runs,
+/// systemd started Docker already, with the mirror superci-init wrote in. Else there is no systemd to bring it up at
+/// boot: it starts beside the runner, and the job's started hook waits for it (`DOCKER_READY`, #108).
+const VM_DOCKER: &str = r#"[ -d /run/systemd/system ]||{ jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
+(dockerd >/var/log/dockerd.log 2>&1 &); }"#;
 
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";

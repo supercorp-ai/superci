@@ -1893,9 +1893,10 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     let (mut child, link) = dashboard(&home);
     // (Once its read has begun: the first page may come before it.)
     until("its role being read", || page_of(&link).contains("Checking its role"));
+    // (Never said, while it is read again or once it has been: AWS refuses one read alone.)
     for _ in 0..12 {
         let p = page_of(&link);
-        assert!(!p.contains("RequestExpired") && p.contains("Checking its role"), "{p}");
+        assert!(!p.contains("RequestExpired") && !p.contains("Request has expired"), "{p}");
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let _ = child.kill();
@@ -4505,6 +4506,11 @@ fn removing_a_runner_provider_is_refused_while_it_runs_jobs_or_its_cloud_is_not_
     // Signed in, its update waits for the job running on Cloudflare (a new setup would stop it).
     let (got, text) = post(&mut b, "/plane/update", &[]);
     assert!(got == 409 && text.contains("1 job is running on Cloudflare"), "{got} {text}");
+    // Its machines' switch not written (AWS refusing it once): said, and AWS not forgotten; asked again, it is.
+    served.aws.fail("AmazonSSM.PutParameter|/AWS_RUNNERS", 400, &superci_testkit::json_error("AccessDeniedException", "User is not authorized to perform: ssm:PutParameter"), Some(1));
+    let (got, text) = post(&mut b, "/runners/remove", &[("cloud", "aws"), ("only", "on")]);
+    assert!(got >= 400 && text.contains("not authorized to perform: ssm:PutParameter"), "{got} {text}");
+    assert!(!served.aws.settings(PLANE).iter().any(|(k, v)| k == "AWS_RUNNERS" && v == "off"));
     let (got, text) = post(&mut b, "/runners/remove", &[("cloud", "aws"), ("only", "on")]);
     assert!(got < 400, "{got} {text}");
     until("AWS forgotten", || served.aws.settings(PLANE).iter().any(|(k, v)| k == "AWS_RUNNERS" && v == "off"));
