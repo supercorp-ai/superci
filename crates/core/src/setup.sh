@@ -1,0 +1,13 @@
+# GitHub's runner shows each .setup_info group just below the machine name.
+# Run before run.sh, outside the job hooks. Leave an image's own file alone.
+(
+  set -C
+  [ ! -e "$root/.setup_info" ] || exit 0
+  if [ -r /proc/cpuinfo ]; then
+    cpu=$(awk -F ': ' '/^(model name|Hardware)[[:space:]]*:/{print $2;exit}' /proc/cpuinfo)
+  else
+    cpu=$(sysctl -n machdep.cpu.brand_string)
+  fi
+  cpu=$(printf %s "${cpu:-$(uname -m)}" | LC_ALL=C tr -cd '[:alnum:] ._()+@/-' | cut -c1-128)
+  printf '[{"group":"SuperCI: %s","detail":"CPU: %s"}]\n' "$machine" "${cpu:-unknown}" > "$root/.setup_info"
+) 2>/dev/null || :

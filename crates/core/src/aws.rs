@@ -471,7 +471,7 @@ pub async fn run_instance(http: &dyn Http, creds: &Credentials, l: &Launch<'_>, 
         tries += 1;
         if tries > MAX_TRIES { told.more = true; return Err(last) }
         let mut params = serde_json::json!({
-            "ImageId": l.image, "InstanceType": t, "MinCount": 1, "MaxCount": 1, "UserData": b64(compact(&l.user_data).as_bytes()),
+            "ImageId": l.image, "InstanceType": t, "MinCount": 1, "MaxCount": 1, "UserData": b64(launch_script(l.user_data, l.region).as_bytes()),
             "InstanceInitiatedShutdownBehavior": "terminate",
             "MetadataOptions": { "HttpTokens": "required" },
             "BlockDeviceMapping": disks(l),
@@ -544,7 +544,7 @@ async fn fleet(http: &dyn Http, creds: &Credentials, l: &Launch<'_>, groups: &[V
     let name = format!("superci-{}-{}-{}", tag("superci-plane"), tag("superci-job"), l.clock.map(|c| c.now_ms()).unwrap_or(now_ms));
     let tags = |t: &[(String, String)]| t.iter().map(|(k, v)| serde_json::json!({ "Key": k, "Value": v })).collect::<Vec<_>>();
     let mut data = serde_json::json!({
-        "ImageId": l.image, "UserData": b64(compact(&l.user_data).as_bytes()), "InstanceInitiatedShutdownBehavior": "terminate", "MetadataOptions": { "HttpTokens": "required" },
+        "ImageId": l.image, "UserData": b64(launch_script(l.user_data, l.region).as_bytes()), "InstanceInitiatedShutdownBehavior": "terminate", "MetadataOptions": { "HttpTokens": "required" },
         "BlockDeviceMapping": disks(l),
         "TagSpecification": [{ "ResourceType": "instance", "Tag": tags(l.tags) }],
     });
@@ -1579,6 +1579,31 @@ pub fn with_hello(script: String, url: &str) -> Result<String> {
     Ok(format!("{before}{said}{runner}{after}"))
 }
 
+/// Fleet can choose any of the requested instance types. Read the actual one at boot.
+/// Never let optional log details push EC2 user data past its 16 KiB limit.
+fn launch_script(script: &str, region: &str) -> String {
+    let script = compact(script);
+    if !region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return script }
+    let (before, setup) = if script.starts_with("<powershell>") {
+        (r"& .\run.cmd --jitconfig", format!(r#"try {{
+  if (!(Test-Path .setup_info)) {{
+    $kind = (Get-CimInstance Win32_ComputerSystem).Model
+    $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+    ConvertTo-Json -InputObject @(@{{group="SuperCI: aws-{region}-$kind";detail="CPU: $cpu"}}) | Set-Content .setup_info -Encoding UTF8
+  }}
+}} catch {{ }}
+"#))
+    } else {
+        ("cd /home/runner && ", format!(r#"(root=/home/runner
+kind=$(tr -cd 'A-Za-z0-9.-' </sys/class/dmi/id/product_name 2>/dev/null)
+machine=aws-{region}${{kind:+-$kind}}
+{})
+"#, crate::github::SETUP_INFO))
+    };
+    if script.len() + setup.len() > 16_384 { return script }
+    script.replacen(before, &format!("{setup}{before}"), 1)
+}
+
 /// A Linux start-up script as a machine is given it: without its lines that only explain and its indentation (they
 /// are said here, and AWS takes 16,384 bytes at most). A Windows one as it is.
 pub fn compact(script: &str) -> String {
@@ -1770,6 +1795,20 @@ mod faults;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ec2_setup_info_uses_the_launch_region_and_never_crowds_out_the_runner() {
+        let job = crate::io::Work::GitHub { jit: "abc".into(), check: None };
+        for os in ["linux", "windows"] {
+            let original = runner_user_data_for(&job, 60, os, None).unwrap();
+            let script = launch_script(&original, "us-east-1");
+            assert!(script.contains("aws-us-east-1") && script.contains(if os == "linux" { "product_name" } else { "Win32_ComputerSystem" }));
+            assert!(script.find(".setup_info").unwrap() < script.find("--jitconfig abc").unwrap());
+            assert_eq!(launch_script(&original, "bad region"), compact(&original));
+            let large = original.replace("--jitconfig abc", &format!("--jitconfig {}", "A".repeat(16_000)));
+            assert_eq!(launch_script(&large, "us-east-1"), compact(&large));
+        }
+    }
 
     #[test]
     fn a_machines_whole_script_fits_what_aws_takes() {

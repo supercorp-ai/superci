@@ -8,6 +8,10 @@ use crate::spec::Spec;
 use crate::crypto::rs256_jwt;
 use crate::io::{Http, Request, Result};
 
+/// A runner registers before placement. Describe the machine that actually took the job
+/// in GitHub's Set up job log, keeping the registration stable across fallbacks.
+pub const SETUP_INFO: &str = include_str!("setup.sh");
+
 /// Where GitHub is: github.com (no host), a GitHub Enterprise Server ("github.example.com"), or GitHub Enterprise
 /// Cloud with data residency ("acme.ghe.com"). Its API: api.github.com, HOST/api/v3, or api.SUBDOMAIN.ghe.com.
 pub fn api_base(host: Option<&str>) -> String {
