@@ -51,16 +51,31 @@ fn own_credentials() -> Credentials {
 const AGAIN: [&str; 6] = ["ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded", "InternalServerError", "ServiceUnavailable", "HTTP 5"];
 
 /// State in one DynamoDB table: each kind of record in a partition of its own (`p`: the key up to its first colon,
-/// `job` for `job:1717`), the key itself as the sort key (`k`), the record as text (`v`), and its end in seconds (`x`,
-/// the table's time to live) when it has one. Before 0.19.0 every record was in the one partition `s`: until those
-/// are moved (`migrate`, a little at each sweep; then `layout` says so), what is not found in its own is looked for
-/// there too.
-struct Dynamo<'a> { http: &'a dyn Http, table: String, region: String, old: std::cell::Cell<Option<bool>> }
+/// `live` for `live:1717`; a job in one of `JOB_SHARDS`, see `part`), the key itself as the sort key (`k`), the record
+/// as text (`v`), and its end in seconds (`x`, the table's time to live) when it has one. Before 0.19.0 every record
+/// was in the one partition `s`, and before 0.21.1 every job in the one partition `job`: until those are moved
+/// (`migrate`, a little at each sweep; then `layout` says so), what is not found in its own is looked for there too.
+struct Dynamo<'a> { http: &'a dyn Http, table: String, region: String,
+    /// Whether records may still be in `s`, and jobs in `job` (asked once per request).
+    old: std::cell::Cell<Option<(bool, bool)>> }
 
-/// The partition a key is kept in: its kind.
-fn part(key: &str) -> &str { key.split(':').next().unwrap_or(key) }
+/// How many partitions jobs are kept in. DynamoDB reads one partition at most 3,000 times a second, and each webhook
+/// and sweep reads every live job: in one partition, many jobs at once were throttled. Changed, jobs are not found.
+const JOB_SHARDS: u64 = 16;
 
-/// Where the layout is said to be this one (once nothing is left in the old partition).
+/// Whether a key (or a prefix) is a job's, kept in a shard.
+fn sharded(key: &str) -> bool { key.starts_with("job:") }
+
+/// The partition a key is kept in: its kind, and for a job its shard (`job.0` to `job.15`, by FNV-1a of the key, a
+/// hash that never changes, unlike Rust's own).
+fn part(key: &str) -> String {
+    if !sharded(key) { return key.split(':').next().unwrap_or(key).to_string() }
+    format!("job.{}", key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) % JOB_SHARDS)
+}
+
+/// Where the layout is said to be this one: `kinds` (by 0.19.0 to 0.21.0) once nothing is left in `s`, `kinds shards`
+/// once nothing is left in `job` either (an earlier SuperCI takes anything but `kinds` for records in `s`, which costs
+/// it only reads).
 const LAYOUT: &str = "layout";
 
 impl Dynamo<'_> {
@@ -85,24 +100,38 @@ impl Dynamo<'_> {
             "application/x-amz-json-1.0", Some(&body), &own_credentials(), now_ms()).await
     }
     fn key(&self, k: &str) -> Value { json!({ "p": { "S": part(k) }, "k": { "S": k } }) }
-    fn old_key(&self, k: &str) -> Value { json!({ "p": { "S": "s" }, "k": { "S": k } }) }
+    fn old_key(&self, p: &str, k: &str) -> Value { json!({ "p": { "S": p }, "k": { "S": k } }) }
     fn item(&self, k: &str, value: String, until_ms: Option<u64>) -> Value {
         let mut item = json!({ "p": { "S": part(k) }, "k": { "S": k }, "v": { "S": value } });
         if let Some(until) = until_ms { item["x"] = json!({ "N": (until / 1000).to_string() }) }
         item
     }
-    /// Whether records may still be in the old partition (asked once per request).
-    async fn old(&self) -> io::Result<bool> {
-        if let Some(old) = self.old.get() { return Ok(old) }
-        let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.key(LAYOUT), "ConsistentRead": true })).await?;
-        let old = v["Item"]["v"]["S"].as_str() != Some("kinds");
-        self.old.set(Some(old));
-        Ok(old)
+    /// The old partitions a key's (or a prefix's) records may still be in, the newer first.
+    async fn old(&self, key: &str) -> io::Result<Vec<&'static str>> {
+        let (s, job) = match self.old.get() { Some(old) => old, None => {
+            let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.key(LAYOUT), "ConsistentRead": true })).await?;
+            let said = v["Item"]["v"]["S"].as_str();
+            let old = (!matches!(said, Some("kinds" | "kinds shards")), said != Some("kinds shards"));
+            self.old.set(Some(old));
+            old
+        } };
+        Ok([(job && sharded(key), "job"), (s, "s")].into_iter().filter(|(may, _)| *may).map(|(_, p)| p).collect())
     }
-    async fn get_old(&self, key: &str) -> io::Result<Option<String>> {
-        if !self.old().await? { return Ok(None) }
-        let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.old_key(key), "ConsistentRead": true })).await?;
-        Ok(v["Item"]["v"]["S"].as_str().map(str::to_string))
+    /// A record still in an old partition: which, and its value.
+    async fn get_old(&self, key: &str) -> io::Result<Option<(&'static str, String)>> {
+        for p in self.old(key).await? {
+            let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.old_key(p, key), "ConsistentRead": true })).await?;
+            if let Some(found) = v["Item"]["v"]["S"].as_str() { return Ok(Some((p, found.to_string()))) }
+        }
+        Ok(None)
+    }
+    /// The same, then the key's own partition read again while records may still be moved: a record moved between
+    /// the two reads is there, and is newer than one still in an older partition.
+    async fn get_old_or_moved(&self, key: &str) -> io::Result<Option<String>> {
+        let old = self.get_old(key).await?.map(|(_, v)| v);
+        if self.old(key).await?.is_empty() { return Ok(old) }
+        let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.key(key), "ConsistentRead": true })).await?;
+        Ok(v["Item"]["v"]["S"].as_str().map(str::to_string).or(old))
     }
     async fn query(&self, partition: &str, prefix: &str, last: Option<usize>) -> io::Result<Vec<(String, String)>> {
         let (mut out, mut start) = (vec![], Value::Null);
@@ -130,7 +159,7 @@ impl Dynamo<'_> {
 impl Store for Dynamo<'_> {
     async fn get(&self, key: &str) -> io::Result<Option<String>> {
         let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.key(key), "ConsistentRead": true })).await?;
-        match v["Item"]["v"]["S"].as_str() { Some(s) => Ok(Some(s.to_string())), None => self.get_old(key).await }
+        match v["Item"]["v"]["S"].as_str() { Some(s) => Ok(Some(s.to_string())), None => self.get_old_or_moved(key).await }
     }
     async fn put(&self, key: &str, value: String) -> io::Result<()> {
         self.call("PutItem", json!({ "TableName": self.table, "Item": self.item(key, value, None) })).await.map(|_| ())
@@ -143,44 +172,45 @@ impl Store for Dynamo<'_> {
     async fn swap(&self, key: &str, was: Option<&str>, value: String) -> io::Result<bool> { self.swap_until(key, was, value, None).await }
     async fn delete(&self, key: &str) -> io::Result<()> {
         self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.key(key) })).await?;
-        if self.old().await? { self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.old_key(key) })).await?; }
+        for p in self.old(key).await? { self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.old_key(p, key) })).await?; }
         Ok(())
     }
+    /// A job's records are read from every shard, in the key's order as one partition gives them. The old partitions
+    /// are read first, the older first, so a record moved meanwhile is found where it went, and the newer copy wins.
     async fn list(&self, prefix: &str) -> io::Result<Vec<(String, String)>> {
-        let mut out = self.query(part(prefix), prefix, None).await?;
-        if self.old().await? {
-            let have: std::collections::HashSet<String> = out.iter().map(|(k, _)| k.clone()).collect();
-            out.extend(self.query("s", prefix, None).await?.into_iter().filter(|(k, _)| !have.contains(k)));
-            out.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-        Ok(out)
+        let mut out = std::collections::BTreeMap::new();
+        for p in self.old(prefix).await?.into_iter().rev() { out.extend(self.query(p, prefix, None).await?) }
+        let parts = if sharded(prefix) { (0..JOB_SHARDS).map(|s| format!("job.{s}")).collect() } else { vec![part(prefix)] };
+        for p in parts { out.extend(self.query(&p, prefix, None).await?) }
+        Ok(out.into_iter().collect())
     }
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> {
         self.call("PutItem", json!({ "TableName": self.table, "Item": self.item(key, value, Some(until_ms)) })).await.map(|_| ())
     }
-    /// The same for a write over what was read: only while the value is still that one. (A record still in the old
+    /// The same for a write over what was read: only while the value is still that one. (A record still in an old
     /// partition is written in its own, only while that one is not there yet.)
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> io::Result<bool> {
         let mut put = json!({ "TableName": self.table, "Item": self.item(key, value, until_ms) });
-        let in_old = match was { Some(was) if self.old().await? => {
+        let in_old = match was { Some(was) if !self.old(key).await?.is_empty() => {
             let here = self.call("GetItem", json!({ "TableName": self.table, "Key": self.key(key), "ConsistentRead": true })).await?;
-            here["Item"].is_null() && self.get_old(key).await?.as_deref() == Some(was)
-        } _ => false };
+            if here["Item"].is_null() { self.get_old(key).await?.filter(|(_, v)| v == was).map(|(p, _)| p) } else { None }
+        } _ => None };
         match was {
-            Some(was) if !in_old => { put["ConditionExpression"] = "v = :was".into(); put["ExpressionAttributeValues"] = json!({ ":was": { "S": was } }) }
+            Some(was) if in_old.is_none() => { put["ConditionExpression"] = "v = :was".into(); put["ExpressionAttributeValues"] = json!({ ":was": { "S": was } }) }
             _ => put["ConditionExpression"] = "attribute_not_exists(k)".into(),
         }
         let made = self.put_when(put).await?;
-        if made && in_old { self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.old_key(key) })).await?; }
+        if let (true, Some(p)) = (made, in_old) { self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.old_key(p, key) })).await?; }
         Ok(made)
     }
+    /// (Jobs, in shards, are never asked for this way: they are read whole.)
     async fn list_last(&self, prefix: &str, n: usize) -> io::Result<Vec<(String, String)>> {
         if n == 0 { return Ok(vec![]) }
-        if self.old().await? {
+        if sharded(prefix) || !self.old(prefix).await?.is_empty() {
             let mut all = self.list(prefix).await?;
             return Ok(all.split_off(all.len().saturating_sub(n)))
         }
-        self.query(part(prefix), prefix, Some(n)).await
+        self.query(&part(prefix), prefix, Some(n)).await
     }
     /// A hundred at a time (DynamoDB's most), asked again for what it leaves for later (what it still leaves after
     /// eight times, read one by one).
@@ -202,23 +232,37 @@ impl Store for Dynamo<'_> {
             left.extend(want.iter().filter_map(|k| k["k"]["S"].as_str().map(str::to_string)));
         }
         let mut out = Vec::with_capacity(keys.len());
-        for k in keys { out.push(match found.get(k) { Some(v) => Some(v.clone()), None if left.contains(k) => self.get(k).await?, None => self.get_old(k).await? }) }
+        for k in keys { out.push(match found.get(k) { Some(v) => Some(v.clone()), None if left.contains(k) => self.get(k).await?, None => self.get_old_or_moved(k).await? }) }
         Ok(out)
     }
-    /// Moves what is left in the old partition into each record's own (not over one written there since), then says
-    /// the layout is this one.
+    /// Moves what is left in the old partitions into each record's own (not over one written there since, its end
+    /// kept), then says the layout is this one. The newer partition first, as it is read first: a key in both keeps
+    /// its newer record.
     async fn migrate(&self, budget: usize) -> io::Result<bool> {
-        if !self.old().await? { return Ok(true) }
-        let v = self.call("Query", json!({ "TableName": self.table, "KeyConditionExpression": "p = :p", "ExpressionAttributeValues": { ":p": { "S": "s" } }, "Limit": budget.max(1), "ConsistentRead": true })).await?;
-        let items = v["Items"].as_array().cloned().unwrap_or_default();
-        for item in &items {
-            let (Some(k), Some(val)) = (item["k"]["S"].as_str(), item["v"]["S"].as_str()) else { continue };
-            self.put_when(json!({ "TableName": self.table, "Item": self.item(k, val.to_string(), None), "ConditionExpression": "attribute_not_exists(k)" })).await?;
-            self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.old_key(k) })).await?;
+        let old = self.old("job:").await?;
+        if old.is_empty() {
+            // (A SuperCI rolled back to writes jobs in `job` again, and says `kinds` only at its next sweep: updated
+            // again before that, those jobs are found here and read there again.)
+            let v = self.call("Query", json!({ "TableName": self.table, "KeyConditionExpression": "p = :p", "ExpressionAttributeValues": { ":p": { "S": "job" } }, "Limit": 1, "ConsistentRead": true })).await?;
+            if v["Items"].as_array().is_none_or(|i| i.is_empty()) { return Ok(true) }
+            self.put(LAYOUT, "kinds".into()).await?;
+            self.old.set(Some((false, true)));
+            return Ok(false)
         }
-        if !items.is_empty() || !v["LastEvaluatedKey"].is_null() { return Ok(false) }
-        self.put(LAYOUT, "kinds".into()).await?;
-        self.old.set(Some(false));
+        for p in old {
+            let v = self.call("Query", json!({ "TableName": self.table, "KeyConditionExpression": "p = :p", "ExpressionAttributeValues": { ":p": { "S": p } }, "Limit": budget.max(1), "ConsistentRead": true })).await?;
+            let items = v["Items"].as_array().cloned().unwrap_or_default();
+            for item in &items {
+                let (Some(k), Some(val)) = (item["k"]["S"].as_str(), item["v"]["S"].as_str()) else { continue };
+                let mut moved = self.item(k, val.to_string(), None);
+                if let Some(x) = item.get("x") { moved["x"] = x.clone() }
+                self.put_when(json!({ "TableName": self.table, "Item": moved, "ConditionExpression": "attribute_not_exists(k)" })).await?;
+                self.call("DeleteItem", json!({ "TableName": self.table, "Key": self.old_key(p, k) })).await?;
+            }
+            if !items.is_empty() || !v["LastEvaluatedKey"].is_null() { return Ok(false) }
+        }
+        self.put(LAYOUT, "kinds shards".into()).await?;
+        self.old.set(Some((false, false)));
         Ok(true)
     }
 }
@@ -523,6 +567,8 @@ mod tests {
                     let after = b["ExclusiveStartKey"]["k"]["S"].as_str().map(str::to_string);
                     let forward = b["ScanIndexForward"] != false;
                     let start = after.map(|a| hits.iter().position(|i| i["k"]["S"].as_str() == Some(a.as_str())).map(|x| x + 1).unwrap_or(0)).unwrap_or(0);
+                    // (An eventually consistent read may not see a recent write yet: here it never does.)
+                    if b["ConsistentRead"] != true { return ok(json!({ "Items": [] })) }
                     if self.empty_page_once.replace(false) { return ok(json!({ "Items": [], "LastEvaluatedKey": { "p": { "S": p }, "k": { "S": "" } } })) }
                     let page = b["Limit"].as_u64().unwrap_or(2).min(2) as usize;
                     let shown: Vec<Value> = hits.iter().skip(start).take(page).cloned().collect();
@@ -606,7 +652,7 @@ mod tests {
         block_on(s.put("job:2", "two".into())).unwrap();
         block_on(s.put("job:3", "three".into())).unwrap();
         block_on(s.put("live:2", String::new())).unwrap();
-        assert!(fake.items.borrow().contains_key(&("job".to_string(), "job:1".to_string())) && fake.items.borrow().contains_key(&("live".to_string(), "live:2".to_string())));
+        assert!(fake.items.borrow().contains_key(&(part("job:1"), "job:1".to_string())) && fake.items.borrow().contains_key(&("live".to_string(), "live:2".to_string())));
         assert_eq!(block_on(s.get("job:2")).unwrap().as_deref(), Some("two"));
         assert_eq!(block_on(s.list("job:")).unwrap().len(), 3, "every page of it");
         assert_eq!(block_on(s.list_last("job:", 2)).unwrap().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["job:2", "job:3"]);
@@ -637,7 +683,7 @@ mod tests {
         assert!(block_on(s.migrate(1)).unwrap(), "an empty page confirms completion");
         let current = store(&fake);
         assert_eq!(block_on(current.get("job:1")).unwrap().as_deref(), Some("done"));
-        assert!(!block_on(current.old()).unwrap());
+        assert!(block_on(current.old("job:1")).unwrap().is_empty(), "no partition of an earlier layout is left");
         fake.calls.replace(0);
         assert!(block_on(current.swap("job:1", Some("done"), "saved".into())).unwrap());
         assert_eq!(*fake.calls.borrow(), 1, "a migrated write needs no lookup");
@@ -654,14 +700,89 @@ mod tests {
         assert_eq!(block_on(s.list("job:")).unwrap().len(), 3);
         assert!(!block_on(s.put_if_absent("job:1", "x".into())).unwrap(), "one in the old partition is there");
         assert!(block_on(s.swap("job:3", Some("three"), "tres".into())).unwrap(), "written in its own partition, the old one gone");
-        assert!(fake.items.borrow().contains_key(&("job".to_string(), "job:3".to_string())) && !fake.items.borrow().contains_key(&("s".to_string(), "job:3".to_string())));
+        assert!(fake.items.borrow().contains_key(&(part("job:3"), "job:3".to_string())) && !fake.items.borrow().contains_key(&("s".to_string(), "job:3".to_string())));
         // Moved a few at each sweep, never over what was written since; then the layout says so.
         assert!(!block_on(s.migrate(2)).unwrap());
         while !block_on(s.migrate(2)).unwrap() {}
         assert!(!fake.items.borrow().keys().any(|(p, _)| p == "s"), "nothing left in the old partition");
         assert_eq!(block_on(s.get("job:3")).unwrap().as_deref(), Some("tres"));
         assert_eq!(block_on(s.get("hello:1")).unwrap().as_deref(), Some("h"));
-        assert_eq!(fake.items.borrow()[&("layout".to_string(), "layout".to_string())]["v"]["S"], "kinds");
+        assert_eq!(fake.items.borrow()[&("layout".to_string(), "layout".to_string())]["v"]["S"], "kinds shards");
+    }
+
+    #[test]
+    fn jobs_are_spread_over_shards_and_read_as_one_partition() {
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds shards" } }));
+        let s = store(&fake);
+        for i in 0..40 { block_on(s.put(&format!("job:{i:03}"), i.to_string())).unwrap() }
+        block_on(s.put("job:gl7-1", "gitlab".into())).unwrap();
+        // Spread over most of the shards, never the partition `job`; a key always in the same one.
+        let used: std::collections::BTreeSet<String> = fake.items.borrow().keys().map(|(p, _)| p.clone()).filter(|p| p.starts_with("job")).collect();
+        assert!(used.len() >= 12 && !used.contains("job"), "{used:?}");
+        assert_eq!((part("job:001"), part("live:1"), part("layout")), (part("job:001"), "live".to_string(), "layout".to_string()));
+        // Listed in the key's order across every shard, as one partition gives them; a prefix within the kind too.
+        let all = block_on(s.list("job:")).unwrap();
+        assert_eq!(all.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), (0..40).map(|i| format!("job:{i:03}")).chain(["job:gl7-1".to_string()]).collect::<Vec<_>>());
+        assert_eq!(block_on(s.list("job:gl")).unwrap(), [("job:gl7-1".to_string(), "gitlab".to_string())]);
+        assert_eq!(block_on(s.list_last("job:0", 3)).unwrap().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["job:037", "job:038", "job:039"]);
+        assert_eq!(block_on(s.get_many(&["job:005".into(), "job:999".into(), "job:031".into()])).unwrap(), [Some("5".to_string()), None, Some("31".to_string())]);
+        assert!(block_on(s.migrate(10)).unwrap(), "nothing of an earlier layout");
+    }
+
+    #[test]
+    fn jobs_in_the_one_partition_before_are_read_there_and_moved_to_their_shards() {
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds" } }));
+        let before = |k: &str, v: &str| (("job".to_string(), k.to_string()), json!({ "p": { "S": "job" }, "k": { "S": k }, "v": { "S": v }, "x": { "N": "1790000000" } }));
+        fake.items.borrow_mut().extend([before("job:1", "one"), before("job:2", "two"), before("job:3", "three"), before("job:4", "four")]);
+        let s = store(&fake);
+        block_on(s.put("job:5", "five".into())).unwrap();
+        // Read where they are, with what is in the shards; one that is not anywhere, none.
+        assert_eq!(block_on(s.get("job:2")).unwrap().as_deref(), Some("two"));
+        assert_eq!(block_on(s.list("job:")).unwrap().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["job:1", "job:2", "job:3", "job:4", "job:5"]);
+        assert_eq!(block_on(s.list_last("job:", 2)).unwrap().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["job:4", "job:5"]);
+        assert_eq!(block_on(s.get_many(&["job:1".into(), "job:9".into(), "job:5".into()])).unwrap(), [Some("one".to_string()), None, Some("five".to_string())]);
+        assert!(!block_on(s.put_if_absent("job:1", "x".into())).unwrap(), "one in the partition before is there");
+        // A write over one goes to its shard, and the one before is gone; a delete takes it from both.
+        assert!(block_on(s.swap("job:3", Some("three"), "tres".into())).unwrap());
+        assert!(fake.items.borrow().contains_key(&(part("job:3"), "job:3".to_string())) && !fake.items.borrow().contains_key(&("job".to_string(), "job:3".to_string())));
+        block_on(s.delete("job:4")).unwrap();
+        assert_eq!(block_on(s.get("job:4")).unwrap(), None);
+        // Moved a few at each sweep (its end kept), never over what was written since; then the layout says so.
+        block_on(s.put("job:2", "dos".into())).unwrap();
+        assert!(!block_on(s.migrate(1)).unwrap());
+        while !block_on(s.migrate(1)).unwrap() {}
+        assert!(!fake.items.borrow().keys().any(|(p, _)| p == "job"), "nothing left in the partition before");
+        assert_eq!(fake.items.borrow()[&(part("job:1"), "job:1".to_string())]["x"]["N"], "1790000000");
+        assert_eq!(block_on(store(&fake).get("job:2")).unwrap().as_deref(), Some("dos"));
+        assert_eq!(fake.items.borrow()[&("layout".to_string(), "layout".to_string())]["v"]["S"], "kinds shards");
+    }
+
+    #[test]
+    fn a_job_in_both_old_partitions_keeps_its_newer_record_when_moved() {
+        let fake = FakeDynamo::default();
+        let at = |p: &str, k: &str, v: &str| ((p.to_string(), k.to_string()), json!({ "p": { "S": p }, "k": { "S": k }, "v": { "S": v } }));
+        fake.items.borrow_mut().extend([at("s", "job:1", "one"), at("job", "job:1", "two"), at("s", "job:2", "only in s")]);
+        assert_eq!(block_on(store(&fake).get("job:1")).unwrap().as_deref(), Some("two"));
+        while !block_on(store(&fake).migrate(1)).unwrap() {}
+        assert_eq!(block_on(store(&fake).get("job:1")).unwrap().as_deref(), Some("two"), "read as before it was moved");
+        assert_eq!(block_on(store(&fake).get("job:2")).unwrap().as_deref(), Some("only in s"));
+        assert!(!fake.items.borrow().keys().any(|(p, _)| p == "s" || p == "job"), "nothing left in either");
+    }
+
+    #[test]
+    fn jobs_an_earlier_version_wrote_after_the_move_are_found_at_the_next_sweep() {
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds shards" } }));
+        assert!(block_on(store(&fake).migrate(5)).unwrap(), "nothing in `job`: done");
+        // (Rolled back, a job written in `job`; updated again before that version's sweep said `kinds`.)
+        fake.items.borrow_mut().insert(("job".into(), "job:7".into()), json!({ "p": { "S": "job" }, "k": { "S": "job:7" }, "v": { "S": "seven" } }));
+        assert_eq!(block_on(store(&fake).get("job:7")).unwrap(), None);
+        assert!(!block_on(store(&fake).migrate(5)).unwrap());
+        assert_eq!(block_on(store(&fake).get("job:7")).unwrap().as_deref(), Some("seven"), "read there again");
+        while !block_on(store(&fake).migrate(5)).unwrap() {}
+        assert!(fake.items.borrow().contains_key(&(part("job:7"), "job:7".to_string())));
     }
 
     /// What every store's caller does with the old layout and the new, as one scenario: each step's own error kept,
