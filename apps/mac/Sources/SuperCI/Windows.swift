@@ -134,7 +134,7 @@ struct SettingsView: View {
                     Text("2").tag(2)
                 }.pickerStyle(.segmented)
                 Picker("Linux image", selection: $s.slim) {
-                    Text("Full, like GitHub · about 45 GB").tag(false)
+                    Text("Full, like GitHub · about 32 GB").tag(false)
                     Text("Slim, fewer tools · about 3 GB").tag(true)
                 }
             } footer: {
