@@ -1286,6 +1286,12 @@ fn registry(routes: Vec<Route>, token: Option<&'static str>, challenge: &'static
                 else if path == "/empty" { (200, String::new(), Some(b"{}".to_vec())) }
                 else if token.is_some() && !authorized { (401, format!("www-authenticate: {challenge}\r\n"), Some(vec![])) }
                 else { routes.iter().find(|r| r.0 == path).map_or((404, String::new(), Some(vec![])), |r| (r.1, r.2.clone(), r.3.clone())) };
+            // (A layer's part, where one is asked for: as registries give it, unless its route says it takes none.)
+            let asked = head.iter().find_map(|h| h.to_ascii_lowercase().strip_prefix("range: bytes=").map(|r| r.trim().to_string()));
+            let (status, body) = match (asked.and_then(|r| r.split_once('-').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))), &body) {
+                (Some((from, to)), Some(b)) if status == 200 && path.contains("/blobs/") && !headers.contains("accept-ranges: none") => (206, Some(b[from.min(b.len())..(to + 1).min(b.len())].to_vec())),
+                _ => (status, body),
+            };
             let _ = match &body {
                 Some(b) => c.write_all(&[format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", b.len()).into_bytes(), b.clone()].concat()),
                 None => c.write_all(format!("HTTP/1.1 {status} X\r\nconnection: close\r\n{headers}\r\n").as_bytes()),
@@ -1311,28 +1317,31 @@ fn dropping_first(url: &str) -> String {
 
 /// A server in front of the one at `url` that cuts off its first layer's answer midway (its head and a few bytes of
 /// it passed on): whether it has.
-fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let to = url.trim_start_matches("http://").to_string();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
     let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let was = cut.clone();
+    let ranges = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let (was, asked) = (cut.clone(), ranges.clone());
     std::thread::spawn(move || for mut c in l.incoming().flatten() {
-        let (to, cut) = (to.clone(), cut.clone());
+        let (to, cut, ranges) = (to.clone(), cut.clone(), ranges.clone());
         std::thread::spawn(move || {
             let mut server = std::net::TcpStream::connect(&to).unwrap();
             let mut asked = [0u8; 8192];
             let n = c.read(&mut asked).unwrap_or(0);
             let _ = server.write_all(&asked[..n]);
-            let layer = String::from_utf8_lossy(&asked[..n]).contains("/blobs/") && !cut.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let said = String::from_utf8_lossy(&asked[..n]).to_string();
+            if said.contains("/blobs/") { ranges.lock().unwrap().extend(said.lines().find_map(|h| h.strip_prefix("range: ").map(str::to_string))) }
+            let layer = said.contains("/blobs/") && !cut.swap(true, std::sync::atomic::Ordering::SeqCst);
             let mut answer = vec![];
             let _ = server.read_to_end(&mut answer);
             let head = answer.windows(4).position(|w| w == b"\r\n\r\n").map_or(answer.len(), |p| p + 4);
             let _ = c.write_all(if layer { &answer[..(head + 4).min(answer.len())] } else { &answer });
         });
     });
-    (at, was)
+    (at, was, asked)
 }
 
 /// This computer's architecture, as registries say it.
@@ -1385,6 +1394,9 @@ fn sha(b: &[u8]) -> String { use sha2::Digest; format!("sha256:{:x}", sha2::Sha2
 
 /// An image's answers in a registry: its manifest at its tag (or an index there, and its manifest by digest), and its
 /// layers.
+/// Routes, each changed by `f`.
+fn changed_routes(mut routes: Vec<Route>, f: &dyn Fn(&mut Route)) -> Vec<Route> { routes.iter_mut().for_each(f); routes }
+
 fn image_routes(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool) -> Vec<Route> { image_routes_saying(repo, tag, layers, index, serde_json::Value::Null) }
 
 /// The same, its manifest saying these `annotations` (as SuperCI's copy of GitHub's image says its own).
@@ -1442,11 +1454,13 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
     // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
     // (The registry drops its first connection: asked again.)
-    // (And cuts its first layer off midway: fetched again.)
-    let (reg, cut) = cutting_first_layer(&dropping_first(&registry(images(), None, "")));
+    // (And cuts its first layer off midway, 4 of its 9 bytes come: the rest asked for, from where it stopped.)
+    let (reg, cut, ranges) = cutting_first_layer(&dropping_first(&registry(images(), None, "")));
     let folder = temp("pull");
     let (code, said) = disk(&reg, &folder, &app);
     assert!(cut.load(std::sync::atomic::Ordering::SeqCst), "{said}");
+    assert_eq!(ranges.lock().unwrap()[..2], ["bytes=0-8".to_string(), "bytes=4-8".to_string()], "{said}");
+    assert!(said.contains("going on from 0 MB"), "{said}");
     assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
         && said.contains("Unpacking 4 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
     // (No disk; GitHub's kernel beside where it would be, the builder's too.)
@@ -1457,6 +1471,10 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     // Again: what is kept is not fetched (a registry with no layers serves it as well).
     let manifests: Vec<Route> = images().into_iter().filter(|r| !r.0.contains("/blobs/")).collect();
     let (_, said) = disk(&registry(manifests, None, ""), &folder, &app);
+    assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
+    // From a registry that gives a layer whole when a part is asked for: taken whole.
+    let whole = changed_routes(images(), &|r: &mut Route| if r.0.contains("/blobs/") { r.2 = "accept-ranges: none\r\n".into() });
+    let (_, said) = disk(&registry(whole, None, ""), &temp("whole"), &app);
     assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
     // Behind a registry's token, as GitHub's and Docker Hub's are (anonymous, for public images).
     let (_, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#), &temp("token"), &app);
@@ -1481,7 +1499,7 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     for (routes, token, challenge, why) in [
         (index_of("s390x"), None, "", format!("reg.example/acme/app:1 has no linux/{REG_ARCH} image")),
         (changed(&|r: &mut Route| if r.0.starts_with("/v2/acme/app/manifests/sha256") { r.3 = Some(String::from_utf8(r.3.clone().unwrap()).unwrap().replace("tar+gzip", "tar+zstd").into_bytes()) }), None, "", "a layer of application/vnd.oci.image.layer.v1.tar+zstd, not gzip".into()),
-        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.3 = Some(b"another layer".to_vec()) }), None, "", format!("layer {} came as {}", sha(b"layer one"), sha(b"another layer"))),
+        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.3 = Some(b"another layer".to_vec()) }), None, "", format!("layer {} came as {}", sha(b"layer one"), sha(&b"another layer"[..9]))),
         (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.1 = 500 }), None, "", format!("layer {}: 500", sha(b"layer one"))),
         (changed(&|r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" { r.1 = 404 }), None, "", "acme/app:1: 404".into()),
         (images(), Some("t1"), r#"Bearer realm="{url}/empty",service="reg",scope="pull""#, "acme/app: no token".into()),
