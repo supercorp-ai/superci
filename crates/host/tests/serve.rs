@@ -415,7 +415,7 @@ fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::J
 
 /// `superci-host` run to its end, asking every 20 ms: how it ended and what it said.
 fn ended(args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").envs(envs.iter().copied()).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").envs(ubuntu().iter().map(|(k, v)| (*k, v.as_str()))).envs(envs.iter().copied()).output().unwrap();
     (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
 }
 
@@ -836,7 +836,7 @@ fn a_computer_does_not_move_to_another_version_while_its_disk_is_made() {
     let at = silent.local_addr().unwrap();
     std::thread::spawn(move || { let held: Vec<_> = silent.incoming().flatten().collect(); drop(held) });
     let carried = temp("carried-slow");
-    for f in ["superci-init", "mke2fs", "mke2fs.LICENSES", "vmlinux", "vmlinux.SOURCE"] { std::fs::write(carried.join(f), b"x").unwrap() }
+    for f in ["superci-init", "mke2fs", "mke2fs.LICENSES"] { std::fs::write(carried.join(f), b"x").unwrap() }
     let (plane, _) = scripted(vec![Some((200, r#"{"version":"9.9.9"}"#)), Some((200, r#"{"version":"9.9.9"}"#)), Some((401, REMOVED))]);
     let folder = temp("not-quiet");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
@@ -1014,7 +1014,7 @@ fn within(args: &[&str], envs: &[(&str, &str)], most: std::time::Duration) -> St
 
 /// The same with a copy of the program.
 fn within_of(program: &std::path::Path, args: &[&str], envs: &[(&str, &str)], most: std::time::Duration) -> String {
-    let started = Command::new(program).args(args).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").envs(envs.iter().copied())
+    let started = Command::new(program).args(args).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").envs(ubuntu().iter().map(|(k, v)| (*k, v.as_str()))).envs(envs.iter().copied())
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     // (Nothing said: a copy Linux says is busy, to start again.)
     let mut c = match started { Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => return String::new(), c => c.unwrap() };
@@ -1204,6 +1204,52 @@ fn every_step_of_a_computer_moving_to_its_control_planes_version_failing_is_said
 /// A registry's answer to a path: its status, headers and body (`None`: no length said, the connection closed after).
 type Route = (String, u16, String, Option<Vec<u8>>);
 
+/// A Debian package (an `ar` archive) whose files (its `data.tar`, plain as Ubuntu's kernel packages have it) are
+/// these: `(path, what)`.
+fn deb(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(vec![]);
+    for (path, what) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(what.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        tar.append_data(&mut h, path, *what).unwrap();
+    }
+    let data = tar.into_inner().unwrap();
+    let mut a = b"!<arch>\n".to_vec();
+    for (name, b) in [("debian-binary", &b"2.0\n"[..]), ("control.tar", b"odd"), ("data.tar", &data)] {
+        a.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, b.len()).into_bytes());
+        a.extend_from_slice(b);
+        if b.len() % 2 == 1 { a.push(b'\n') }
+    }
+    a
+}
+
+/// The architecture in Ubuntu's packages' names.
+const DEB_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+
+/// Ubuntu's archive as a test's own (`SUPERCI_HOST_UBUNTU`) with a kernel of its own pinned (`SUPERCI_HOST_KERNEL`,
+/// `9.9-test`): its two packages these (each `(file's bytes, served's)`: one served otherwise is not the one pinned),
+/// a status of their own when not 200.
+fn ubuntu_of(kernel: (Vec<u8>, Vec<u8>, u16), modules: (Vec<u8>, Vec<u8>, u16)) -> [(&'static str, String); 2] {
+    let hex = |b: &[u8]| sha(b).trim_start_matches("sha256:").to_string();
+    let (image, mods) = (format!("/linux-image-unsigned-9.9-test_9.9.1_{DEB_ARCH}.deb"), format!("/linux-modules-9.9-test_9.9.1_{DEB_ARCH}.deb"));
+    let pin = format!("9.9-test 9.9.1 {} {}", hex(&kernel.0), hex(&modules.0));
+    let at = registry(vec![(image, kernel.2, String::new(), Some(kernel.1)), (mods, modules.2, String::new(), Some(modules.1))], None, "");
+    [("SUPERCI_HOST_UBUNTU", at), ("SUPERCI_HOST_KERNEL", pin)]
+}
+
+/// GitHub's kernel's packages as tests have them: `a kernel`, and its modules' overlayfs.
+fn kernel_debs() -> (Vec<u8>, Vec<u8>) {
+    (deb(&[("./boot/vmlinuz-9.9-test", b"a kernel")]), deb(&[("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay")]))
+}
+
+/// The archive every test's program is given (`ended`, `within`), unless it says another.
+fn ubuntu() -> &'static [(&'static str, String); 2] {
+    static ONE: std::sync::OnceLock<[(&'static str, String); 2]> = std::sync::OnceLock::new();
+    ONE.get_or_init(|| { let (k, m) = kernel_debs(); ubuntu_of((k.clone(), k, 200), (m.clone(), m, 200)) })
+}
+
 /// A registry of a test's own (`SUPERCI_HOST_REGISTRY`): each path's answer, others 404. With `token`, a path is
 /// answered only with that bearer token, else with `challenge` (401); `/token` gives the token, `/wrong` another, `/empty` none.
 fn registry(routes: Vec<Route>, token: Option<&'static str>, challenge: &'static str) -> String {
@@ -1343,7 +1389,7 @@ fn image_routes(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool) ->
 /// A VM kit whose VM never starts (its Cloud Hypervisor fails at once).
 fn failing_kit() -> std::path::PathBuf {
     let kit = temp("kit");
-    for f in ["vmlinux", "superci-init", "mke2fs"] { std::fs::write(kit.join(f), b"x").unwrap() }
+    for f in ["superci-init", "mke2fs"] { std::fs::write(kit.join(f), b"x").unwrap() }
     std::fs::write(kit.join("cloud-hypervisor"), "#!/bin/sh\necho no VM here >&2\nexit 1\n").unwrap();
     std::fs::set_permissions(kit.join("cloud-hypervisor"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     kit
@@ -1385,15 +1431,19 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let (code, said) = disk(&reg, &folder, &app);
     assert!(cut.load(std::sync::atomic::Ordering::SeqCst), "{said}");
     assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
-        && said.contains("Unpacking 2 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
-    assert!(folder.join("blobs").join(sha(b"layer one").replace(':', "-")).is_file() && std::fs::read_dir(folder.join("disks")).unwrap().count() == 0);
+        && said.contains("Unpacking 4 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
+    // (No disk; GitHub's kernel beside where it would be, the builder's too.)
+    let disks: Vec<String> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(folder.join("blobs").join(sha(b"layer one").replace(':', "-")).is_file() && disks.len() == 1 && disks[0].ends_with(".ext4.kernel"), "{disks:?}");
+    let kernel = folder.join("disks").join(&disks[0]);
+    assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"a kernel".to_vec(), b"overlay".to_vec()));
     // Again: what is kept is not fetched (a registry with no layers serves it as well).
     let manifests: Vec<Route> = images().into_iter().filter(|r| !r.0.contains("/blobs/")).collect();
     let (_, said) = disk(&registry(manifests, None, ""), &folder, &app);
-    assert!(said.contains("Unpacking 2 layers in a VM."), "{said}");
+    assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
     // Behind a registry's token, as GitHub's and Docker Hub's are (anonymous, for public images).
     let (_, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#), &temp("token"), &app);
-    assert!(said.contains("Unpacking 2 layers in a VM."), "{said}");
+    assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
 
     // A job's disk beside it beyond the room: refused before a layer is pulled, saying the slim image's size.
     let (code, said) = disk(&reg, &temp("room"), &["--image=reg.example/acme/app:1", "--job-disk-gb=16000"]);
@@ -1443,7 +1493,7 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let digest = images().into_iter().find(|r| r.0.starts_with("/v2/acme/app/manifests/sha256")).unwrap().0.rsplit('/').next().unwrap().to_string();
     for image in ["alpine:3", "acme/app", &format!("reg.example/acme/app@{digest}"), "localhost:5000/acme/app:1"] {
         let (_, said) = disk(&reg, &temp("named"), &[&format!("--image={image}"), "--job-disk-gb=1"]);
-        assert!(said.contains(&format!("Pulling {image}.")) && said.contains("Unpacking 2 layers in a VM."), "{image}: {said}");
+        assert!(said.contains(&format!("Pulling {image}.")) && said.contains("Unpacking 4 layers in a VM."), "{image}: {said}");
     }
 }
 
@@ -1455,10 +1505,10 @@ fn saying_kit(said: &str) -> std::path::PathBuf {
     kit
 }
 
-/// Disks left by 0.23.3. Only Slim needs a new disk to include the runner's ICU package.
+/// Disks left by 0.23.3, without GitHub's kernel (nor, Slim's, the runner's ICU package): made again, then reused.
 #[cfg(target_os = "linux")]
 #[test]
-fn slim_rebuilds_an_old_disk_without_icu_and_full_keeps_its_disk() {
+fn disks_made_before_githubs_kernel_are_made_again() {
     let free = disk_test_space();
     let reg = registry(images(), None, "");
     for (image, tag) in [("slim", "act-26.04"), ("full", "full-26.04")] {
@@ -1475,13 +1525,10 @@ fn slim_rebuilds_an_old_disk_without_icu_and_full_keeps_its_disk() {
             assert_eq!(code, Some(0), "{said}");
             std::path::PathBuf::from(said.lines().find(|line| line.ends_with(".ext4")).unwrap())
         };
-        let current = if image == "slim" {
-            let made = disk(&saying_kit("build: /dev/vda made, 2 files"));
-            assert_ne!(made, old);
-            made
-        } else { old };
+        let made = disk(&saying_kit("build: /dev/vda made, 2 files"));
+        assert!(made != old && !old.exists(), "{image}");
         // Reusing a suitable disk must work even when no VM can start to make one.
-        assert_eq!(disk(&failing_kit()), current);
+        assert_eq!(disk(&failing_kit()), made);
     }
 }
 
@@ -1507,7 +1554,8 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     assert!(made.ends_with(".ext4") && std::path::Path::new(&made).is_file(), "{said}");
     let mut disks: Vec<String> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     disks.sort();
-    let mut want = vec!["running.ext4".to_string(), std::path::Path::new(&made).file_name().unwrap().to_string_lossy().to_string()];
+    let name = std::path::Path::new(&made).file_name().unwrap().to_string_lossy().to_string();
+    let mut want = vec!["running.ext4".to_string(), format!("{name}.kernel"), name];
     want.sort();
     assert_eq!(disks, want);
     assert!(!folder.join("blobs/sha256-old").exists() && folder.join("blobs").join(sha(b"layer one").replace(':', "-")).exists());
@@ -1585,16 +1633,16 @@ fn every_step_of_an_images_disk_made_failing_is_said() {
 
 #[cfg(target_os = "linux")]
 /// What a kit is made of in a test (`SUPERCI_HOST_CARRIED`, `SUPERCI_HOST_FETCHED`): carried files of its own, and a
-/// Cloud Hypervisor that fails at once and a kernel, fetched from a server of its own (`change` changing its answers).
+/// Cloud Hypervisor that fails at once, fetched from a server of its own (`change` changing its answers).
 fn kit_parts(change: impl Fn(&mut Route)) -> [(&'static str, String); 3] {
     let carried = temp("carried");
     for f in ["superci-init", "mke2fs", "mke2fs.LICENSES"] { std::fs::write(carried.join(f), b"x").unwrap() }
-    let (ch, kernel) = (b"#!/bin/sh\necho no VM here >&2\nexit 1\n".to_vec(), b"a kernel".to_vec());
-    let mut routes: Vec<Route> = vec![("/ch".into(), 200, String::new(), Some(ch.clone())), ("/vmlinux".into(), 200, String::new(), Some(kernel.clone()))];
+    let ch = b"#!/bin/sh\necho no VM here >&2\nexit 1\n".to_vec();
+    let mut routes: Vec<Route> = vec![("/ch".into(), 200, String::new(), Some(ch.clone()))];
     routes.iter_mut().for_each(change);
     let at = registry(routes, None, "");
     let hex = |b: &[u8]| sha(b).trim_start_matches("sha256:").to_string();
-    [("SUPERCI_HOST_KIT", String::new()), ("SUPERCI_HOST_CARRIED", carried.display().to_string()), ("SUPERCI_HOST_FETCHED", format!("cloud-hypervisor {at}/ch {}\nvmlinux {at}/vmlinux {}", hex(&ch), hex(&kernel)))]
+    [("SUPERCI_HOST_KIT", String::new()), ("SUPERCI_HOST_CARRIED", carried.display().to_string()), ("SUPERCI_HOST_FETCHED", format!("cloud-hypervisor {at}/ch {}", hex(&ch)))]
 }
 
 #[cfg(target_os = "linux")]
@@ -1609,23 +1657,23 @@ fn a_kit_is_made_of_what_the_program_carries_and_what_it_fetches_checked_by_its_
     // Made in the computer's folder, for this version: its VM (one that fails here) is started from it.
     let folder = temp("kit-made");
     let (code, said) = disk(&folder, &kit_parts(|_| {}));
-    assert!(code == Some(1) && said.contains("Getting the VM's programs.") && said.contains("Unpacking 2 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
+    assert!(code == Some(1) && said.contains("Getting the VM's programs.") && said.contains("Unpacking 4 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
     let kit = folder.join("kit").join(env!("CARGO_PKG_VERSION"));
     let mut files: Vec<String> = std::fs::read_dir(&kit).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     files.sort();
-    assert_eq!(files, ["cloud-hypervisor", "mke2fs", "mke2fs.LICENSES", "superci-init", "vmlinux"]);
+    assert_eq!(files, ["cloud-hypervisor", "mke2fs", "mke2fs.LICENSES", "superci-init"]);
     // Made already: nothing fetched again (from a server that has nothing now).
     let (_, said) = disk(&folder, &kit_parts(|r| r.1 = 404));
-    assert!(said.contains("Unpacking 2 layers in a VM."), "{said}");
+    assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
     // A build carrying no VM programs, a file not there, and one not the one pinned: each said, nothing half-fetched kept.
     let (code, said) = disk(&temp("kit-none"), &[("SUPERCI_HOST_KIT", String::new()), ("SUPERCI_HOST_CARRIED", temp("carried-none").display().to_string())]);
     assert!(code == Some(1) && said.contains("this build of superci-host carries no VM programs (./build.sh makes them)"), "{said}");
     let (code, said) = disk(&temp("kit-404"), &kit_parts(|r| if r.0 == "/ch" { r.1 = 404 }));
     assert!(code == Some(1) && said.contains("/ch: http status: 404"), "{said}");
     let folder = temp("kit-other");
-    let (code, said) = disk(&folder, &kit_parts(|r| if r.0 == "/vmlinux" { r.3 = Some(b"another kernel".to_vec()) }));
-    assert!(code == Some(1) && said.contains("/vmlinux is not the one pinned"), "{said}");
-    assert!(!folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("vmlinux.part").exists() && !folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("vmlinux").exists());
+    let (code, said) = disk(&folder, &kit_parts(|r| if r.0 == "/ch" { r.3 = Some(b"another program".to_vec()) }));
+    assert!(code == Some(1) && said.contains("/ch is not the one pinned"), "{said}");
+    assert!(!folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("cloud-hypervisor.part").exists() && !folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("cloud-hypervisor").exists());
 }
 
 /// A job's cache node with its Docker Hub mirror (`superci-host cache-node`), Docker Hub being this registry: it, its

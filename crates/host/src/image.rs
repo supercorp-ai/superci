@@ -95,10 +95,12 @@ fn manifest(reference: &str) -> Result<(Registry, String, serde_json::Value), St
 }
 
 /// An image's digest (as `pull` keeps it), its layers' size (this computer's architecture), as its registry says
-/// them (what pulling it fetches), and whether it boots with its own systemd (`boots`).
-pub fn size(reference: &str) -> Result<(String, u64, bool), String> {
+/// them (what pulling it fetches), whether it boots with its own systemd (`boots`), and the kernel it says its runner
+/// booted (`dev.superci.kernel`, SuperCI's copy of GitHub's image says it: see `kernel::Pin::said`).
+pub fn size(reference: &str) -> Result<(String, u64, bool, Option<String>), String> {
     let (_, digest, m) = manifest(reference)?;
-    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum(), boots(&m)))
+    let kernel = m["annotations"]["dev.superci.kernel"].as_str().map(str::to_string);
+    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum(), boots(&m), kernel))
 }
 
 /// Whether an image's jobs boot it with its own systemd, as GitHub's runner boots (SuperCI's copy of GitHub's image
@@ -185,7 +187,7 @@ fn fetch(reg: &mut Registry, reference: &str, d: &str, file: &Path) -> Result<()
 }
 
 /// What `body` gives kept in `file`, when its digest is `d` (`what`: it, for what is said when not).
-fn keep(mut body: impl Read, what: &str, d: &str, file: &Path) -> Result<(), String> {
+pub(crate) fn keep(mut body: impl Read, what: &str, d: &str, file: &Path) -> Result<(), String> {
     let part = file.with_extension("part");
     let mut out = std::fs::File::create(&part).step().map_err(|e| e.to_string())?;
     let (mut hash, mut b) = (Sha256::new(), vec![0; 1 << 20]);
@@ -222,13 +224,16 @@ fn serve_blobs(blobs: PathBuf) -> std::io::Result<SocketAddr> {
     Ok(at)
 }
 
-/// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image), kept
-/// in `disks` by their digests; one made already is reused. Its path.
-pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path, packages: &[&str]) -> Result<PathBuf, String> {
+/// The disk of `images` unpacked in order (the job's image, then the runner's folder from GitHub's runner image, then
+/// GitHub's kernel, `kernel`'s packages, the last), kept in `disks` by their digests, its kernel beside it; one made
+/// already is reused. Its path.
+pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path, packages: &[&str], kernel: &crate::kernel::Pin) -> Result<PathBuf, String> {
     let name = disk_name(&images.iter().map(|i| (i.digest.as_str(), i.only.as_str())).collect::<Vec<_>>(), packages, images.first().is_some_and(|i| i.boot));
     let disk = disks.join(&name);
-    if disk.exists() { return Ok(disk) }
+    // (The kernel its VMs boot, the builder's too: beside it.)
     std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;
+    crate::kernel::unpack(kernel, blobs, &crate::kernel::beside(&disk))?;
+    if disk.exists() { return Ok(disk) }
     // (Sparse, four times the layers' size and 4 GB at least: what is not written takes no room.)
     let size: u64 = images.iter().flat_map(|i| &i.layers).map(|d| std::fs::metadata(blobs.join(d.replace(':', "-"))).map_or(0, |m| m.len())).sum();
     let part = disk.with_extension("part");
@@ -237,7 +242,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only, "into": i.into, "touch": i.touch })).collect::<Vec<_>>()).collect();
     let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
-    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
+    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, kernel: crate::kernel::beside(&disk), disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
     let _ = std::fs::remove_dir_all(&dir);
     match ended.console.lines().find(|l| l.contains("build: ")) {
         Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }
@@ -245,14 +250,16 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     }
 }
 
-/// What an image's disk leaves behind once a newer one is made: the other disks (but those a running job boots from,
-/// named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and the layers of no image in use.
+/// What an image's disk leaves behind once a newer one is made: the other disks and their kernels (but those a running
+/// job boots from, named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and the layers of
+/// no image in use.
 pub fn tidy(disk: &Path, images: &[Layers], blobs: &Path, jobs: &Path) {
     let used: Vec<String> = std::fs::read_dir(jobs).into_iter().flatten().flatten()
         .filter_map(|e| std::fs::read_to_string(e.path().join("job.json")).ok())
         .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["disk"].as_str().map(str::to_string))).collect();
     std::fs::read_dir(disk.parent().unwrap_or(disk)).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
-        if p != disk && !used.iter().any(|u| Path::new(u) == p) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
+        let kept = |d: &Path| p == d || p == crate::kernel::beside(d);
+        if !kept(disk) && !used.iter().any(|u| kept(Path::new(u))) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
     });
     let keep: Vec<String> = images.iter().flat_map(|i| &i.layers).map(|d| d.replace(':', "-")).collect();
     std::fs::read_dir(blobs).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {

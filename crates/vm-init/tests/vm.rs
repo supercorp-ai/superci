@@ -1,23 +1,26 @@
-//! Real VMs on a job's network (Linux with KVM): Cloud Hypervisor booting superci-init from a virtio-fs root, its
-//! network device served by superci-net over vhost-user, the job this test's own binary run again inside (`in_the_vm`).
-//! Needs `SUPERCI_VM_KIT`: a folder with `cloud-hypervisor`, `vmlinux` and `virtiofsd` (CI's vm-kit step).
+//! Real VMs on a job's network (Linux with KVM): Cloud Hypervisor booting GitHub's kernel and superci-init from a root
+//! disk (ext4, which that kernel has built in: made from a folder for each VM), its network device served by
+//! superci-net over vhost-user, the job this test's own binary run again inside (`in_the_vm`).
+//! Needs `SUPERCI_VM_KIT`: a folder with `cloud-hypervisor`, the kernel `vmlinuz`, the modules superci-init loads first
+//! (`modules/`) and the kernel's packages (`ubuntu/`) (CI's vm-kit step).
 //!
 //! Measured runs measure the VM's init too: its probes write where `SUPERCOV_RUST_EVIDENCE_DIR*` say as it runs, so
 //! the root has those folders at their own paths, the values reach init on the kernel's command line, and what the VM
-//! wrote is moved to the real folders when it ends (each under a process id of its own: every VM's init is pid 1).
+//! wrote is read off its root disk when it ends and moved to the real folders (each under a process id of its own:
+//! every VM's init is pid 1).
 #![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use superci_net::{own_addresses, pair, vhost, Settings, Stack};
 
 /// The kit's folder, or none (then the test is skipped, unless this run skips nothing).
 fn kit() -> Option<PathBuf> {
-    let kit = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| ["cloud-hypervisor", "vmlinux", "virtiofsd"].iter().all(|f| k.join(f).exists()));
+    let kit = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| ["cloud-hypervisor", "vmlinuz", "modules", "ubuntu"].iter().all(|f| k.join(f).exists()));
     if kit.is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no VM kit here (SUPERCI_VM_KIT), and this run skips nothing") }
     kit
 }
@@ -65,20 +68,33 @@ fn carry_evidence(root: &Path) {
 }
 
 /// What a VM is given besides its root: its disks (each writable or not), and values for its init (on the kernel's
-/// command line).
+/// command line); `bare`: its root without the kit's modules.
 #[derive(Default, Clone)]
-struct Given { disks: Vec<(PathBuf, bool)>, env: Vec<String>, most_s: u64 }
+struct Given { disks: Vec<(PathBuf, bool)>, env: Vec<String>, most_s: u64, bare: bool }
 
-/// A VM booted from `root` on the network device at `net` (none: without one), until it ends (a minute at most):
-/// what its console said.
+/// e2fsprogs' own program `name` (the computer's).
+fn e2fs(name: &str) -> Command {
+    let mut c = Command::new(name);
+    c.env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin");
+    c
+}
+
+/// A VM booted from `root` (a disk made of it, after the disks given: the kit's modules in `/modules`) on the network
+/// device at `net` (none: without one), until it ends (a minute at most): what its console said.
 fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) -> Vec<String> {
-    let fs = dir.join("fs.sock");
-    let _ = std::fs::remove_file(&fs);
-    let virtiofsd = Command::new(kit.join("virtiofsd"))
-        .args(["--sandbox=none", "--cache=auto", "--rlimit-nofile=0", "--log-level=error", "--socket-path"]).arg(&fs).arg("--shared-dir").arg(root)
-        .spawn().unwrap();
+    let modules = root.join("modules");
+    if !given.bare {
+        std::fs::create_dir_all(&modules).unwrap();
+        for m in std::fs::read_dir(kit.join("modules")).unwrap().flatten() { std::fs::copy(m.path(), modules.join(m.file_name())).unwrap(); }
+    }
+    // (Its size: the files', and a GB besides for what the VM writes; sparse.)
+    fn size(p: &Path) -> u64 { std::fs::symlink_metadata(p).map_or(0, |m| if m.is_dir() { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| size(&e.path())).sum() } else { m.len() }) }
+    let disk = dir.join("root.raw");
+    let _ = std::fs::remove_file(&disk);
+    let made = e2fs("mke2fs").args(["-q", "-F", "-t", "ext4", "-d"]).arg(root).arg(&disk).arg(format!("{}M", (size(root) >> 20) + 1024)).output().unwrap();
+    assert!(made.status.success(), "the root's disk: {}", String::from_utf8_lossy(&made.stderr));
+    let root_at = format!("/dev/vd{}", (b'a' + given.disks.len() as u8) as char);
     let t = Instant::now();
-    while !fs.exists() { assert!(t.elapsed() < Duration::from_secs(10), "virtiofsd's socket"); std::thread::sleep(Duration::from_millis(20)) }
     // (The measured run's values, for init: the kernel gives it what it does not know as its environment.)
     let measured: String = evidence().iter().chain(&[("SUPERCOV_CONTAINER".to_string(), "1".to_string())]).filter(|_| !evidence().is_empty())
         .map(|(k, v)| format!(" {k}={v}")).chain(given.env.iter().map(|e| format!(" {e}"))).collect();
@@ -93,13 +109,16 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     }
     let results = std::env::var_os("SUPERCOV_STRONG_RESULTS");
     if results.is_some() { measured.push_str(" SUPERCOV_STRONG_RESULTS=/.mutant"); }
+    // (KVM in the VM too, where this computer's lets it: as GitHub's runners have it, and superci-host gives it.)
+    let nested = ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"].iter().any(|f| std::fs::read_to_string(f).is_ok_and(|v| matches!(v.trim(), "Y" | "1")));
     let mut ch = Command::new(kit.join("cloud-hypervisor"));
-    ch.args(["--kernel", &kit.join("vmlinux").to_string_lossy()])
-        .args(["--cmdline", &format!("console=ttyS0 quiet panic=-1 root=superci rootfstype=virtiofs rw init=/init{measured}")])
-        .args(["--cpus", "boot=2", "--memory", "size=512M,shared=on", "--fs", &format!("tag=superci,socket={},num_queues=1,queue_size=512", fs.display())])
+    ch.args(["--kernel", &kit.join("vmlinuz").to_string_lossy()])
+        .args(["--cmdline", &format!("console=ttyS0 quiet panic=-1 root={root_at} rootfstype=ext4 rw init=/init{measured}")])
+        .args(["--cpus", &format!("boot=2{}", if nested { ",nested=on" } else { "" }), "--memory", "size=1024M,shared=on"])
         .args(["--serial", "tty", "--console", "off"]);
     if let Some(net) = net { ch.args(["--net", &format!("vhost_user=true,socket={},num_queues=2,queue_size=256", net.display())]); }
-    if !given.disks.is_empty() { ch.arg("--disk").args(given.disks.iter().map(|(d, rw)| format!("path={},image_type=raw,readonly={}", d.display(), if *rw { "off" } else { "on" }))); }
+    let disks = given.disks.iter().cloned().chain([(disk.clone(), true)]);
+    ch.arg("--disk").args(disks.map(|(d, rw)| format!("path={},image_type=raw,readonly={}", d.display(), if rw { "off" } else { "on" })));
     let mut ch = ch.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // (What Cloud Hypervisor itself says, among the console's lines: why a VM did not start.)
     let errors = BufReader::new(ch.stderr.take().unwrap());
@@ -116,7 +135,20 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     lines.extend(errors.join().unwrap());
     eprintln!("cloud-hypervisor ended {} after {:.2} s", ch.wait().unwrap(), t.elapsed().as_secs_f64());
     watch.join().unwrap();
-    stop(virtiofsd);
+    // (What the VM wrote for the measured run, read off its disk into the root's folders: each evidence folder, and the
+    // mutant's results.)
+    let off = dir.join("off");
+    for (_, at) in evidence() {
+        let _ = std::fs::remove_dir_all(&off);
+        std::fs::create_dir_all(&off).unwrap();
+        e2fs("debugfs").args(["-R", &format!("rdump {at} {}", off.display())]).arg(&disk).output().unwrap();
+        let name = Path::new(&at).file_name().unwrap();
+        for f in std::fs::read_dir(off.join(name)).into_iter().flatten().flatten() { std::fs::rename(f.path(), root.join(at.trim_start_matches('/')).join(f.file_name())).unwrap() }
+    }
+    for suffix in [".reached", ".timeouts.jsonl"] {
+        e2fs("debugfs").args(["-R", &format!("dump /.mutant{suffix} {}", root.join(format!(".mutant{suffix}")).display())]).arg(&disk).output().unwrap();
+    }
+    let _ = std::fs::remove_file(&disk);
     if let Some(results) = results {
         for suffix in [".reached", ".timeouts.jsonl"] {
             let from = root.join(format!(".mutant{suffix}"));
@@ -130,11 +162,6 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     }
     carry_evidence(root);
     lines
-}
-
-fn stop(mut c: Child) {
-    let _ = c.kill();
-    let _ = c.wait();
 }
 
 /// A job's network: the stack, and the VM's end of it served over vhost-user at `dir/net.sock` (once per VM).
@@ -211,7 +238,7 @@ fn a_job_in_a_vm_gets_its_config_once_the_internet_and_nothing_else() {
 
     let start = Instant::now();
     let lines = network.boot(&kit, &dir, &root);
-    assert!(said(&lines, "network: 10.0.2.15/24 through 10.0.2.2"), "{lines:#?}");
+    assert!(said(&lines, "modules: overlay") && said(&lines, "network: 10.0.2.15/24 through 10.0.2.2"), "{lines:#?}");
     assert!(said(&lines, "running /check"));
     assert!(said(&lines, "check: config again: HTTP/1.1 410 Gone"));
     assert!(said(&lines, "check: 192.168.1.1:80 refused") && said(&lines, "check: 10.255.0.1:80 refused"));
@@ -239,8 +266,23 @@ fn a_vm_without_a_network_says_so_and_ends_without_a_job() {
     let Some(kit) = kit() else { return };
     let dir = folder("alone");
     let root = root(&dir);
+    // (Nor any module to load first: none said.)
+    let lines = boot(&kit, &dir, &root, None, &Given { bare: true, ..Given::default() });
+    assert!(said(&lines, "network: not set") && said(&lines, "no job: no config") && said(&lines, "power off") && !said(&lines, "modules:"), "{lines:#?}");
+}
+
+/// The modules superci-init loads first (GitHub's kernel's overlayfs), each said: one loaded already as loaded, one
+/// that is no module with why.
+#[test]
+fn the_modules_superci_init_loads_first_are_said_each() {
+    let Some(kit) = kit() else { return };
+    let dir = folder("modules");
+    let root = root(&dir);
+    std::fs::create_dir_all(root.join("modules")).unwrap();
+    std::fs::copy(kit.join("modules/overlay.ko.zst"), root.join("modules/overlay2.ko.zst")).unwrap();
+    std::fs::write(root.join("modules/zz.ko"), b"no module").unwrap();
     let lines = boot(&kit, &dir, &root, None, &Given::default());
-    assert!(said(&lines, "network: not set") && said(&lines, "no job: no config") && said(&lines, "power off"), "{lines:#?}");
+    assert!(said(&lines, "modules: overlay, overlay2, zz not loaded (Exec format error") && said(&lines, "power off"), "{lines:#?}");
 }
 
 #[test]
@@ -334,6 +376,18 @@ fn layer(entries: &[(&str, char, &[u8])]) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
+/// A Debian package (an `ar` archive) of these members: `debian-binary`, then its files' `data.tar.gz` as Ubuntu's
+/// kernel packages have theirs (plain there).
+fn deb(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut a = b"!<arch>\n".to_vec();
+    for (name, b) in members {
+        a.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, b.len()).into_bytes());
+        a.extend_from_slice(b);
+        if b.len() % 2 == 1 { a.push(b'\n') }
+    }
+    a
+}
+
 /// A server on the computer's own address the job's network lets through to: each path's answer, `/closed` closing
 /// before it says anything, any other path not found. Its address.
 fn layers(here: std::net::Ipv4Addr, served: Vec<(&'static str, Vec<u8>)>) -> SocketAddrV4 {
@@ -423,7 +477,7 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     let at = layers(here, image_layers(&std::fs::read(&mke2fs).unwrap()));
     let (image, own) = (disk(&dir, "image.raw", 128), disk(&dir, "own.raw", 128));
     let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![], most_s: 0 });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![], most_s: 0, bare: false });
     network.stack.stop();
     for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 26 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
@@ -478,7 +532,7 @@ fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(Socket
     let at = layers(here, served);
     let (image, own) = (disk(&dir, "image.raw", 64), disk(&dir, "own.raw", 64));
     let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0 });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0, bare: false });
     network.stack.stop();
     assert!(said(&lines, "power off"), "{lines:#?}");
     Some((lines, image))
@@ -507,6 +561,7 @@ IFS= read -r dns < /etc/resolv.conf
 case "$*" in
     *"update -qq") exit 0 ;;
     *"libicu78") echo installed > /installed ;;
+    *"install -y --no-install-recommends kmod") echo kmod > /installed ;;
     *) exit 7 ;;
 esac
 "#;
@@ -540,6 +595,14 @@ esac
 
     let (lines, _) = build_with("apt-no-shell", layer(&[]), "libicu78", vec![]);
     assert!(said(&lines, "apt: No such file or directory"), "{lines:#?}");
+
+    // Kernel modules put there without depmod to index them: Ubuntu's kmod installed with the image's apt (here a
+    // stand-in that installs nothing: said not indexed, the disk made all the same).
+    let mut with_modules = entries.clone();
+    with_modules.extend([("usr/", 'd', b"".as_slice()), ("usr/lib/", 'd', b"".as_slice()), ("usr/lib/modules/", 'd', b"".as_slice()), ("usr/lib/modules/1.0/", 'd', b"".as_slice())]);
+    let (lines, disk) = make("apt-kmod", vec![("/1.tar.gz", layer(&with_modules))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+    assert!(said(&lines, "modules of 1.0: not indexed (the image has no depmod)") && said(&lines, "build: /dev/vda made"), "{lines:#?}");
+    assert_eq!(debugfs(&disk, "cat /installed"), "kmod\n");
 }
 
 /// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it
@@ -598,7 +661,8 @@ fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
         ("missing", vec![], Box::new(|at| build(at, &["/missing"])), "/missing: HTTP/1.1 404 Not Found"),
         // (A job whose disk was not made is not run.)
         ("not-run", vec![], Box::new(|at| { let mut c = build(at, &["/missing"]); c["run"] = serde_json::json!(["/init"]); c }), "no job: its disk was not made"),
-        ("junk", junk("/1.tar.gz"), Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: unexpected end of file"),
+        ("junk", junk("/1.tar.gz"), Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: failed to read entire block"),
+        ("deb-without-files", vec![("/1.deb", deb(&[("debian-binary", b"2.0\n".to_vec())]))], Box::new(|at| build(at, &["/1.deb"])), "/1.deb: a Debian package without data.tar"),
         ("link", vec![("/1.tar.gz", layer(&[("k", 'l', b"missing")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: k to missing: No such file or directory"),
         ("under-a-file", vec![("/1.tar.gz", layer(&[("p", 'f', b"p"), ("p/x", 'f', b"x")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: p/x: failed to unpack `/image/p/x`: failed to unpack `p/x` into `/image/p/x`: Not a directory"),
         ("no-base", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vdz", "own": "/dev/vdb" } })), "root: /dev/vdz not mounted at /lower"),
@@ -609,6 +673,33 @@ fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
     by_four(cases, |(name, served, config, says)| {
         let (lines, _) = make(name, served, config, vec![]).unwrap();
         assert!(said(&lines, says), "{says}: {lines:#?}");
+    });
+}
+
+/// Kernel modules a layer puts in the image (a Debian package's files, as GitHub's kernel's packages are) are indexed
+/// by the image's own depmod (GitHub's runner's own, `a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots`):
+/// those with an index already kept as they are; an image without depmod said, its disk made all the same; a depmod
+/// that fails or cannot run, said, and the disk not made.
+#[test]
+fn kernel_modules_a_layer_puts_in_the_image_are_indexed_by_its_own_depmod() {
+    let Some(mke2fs) = mke2fs() else { return };
+    let tool = std::fs::read(&mke2fs).unwrap();
+    let image = move |depmod: Option<&[u8]>| {
+        let mut files: Vec<(&str, char, &[u8])> = vec![("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("usr/", 'd', b""), ("usr/lib/", 'd', b""), ("usr/lib/modules/", 'd', b""),
+            ("usr/lib/modules/1.0/", 'd', b""), ("usr/lib/modules/1.0/m.ko", 'f', b"m"), ("usr/lib/modules/2.0/", 'd', b""), ("usr/lib/modules/2.0/modules.dep", 'f', b"")];
+        if let Some(d) = depmod { files.extend([("usr/sbin/", 'd', &b""[..]), ("usr/sbin/depmod", 'x', d)]) }
+        vec![("/1.deb", deb(&[("debian-binary", b"2.0\n".to_vec()), ("data.tar.gz", layer(&files))]))]
+    };
+    let cases: Vec<(&str, Option<Vec<u8>>, &str)> = vec![
+        ("modules-unindexed", None, "modules of 1.0: not indexed (the image has no depmod)"),
+        ("modules-failing", Some(tool), "build: depmod 1.0: "),
+        ("modules-not-run", Some(b"not a program".to_vec()), "build: depmod: Exec format error"),
+    ];
+    if kit().is_none() { return }
+    by_four(cases, move |(name, depmod, says)| {
+        let (lines, _) = make(name, image(depmod.as_deref()), |at| build(at, &["/1.deb"]), vec![]).unwrap();
+        assert!(said(&lines, says) && !said(&lines, "modules of 2.0"), "{says}: {lines:#?}");
+        assert_eq!(said(&lines, "build: /dev/vda made"), name == "modules-unindexed", "{lines:#?}");
     });
 }
 
@@ -685,7 +776,7 @@ fn systemd_image() -> Option<Vec<u8>> {
         let dir = folder("systemd-image");
         let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
         std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
  && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
 "#)).unwrap();
@@ -705,9 +796,21 @@ RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysc
     }).clone()
 }
 
+/// GitHub's kernel's two packages from the kit (`ubuntu/`), served as an image's last layers are: the kernel's, its
+/// modules'; and the kernel's version.
+fn kernel_layers(kit: &Path) -> (Vec<(&'static str, Vec<u8>)>, String) {
+    let file = |what: &str| std::fs::read_dir(kit.join("ubuntu")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|f| f.starts_with(what)).unwrap();
+    let modules = file("linux-modules-");
+    let version = modules.trim_start_matches("linux-modules-").split('_').next().unwrap().to_string();
+    let read = |f: String| std::fs::read(kit.join("ubuntu").join(f)).unwrap();
+    (vec![("/kernel.deb", read(file("linux-image-"))), ("/modules.deb", read(modules))], version)
+}
+
 /// The job's script for a systemd boot: what a job relies on at GitHub, each said on a line of its own.
 const SYSTEMD_JOB: &str = r#"for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done
-echo "pid1=$(cat /proc/1/comm)"
+echo "pid1=$(cat /proc/1/comm) kernel=$(uname -r) kvm=$([ -c /dev/kvm ] && echo yes || echo no)"
+echo "apparmor=$(cat /sys/module/apparmor/parameters/enabled) profiles=$(grep -c . /sys/kernel/security/apparmor/profiles)"
+modprobe br_netfilter && echo "modprobe=$(lsmod | grep -c '^br_netfilter ')"
 echo "docker=$(docker info --format '{{.CgroupDriver}} {{.RegistryConfig.Mirrors}}')"
 systemctl start hello && echo "hello=$(cat /run/hello)"
 echo "nofile=$(ulimit -n) maps=$(sysctl -n vm.max_map_count)"
@@ -716,23 +819,28 @@ echo "failed=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\
 echo "masked=$(systemctl show -p LoadState --value serial-getty@ttyS0.service systemd-networkd.service | grep . | tr '\n' ,)"
 systemctl is-active -q docker || journalctl -b --no-pager -u docker -u containerd | tail -n 30
 journalctl -b -q --no-pager -n 1 >/dev/null && echo journal=yes
-mkdir /c && cp -L --parents /bin/true $(ldd /bin/true | grep -o '/[^ ]*') /c && tar -C /c -c . | docker import - t >/dev/null && docker run --rm --network none t /bin/true && echo container=ran
+mkdir /c && cp -L --parents /bin/true $(ldd /bin/true | grep -o '/[^ ]*') /c && tar -C /c -c . | docker import - t >/dev/null && docker run --rm t /bin/true && echo container=ran
+echo "nat=$(iptables -t nat -S DOCKER >/dev/null 2>&1 && echo docker)"
 exit 3"#;
 
 /// A job on an image with systemd, asked to boot it: systemd becomes PID 1 and the job its unit, with what GitHub's
-/// runner has when a job starts (Docker with the computer's mirror and systemd's cgroups, a unit started on asking,
-/// the image's sysctls, GitHub's limits, D-Bus, journald, logind, no unit failed, masked what is the cloud's); a
-/// container runs; the job's exit is said and the VM powers off; the job starts soon after systemd does.
+/// runner has when a job starts (GitHub's kernel, its modules found by modprobe, KVM where the computer's lets it,
+/// AppArmor's profiles loaded, Docker with the computer's mirror and systemd's cgroups, its own bridge and NAT, a unit
+/// started on asking, the image's sysctls, GitHub's limits, D-Bus, journald, logind, no unit failed, masked what is the
+/// cloud's); a container runs on Docker's network; the job's exit is said and the VM powers off; the job starts soon
+/// after systemd does.
 #[test]
 fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
     let (Some(kit), Some(mke2fs), Some(image)) = (kit(), mke2fs(), systemd_image()) else { return };
     let dir = folder("systemd");
     let root = disk_root(&dir, &mke2fs);
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
-    let at = layers(here, vec![("/1.tar.gz", image)]);
-    let (base, own) = (disk(&dir, "image.raw", 2048), disk(&dir, "own.raw", 2048));
+    let (kernel, version) = kernel_layers(&kit);
+    let at = layers(here, [vec![("/1.tar.gz", image)], kernel].concat());
+    let (base, own) = (disk(&dir, "image.raw", 4096), disk(&dir, "own.raw", 2048));
+    let url = |p: &str| serde_json::json!({ "url": format!("http://{at}{p}") });
     let config = serde_json::json!({
-        "build": { "disk": "/dev/vda", "layers": [{ "url": format!("http://{at}/1.tar.gz") }] },
+        "build": { "disk": "/dev/vda", "layers": [url("/1.tar.gz"), url("/kernel.deb"), url("/modules.deb")] },
         "root": { "base": "/dev/vda", "own": "/dev/vdb" },
         "run": ["/bin/bash", "-c", SYSTEMD_JOB],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
@@ -740,12 +848,16 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
         "docker": { "registry-mirrors": ["http://169.254.169.254:83"], "insecure-registries": ["169.254.169.254:83"] },
     });
     let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], env: vec![], most_s: 240 });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], env: vec![], most_s: 240, bare: false });
     network.stack.stop();
-    for s in ["systemd from here on", "running /bin/bash", "pid1=systemd", "docker=systemd [http://169.254.169.254:83/]", "hello=started", "nofile=65536 maps=1048576",
-        "active=active,active,active,active,", "failed=\n", "masked=masked,masked,", "journal=yes", "container=ran", "ended: exit status: 3", "power off"] {
+    let nested = ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"].iter().any(|f| std::fs::read_to_string(f).is_ok_and(|v| matches!(v.trim(), "Y" | "1")));
+    let first = format!("pid1=systemd kernel={version} kvm={}", if nested { "yes" } else { "no" });
+    for s in ["modules: overlay", &format!("modules of {version}: indexed"), "systemd from here on", "running /bin/bash", &first, "apparmor=Y profiles=", "modprobe=1",
+        "docker=systemd [http://169.254.169.254:83/]", "hello=started", "nofile=65536 maps=1048576", "active=active,active,active,active,", "failed=\n", "masked=masked,masked,",
+        "journal=yes", "container=ran", "nat=docker", "ended: exit status: 3", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
+    assert!(!said(&lines, "profiles=0"), "{lines:#?}");
     // (Soon after systemd starts: its own start, without the cloud's, before the job's.)
     // (From superci-init's own words on: systemd may have written its terminal's codes before them on that line.)
     let at_line = |what: &str| mended(&lines).lines().find(|l| l.contains(what)).and_then(|l| l.split_once("superci-init [")?.1.split_once("s]")?.0.parse::<f64>().ok()).unwrap();
@@ -793,7 +905,7 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).unwrap();
     let at = layers(here, served('x'));
     let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env: vec!["SUPERCI_INIT_FAULTS=1".into()], most_s: 30 });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env: vec!["SUPERCI_INIT_FAULTS=1".into()], most_s: 30, bare: false });
     network.stack.stop();
     assert!(said(&lines, "systemd from here on") && !said(&lines, "running /sbin/tool"), "{lines:#?}");
     // (Up to systemd's start: the program in its place ending, the VM may start again.)

@@ -19,6 +19,9 @@ LEFT_OUT = [
     "var/lib/waagent", "var/lib/cloud", "var/lib/docker", "var/lib/containerd", "var/log", "var/tmp", "var/cache/apt/archives",
     "etc/ssh/ssh_host_*", "etc/machine-id", "var/lib/dbus/machine-id", "etc/hostname", "etc/hosts", "etc/resolv.conf",
     "var/lib/systemd/random-seed", "var/lib/sudo",
+    # The kernel's modules (and /boot, above): a computer gets the kernel this runner booted from Ubuntu itself, its
+    # modules with it, as the labels say (`dev.superci.kernel`).
+    "usr/lib/modules",
     # CodeQL: GitHub's CodeQL terms allow no copies given on (others' images leave it out too). A computer fetches it
     # itself from GitHub, the version GitHub's image has (see the labels).
     "opt/hostedtoolcache/CodeQL",
@@ -186,9 +189,23 @@ said = {g["group"]: g["detail"] for g in json.load(open("/imagegeneration/imaged
 image = dict(l.split(": ", 1) for l in said["Runner Image"].splitlines() if ": " in l)
 # (CodeQL as GitHub's tool cache keeps it, `<version>/<arch>`: fetched by the computer, never in the image.)
 codeql = sorted(f"{v}/{a}" for v in os.listdir("/opt/hostedtoolcache/CodeQL") for a in os.listdir(f"/opt/hostedtoolcache/CodeQL/{v}") if not a.endswith(".complete")) if os.path.isdir("/opt/hostedtoolcache/CodeQL") else []
+# (The kernel this runner booted, as Ubuntu's archive has it: its version, its packages' version, and the SHA-256s of
+# its kernel (unsigned, as a VM boots it) and its modules, for a computer to fetch and check. None found: not said.)
+release = os.uname().release
+build = run("dpkg-query", "-W", "-f=${Version}", f"linux-image-{release}") or run("dpkg-query", "-W", "-f=${Version}", f"linux-image-unsigned-{release}")
+# (Ubuntu's indexes read into a folder of their own, left out: the image keeps GitHub's apt state as it is.)
+apt = ["-o", "Dir::State::lists=/tmp/superci-apt/lists", "-o", "Dir::Cache=/tmp/superci-apt/cache"]
+for d in ("lists/partial", "cache/archives/partial"): os.makedirs(f"/tmp/superci-apt/{d}", exist_ok=True)
+subprocess.run(["apt-get", *apt, "-o", "Acquire::Retries=3", "update", "-qq"], capture_output=True, timeout=300)
+def deb_sha(package):
+    return next((l.split(": ", 1)[1] for l in run("apt-cache", *apt, "show", f"{package}={build}").splitlines() if l.startswith("SHA256: ")), "")
+shas = [deb_sha(f"linux-image-unsigned-{release}"), deb_sha(f"linux-modules-{release}")]
+kernel = f"{release} {build} {shas[0]} {shas[1]}" if build and all(len(s) == 64 for s in shas) else ""
+print(f"The runner's kernel: {kernel or release + ' (not found in Ubuntu archive: not said)'}", flush=True)
 labels = {"dev.superci.github-image": image.get("Image", ""), "dev.superci.github-version": image.get("Version", ""), "dev.superci.codeql": " ".join(codeql), "dev.superci.setup": os.environ.get("SETUP", ""),
           # (Its jobs boot with its systemd, as GitHub's runner boots: superci-host reads this.)
           **({"dev.superci.boot": "systemd"} if os.path.exists("/lib/systemd/systemd") else {}),
+          **({"dev.superci.kernel": kernel} if kernel else {}),
           "org.opencontainers.image.source": "https://github.com/supercorp-ai/superci"}
 env = [l.strip() for l in open("/etc/environment") if "=" in l and not l.startswith("#")]
 config = blob({"architecture": arch, "os": "linux", "config": {"Env": [e.replace('"', "") for e in env], "Labels": labels},

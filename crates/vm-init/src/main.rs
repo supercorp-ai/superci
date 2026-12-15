@@ -6,16 +6,18 @@
 //! - `"root": {"base": "/dev/vda", "own": "/dev/vdb"}`: the job runs in an image: its disk (`base`, read-only) under
 //!   a disk of the job's own (`own`, formatted now), one root through overlayfs, switched to before the job starts.
 //! - `"build": {"disk": "/dev/vda", "layers": [{"url": …, "only": "home/runner/"}]}`: the VM makes an image's disk:
-//!   `disk` formatted, each layer (a gzipped tar, read over HTTP from the computer, `only` the files under a folder
-//!   when said) unpacked on it in order as root, OCI's whiteouts applied. Optional `packages` are installed with the
-//!   image's apt. Then the job, if any, runs as before.
+//!   `disk` formatted, each layer (a tar, gzipped or not, or a Debian package's files, read over HTTP from the
+//!   computer, `only` the files under a folder when said) unpacked on it in order as root, OCI's whiteouts applied.
+//!   Optional `packages` are installed with the image's apt; kernel modules a layer put there are indexed by the image's
+//!   own depmod. Then the job, if any, runs as before.
 //!
 //! - `"boot": "systemd"`: on a root with systemd (GitHub's image), the job runs as the image's own machine boots: the
 //!   VM's settings written in, then systemd started as PID 1 (`boot`), the job a unit of it (`superci-init job`), so
 //!   what GitHub's runner has running when a job starts (Docker, D-Bus, a login session) runs here too.
 //!   `"docker": {…}`: Docker's settings for it (the computer's mirror), written before Docker starts.
 //!
-//! `mke2fs` is beside it, at `/mke2fs` (a static build of e2fsprogs').
+//! `mke2fs` is beside it, at `/mke2fs` (a static build of e2fsprogs'); the kernel's modules it needs before the
+//! image's root is up (overlayfs: GitHub's kernel, Ubuntu's, builds it as a module) at `/modules`, loaded first.
 
 #[cfg(target_os = "linux")]
 mod faults;
@@ -52,6 +54,7 @@ mod linux {
         let say = |what: &str| println!("superci-init [{:.3}s] {what}", started.elapsed().as_secs_f64());
         mounts(true);
         console();
+        if let Some(loaded) = modules(std::path::Path::new("/modules")) { say(&format!("modules: {loaded}")) }
         // (Both opened now: the job's root, switched to later, need not have them.)
         let (out, info) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"));
         std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
@@ -96,6 +99,33 @@ mod linux {
     pub fn memory() {
         memory_reports(std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"), Duration::from_secs(1));
     }
+
+    /// The kernel's modules in `dir` loaded, in their names' order (none there: none to load): what was, each by its
+    /// name, one not loaded with why. (One built in or loaded already counts as loaded.)
+    pub(crate) fn modules(dir: &std::path::Path) -> Option<String> {
+        use std::os::fd::AsRawFd;
+        let mut all: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+        all.sort();
+        let said: Vec<String> = all.iter().map(|p| {
+            let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = file.split('.').next().unwrap_or_default().to_string();
+            // (Compressed, as Ubuntu's are: the kernel itself decompresses it.)
+            let flags = if file.ends_with(".ko") { 0 } else { MODULE_INIT_COMPRESSED_FILE };
+            let loaded = std::fs::File::open(p).and_then(|f| {
+                // SAFETY: finit_module(2) with an open file, empty parameters and its flags.
+                let r = unsafe { libc::syscall(libc::SYS_finit_module, f.as_raw_fd(), c"".as_ptr(), flags) };
+                if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            });
+            match loaded {
+                Err(e) if e.raw_os_error() != Some(libc::EEXIST) => format!("{name} not loaded ({e})"),
+                _ => name,
+            }
+        }).collect();
+        Some(said.join(", "))
+    }
+
+    /// finit_module(2)'s flag for a compressed module.
+    const MODULE_INIT_COMPRESSED_FILE: libc::c_uint = 4;
 
     /// What the job uses of the VM's memory, said each `every` on the VM's second console (`/dev/hvc1`, where its
     /// computer gives one: a Mac's), in MB, a line each: the computer gives the VM back what it no longer needs (its
@@ -170,6 +200,26 @@ mod linux {
         use std::path::Path;
         assert_eq!((inside(""), inside("opt/hostedtoolcache/CodeQL/2.27.6/x64")), (Ok(Path::new("")), Ok(Path::new("opt/hostedtoolcache/CodeQL/2.27.6/x64"))));
         for out in ["../etc", "/etc", "opt/../../etc"] { assert!(inside(out).is_err(), "{out}") }
+    }
+
+    #[test]
+    fn a_layer_is_read_as_its_bytes_begin_gzipped_plain_or_a_debian_packages_files() {
+        use crate::disks::opened;
+        let read = |b: Vec<u8>| opened(Box::new(std::io::Cursor::new(b))).map(|mut r| { let mut s = String::new(); r.read_to_string(&mut s).map(|_| s).unwrap_or_else(|e| format!("error: {e}")) }).unwrap_or_else(|e| format!("not opened: {e}"));
+        let gz = |b: &[u8]| { let mut g = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()); g.write_all(b).unwrap(); g.finish().unwrap() };
+        // (An `ar` archive's members: a header of 60 bytes each, its bytes padded to an even length.)
+        let member = |name: &str, size: &str, b: &[u8]| { let mut h = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 100644).into_bytes(); h.extend_from_slice(b); if b.len() % 2 == 1 { h.push(b'\n') } h };
+        let deb = |members: &[Vec<u8>]| [b"!<arch>\n".to_vec(), members.concat()].concat();
+        assert_eq!(read(b"plain".to_vec()), "plain");
+        assert_eq!(read(b"tiny".to_vec()), "tiny");
+        assert_eq!(read(gz(b"zipped")), "zipped");
+        // A Debian package: its `data.tar`, plain or gzipped, past the members before it.
+        assert_eq!(read(deb(&[member("debian-binary", "4", b"2.0\n"), member("control.tar", "3", b"odd"), member("data.tar", "5", b"files")])), "files");
+        assert_eq!(read(deb(&[member("data.tar.gz", &gz(b"zipped files").len().to_string(), &gz(b"zipped files"))])), "zipped files");
+        // Without its files, its size not a number, or cut short: said.
+        assert_eq!(read(deb(&[member("debian-binary", "4", b"2.0\n")])), "not opened: a Debian package without data.tar");
+        assert_eq!(read(deb(&[member("control.tar", "lots", b"x")])), "not opened: a Debian package not whole");
+        assert_eq!(read(deb(&[member("control.tar", "99", b"cut")])), "not opened: a Debian package not whole");
     }
 
     #[test]
@@ -377,8 +427,13 @@ mod disks {
                 Ok::<u64, String>(n + got)
             })?;
             runner_user(Path::new("/image"))?;
-            let packages: Vec<&str> = said["packages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let mut packages: Vec<&str> = said["packages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            // (Kernel modules to index and no depmod to index them, nor modprobe to load them: Ubuntu's kmod, where the
+            // image has apt, as GitHub's runner has it.)
+            let image = Path::new("/image");
+            if !unindexed(image).is_empty() && depmod(image).is_none() && ["usr/bin/apt-get", "bin/apt-get"].iter().any(|a| image.join(a).exists()) { packages.push("kmod") }
             if !packages.is_empty() { install_packages(&packages)? }
+            index_modules(image)?;
             Ok::<u64, String>(n)
         })();
         // (Made or not, the disk let go of: what was written is on it.)
@@ -422,6 +477,37 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
         sys(unmounted, || "the image's /dev was not unmounted".into())
     }
 
+    /// The kernel modules a layer put in the image without their index (as Ubuntu's kernel packages leave it to their
+    /// install), indexed by the image's own depmod: modprobe finds them, as on GitHub's runner. Each said; an image
+    /// without depmod (nor modprobe, then) keeps them as they are.
+    fn index_modules(root: &Path) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        let depmod = depmod(root);
+        for kernel in unindexed(root) {
+            let Some(depmod) = depmod else { println!("modules of {kernel}: not indexed (the image has no depmod)"); continue };
+            let mut index = std::process::Command::new(format!("/{depmod}"));
+            index.args(["-a", &kernel]).env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+            let root = root.to_path_buf();
+            // SAFETY: in the child before exec: chroot(2) and chdir(2) only.
+            unsafe { index.pre_exec(move || std::os::unix::fs::chroot(&root).and_then(|()| std::env::set_current_dir("/"))); }
+            let out = index.output().map_err(|e| format!("depmod: {e}"))?;
+            if !out.status.success() { return Err(format!("depmod {kernel}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+            println!("modules of {kernel}: indexed");
+        }
+        Ok(())
+    }
+
+    /// The kernels whose modules are in the image without their index, by name.
+    fn unindexed(root: &Path) -> Vec<String> {
+        let mut kernels: Vec<String> = std::fs::read_dir(root.join("usr/lib/modules")).into_iter().flatten().flatten()
+            .filter(|k| !k.path().join("modules.dep").exists()).map(|k| k.file_name().to_string_lossy().into_owned()).collect();
+        kernels.sort();
+        kernels
+    }
+
+    /// The image's depmod, where it has one.
+    fn depmod(root: &Path) -> Option<&'static str> { ["usr/sbin/depmod", "sbin/depmod"].into_iter().find(|d| root.join(d).exists()) }
+
     /// GitHub's `runner` account (uid and gid 1001, sudo without a password, as GitHub's runner image has it) in an
     /// image that has none (a slim one): its runner is started as it.
     fn runner_user(root: &Path) -> Result<(), String> {
@@ -448,7 +534,7 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
     /// A layer read from `url` (plain HTTP, through the job's network) onto `to`: its files, those under `only`
     /// when said, its whiteouts applied. How many files.
     fn unpack(url: &str, only: &str, to: &Path) -> Result<u64, String> {
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(Layer::open(url)?));
+        let mut tar = tar::Archive::new(opened(Box::new(Layer::open(url)?)).map_err(|e| format!("{url}: {e}"))?);
         tar.set_preserve_permissions(true);
         tar.set_preserve_ownerships(true);
         tar.set_unpack_xattrs(true);
@@ -483,6 +569,34 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
             n += 1;
         }
         Ok(n)
+    }
+
+    /// A layer's tar from its bytes, by what they begin with: gzipped (as a registry's layers are), a Debian package
+    /// (an `ar` archive: its files' `data.tar`, as Ubuntu's kernel packages have it), else a plain tar.
+    pub(crate) fn opened<'a>(mut r: Box<dyn Read + 'a>) -> std::io::Result<Box<dyn Read + 'a>> {
+        let mut head = vec![0u8; 8];
+        let mut n = 0;
+        while n < head.len() { match r.read(&mut head[n..]).step()? { 0 => break, k => n += k } }
+        head.truncate(n);
+        // (The archive's own mark read: its members follow.)
+        if head == b"!<arch>\n" { return opened(member(r, "data.tar")?) }
+        let gzip = head.starts_with(&[0x1f, 0x8b]);
+        let r: Box<dyn Read + 'a> = Box::new(std::io::Cursor::new(head).chain(r));
+        Ok(if gzip { Box::new(flate2::read::GzDecoder::new(r)) } else { r })
+    }
+
+    /// The member of an `ar` archive (read past its mark) whose name begins `name`: its bytes.
+    fn member<'a>(mut r: Box<dyn Read + 'a>, name: &str) -> std::io::Result<Box<dyn Read + 'a>> {
+        loop {
+            // (Each member: a header of 60 bytes, its name the first 16, its size in decimal at 48; its bytes padded to
+            // an even length.)
+            let mut header = [0u8; 60];
+            r.read_exact(&mut header).map_err(|_| std::io::Error::other(format!("a Debian package without {name}"))).step()?;
+            let size: u64 = String::from_utf8_lossy(&header[48..58]).trim().parse().map_err(|_| std::io::Error::other("a Debian package not whole")).step()?;
+            if header.starts_with(name.as_bytes()) { return Ok(Box::new(r.take(size))) }
+            let skip = size + size % 2;
+            if std::io::copy(&mut (&mut r).take(skip), &mut std::io::sink()).unwrap_or(0) < skip { return Err(std::io::Error::other("a Debian package not whole")) }
+        }
     }
 
     /// A layer's bytes from `url` (plain HTTP), asked for again when its connection drops or ends short (a job VM's
@@ -531,9 +645,10 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
                 if self.asked == Self::MOST { return Err(std::io::Error::other(format!("{cut} (asked {} times)", Self::MOST))) }
                 println!("{}: {cut}: asked again, from byte {}", self.url, self.got);
                 let (mut r, len) = Self::ask(&self.url).map_err(std::io::Error::other)?;
-                // (What was read already passed over: a short pass leaves the rest wrong, which the gzip check says.)
-                let _ = std::io::copy(&mut (&mut r).take(self.got), &mut std::io::sink());
-                (self.r, self.len, self.asked) = (r, len, self.asked + 1);
+                self.asked += 1;
+                // (What was read already passed over. A pass cut short leaves the answer before, where it is: read from
+                // there it ends again at once, and is asked for once more.)
+                if std::io::copy(&mut (&mut r).take(self.got), &mut std::io::sink()).unwrap_or(0) == self.got { (self.r, self.len) = (r, len) }
             }
         }
     }

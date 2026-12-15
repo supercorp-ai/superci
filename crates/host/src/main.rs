@@ -13,6 +13,7 @@ mod faults;
 mod image;
 mod cache;
 mod job;
+mod kernel;
 mod mirror;
 mod update;
 #[cfg(target_os = "macos")]
@@ -677,11 +678,15 @@ fn disk(args: &Args) -> Result<()> {
     let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?), image_of(args));
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
-    let (digest, size, boot) = image::size(image).map_err(Fail::Failed).step()?;
+    let (digest, size, boot, said_kernel) = image::size(image).map_err(Fail::Failed).step()?;
     let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
     // The Slim 26.04 base lacks the system ICU library GitHub's .NET runner needs.
     let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
-    let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _)| (d.as_str(), "home/runner/"))).collect();
+    // (GitHub's kernel, its packages the disk's last layers: the one the image says its runner booted (SuperCI's copy of
+    // GitHub's image says so), else the one for its Ubuntu release.)
+    let kernel = said_kernel.as_deref().and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
+    let kernel_digest = format!("sha256:{}", kernel.modules);
+    let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _, _)| (d.as_str(), "home/runner/"))).chain([(kernel_digest.as_str(), "")]).collect();
     if !folder.join("disks").join(image::disk_name(&parts, packages, boot)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
@@ -689,7 +694,7 @@ fn disk(args: &Args) -> Result<()> {
         let (gb, free) = (need(size), free_gb(&folder).unwrap_or(u64::MAX));
         if free < gb + job + DISK_KEPT_GB {
             let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
-            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b, _)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
+            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b, _, _)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
             return Err(Fail::Failed(format!("{name} needs about {gb} GB and a job {job} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, lower --disk-gb{slim}")))
         }
     }
@@ -703,8 +708,9 @@ fn disk(args: &Args) -> Result<()> {
     // (GitHub's CodeQL, where its image says GitHub's has it: fetched from GitHub by this computer itself.)
     if let Some(at) = images[0].codeql.clone() { images.push(image::codeql(&at, &blobs).map_err(Fail::Failed).step()?) }
     if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
+    images.push(kernel::layers(&kernel, &blobs).map_err(Fail::Failed).step()?);
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
-    let made = image::disk(&kit, &images, &blobs, &folder.join("disks"), packages).map_err(Fail::Failed).step()?;
+    let made = image::disk(&kit, &images, &blobs, &folder.join("disks"), packages, &kernel).map_err(Fail::Failed).step()?;
     image::tidy(&made, &images, &blobs, &folder.join("jobs"));
     println!("{}", made.display());
     Ok(())
@@ -777,6 +783,12 @@ fn image_of(args: &Args) -> &str {
 
 /// The Ubuntu a job's `image=` names that an image is (one of the community's by its tag), for the control plane;
 /// an image of one's own, either.
+/// The Ubuntu release of an image, as its tag says it (`…24.04`, `…26.04`): its kernel's. None said: none known.
+fn release_of(image: &str) -> Option<u32> {
+    let tag = image.rsplit(':').next().unwrap_or_default();
+    [24, 26].into_iter().find(|r| tag.ends_with(&format!("{r}.04")))
+}
+
 fn ubuntu_of(image: &str) -> Vec<&'static str> {
     let tag = image.rsplit(':').next().unwrap_or_default();
     if tag.ends_with("26.04") { vec!["ubuntu26"] } else if tag.ends_with("24.04") { vec!["ubuntu24"] } else { vec!["ubuntu24", "ubuntu26"] }

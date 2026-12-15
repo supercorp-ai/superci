@@ -53,6 +53,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     ];
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
+        kernel: crate::kernel::beside(Path::new(job["disk"].as_str().unwrap_or_default())),
         disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],
         config: config.to_string().into_bytes(), forward, dir: dir.to_path_buf(),
         most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),

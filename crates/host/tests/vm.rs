@@ -4,7 +4,8 @@
 //!
 //! Needs the programs `./build.sh` makes for the VM (`target/vm/x86_64`: `superci-init`, `mke2fs`, in the checkout
 //! `SUPERCI_BUILT` names where set), which the program carries: the first test's computer gets the rest of its kit
-//! itself; the second's is CI's (`SUPERCI_VM_KIT`).
+//! itself, and GitHub's kernel from Ubuntu; the others' are CI's (`SUPERCI_VM_KIT`: its Cloud Hypervisor, and the
+//! kernel's packages served from its `ubuntu/` as Ubuntu's archive).
 #![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -13,9 +14,9 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use superci_testkit::serve;
 
-/// The kit: Cloud Hypervisor and its kernel from CI's, superci-init and mke2fs as `./build.sh` made them.
+/// The kit: Cloud Hypervisor from CI's, superci-init and mke2fs as `./build.sh` made them.
 fn kit() -> Option<PathBuf> {
-    let ch = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| k.join("cloud-hypervisor").exists() && k.join("vmlinux").exists());
+    let ch = std::env::var("SUPERCI_VM_KIT").ok().map(PathBuf::from).filter(|k| k.join("cloud-hypervisor").exists() && k.join("ubuntu").exists());
     // (A coverage tool builds from a copy of the sources: `SUPERCI_BUILT` names the checkout `./build.sh` built in.)
     let root = std::env::var("SUPERCI_BUILT").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let made = root.join("target/vm/x86_64");
@@ -24,8 +25,33 @@ fn kit() -> Option<PathBuf> {
         return None;
     };
     let kit = temp("kit");
-    for (from, name) in [(&ch, "cloud-hypervisor"), (&ch, "vmlinux"), (&made, "superci-init"), (&made, "mke2fs")] { std::os::unix::fs::symlink(from.join(name).canonicalize().unwrap(), kit.join(name)).unwrap() }
+    for (from, name) in [(&ch, "cloud-hypervisor"), (&made, "superci-init"), (&made, "mke2fs")] { std::os::unix::fs::symlink(from.join(name).canonicalize().unwrap(), kit.join(name)).unwrap() }
     Some(kit)
+}
+
+/// Ubuntu's archive as CI's kit has it (`SUPERCI_VM_KIT`'s `ubuntu/`: GitHub's kernel's packages), served on this
+/// computer: its address.
+fn ubuntu() -> String {
+    static AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    AT.get_or_init(|| {
+        use std::io::{Read, Write};
+        let dir = PathBuf::from(std::env::var("SUPERCI_VM_KIT").unwrap()).join("ubuntu");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut c in l.incoming().flatten() {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let mut head = [0u8; 4096];
+                let n = c.read(&mut head).unwrap_or(0);
+                let path = String::from_utf8_lossy(&head[..n]).split_whitespace().nth(1).unwrap_or_default().trim_start_matches('/').to_string();
+                match std::fs::File::open(dir.join(&path)).ok().filter(|_| !path.contains('/')) {
+                    Some(mut f) => { let _ = write!(c, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", f.metadata().unwrap().len()); let _ = std::io::copy(&mut f, &mut c); }
+                    None => { let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"); }
+                }
+            });
+        });
+        at
+    }).clone()
 }
 
 fn temp(what: &str) -> PathBuf {
@@ -48,7 +74,10 @@ fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, i
 fn serving_with(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str, envs: &[(&str, &str)]) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
     c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), &format!("--image={image}")])
-        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (Given CI's kit: GitHub's kernel from its packages there too. Else all fetched, the kernel from Ubuntu itself.)
+    if kit.is_some() { c.env("SUPERCI_HOST_UBUNTU", ubuntu()); }
+    c.envs(envs.iter().copied());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -99,10 +128,13 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
         format!("{}: {files:?}\n{}", e.file_name().to_string_lossy(), ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n"))
     }).collect::<Vec<_>>().join("\n");
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "the builder said: {}", builder());
-    let disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-    assert!(disks.len() == 1 && disks[0].ends_with(".ext4"), "{disks:?}");
+    // (The disk, and GitHub's kernel beside it: from Ubuntu, unpacked.)
+    let mut disks: Vec<_> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    disks.sort();
+    assert!(disks.len() == 2 && disks[0].ends_with(".ext4") && disks[1] == format!("{}.kernel", disks[0]), "{disks:?}");
+    assert!(["vmlinuz", "modules/overlay.ko.zst"].iter().all(|f| folder.join("disks").join(&disks[1]).join(f).is_file()));
     let kit = folder.join("kit").join(env!("CARGO_PKG_VERSION"));
-    assert!(["cloud-hypervisor", "vmlinux", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| kit.join(f).is_file()), "its kit: {:?}", std::fs::read_dir(&kit).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
+    assert!(["cloud-hypervisor", "superci-init", "mke2fs", "mke2fs.LICENSES"].iter().all(|f| kit.join(f).is_file()), "its kit: {:?}", std::fs::read_dir(&kit).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
     until(Duration::from_secs(20), "no room said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
 
     // A job: its VM boots the image under a disk of its own and runs the machine's script as root there.
@@ -140,7 +172,8 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     while line_with(&rx, "The job image's disk", Duration::from_secs(120)) == "The job image's disk is made." {}
     // (Looked for again: the one that could not be made was let go of, and the one in use kept.)
     line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
-    assert_eq!(std::fs::read_dir(folder.join("disks")).unwrap().count(), 1);
+    // (The disk in use and its kernel.)
+    assert_eq!(std::fs::read_dir(folder.join("disks")).unwrap().count(), 2);
     until(Duration::from_secs(20), "its room went", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 1), || format!("{:?}", served.store.under("host:")));
     let _ = service.kill();
     let _ = service.wait();

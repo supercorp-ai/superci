@@ -1,9 +1,9 @@
 //! A Linux VM on this computer: SuperCI's init booted from an initramfs, its disks given, its network SuperCI's own
 //! (superci-net: the internet and nothing else), its console kept in a file. On Linux with KVM, Cloud Hypervisor runs
 //! it (its network device over vhost-user); on a Mac, Apple's Virtualization framework, in this process (its network
-//! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_HOST_KIT`): the kernel
-//! `vmlinux` (on a Mac, SuperCI's own arm64 `Image`, from scripts/kernel), `superci-init` and `mke2fs` (static Linux programs), and on Linux
-//! `cloud-hypervisor`.
+//! device a socket pair). What it needs is the kit, in one folder (`--kit`, or `SUPERCI_HOST_KIT`): `superci-init` and
+//! `mke2fs` (static Linux programs), and on Linux `cloud-hypervisor`; and its kernel, GitHub's own, kept beside the
+//! image's disk it boots (`kernel`).
 use crate::faults::Step;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -11,37 +11,27 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
-const FILES: [&str; 4] = ["cloud-hypervisor", "vmlinux", "superci-init", "mke2fs"];
+const FILES: [&str; 3] = ["cloud-hypervisor", "superci-init", "mke2fs"];
 #[cfg(not(target_os = "linux"))]
-const FILES: [&str; 3] = ["vmlinux", "superci-init", "mke2fs"];
+const FILES: [&str; 2] = ["superci-init", "mke2fs"];
 
 /// The kit's folder.
 pub struct Kit(PathBuf);
 
-/// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses, and on a Mac the kernel
-/// with where its source is (empty in a build made without them: then what makes it is said).
+/// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses (empty in a build made
+/// without them: then what makes them is said).
 const PROGRAMS: &str = "VM programs (./build.sh makes them)";
-#[cfg(target_os = "linux")]
 const CARRIED: &[(&str, &[u8], &str)] = &[("superci-init", include_bytes!(env!("VM_INIT")), PROGRAMS), ("mke2fs", include_bytes!(env!("VM_MKE2FS")), PROGRAMS), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")), PROGRAMS)];
-#[cfg(not(target_os = "linux"))]
-const CARRIED: &[(&str, &[u8], &str)] = &[("superci-init", include_bytes!(env!("VM_INIT")), PROGRAMS), ("mke2fs", include_bytes!(env!("VM_MKE2FS")), PROGRAMS), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")), PROGRAMS),
-    ("vmlinux", include_bytes!(env!("VM_KERNEL")), "kernel for its VMs (scripts/kernel/build.sh target/vm/aarch64 makes it)"), ("vmlinux.SOURCE", KERNEL_SOURCE.as_bytes(), PROGRAMS)];
 
-/// Where the Mac's kernel comes from (GPL-2.0): Linux's own source and SuperCI's config and script for it.
-#[cfg(not(target_os = "linux"))]
-const KERNEL_SOURCE: &str = "Linux (GPL-2.0), built by scripts/kernel/build.sh with scripts/kernel/config-arm64 (Apple's, from\ngithub.com/apple/containerization, Apache License 2.0) in github.com/supercorp-ai/superci; its version and\nthe address of its source are in that script.\n";
-
-/// What a kit gets from where it is published, each pinned by its SHA-256: Cloud Hypervisor 55.0 (static), and its
-/// guest kernel (ch-release-v7.2.8-20261125). (A Mac's framework does not start that kernel: it carries its own.)
+/// What a kit gets from where it is published, each pinned by its SHA-256: Cloud Hypervisor 55.0 (static). (A Mac's
+/// framework is the Mac's own.)
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const FETCHED: &[(&str, &str, &str)] = &[
     ("cloud-hypervisor", "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static", "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59"),
-    ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64", "77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4"),
 ];
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const FETCHED: &[(&str, &str, &str)] = &[
     ("cloud-hypervisor", "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static-aarch64", "446de7552dacc83bc86d1137e7ffa7c2d204cdda4850eac4f2d2666d63c0f697"),
-    ("vmlinux", "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-arm64", "9f213bdf7f5d7e92db5e0b81639f373084cb364a78cabef38bc01e7f4ecec3fb"),
 ];
 #[cfg(not(target_os = "linux"))]
 const FETCHED: &[(&str, &str, &str)] = &[];
@@ -116,8 +106,9 @@ impl Kit {
         }
     }
 
-    /// The initramfs: `/init` (superci-init), `/mke2fs` and the folders the init mounts on, made once into `dir`.
-    fn initrd(&self, dir: &Path) -> std::io::Result<PathBuf> {
+    /// The initramfs: `/init` (superci-init), `/mke2fs`, the folders the init mounts on, and the modules it loads first
+    /// (`/modules`, the kernel's: `kernel`'s `modules/`), made once into `dir`.
+    fn initrd(&self, dir: &Path, kernel: &Path) -> std::io::Result<PathBuf> {
         let at = dir.join("initrd");
         let mut ino = 100;
         let mut entry = |name: &str, mode: u32, data: &[u8], rdev: (u32, u32)| {
@@ -132,19 +123,25 @@ impl Kit {
         };
         let (init, mke2fs) = (std::fs::read(self.0.join("superci-init")).step()?, std::fs::read(self.0.join("mke2fs")).step()?);
         let none = (0, 0);
+        let mut modules: Vec<(String, Vec<u8>)> = std::fs::read_dir(kernel.join("modules")).step()?.flatten()
+            .map(|m| Ok((format!("modules/{}", m.file_name().to_string_lossy()), std::fs::read(m.path()).step()?))).collect::<std::io::Result<_>>()?;
+        modules.sort();
         let mut out = [
             entry("dev", 0o40755, b"", none), entry("dev/console", 0o20600, b"", (5, 1)), entry("proc", 0o40755, b"", none), entry("sys", 0o40755, b"", none),
-            entry("init", 0o100755, &init, none), entry("mke2fs", 0o100755, &mke2fs, none), entry("TRAILER!!!", 0, b"", none),
+            entry("init", 0o100755, &init, none), entry("mke2fs", 0o100755, &mke2fs, none), entry("modules", 0o40755, b"", none),
         ].concat();
+        for (name, m) in &modules { out.extend(entry(name, 0o100644, m, none)) }
+        out.extend(entry("TRAILER!!!", 0, b"", none));
         out.resize(out.len().next_multiple_of(512), 0);
         std::fs::File::create(&at).step()?.write_all(&out).step()?;
         Ok(at)
     }
 }
 
-/// A VM to run: its size, disks (a file each, read-only or not), what its init reads at the metadata address, the
-/// ports of that address forwarded to this computer, its folder (sockets, console), and how long it may run.
-pub struct Boot { pub cpus: u32, pub memory_mb: u64, pub disks: Vec<(PathBuf, bool)>, pub config: Vec<u8>, pub forward: Vec<(u16, SocketAddr)>, pub dir: PathBuf, pub most: Duration }
+/// A VM to run: its size, its kernel (the folder `kernel::unpack` keeps), disks (a file each, read-only or not), what
+/// its init reads at the metadata address, the ports of that address forwarded to this computer, its folder (sockets,
+/// console), and how long it may run.
+pub struct Boot { pub cpus: u32, pub memory_mb: u64, pub kernel: PathBuf, pub disks: Vec<(PathBuf, bool)>, pub config: Vec<u8>, pub forward: Vec<(u16, SocketAddr)>, pub dir: PathBuf, pub most: Duration }
 
 /// How much of its memory a VM keeps (MB), from what its job uses now (its init says it each second): that, half
 /// again and 2 GB more besides, at most all it was given. It grows back at once; it gives memory back 1 GB a second at
@@ -180,7 +177,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::time::Instant;
     use superci_net::{pair, vhost, Settings, Stack};
     std::fs::create_dir_all(&boot.dir).step().map_err(|e| e.to_string())?;
-    let initrd = kit.initrd(&boot.dir).step().map_err(|e| format!("its initramfs: {e}"))?;
+    let initrd = kit.initrd(&boot.dir, &boot.kernel).step().map_err(|e| format!("its initramfs: {e}"))?;
     let console = boot.dir.join("console.log");
     let (vm_end, stack_end) = pair().step().map_err(|e| e.to_string())?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(boot.config.clone()) });
@@ -192,8 +189,10 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     let served = match served { Ok(s) => s, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
     let disks: Vec<String> = boot.disks.iter().map(|(p, ro)| format!("path={},image_type=raw{}", p.display(), if *ro { ",readonly=on" } else { "" })).collect();
     let mut ch = Command::new(kit.0.join("cloud-hypervisor"));
-    ch.args(["--kernel", &kit.0.join("vmlinux").to_string_lossy(), "--initramfs", &initrd.to_string_lossy(), "--cmdline", "console=ttyS0 quiet panic=-1"])
-        .args(["--cpus", &format!("boot={}", boot.cpus), "--memory", &format!("size={}M,shared=on", boot.memory_mb)])
+    // (KVM in the VM too, where this computer's KVM lets VMs have their own: as GitHub's runners have it.)
+    let nested = if nested_kvm() { ",nested=on" } else { "" };
+    ch.args(["--kernel", &boot.kernel.join("vmlinuz").to_string_lossy(), "--initramfs", &initrd.to_string_lossy(), "--cmdline", "console=ttyS0 quiet panic=-1"])
+        .args(["--cpus", &format!("boot={}{nested}", boot.cpus), "--memory", &format!("size={}M,shared=on", boot.memory_mb)])
         .args(["--net", &format!("vhost_user=true,socket={},num_queues=2,queue_size=256", socket.display())])
         .args(["--serial", &format!("file={}", console.display()), "--console", "off"]);
     ch.arg("--disk").args(&disks);
@@ -230,7 +229,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::time::Instant;
     use superci_net::{pair, Settings, Stack};
     std::fs::create_dir_all(&boot.dir).step().map_err(|e| e.to_string())?;
-    let initrd = kit.initrd(&boot.dir).step().map_err(|e| format!("its initramfs: {e}"))?;
+    let initrd = kit.initrd(&boot.dir, &boot.kernel).step().map_err(|e| format!("its initramfs: {e}"))?;
     let console = boot.dir.join("console.log");
     let out = std::fs::File::create(&console).step().map_err(|e| e.to_string())?;
     let (vm_end, stack_end) = pair().step().map_err(|e| e.to_string())?;
@@ -238,13 +237,19 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
     let failed: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
     let (over, state) = unsafe {
-        let loader = VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &url(&kit.0.join("vmlinux")));
+        let loader = VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &url(&boot.kernel.join("vmlinuz")));
         loader.setInitialRamdiskURL(Some(&url(&initrd)));
         loader.setCommandLine(&NSString::from_str("console=hvc0 quiet panic=-1"));
         let config = VZVirtualMachineConfiguration::new();
         config.setBootLoader(Some(&loader));
         config.setCPUCount(boot.cpus as usize);
         config.setMemorySize(boot.memory_mb << 20);
+        // (KVM in the VM too, where this Mac lets its VMs have their own (M3 and later): as GitHub's runners have it.)
+        if VZGenericPlatformConfiguration::isNestedVirtualizationSupported() {
+            let platform = VZGenericPlatformConfiguration::new();
+            platform.setNestedVirtualizationEnabled(true);
+            config.setPlatform(&platform);
+        }
         let serial = VZVirtioConsoleDeviceSerialPortConfiguration::new();
         let write = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), out.as_raw_fd(), false);
         serial.setAttachment(Some(&VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(VZFileHandleSerialPortAttachment::alloc(), None, Some(&write))));
@@ -314,6 +319,16 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     drop(vm_end);
     let status = match failed.borrow().clone() { Some(e) => format!("did not start ({e})"), None if state == VZVirtualMachineState::Error => "failed".to_string(), None => "ended".to_string() };
     Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
+}
+
+/// Whether this computer's KVM lets its VMs have KVM of their own (its module's `nested`, Intel's or AMD's). (In a
+/// debug build, `SUPERCI_HOST_NESTED` names the file to read in its place.)
+#[cfg(target_os = "linux")]
+fn nested_kvm() -> bool {
+    let files = ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"].map(PathBuf::from);
+    #[cfg(debug_assertions)]
+    let files = std::env::var_os("SUPERCI_HOST_NESTED").map_or(files.clone(), |f| [PathBuf::from(&f), PathBuf::from(f)]);
+    files.iter().any(|f| std::fs::read_to_string(f).is_ok_and(|v| matches!(v.trim(), "Y" | "1")))
 }
 
 /// Eight random hex digits (for a folder's name).
