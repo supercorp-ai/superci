@@ -20076,7 +20076,7 @@ fn jobs_not_this_cis_and_runs_from_outside_a_public_repository_are_left_or_refus
     b.wait(&shows("Allow acme/app"));
     b.eval("document.querySelector('form.why-do button').click()");
     b.wait(&format!("location.search.includes('p=job&id={}') && {}", ids[0], shows("Status")));
-    assert!(routing().contains(r#""acme/app""#), "{}", routing());
+    until("the repository allowed", || routing().contains(r#""acme/app""#));
     let fork = ids[ids.len() - 5];
     b.goto(&format!("{link}&p=job&id={fork}"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
