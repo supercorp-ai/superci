@@ -468,6 +468,10 @@ pub struct Job {
     /// GitHub kept its job queued while its runner was up and waiting for it (as when GitHub's Actions are degraded):
     /// its machine was ended, and no other is started for it before this time (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub held_until_ms: Option<u64>,
+    /// GitHub held its job back from every runner once its machine had come up (see `github::held`: an environment's
+    /// required reviewers or wait timer, say): the machine was ended, and none is started for it until GitHub queues
+    /// the job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub held_by_github: bool,
     /// The GitHub App its event came through (one per organization); none: the first.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub app_id: Option<u64>,
     /// Its AWS machine is an on-demand one (the place `AWS_ON_DEMAND`): as its label asks, or as the order has it.
@@ -3155,6 +3159,9 @@ impl<'a> ControlPlane<'a> {
             until_now.ended_ms = Some(now);
             until_now.earlier_usd = 0.0;
             j.earlier_usd += job_usd(&until_now, now);
+            // Its rate and start go with it (the next machine sets its own): a job with none is charged what its
+            // machines cost, `earlier_usd`, and nothing for its wait.
+            (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms) = (None, None, None);
         }
         self.withdraw_runner(j).await;
         if let (Some(id), Some(runner)) = (&j.machine_id, &j.runner) { let _ = self.store.delete(&format!("assign:{id}:{runner}")).await; }
@@ -4239,7 +4246,12 @@ impl<'a> ControlPlane<'a> {
         // Claimed once, however many deliveries of the event arrive at once. A claim that never got past launching (the
         // runtime restarted mid-way) is taken over by a later delivery.
         if self.store.put_if_absent(&key, crate::io::json(&job)).await? { self.index_claim(&key, &job).await? } else {
-            let stuck = get_json::<Job>(self.store, &key).await?.is_some_and(|j| j.state == "launching" && job.at_ms.saturating_sub(j.at_ms) > 90_000);
+            let kept = get_json::<Job>(self.store, &key).await?;
+            // Held while GitHub held the job (see `held_by_github`): GitHub queues it again once it lets it go. The
+            // sweep is woken, and it asks GitHub and starts the machine, as it starts every job that waits. Nothing is
+            // written here: a copy read now and written back could undo a machine the sweep started meanwhile.
+            if kept.as_ref().is_some_and(|j| j.state == "waiting" && j.held_by_github) { return self.timer.wake_in(1_000).await }
+            let stuck = kept.is_some_and(|j| j.state == "launching" && job.at_ms.saturating_sub(j.at_ms) > 90_000);
             if !stuck { return Ok(()); }
             self.keep(&key, &job).await?;
         }
@@ -4615,7 +4627,14 @@ impl<'a> ControlPlane<'a> {
         Ok(true)
     }
 
-    async fn keep(&self, key: &str, job: &Job) -> Result<()> {
+    async fn keep(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, false).await.map(|_| ()) }
+
+    /// A job's record written only if it is still as this copy was read (none written since, see `Job::rev`), in the
+    /// same step as the write: false, and nothing written, once another request has written it. For a write decided
+    /// on what was read, where `keep`'s merge would put the copy's state and machine over newer ones.
+    async fn keep_unchanged(&self, key: &str, job: &Job) -> Result<bool> { self.write_job(key, job, true).await }
+
+    async fn write_job(&self, key: &str, job: &Job, unchanged_only: bool) -> Result<bool> {
         // (Written over exactly what was read, see `Store::swap`: changed in between, it is read and weighed again.)
         let mut tries = 0;
         loop {
@@ -4623,6 +4642,7 @@ impl<'a> ControlPlane<'a> {
             tries += 1;
             let was = self.store.get(key).await.ok().flatten();
             let kept = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).filter(|kept| kept.rev != job.rev);
+            if unchanged_only && (kept.is_some() || was.is_none()) { return Ok(false) }
             let counted = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).and_then(|k| k.counted_usd);
             let mut write = match kept {
                 None => { let fresh = job.clone(); fresh.rev.set(job.rev.get() + 1); fresh }
@@ -4632,7 +4652,7 @@ impl<'a> ControlPlane<'a> {
                         self.stop_machine(&plane_url, job).await;
                     }
                     if job.machine_id != kept.machine_id || job.runner != kept.runner || job.runner_id != kept.runner_id { self.withdraw_runner(job).await }
-                    return Ok(())
+                    return Ok(true)
                 }
                 Some(kept) => {
                     let mut merged = job.clone();
@@ -4655,7 +4675,7 @@ impl<'a> ControlPlane<'a> {
                     match s.jobs.iter_mut().find(|(k, _)| k == key) { Some((_, j)) => *j = write.clone(), None => s.jobs.push((key.to_string(), write.clone())) }
                 }
                 self.indexes(key, &write, was.is_none(), add).await?;
-                return Ok(())
+                return Ok(true)
             }
         }
     }
@@ -6816,7 +6836,39 @@ impl<'a> ControlPlane<'a> {
             // was listed a moment ago: it may have been cancelled, or started by another request, since.
             if j.state == "waiting" {
                 match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "waiting" => j = fresh, _ => continue }
-                if now.saturating_sub(j.at_ms) > 24 * 3_600_000 { j.state = "failed".into(); j.error = Some("waited a day for room".into()); self.keep(&key, &j).await?; continue }
+                if now.saturating_sub(j.at_ms) > 24 * 3_600_000 {
+                    j.state = "failed".into();
+                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else { "waited a day for room" }.into());
+                    self.keep(&key, &j).await?;
+                    continue
+                }
+                // Held while GitHub holds the job itself (see `held_by_github`): a machine only once GitHub queues it.
+                // Begun on another job's runner or ended meanwhile, the events that said so lost: over here too.
+                if j.held_by_github {
+                    let status = match self.github_for(&j).await {
+                        Some((app, t)) => github::job_status(self.http, &app.api(), &t, &j.repo, j.job_id).await.ok(),
+                        None => None,
+                    };
+                    match status.as_deref() {
+                        // (Its hold cleared only over the record as read before GitHub was asked: a runner event that
+                        // began the job meanwhile wrote what stands, and no machine is started over it.)
+                        Some("queued") => {
+                            j.held_by_github = false;
+                            if !self.keep_unchanged(&key, &j).await? { active += 1; continue }
+                        }
+                        Some(s) if github::held(s) => { active += 1; continue }
+                        Some(s) => {
+                            j.state = if s == "in_progress" { "done" } else { "cancelled" }.into();
+                            (j.began, j.held_by_github) = (true, false);
+                            j.ended_ms.get_or_insert(now);
+                            // (Only over the record as read before GitHub was asked: a runner event that began the job
+                            // meanwhile wrote what stands, and its machine with it.)
+                            self.keep_unchanged(&key, &j).await?;
+                            continue
+                        }
+                        None => { active += 1; continue }
+                    }
+                }
                 // Held after GitHub kept it from a runner that waited for it: no machine yet (see `HELD_MS`).
                 if j.held_until_ms.is_some_and(|t| before(now, t)) { active += 1; continue }
                 j.held_until_ms = None;
@@ -6930,6 +6982,8 @@ impl<'a> ControlPlane<'a> {
                     let (mut gone, mut on_runner) = ((j.failed_fast || j.over) && j.for_job.is_none(), None);
                     // (And whether it answered that the job still waits: not known, when it could not be asked.)
                     let mut waits_there = false;
+                    // (Or that it holds its own job back from every runner, for now: see `github::held`.)
+                    let mut held_there = false;
                     // (A GitHub job's App and token, asked for once.)
                     let github = if j.provider.is_empty() { self.github_for(&j).await } else { None };
                     if !gone && j.on_gitlab() {
@@ -6940,9 +6994,43 @@ impl<'a> ControlPlane<'a> {
                     } else if !gone {
                         if let Some((app, t)) = &github {
                             if let Ok((status, runner)) = github::job_state(self.http, &app.api(), &t, &j.repo, wanted).await {
-                                (gone, on_runner, waits_there) = (status != "queued", runner, status == "queued")
+                                held_there = github::held(&status) && j.for_job.is_none();
+                                (gone, on_runner, waits_there) = (status != "queued" && !held_there, runner, status == "queued");
                             }
                         }
+                    }
+                    // GitHub holds its job back from every runner (an approval to give, a timer to run out): nothing
+                    // can take it, and the hold can last hours. Its machine is ended and the job waits with none, not
+                    // failed: the sweep asks GitHub again each time, and the queued event GitHub sends once it lets the
+                    // job go wakes it (see `launch`). Not counted as a machine that did not start.
+                    if held_there {
+                        // Its runner is taken back from GitHub first, which GitHub refuses while the runner runs a job
+                        // (it may have taken another job with its label, the event still on its way): only then is
+                        // its machine ended. Refused or not answered: kept, and asked of again at the next sweep.
+                        let taken_back = match (j.runner_id, &github) {
+                            (None, _) => true,
+                            (Some(id), Some((app, t))) => match github::delete_runner(self.http, &app.api(), t, &Self::owner_of(app), &j.repo, id).await {
+                                Ok(()) => true,
+                                Err(e) => e.contains(": 404 "),
+                            },
+                            (Some(_), None) => false,
+                        };
+                        if !taken_back { active += 1; continue }
+                        // The record as it stands now, not as the sweep listed it: a runner event may have given this
+                        // machine to another job and started another for this one meanwhile (see `started`). That one
+                        // is the job's machine then, and nothing here is ended or cleared. (With its runner taken back,
+                        // GitHub hands this machine nothing more.)
+                        match get_json::<Job>(self.store, &key).await? {
+                            // (Nor when its job began meanwhile, or its machine is kept for another job's now: `for_job`.)
+                            Some(fresh) if fresh.state == j.state && fresh.machine_id == j.machine_id && fresh.runner == j.runner
+                                && fresh.for_job.is_none() && !fresh.began && !fresh.seen_in_progress => j = fresh,
+                            _ => { active += 1; continue }
+                        }
+                        self.stop_machine(&plane_url, &j).await;
+                        j.held_by_github = true;
+                        self.unplace(&key, &mut j, "GitHub holds this job back from every runner (an environment's required reviewers or wait timer, say); a machine is started once GitHub queues it").await?;
+                        active += 1;
+                        continue;
                     }
                     if gone && j.provider.is_empty() {
                         // GitHub has that job on this very machine (the event that said so never came): begun, as if told.
