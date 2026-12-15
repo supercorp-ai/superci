@@ -613,6 +613,17 @@ esac
     let without: Vec<(&str, char, &[u8])> = with_modules.iter().map(|e| if e.0 == "bin/apt-get" { ("bin/apt-get", 'x', failing.as_bytes()) } else { *e }).collect();
     let (lines, _) = make("apt-kmod-fails", vec![("/1.tar.gz", layer(&without))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
     assert!(said(&lines, "kmod not installed: apt: exit status: 8") && said(&lines, "modules of 1.0: not indexed (the image has no depmod)") && said(&lines, "build: /dev/vda made"), "{lines:#?}");
+    // AppArmor's profiles compiled when the disk is made, by the image's own parser: one that fails or cannot run is
+    // said, the disk made all the same.
+    for (name, parser, mode, expected) in [
+        ("apparmor-fails", b"#!/bin/sh\necho no features here >&2\nexit 9\n".as_slice(), 'x', "apparmor: not cached (exit status: 9): no features here"),
+        ("apparmor-not-run", b"not a program".as_slice(), 'f', "apparmor: not cached: Permission denied"),
+    ] {
+        let mut with_parser = entries.clone();
+        with_parser.extend([("usr/", 'd', b"".as_slice()), ("usr/sbin/", 'd', b"".as_slice()), ("usr/sbin/apparmor_parser", mode, parser), ("etc/apparmor.d/", 'd', b"".as_slice())]);
+        let (lines, _) = make(name, vec![("/1.tar.gz", layer(&with_parser))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+        assert!(said(&lines, expected) && said(&lines, "build: /dev/vda made"), "{lines:#?}");
+    }
 }
 
 /// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it
@@ -869,7 +880,7 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
     network.stack.stop();
     let nested = ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"].iter().any(|f| std::fs::read_to_string(f).is_ok_and(|v| matches!(v.trim(), "Y" | "1")));
     let first = format!("pid1=systemd kernel={version} kvm={}", if nested { "yes" } else { "no" });
-    for s in ["modules: overlay", &format!("modules of {version}: indexed"), "systemd from here on", "running /bin/bash", &first, "apparmor=Y profiles=", "modprobe=1",
+    for s in ["modules: overlay", &format!("modules of {version}: indexed"), "apparmor: profiles cached", "systemd from here on", "running /bin/bash", &first, "apparmor=Y profiles=", "modprobe=1",
         "docker=systemd [http://169.254.169.254:83/]", "hello=started", "nofile=65536 maps=1048576", "active=active,active,active,active,", "failed=\n", "masked=masked,masked,",
         "journal=yes", "container=ran", "nat=docker", "ended: exit status: 3", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
