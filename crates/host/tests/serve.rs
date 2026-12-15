@@ -1255,7 +1255,7 @@ fn ubuntu_pinning(kernel_is: &str, kernel: (Vec<u8>, Vec<u8>, u16), modules: (Ve
 fn kernel_debs() -> (Vec<u8>, Vec<u8>) {
     let gnu = |b: Vec<u8>| { let at = b.windows(16).position(|w| w == b"data.tar        ").unwrap(); [&b[..at], b"data.tar/       ", &b[at + 16..]].concat() };
     (deb(&[("./usr/share/doc/linux/copyright", b"GPL"), ("./boot/vmlinuz-9.9-test", b"a kernel")]),
-        gnu(deb(&[("./usr/lib/modules/9.9-test/kernel/fs/fuse/virtiofs.ko.zst", b"virtiofs"), ("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay"), ("./usr/lib/modules/9.9-test/modules.order", b"")])))
+        gnu(deb(&[("./usr/lib/modules/9.9-test/kernel/fs/fuse/virtiofs.ko.zst", b"virtiofs"), ("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay"), ("./usr/lib/modules/9.9-test/kernel/drivers/rtc/rtc-pl031.ko.zst", b"pl031"), ("./usr/lib/modules/9.9-test/modules.order", b"")])))
 }
 
 /// The archive every test's program is given (`ended`, `within`), unless it says another.
@@ -1416,8 +1416,8 @@ fn failing_kit() -> std::path::PathBuf {
 /// and full ones (Ubuntu 26.04's, and 24.04's).
 fn images() -> Vec<Route> {
     [image_routes("acme/app", "1", &[(b"layer one", GZIP)], true), image_routes("actions/actions-runner", "latest", &[(b"the runner", GZIP)], false),
-        image_routes("catthehacker/ubuntu", "act-26.04", &[(&[1u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-26.04", &[(&[2u8; 3000], GZIP)], false),
-        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("catthehacker/ubuntu", "full-24.04", &[(&[4u8; 3000], GZIP)], false)].concat()
+        image_routes("catthehacker/ubuntu", "act-26.04", &[(&[1u8; 3000], GZIP)], false), image_routes("supercorp-ai/superci-image", "ubuntu26", &[(&[2u8; 3000], GZIP)], false),
+        image_routes("catthehacker/ubuntu", "act-24.04", &[(&[3u8; 3000], GZIP)], false), image_routes("supercorp-ai/superci-image", "ubuntu24", &[(&[4u8; 3000], GZIP)], false)].concat()
 }
 
 /// The builder VM and registry are stand-ins. Give their host a fixed amount of free space
@@ -1470,9 +1470,9 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let (_, said) = disk(&reg, &temp("room"), &["--image=slim", "--job-disk-gb=16000"]);
     assert!(said.trim_end().ends_with("lower --disk-gb"), "{said}");
     // (Either on Ubuntu 24.04, by its name.)
-    for (image, named) in [("full24", "full-24.04"), ("slim24", "act-24.04")] {
+    for (image, named) in [("full24", "supercorp-ai/superci-image:ubuntu24"), ("slim24", "catthehacker/ubuntu:act-24.04")] {
         let (_, said) = disk(&reg, &temp("room"), &[&format!("--image={image}"), "--job-disk-gb=16000"]);
-        assert!(said.contains(&format!("ghcr.io/catthehacker/ubuntu:{named} needs about 1 GB")), "{said}");
+        assert!(said.contains(&format!("ghcr.io/{named} needs about 1 GB")), "{said}");
     }
 
     // What a registry answers that is no image this computer takes, each said.
@@ -1528,7 +1528,7 @@ fn saying_kit(said: &str) -> std::path::PathBuf {
 fn disks_made_before_githubs_kernel_are_made_again() {
     let free = disk_test_space();
     let reg = registry(images(), None, "");
-    for (image, tag) in [("slim", "act-26.04"), ("full", "full-26.04")] {
+    for (image, tag) in [("slim", "act-26.04"), ("full", "ubuntu26")] {
         let folder = temp(image);
         let disks = folder.join("disks");
         std::fs::create_dir_all(&disks).unwrap();
@@ -1715,17 +1715,33 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     // Fetched, kept, unpacked (an arm kernel, gzipped: uncompressed); the builder VM boots it (here it fails).
     let arm = deb(&[("./boot/vmlinuz-9.9-test", &gz(b"an arm kernel"))]);
     let folder = temp("kernel");
+    // (Disks an earlier version made, with no kernel beside them: removed first, but one a running job boots from.)
+    let disks = folder.join("disks");
+    std::fs::create_dir_all(disks.join("booted.ext4.kernel")).unwrap();
+    std::fs::create_dir_all(folder.join("jobs/running")).unwrap();
+    for f in ["old.ext4", "running.ext4", "booted.ext4", "notes.txt"] { std::fs::write(disks.join(f), b"a disk").unwrap() }
+    std::fs::write(folder.join("jobs/running/job.json"), serde_json::json!({ "disk": disks.join("running.ext4") }).to_string()).unwrap();
     // (An archive that cannot be reached first: the next one asked.)
     let [(k_at, at), pin] = ubuntu_of(same(&arm), same(&m));
     let (code, said) = disk(&reg, &[(k_at, format!("http://127.0.0.1:9 {at}")), pin], &folder, "reg.example/acme/app:1");
     assert!(code == Some(1) && said.contains("Getting GitHub's kernel: linux-image-unsigned-9.9-test_9.9.1_") && said.contains("the image's disk was not made"), "{said}");
+    assert!(!disks.join("old.ext4").exists() && ["running.ext4", "booted.ext4", "booted.ext4.kernel", "notes.txt"].iter().all(|f| disks.join(f).exists()));
+    std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
-    assert_eq!(std::fs::read_dir(kernel.join("modules")).unwrap().count(), 1);
+    // (Overlayfs; on arm the VM's clock too, PL031.)
+    let mut taken: Vec<String> = std::fs::read_dir(kernel.join("modules")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    taken.sort();
+    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["overlay.ko.zst", "rtc-pl031.ko.zst"] } else { vec!["overlay.ko.zst"] });
     assert!(folder.join("blobs").join(sha(&arm).replace(':', "-")).is_file() && folder.join("blobs").join(sha(&m).replace(':', "-")).is_file());
+    // One kept without a module taken now (as an earlier build kept it): unpacked again from the packages kept.
+    std::fs::remove_file(kernel.join("modules/overlay.ko.zst")).unwrap();
+    let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
+    assert!(!said.contains("Getting GitHub's kernel") && said.contains("the image's disk was not made"), "{said}");
+    assert_eq!(std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap(), b"overlay");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
-    let said_m = deb(&[("./usr/lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay")]);
+    let said_m = deb(&[("./usr/lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay"), ("./usr/lib/modules/9.8-said/kernel/drivers/rtc/rtc-pl031.ko.zst", b"its pl031")]);
     let ubuntu = ubuntu_pinning("9.8-said 9.8.1", same(&said_k), same(&said_m));
     let pin = ubuntu[1].1.clone();
     let saying = registry([image_routes_saying("acme/runner", "1", &[(b"layer one", GZIP)], false, serde_json::json!({ "dev.superci.kernel": pin })), images()].concat(), None, "");

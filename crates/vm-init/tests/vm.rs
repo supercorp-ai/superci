@@ -415,6 +415,9 @@ fn layers(here: std::net::Ipv4Addr, served: Vec<(&'static str, Vec<u8>)>) -> Soc
 
 /// What debugfs says of a disk's files (read without mounting it): `debugfs -R COMMAND`.
 fn debugfs(disk: &Path, command: &str) -> String {
+    // (Its journal replayed first: a VM powered off with a disk still mounted has its last writes there, synced but
+    // not yet in place, and debugfs reads around the journal: a job's own disk read so was at times empty.)
+    let _ = Command::new("e2fsck").env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin").args(["-p"]).arg(disk).output();
     let out = Command::new("debugfs").env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin").args(["-R", command]).arg(disk).output().expect("debugfs (e2fsprogs)");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -605,6 +608,11 @@ esac
     let (lines, disk) = make("apt-kmod", vec![("/1.tar.gz", layer(&with_modules))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
     assert!(said(&lines, "modules of 1.0: not indexed (the image has no depmod)") && said(&lines, "build: /dev/vda made"), "{lines:#?}");
     assert_eq!(debugfs(&disk, "cat /installed"), "kmod\n");
+    // Ubuntu's archive not answering: kmod not installed, said, the modules unindexed, the disk made all the same.
+    let failing = String::from_utf8_lossy(apt).replace("echo kmod > /installed", "exit 8");
+    let without: Vec<(&str, char, &[u8])> = with_modules.iter().map(|e| if e.0 == "bin/apt-get" { ("bin/apt-get", 'x', failing.as_bytes()) } else { *e }).collect();
+    let (lines, _) = make("apt-kmod-fails", vec![("/1.tar.gz", layer(&without))], |at| build(at, &["/1.tar.gz"]), vec![]).unwrap();
+    assert!(said(&lines, "kmod not installed: apt: exit status: 8") && said(&lines, "modules of 1.0: not indexed (the image has no depmod)") && said(&lines, "build: /dev/vda made"), "{lines:#?}");
 }
 
 /// A layer whose connection drops (as a job VM's network can under load) is asked for again and read on from where it

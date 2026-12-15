@@ -15,7 +15,8 @@ out, arch = sys.argv[1], sys.argv[2]
 LEFT_OUT = [
     "proc", "sys", "dev", "run", "tmp", "mnt", "boot", "lost+found", "media", "srv", "snap", "swapfile",
     "home/runner/work", "home/runner/actions-runner", "home/runner/.ssh", "root/.ssh", "root/.azure", "home/runner/.docker/config.json",
-    "opt/hca", "opt/runner-cache", "opt/volume-initializer", "opt/post-generation",
+    # GitHub's own fleet programs (its agent, its machine's bootstrap with its allocation's state): a job never sees them.
+    "opt/hca", "opt/primer", "var/lib/primer", "opt/runner-cache", "opt/volume-initializer", "opt/post-generation",
     "var/lib/waagent", "var/lib/cloud", "var/lib/docker", "var/lib/containerd", "var/log", "var/tmp", "var/cache/apt/archives",
     "etc/ssh/ssh_host_*", "etc/machine-id", "var/lib/dbus/machine-id", "etc/hostname", "etc/hosts", "etc/resolv.conf",
     "var/lib/systemd/random-seed", "var/lib/sudo",

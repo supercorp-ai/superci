@@ -687,6 +687,8 @@ fn disk(args: &Args) -> Result<()> {
     let kernel = said_kernel.as_deref().and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
     let kernel_digest = format!("sha256:{}", kernel.modules);
     let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _, _)| (d.as_str(), "home/runner/"))).chain([(kernel_digest.as_str(), "")]).collect();
+    // (Disks of an earlier version, which no job of this one can boot, give back their room first.)
+    image::unbootable(&folder.join("disks"), &folder.join("jobs"));
     if !folder.join("disks").join(image::disk_name(&parts, packages, boot)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
@@ -763,9 +765,9 @@ fn cache_gb(free_gb: Option<u64>, kept_gb: u64, most: Option<u64>) -> u64 {
     (room / 2).min(room.saturating_sub(CACHE_KEEPS_FREE_GB)).min(most.unwrap_or(u64::MAX))
 }
 const NO_VM: &str = "this computer has no VM to run it in yet";
-/// GitHub's full image, as the community keeps it (Ubuntu 26.04 with the tools of GitHub's runners), as GitHub's
-/// `ubuntu-latest` is 26.04.
-const FULL_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:full-26.04";
+/// GitHub's full image: SuperCI's copy of GitHub's own runner image, made each day GitHub has a new one from its own
+/// runners (Ubuntu 26.04, as GitHub's `ubuntu-latest` is), booting as GitHub's runner boots.
+const FULL_IMAGE: &str = "ghcr.io/supercorp-ai/superci-image:ubuntu26";
 /// A slim one: Ubuntu 26.04 with Node, Python, git and Docker's client, not GitHub's other tools.
 const SLIM_IMAGE: &str = "ghcr.io/catthehacker/ubuntu:act-26.04";
 
@@ -775,7 +777,7 @@ fn image_of(args: &Args) -> &str {
     match args.get("image") {
         None | Some("full") => FULL_IMAGE,
         Some("slim") => SLIM_IMAGE,
-        Some("full24") => "ghcr.io/catthehacker/ubuntu:full-24.04",
+        Some("full24") => "ghcr.io/supercorp-ai/superci-image:ubuntu24",
         Some("slim24") => "ghcr.io/catthehacker/ubuntu:act-24.04",
         Some(r) => r,
     }
@@ -784,14 +786,14 @@ fn image_of(args: &Args) -> &str {
 /// The Ubuntu a job's `image=` names that an image is (one of the community's by its tag), for the control plane;
 /// an image of one's own, either.
 /// The Ubuntu release of an image, as its tag says it (`…24.04`, `…26.04`): its kernel's. None said: none known.
+/// (SuperCI's copy of GitHub's image says it first: `ubuntu26`, `ubuntu26-<GitHub's version>-amd64`.)
 fn release_of(image: &str) -> Option<u32> {
     let tag = image.rsplit(':').next().unwrap_or_default();
-    [24, 26].into_iter().find(|r| tag.ends_with(&format!("{r}.04")))
+    [24, 26].into_iter().find(|r| tag.ends_with(&format!("{r}.04")) || tag.starts_with(&format!("ubuntu{r}")))
 }
 
 fn ubuntu_of(image: &str) -> Vec<&'static str> {
-    let tag = image.rsplit(':').next().unwrap_or_default();
-    if tag.ends_with("26.04") { vec!["ubuntu26"] } else if tag.ends_with("24.04") { vec!["ubuntu24"] } else { vec!["ubuntu24", "ubuntu26"] }
+    match release_of(image) { Some(26) => vec!["ubuntu26"], Some(_) => vec!["ubuntu24"], None => vec!["ubuntu24", "ubuntu26"] }
 }
 
 /// The room free on the disk a path is on, in GB (in a debug build, `SUPERCI_HOST_FREE`: a file saying it, as a test
@@ -1277,6 +1279,8 @@ mod tests {
     #[test]
     fn an_images_ubuntu_is_said_by_its_tag() {
         assert_eq!(super::ubuntu_of(super::FULL_IMAGE), ["ubuntu26"]);
+        assert_eq!(super::ubuntu_of("ghcr.io/supercorp-ai/superci-image:ubuntu24"), ["ubuntu24"]);
+        assert_eq!(super::release_of("ghcr.io/supercorp-ai/superci-image:ubuntu26-20261129.15.1-amd64"), Some(26));
         assert_eq!(super::ubuntu_of("ghcr.io/catthehacker/ubuntu:act-24.04"), ["ubuntu24"]);
         assert_eq!(super::ubuntu_of("ghcr.io/acmeci/image:1"), ["ubuntu24", "ubuntu26"]);
     }

@@ -250,13 +250,29 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     }
 }
 
+/// The disks running jobs boot from, as each one's `job.json` names it (a job keeps its disk to its end, whatever
+/// version of this program began it).
+fn in_use(jobs: &Path) -> Vec<String> {
+    std::fs::read_dir(jobs).into_iter().flatten().flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("job.json")).ok())
+        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["disk"].as_str().map(str::to_string))).collect()
+}
+
+/// Disks this program cannot boot, removed (but those a running job boots from): each made before job VMs booted
+/// GitHub's kernel, kept beside its disk, has none there. Left, one would hold the room its successor needs (a full
+/// image's, tens of GB) and never be taken away, as `tidy` takes old disks only once a newer one is made.
+pub fn unbootable(disks: &Path, jobs: &Path) {
+    let used = in_use(jobs);
+    std::fs::read_dir(disks).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ext4") && !crate::kernel::beside(p).is_dir() && !used.iter().any(|u| Path::new(u) == p))
+        .for_each(|p| { let _ = std::fs::remove_file(&p); });
+}
+
 /// What an image's disk leaves behind once a newer one is made: the other disks and their kernels (but those a running
 /// job boots from, named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and the layers of
 /// no image in use.
 pub fn tidy(disk: &Path, images: &[Layers], blobs: &Path, jobs: &Path) {
-    let used: Vec<String> = std::fs::read_dir(jobs).into_iter().flatten().flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("job.json")).ok())
-        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["disk"].as_str().map(str::to_string))).collect();
+    let used = in_use(jobs);
     std::fs::read_dir(disk.parent().unwrap_or(disk)).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
         let kept = |d: &Path| p == d || p == crate::kernel::beside(d);
         if !kept(disk) && !used.iter().any(|u| kept(Path::new(u))) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
