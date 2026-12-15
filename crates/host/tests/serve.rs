@@ -11,7 +11,7 @@ fn serving(served: &Served, folder: &std::path::Path, more: &[&str]) -> (Child, 
 fn serving_with(served: &Served, folder: &std::path::Path, more: &[&str], envs: &[(&str, &str)]) -> (Child, std::sync::mpsc::Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
     c.args(["serve", &format!("--plane={}", served.url), "--name=office-mini", &format!("--folder={}", folder.display())]).args(more)
-        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).env("SUPERCI_HOST_KIT", "/nowhere").envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).env("SUPERCI_HOST_KIT", "/nowhere").envs(ubuntu().iter().map(|(k, v)| (*k, v.as_str()))).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
@@ -1251,10 +1251,11 @@ fn ubuntu_pinning(kernel_is: &str, kernel: (Vec<u8>, Vec<u8>, u16), modules: (Ve
 }
 
 /// GitHub's kernel's packages as tests have them: `a kernel` (with a file besides), and its modules' overlayfs (with a
-/// module besides).
+/// module besides; its files' member named as GNU's `ar` names one, `data.tar/`).
 fn kernel_debs() -> (Vec<u8>, Vec<u8>) {
+    let gnu = |b: Vec<u8>| { let at = b.windows(16).position(|w| w == b"data.tar        ").unwrap(); [&b[..at], b"data.tar/       ", &b[at + 16..]].concat() };
     (deb(&[("./usr/share/doc/linux/copyright", b"GPL"), ("./boot/vmlinuz-9.9-test", b"a kernel")]),
-        deb(&[("./usr/lib/modules/9.9-test/kernel/fs/fuse/virtiofs.ko.zst", b"virtiofs"), ("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay"), ("./usr/lib/modules/9.9-test/modules.order", b"")]))
+        gnu(deb(&[("./usr/lib/modules/9.9-test/kernel/fs/fuse/virtiofs.ko.zst", b"virtiofs"), ("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay"), ("./usr/lib/modules/9.9-test/modules.order", b"")])))
 }
 
 /// The archive every test's program is given (`ended`, `within`), unless it says another.
@@ -1737,6 +1738,7 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
         (ubuntu_of((k.clone(), k.clone(), 404), same(&m)), format!("linux-image-unsigned-9.9-test_9.9.1_{DEB_ARCH}.deb: http status: 404")),
         (ubuntu_of(same(&k), (m.clone(), b"other".to_vec(), 200)), format!("linux-modules-9.9-test_9.9.1_{DEB_ARCH}.deb came as {}", sha(b"other"))),
         (ubuntu_of(named(&deb(&[("./boot/vmlinuz-other", b"k")])), same(&m)), format!("linux-image-unsigned-9.9-test_9.9.1_{DEB_ARCH}.deb has no boot/vmlinuz-9.9-test")),
+        (ubuntu_of(named(&deb(&[])), same(&m)), "has no boot/vmlinuz-9.9-test".to_string()),
         (ubuntu_of(named(&deb(&[("./boot/vmlinuz-9.9-test", &[0x1f, 0x8b, 1, 2, 3])])), same(&m)), "its kernel: ".to_string()),
         (ubuntu_of(same(&k), named(&deb(&[("./usr/lib/modules/9.9-test/modules.order", b"")]))), "has not all of kernel/fs/overlayfs/overlay.ko.zst".to_string()),
         (ubuntu_of(named(b"a plain file"), same(&m)), "not a Debian package".to_string()),

@@ -321,6 +321,11 @@ fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String {
     let dir = temp("job");
     let image = dir.join("image.raw");
     std::fs::File::create(&image).unwrap().set_len(1 << 20).unwrap();
+    // (Its kernel beside it, as a disk made has it.)
+    std::fs::create_dir_all(dir.join("image.raw.kernel/modules")).unwrap();
+    let ci = PathBuf::from(std::env::var("SUPERCI_VM_KIT").unwrap());
+    std::fs::copy(ci.join("vmlinuz"), dir.join("image.raw.kernel/vmlinuz")).unwrap();
+    std::fs::copy(ci.join("modules/overlay.ko.zst"), dir.join("image.raw.kernel/modules/overlay.ko.zst")).unwrap();
     // (With its cache node and Docker Hub mirror, as the service gives them.)
     std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256,
         "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
@@ -338,6 +343,11 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
     let Some(kit) = kit() else { return };
     // Its time over as it starts: its VM ended, so said.
     let said = a_job(&kit, &[]);
+    assert!(said.contains("The job's VM its longest time passed."), "{said}");
+    // (So on a computer whose KVM gives its VMs none of their own: the VM without it.)
+    let no = temp("nested").join("nested");
+    std::fs::write(&no, "N\n").unwrap();
+    let said = a_job(&kit, &[("SUPERCI_HOST_NESTED", no.to_str().unwrap())]);
     assert!(said.contains("The job's VM its longest time passed."), "{said}");
     // A folder with no job in it: said.
     let out = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", temp("nojob").display()), &format!("--kit={}", kit.display())]).output().unwrap();

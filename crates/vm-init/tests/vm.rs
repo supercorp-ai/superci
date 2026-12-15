@@ -91,7 +91,8 @@ fn boot(kit: &Path, dir: &Path, root: &Path, net: Option<&Path>, given: &Given) 
     fn size(p: &Path) -> u64 { std::fs::symlink_metadata(p).map_or(0, |m| if m.is_dir() { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| size(&e.path())).sum() } else { m.len() }) }
     let disk = dir.join("root.raw");
     let _ = std::fs::remove_file(&disk);
-    let made = e2fs("mke2fs").args(["-q", "-F", "-t", "ext4", "-d"]).arg(root).arg(&disk).arg(format!("{}M", (size(root) >> 20) + 1024)).output().unwrap();
+    // (Without a journal: what the VM syncs is where debugfs reads it, which replays no journal.)
+    let made = e2fs("mke2fs").args(["-q", "-F", "-t", "ext4", "-O", "^has_journal", "-d"]).arg(root).arg(&disk).arg(format!("{}M", (size(root) >> 20) + 1024)).output().unwrap();
     assert!(made.status.success(), "the root's disk: {}", String::from_utf8_lossy(&made.stderr));
     let root_at = format!("/dev/vd{}", (b'a' + given.disks.len() as u8) as char);
     let t = Instant::now();
@@ -685,7 +686,7 @@ fn kernel_modules_a_layer_puts_in_the_image_are_indexed_by_its_own_depmod() {
     let Some(mke2fs) = mke2fs() else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
     let image = move |depmod: Option<&[u8]>| {
-        let mut files: Vec<(&str, char, &[u8])> = vec![("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("usr/", 'd', b""), ("usr/lib/", 'd', b""), ("usr/lib/modules/", 'd', b""),
+        let mut files: Vec<(&str, char, &[u8])> = vec![("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("usr/", 'd', b""), ("usr/lib/", 'd', b""), ("usr/lib/modules/", 'd', b""),
             ("usr/lib/modules/1.0/", 'd', b""), ("usr/lib/modules/1.0/m.ko", 'f', b"m"), ("usr/lib/modules/2.0/", 'd', b""), ("usr/lib/modules/2.0/modules.dep", 'f', b"")];
         if let Some(d) = depmod { files.extend([("usr/sbin/", 'd', &b""[..]), ("usr/sbin/depmod", 'x', d)]) }
         vec![("/1.deb", deb(&[("debian-binary", b"2.0\n".to_vec()), ("data.tar.gz", layer(&files))]))]
@@ -776,7 +777,7 @@ fn systemd_image() -> Option<Vec<u8>> {
         let dir = folder("systemd-image");
         let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
         std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus udev docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
  && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
 "#)).unwrap();

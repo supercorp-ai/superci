@@ -130,7 +130,7 @@ impl Kit {
             entry("dev", 0o40755, b"", none), entry("dev/console", 0o20600, b"", (5, 1)), entry("proc", 0o40755, b"", none), entry("sys", 0o40755, b"", none),
             entry("init", 0o100755, &init, none), entry("mke2fs", 0o100755, &mke2fs, none), entry("modules", 0o40755, b"", none),
         ].concat();
-        for (name, m) in &modules { out.extend(entry(name, 0o100644, m, none)) }
+        out.extend(modules.iter().flat_map(|(name, m)| entry(name, 0o100644, m, none)));
         out.extend(entry("TRAILER!!!", 0, b"", none));
         out.resize(out.len().next_multiple_of(512), 0);
         std::fs::File::create(&at).step()?.write_all(&out).step()?;

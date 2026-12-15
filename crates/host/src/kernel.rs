@@ -61,7 +61,8 @@ impl Pin {
     /// given); none if it says it otherwise.
     pub fn said(text: &str) -> Option<Pin> {
         let w: Vec<&str> = text.split_whitespace().collect();
-        let name = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".~+-".contains(&b));
+        // (Each word one at least a byte long: split so.)
+        let name = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b".~+-".contains(&b));
         let sha = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
         match w[..] {
             [version, build, image, modules] if name(version) && name(build) && sha(image) && sha(modules) => Some(Pin { version: version.into(), build: build.into(), image: image.into(), modules: modules.into() }),
