@@ -122,16 +122,19 @@ fn main() {
         if let Some(dir) = a.socket.parent() { let _ = std::fs::create_dir_all(dir); }
         let listener = match tokio::net::UnixListener::bind(&a.socket) { Ok(l) => l, Err(e) => { eprintln!("superci-layers: {}: {e}", a.socket.display()); std::process::exit(1) } };
         use containerd::services::{content::v1::content_server::ContentServer, snapshots::v1::snapshots_server::SnapshotsServer};
+        use tokio::signal::unix::{signal, SignalKind};
+        // (Taken before it says it is ready: a stop sent at once, as soon as it is told, is not lost to the default,
+        // which a parent that ignores it passes on as ignored.)
+        let (mut term, mut int) = (signal(SignalKind::terminate()).expect("SIGTERM"), signal(SignalKind::interrupt()).expect("SIGINT"));
         let server = tonic::transport::Server::builder()
             .add_service(SnapshotsServer::new(server::Snapshots { layers: layers.clone() }))
             .add_service(ContentServer::new(server::Content { layers: layers.clone() }).max_decoding_message_size(16 << 20))
-            .serve_with_incoming_shutdown(tokio_stream::wrappers::UnixListenerStream::new(listener), async {
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
-                tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+            .serve_with_incoming_shutdown(tokio_stream::wrappers::UnixListenerStream::new(listener), async move {
+                tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
             });
         // (The index written again: read again.)
         let (l, index_path) = (layers.clone(), a.index.clone());
-        let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).expect("SIGHUP");
+        let mut hup = signal(SignalKind::hangup()).expect("SIGHUP");
         tokio::spawn(async move {
             // (A signal's stream goes on as long as the program does.)
             loop {

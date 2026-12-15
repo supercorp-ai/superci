@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds SuperCI for every system it ships for and packs the npm packages: a launcher and one package
-# per system holding the program. The launcher is `@superci/cli` (npm refuses the plain name `superci`: too close to
+# per system holding the program, and `@superci/host` (superci-host's launcher; its program is on the GitHub release). The launcher is `@superci/cli` (npm refuses the plain name `superci`: too close to
 # an existing package). Nothing is published: the packages land in target/npm/ as .tgz files.
 #   ./scripts/npm-pack.sh            # build everything, then pack
 #   ./scripts/npm-pack.sh --no-build # pack what is already built
@@ -49,6 +49,15 @@ fs.chmodSync(path.join(dir, "bin", "superci.js"), 0o755);
 fs.copyFileSync("npm/README.md", path.join(dir, "README.md"));
 fs.copyFileSync("LICENSE", path.join(dir, "LICENSE"));
 fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(main, null, 2) + "\n");
+// `@superci/host`: superci-host's launcher, which fetches the program of this version from its GitHub release.
+const host = path.join(out, "host"), hostMain = JSON.parse(fs.readFileSync("npm-host/package.json", "utf8"));
+hostMain.version = version;
+fs.mkdirSync(path.join(host, "bin"), { recursive: true });
+fs.copyFileSync("npm-host/bin/superci-host.js", path.join(host, "bin", "superci-host.js"));
+fs.chmodSync(path.join(host, "bin", "superci-host.js"), 0o755);
+fs.copyFileSync("npm-host/README.md", path.join(host, "README.md"));
+fs.copyFileSync("LICENSE", path.join(host, "LICENSE"));
+fs.writeFileSync(path.join(host, "package.json"), JSON.stringify(hostMain, null, 2) + "\n");
 NODE
 for dir in "$out"/*/; do (cd "$dir" && npm pack --silent --pack-destination .. >/dev/null); done
 ls -l "$out"/*.tgz | awk '{print $5, $9}'

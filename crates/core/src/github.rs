@@ -153,16 +153,73 @@ pub async fn installations(http: &dyn Http, app: &App, now_ms: u64) -> Result<Ve
     }).collect()).unwrap_or_default())
 }
 
-/// The public repositories an installation can see (its jobs come only from repositories it is installed on).
-pub async fn public_repositories(http: &dyn Http, api: &str, token: &str) -> Result<Vec<String>> {
-    // (Ten pages at most: a thousand repositories.)
+/// An organization's plan as GitHub names it ("free", "team", "enterprise"): told to an App with organization
+/// administration (read); None when GitHub does not say.
+pub async fn org_plan(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Option<String>> {
+    Ok(gh(http, api, "GET", &format!("/orgs/{org}"), token, None).await?["plan"]["name"].as_str().map(str::to_string))
+}
+
+/// GitHub's own Actions minutes an organization's private repositories used in a month, as its included minutes
+/// count them (a Linux minute one, Windows two, macOS ten; larger machines are never included and not counted; a
+/// public repository's minutes are free and use none of them): from its billing usage by repository, which needs
+/// organization administration (read). A repository not among its public ones (one deleted, too) counts.
+pub async fn billing_minutes(http: &dyn Http, api: &str, token: &str, org: &str, year: i64, month: u32) -> Result<f64> {
+    let public = public_repos(http, api, token, org).await?;
+    let v = gh(http, api, "GET", &format!("/organizations/{org}/settings/billing/usage?year={year}&month={month}"), token, None).await?;
+    Ok(v["usageItems"].as_array().into_iter().flatten().filter(|i| !public.iter().any(|p| i["repositoryName"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(p)))).map(|i| {
+        let factor = match i["sku"].as_str().unwrap_or_default() { "Actions Linux" => 1.0, "Actions Windows" => 2.0, "Actions macOS 3-core" => 10.0, _ => 0.0 };
+        i["quantity"].as_f64().unwrap_or(0.0) * factor
+    }).sum())
+}
+
+/// An organization's public repositories by name (without the owner).
+async fn public_repos(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<String>> {
+    Ok(pages(http, api, token, &format!("/orgs/{org}/repos?type=public&per_page=100"), None).await?.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
+}
+
+/// The Apps installed on an organization, by slug (a vendor's is how its machines take the organization's jobs):
+/// needs organization administration (read).
+pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<String>> {
+    let v = gh(http, api, "GET", &format!("/orgs/{org}/installations?per_page=100"), token, None).await?;
+    Ok(v["installations"].as_array().into_iter().flatten().filter_map(|i| i["app_slug"].as_str().map(str::to_string)).collect())
+}
+
+/// A workflow started by hand (`workflow_dispatch`) on a branch, with its inputs: needs Actions (write).
+pub async fn dispatch(http: &dyn Http, api: &str, token: &str, repo: &str, workflow: &str, branch: &str, inputs: serde_json::Value) -> Result<Option<u64>> {
+    let reply = gh(http, api, "POST", &format!("/repos/{repo}/actions/workflows/{workflow}/dispatches"), token,
+        Some(serde_json::json!({ "ref": branch, "inputs": inputs, "return_run_details": true }))).await?;
+    // Older GitHub installations can still return 204.
+    Ok(reply["workflow_run_id"].as_u64())
+}
+
+/// A slow queue or an unavailable API is not evidence that the carrier is finished.
+pub async fn carrier_finished(http: &dyn Http, api: &str, token: &str, repo: &str, run_id: u64) -> bool {
+    gh(http, api, "GET", &format!("/repos/{repo}/actions/runs/{run_id}"), token, None).await.is_ok_and(|r| r["status"] == "completed")
+}
+
+/// The repositories an installation can see: name, GitHub's id, and whether private (ten pages at most: a thousand).
+pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Result<Vec<(String, u64, bool)>> {
+    Ok(pages(http, api, token, "/installation/repositories?per_page=100", Some("repositories")).await?.iter().map(|x| (x["full_name"].as_str().unwrap_or_default().to_string(), x["id"].as_u64().unwrap_or_default(), x["private"] == true)).collect())
+}
+
+/// Every item of a list GitHub gives a hundred a page (in `field`, or the answer itself; ten pages at most: a thousand).
+async fn pages(http: &dyn Http, api: &str, token: &str, path: &str, field: Option<&str>) -> Result<Vec<serde_json::Value>> {
     let (mut out, mut page) = (vec![], 0);
     loop {
         page += 1;
-        let r = gh(http, api, "GET", &format!("/installation/repositories?per_page=100&page={page}"), token, None).await?;
-        let repos = r["repositories"].as_array().cloned().unwrap_or_default();
-        out.extend(repos.iter().filter(|x| x["private"] == false).filter_map(|x| x["full_name"].as_str().map(str::to_string)));
-        if repos.len() < 100 || page == 10 { return Ok(out) }
+        let r = gh(http, api, "GET", &format!("{path}&page={page}"), token, None).await?;
+        let items = field.map_or(&r, |f| &r[f]).as_array().cloned().unwrap_or_default();
+        let got = items.len();
+        out.extend(items);
+        if got < 100 || page == 10 { return Ok(out) }
+    }
+}
+
+/// An Actions variable deleted (`scope`: `repos/OWNER/NAME`); one already gone is no error.
+pub async fn delete_variable(http: &dyn Http, api: &str, token: &str, scope: &str, name: &str) -> Result<()> {
+    match gh(http, api, "DELETE", &format!("/{scope}/actions/variables/{name}"), token, None).await {
+        Err(e) if e.contains(": 404 ") => Ok(()),
+        r => r.map(|_| ()),
     }
 }
 
@@ -218,6 +275,15 @@ pub async fn job_log(http: &dyn Http, api: &str, token: &str, repo: &str, job_id
         s => Err(format!("GitHub would not give its log: {s} {}", r.body_text().chars().take(200).collect::<String>())),
     }
 }
+
+/// Whether an organization's default runner group (where SuperCI registers its runners) lets public repositories'
+/// jobs reach them: GitHub's default for an organization is not. Needs self-hosted runners (read).
+pub async fn default_group_public(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<bool> {
+    Ok(gh(http, api, "GET", &format!("/orgs/{org}/actions/runner-groups/1"), token, None).await?["allows_public_repositories"] == true)
+}
+
+/// GitHub's page where an organization's default runner group allows public repositories.
+pub fn default_group_page(org: &str) -> String { format!("https://github.com/organizations/{org}/settings/actions/runner-groups/1") }
 
 /// A just-in-time runner for exactly one job: org-level for organizations (runner group 1 is the default group),
 /// repository level for personal accounts. `work_folder`: where it checks out code (/home/runner/work, as on GitHub's
@@ -546,6 +612,21 @@ mod tests {
     const API: &str = "https://api.github.com";
 
     #[test]
+    fn only_a_later_run_can_supersede_the_current_one() {
+        assert_eq!(app_name("SuperCI", "abcdefghijklmno"), "SuperCI abcdefghijklmno");
+        let github = Answers(|r| {
+            if r.url.ends_with("/runs/3") {
+                answer(200, serde_json::json!({"status":"in_progress","workflow_id":2,"head_branch":"main","head_sha":"abc","event":"push"}))
+            } else {
+                answer(200, serde_json::json!({"workflow_runs":[
+                    {"id":3,"workflow_id":2,"head_branch":"main","head_sha":"def","status":"queued"},
+                    {"id":4,"workflow_id":2,"head_branch":"main","head_sha":"ghi","status":"queued"}]}))
+            }
+        });
+        assert_eq!(run(run_status(&github, API, "t", "acme/app", 3)).unwrap().2, Some(4));
+    }
+
+    #[test]
     fn what_github_answers_amiss_is_said_as_that() {
         use rsa::pkcs1::EncodeRsaPrivateKey;
         let app = |pem: String| App { id: 1, slug: "a".into(), pem, webhook_secret: "s".into(), owner: "acme".into(), owner_is_org: true, host: None };
@@ -592,9 +673,9 @@ mod tests {
         assert!(waiting.is_empty());
         assert!(run(waiting_jobs(&Answers(|_| answer(200, serde_json::json!({ "workflow_runs": [] }))), API, "t", "acme/app", false)).unwrap().is_empty());
         // A thousand repositories at most, a hundred a page; fewer, the last page.
-        let full = run(public_repositories(&Answers(|_| answer(200, serde_json::json!({ "repositories": vec![serde_json::json!({ "full_name": "acme/x", "private": false }); 100] }))), API, "t")).unwrap();
+        let full = run(installation_repos(&Answers(|_| answer(200, serde_json::json!({ "repositories": vec![serde_json::json!({ "full_name": "acme/x", "private": false }); 100] }))), API, "t")).unwrap();
         assert_eq!(full.len(), 1000);
-        assert_eq!(run(public_repositories(&Answers(|_| answer(200, serde_json::json!({ "repositories": [{ "full_name": "acme/x", "private": false }, { "full_name": "acme/y", "private": true }] }))), API, "t")).unwrap(), ["acme/x"]);
+        assert_eq!(run(installation_repos(&Answers(|_| answer(200, serde_json::json!({ "repositories": [{ "full_name": "acme/x", "private": false, "id": 1 }, { "full_name": "acme/y", "private": true, "id": 2 }] }))), API, "t")).unwrap(), [("acme/x".to_string(), 1, false), ("acme/y".to_string(), 2, true)]);
     }
 
     #[test]

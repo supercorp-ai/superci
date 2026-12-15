@@ -241,20 +241,20 @@ pub async fn latest_image(http: &dyn Http, region: &str, creds: &Credentials, ow
 }
 
 /// The build of each kind of image this version of SuperCI boots: the stamp its maker's image names end with
-/// (`runs-on-v2.2-ubuntu26-full-x64-20261125104817`). A build is never taken as it comes out: the maker's Ubuntu
+/// (`runs-on-v2.2-ubuntu26-full-x64-20261204135205`). A build is never taken as it comes out: the maker's Ubuntu
 /// 26.04 build of 2 November 2026 came with a kernel under which every signal inside a container was denied, on every
 /// job at once. A release moves these to builds its own jobs ran on (`scripts/image-check.sh`, a job on each kind; Publish
 /// refuses a release whose Linux build RunsOn no longer keeps). The newest of a kind:
 /// `aws ec2 describe-images --region us-east-1 --owners 135269210855 --filters Name=name,Values=runs-on-v2.2-KIND-*`.
 pub const IMAGE_BUILDS: [(&str, &str); 7] = [
-    ("ubuntu24-full-x64", "20261125104805"), ("ubuntu24-full-arm64", "20261126074613"),
-    ("ubuntu26-full-x64", "20261125104817"), ("ubuntu26-full-arm64", "20261125104811"),
+    ("ubuntu24-full-x64", "20261204135158"), ("ubuntu24-full-arm64", "20261204135205"),
+    ("ubuntu26-full-x64", "20261204135205"), ("ubuntu26-full-arm64", "20261204135209"),
     ("ubuntu24-gpu-x64", "20261126085630"), ("ubuntu26-gpu-x64", "20260821141648"), ("windows25-full-x64", "20261125075304"),
 ];
 
-/// The maker's release of the pinned Ubuntu 24.04 build (the stamp of its tag, `linux-20261125104721`, a little before
+/// The maker's release of the pinned Ubuntu 24.04 build (the stamp of its tag, `linux-20261204135122`, a little before
 /// its images' own): what Publish checks its maker still keeps.
-pub const IMAGE_RELEASE: &str = "20261125104721";
+pub const IMAGE_RELEASE: &str = "20261204135122";
 
 /// The build this version boots of a kind of image (`ubuntu26-full-x64`; see `image_flavor`), when it pins one.
 pub fn pinned_build(kind: &str) -> Option<&'static str> { IMAGE_BUILDS.iter().find(|(k, _)| *k == kind).map(|(_, b)| *b) }
@@ -372,8 +372,6 @@ pub fn amz_iso(ms: u64) -> String {
     format!("{}-{}-{}T{}:{}:{}Z", &d[0..4], &d[4..6], &d[6..8], &d[9..11], &d[11..13], &d[13..15])
 }
 
-
-/// A job machine's disk (gp3) of this size, per hour.
 
 /// An on-demand machine's price per hour, estimated from its size (fitted to us-east-1 list prices of the c7a, m7a and
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
@@ -1640,6 +1638,94 @@ exit 1
     Ok(base64::engine::general_purpose::STANDARD.encode(script))
 }
 
+/// What a job's VM on one of your own computers runs, as root in the job's image: what an AWS machine runs at start
+/// (`runner_user_data`), with Docker started by it where the image boots no systemd of its own (`VM_DOCKER`).
+/// Docker is pointed at the computer's Docker Hub mirror (superci-host's `mirror`; the image's own settings kept).
+/// Its runner is started with runuser, not sudo (GitHub's runner image gives root no sudo), and the VM's name is known
+/// to itself (sudo in a job's steps asks for it).
+pub fn vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
+    let mut script = runner_user_data(work, max_minutes)?.replace(START_DOCKER, VM_DOCKER).replacen(DOCKER_GROUP, &format!("{VM_NAME}\n{DOCKER_GROUP}"), 1).replace(RUN_AS_RUNNER, "runuser -u runner -- ");
+    if let crate::io::Work::GitHub { check, .. } = work {
+        // Only the assigned runner knows the real run. Keep the queue check first and mandatory.
+        // Reading the marker as runner, bounded in size and time, avoids following guest paths as root.
+        // (Docker waited for first: `DOCKER_READY`.)
+        let check_first = if check.is_some() { "/tmp/superci-check.sh || exit 1\n" } else { "" };
+        let hook = format!(r#"cat >/tmp/superci-history.sh <<'SUPERCI_HISTORY'
+#!/bin/bash
+{DOCKER_READY}
+{check_first}if [ -n "$GITHUB_RUN_ID" ]; then
+  private=$(jq -r '.repository.private | select(type == "boolean")' "$GITHUB_EVENT_PATH" 2>/dev/null || :)
+  printf 'SuperCI run %s %s %s %s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$(printf %s "$GITHUB_WORKFLOW" | base64 -w0)" "$private" > /home/runner/.superci-run
+fi
+exit 0
+SUPERCI_HISTORY
+chmod 755 /tmp/superci-history.sh
+"#);
+        script = script.replace("cd /home/runner && ", &format!("{hook}cd /home/runner && "))
+            .replace("env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh", "./run.sh")
+            .replace("./run.sh --jitconfig", "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-history.sh ./run.sh --jitconfig")
+            .replace("\npoweroff\n", "\nrunuser -u runner -- timeout 1 head -c 2048 /home/runner/.superci-run 2>/dev/null || :\npoweroff\n");
+    }
+    Ok(script)
+}
+
+/// How an AWS machine starts its runner as the runner's user, and how a VM does (`vm_script`).
+const RUN_AS_RUNNER: &str = "sudo -u runner -H ";
+const DOCKER_GROUP: &str = "usermod -aG docker runner";
+const VM_NAME: &str = r#"grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
+
+/// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub. Where its image's systemd runs,
+/// systemd started Docker already, with the mirror superci-init wrote in. Else there is no systemd to bring it up at
+/// boot: it starts beside the runner, and the job's started hook waits for it (`DOCKER_READY`, #108).
+const VM_DOCKER: &str = r#"[ -d /run/systemd/system ]||{ jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
+(dockerd >/var/log/dockerd.log 2>&1 &); }"#;
+
+/// How an AWS machine's start-up script starts Docker.
+const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";
+
+/// How a runner is started: its job-started hook, written first, and the command. A failing runner's hook says why and
+/// fails the job before any step; a queue with rules' asks whether the job it was given may use the queue (see
+/// `check_hook`).
+fn runner_hook(fail: Option<&str>, check: Option<&str>) -> Result<(String, &'static str)> {
+    Ok(match (fail, check) {
+        (Some(why), _) => (format!("printf '#!/bin/bash\\necho {why} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh\n"), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh"),
+        (None, Some(link)) => (format!("echo {} | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh\n", check_hook(link)?), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh"),
+        (None, None) => (String::new(), "./run.sh"),
+    })
+}
+
+/// What a computer's job's started hook waits for first: Docker answering, before the job's first step (its service
+/// containers, a container job). A VM has no systemd, so Docker starts beside the runner, not before it as on GitHub's
+/// runners, and a job may ask for it at once (#108). Up to 30 s; then the job goes on, warned. Images without Docker:
+/// none. (AWS's machines restart Docker in under a second while the runner starts, and their start-up script has no
+/// room for it: AWS takes 16 KB.)
+const DOCKER_READY: &str = r#"if command -v dockerd >/dev/null; then for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done; docker info >/dev/null 2>&1 || echo "::warning title=SuperCI::Docker was not answering 30 s after the job started"; fi"#;
+
+/// What a macOS job's VM on one of your own Macs runs, as root (its image's LaunchDaemon reads it at the metadata
+/// address): the runner its image carries, for its one job, as the runner's user; then the VM powers off, at its
+/// longest time at the latest. GitHub's jobs only (GitLab's runner is started as on Linux).
+pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
+    let (jit, fail, check) = match work {
+        crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
+        crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
+        crate::io::Work::GitLab { .. } => return Err("macOS machines run GitHub's jobs only".into()),
+    };
+    if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
+    let (hook, run) = runner_hook(fail, check)?;
+    Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs}; shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
+}
+
+/// A macOS job's script (`mac_vm_script`) with GitHub's cache on its computer: `superci-cache`, macOS's, from its
+/// computer's cache node (`plane`, its link there), in front of the runner's Node, serving on the VM itself (no
+/// containers there to reach it).
+pub fn with_cache_macos(script: String, plane: &str) -> Result<String> {
+    if !plane.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b)) { return Err("invalid cache link".into()) }
+    const RUNNER: &str = "cd /Users/runner/actions-runner && ";
+    let (before, after) = script.split_once(RUNNER).ok_or("no runner in the script")?;
+    Ok(format!(concat!("{before}c='{plane}';e=/Users/runner/actions-runner/externals;(f=/usr/local/bin/superci-cache;mkdir -p /usr/local/bin&&curl -fsSL --retry 2 -m 30 -o $f \"$c/program\"&&chmod 755 $f&&$f wrap $e",
+        "&&SUPERCI_CACHE_PLANE=\"$c\" SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e>/var/log/superci-cache.log 2>&1</dev/null&)>/dev/null 2>&1\n{RUNNER}{after}"), before = before, plane = plane, RUNNER = RUNNER, after = after))
+}
+
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
     let (jit_config, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
@@ -1654,13 +1740,7 @@ pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<Stri
     let base64 = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
     // (A failing runner's words are base64 as the control plane wrote them.)
     if !base64(jit_config) { return Err("invalid runner config".into()); }
-    // A failing runner: its job-started hook says why and fails the job before any step.
-    let (hook, run) = match (fail, check) {
-        (Some(why), _) => (format!("printf '#!/bin/bash\\necho {why} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh\n"), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh"),
-        // A queue with rules: its job-started hook asks whether the job it was given may use the queue (see `check_hook`).
-        (None, Some(link)) => (format!("echo {} | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh\n", check_hook(link)?), "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh"),
-        (None, None) => (String::new(), "./run.sh"),
-    };
+    let (hook, run) = runner_hook(fail, check)?;
     Ok(format!(concat!(r#"#!/bin/bash
 exec > >(tee /var/log/superci.log > /dev/console) 2>&1
 "#, bound!(), r#"
@@ -1670,7 +1750,7 @@ usermod -aG docker runner 2>/dev/null||:
 # Docker pulls sixteen of an image's layers at once (three unless told): a stack of many images (a local Supabase's
 # eight, 99 layers) is pulled sooner, its own settings kept. (Restarted for it when the image started it already;
 # nothing runs in it yet.)
-f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.["max-concurrent-downloads"]=16' $f>$f.n&&mv $f.n $f
+mkdir -p /etc/docker;f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.["max-concurrent-downloads"]=16' $f>$f.n&&mv $f.n $f
 (systemctl restart docker &>/dev/null &)
 {reach}# First reads from a new volume are slow one at a time: the runner's own files are read 64 at a time first.
 find /home/runner/bin -type f -print0 2>/dev/null|xargs -0 -r -P 64 -n 16 cat &>/dev/null
@@ -2067,6 +2147,86 @@ mod tests {
         // in whole seconds.)
         assert!(at(&heard) - at(&told) >= 1_500_000_000 && took < 30.0, "{} {took}", at(&heard) - at(&told));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hook a computer's Linux job starts with, run as the runner runs it: Docker waited for when it is installed (not when it
+    /// is not), the job warned and let go when it never answers, and the queue's check after it deciding the job.
+    #[test]
+    fn a_jobs_started_hook_waits_for_docker_then_asks_its_check() {
+        let dir = std::env::temp_dir().join(format!("superci-ready-{}-{}", std::process::id(), crate::crypto::random_id(6)));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = |name: &str, body: &str| { let f = bin.join(name); std::fs::write(&f, format!("#!/bin/bash\n{body}\n")).unwrap(); std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap(); };
+        // (The hook as a job's script writes it, its check where this test keeps it; run outside any job: no GitHub
+        // run of its own to note.)
+        let hook = |check: Option<&str>| {
+            let vm = vm_script(&crate::io::Work::GitHub { jit: "abc".into(), check: check.map(str::to_string) }, 10).unwrap();
+            let body = vm.split("<<'SUPERCI_HISTORY'\n").nth(1).unwrap().split("\nSUPERCI_HISTORY").next().unwrap().replace("/tmp/superci-check.sh", &dir.join("check.sh").display().to_string());
+            let f = dir.join("ready.sh");
+            std::fs::write(&f, body).unwrap();
+            f
+        };
+        let run = |f: &std::path::Path, path: &str| {
+            let started = std::time::Instant::now();
+            let o = std::process::Command::new("/bin/bash").arg(f).env_clear().env("PATH", path).env("UP_AT", dir.join("up")).output().unwrap();
+            (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), started.elapsed())
+        };
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        // Docker answering only from its third ask: waited for, no warning, the job goes on.
+        tool("dockerd", "exit 0");
+        tool("docker", r#"n=$(cat "$UP_AT" 2>/dev/null || echo 0); echo $((n + 1)) > "$UP_AT"; [ "$n" -ge 2 ]"#);
+        let (code, said, _) = run(&hook(None), &path);
+        assert!(code == Some(0) && said.is_empty(), "{code:?} {said}");
+        assert_eq!(std::fs::read_to_string(dir.join("up")).unwrap().trim(), "4", "asked until it answered, and once more to be sure");
+        // Never answering: the job goes on, warned (a short wait here: `seq` gives three tries).
+        tool("docker", "exit 1");
+        tool("seq", "echo 1 2 3");
+        let (code, said, took) = run(&hook(None), &path);
+        assert!(code == Some(0) && said.contains("::warning title=SuperCI::Docker was not answering 30 s after the job started") && took.as_secs() < 5, "{code:?} {said}");
+        // No Docker on the image: not waited for, not warned. (Its PATH this folder alone: the machine's own Docker unseen.)
+        std::fs::remove_file(bin.join("dockerd")).unwrap();
+        let (code, said, _) = run(&hook(None), &bin.display().to_string());
+        assert!(code == Some(0) && said.is_empty(), "{code:?} {said}");
+        // With the queue's check: it decides the job, after Docker.
+        tool("dockerd", "exit 0");
+        tool("docker", "exit 0");
+        for (answer, code) in [("exit 0", Some(0)), ("echo no; exit 1", Some(1))] {
+            std::fs::write(dir.join("check.sh"), format!("#!/bin/bash\n{answer}\n")).unwrap();
+            std::fs::set_permissions(dir.join("check.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let (got, _, _) = run(&hook(Some("https://example.com/check")), &path);
+            assert_eq!(got, code, "{answer}");
+        }
+        // AWS's machines and Macs: not in their scripts.
+        for check in [None, Some("https://example.com/check".to_string())] {
+            let work = crate::io::Work::GitHub { jit: "abc".into(), check };
+            assert!(!runner_user_data(&work, 10).unwrap().contains(DOCKER_READY) && !mac_vm_script(&work, 10).unwrap().contains(DOCKER_READY));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_job_vm_on_ones_own_computer_runs_what_it_can_and_refuses_the_rest() {
+        use crate::io::Work;
+        for check in [None, Some("https://example.com/check".to_string())] {
+            let vm = vm_script(&Work::GitHub { jit: "abc".into(), check: check.clone() }, 10).unwrap();
+            assert!(vm.contains("SuperCI run %s") && vm.contains("/tmp/superci-history.sh ./run.sh --jitconfig abc"));
+            // Docker waited for in the job's started hook, then the queue's check where there is one; dockerd itself
+            // started beside the runner (#108).
+            assert!(vm.find(DOCKER_READY).unwrap() < vm.find("SuperCI run %s").unwrap(), "{vm}");
+            assert_eq!(vm.contains("/tmp/superci-check.sh || exit 1"), check.is_some());
+            assert!(!vm.contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh"), "{vm}");
+            assert!(vm.find("dockerd >/var/log/dockerd.log").unwrap() < vm.find("./run.sh").unwrap(), "{vm}");
+            assert!(vm.contains("timeout 1 head -c 2048"));
+            assert!(with_cache(vm, "http://host/cache").unwrap().contains("superci-history.sh"));
+        }
+        let mac = mac_vm_script(&Work::Fail { jit: "abc".into(), why: "eA==".into() }, 10).unwrap();
+        assert!(with_cache_macos(mac.clone(), "http://x/c'").unwrap_err().to_string().contains("invalid cache link"));
+        assert!(with_cache_macos("#!/bin/bash\n".into(), "http://x/c").unwrap_err().to_string().contains("no runner"));
+        assert!(mac.contains("/tmp/superci-fail.sh") && mac.contains("--jitconfig abc") && mac.contains("sleep 600"), "{mac}");
+        assert!(mac_vm_script(&Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("GitHub's jobs only"));
+        assert!(mac_vm_script(&Work::GitHub { jit: "a b".into(), check: None }, 10).unwrap_err().to_string().contains("invalid runner config"));
+        assert!(mac_vm_script(&Work::GitHub { jit: "abc".into(), check: Some("http://no".into()) }, 10).unwrap_err().to_string().contains("invalid check address"));
+        assert!(vm_script(&Work::GitLab { url: "https://gitlab.com/a b".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("invalid GitLab runner settings"));
     }
 
     #[test]

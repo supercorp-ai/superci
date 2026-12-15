@@ -124,7 +124,7 @@ impl Store for Shared {
         m.insert(k.into(), v);
         Ok(true)
     }
-    async fn delete(&self, k: &str) -> io::Result<()> { self.trip(); self.3.op(format!("delete {k}"))?; self.0.lock().unwrap().remove(k); Ok(()) }
+    async fn delete(&self, k: &str) -> io::Result<()> { self.trip(); self.3.op(format!("delete {k}"))?; self.refused(k)?; self.0.lock().unwrap().remove(k); Ok(()) }
     async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.trip(); self.3.op(format!("list {p}"))?; Ok(self.0.lock().unwrap().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
     /// Several at once, in one round trip (as AWS's DynamoDB and a Modal control plane read them).
     async fn get_many(&self, keys: &[String]) -> io::Result<Vec<Option<String>>> {
@@ -423,11 +423,12 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
             let l = o.remove("launchers").unwrap_or_default();
             o.insert("agents".into(), l);
             // (What came after it, it does not say: limits for the whole CI and an account came in 0.15.0, a day's in 0.16.0, a
-            // machine held to one region in 0.20.5.)
+            // machine held to one region in 0.20.5, free only for a runner and an account in 0.22.0.)
             let older = |than: &str| { let n = |s: &str| s.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); n(&version) < n(than) };
             if older("0.15.0") { o.remove("account_limits"); }
             if older("0.16.0") { o.remove("daily_limits"); }
             if older("0.20.5") { o.remove("region_label"); }
+            if older("0.22.0") { o.remove("spend_choices"); }
             v.to_string().into_bytes()
         }
         _ => res.body,
@@ -1544,7 +1545,7 @@ impl Served {
         self.store.1.lock().unwrap().push((prefix.to_string(), times, Arc::new(change)))
     }
 
-    /// From now on the store refuses to write any record under `prefix` (as a store over its limit does); `None`:
+    /// From now on the store refuses to write or delete any record under `prefix` (as a store over its limit does); `None`:
     /// writes everything again.
     pub fn store_refuses(&self, prefix: Option<&str>) {
         let mut r = self.store.2.lock().unwrap();

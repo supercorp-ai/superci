@@ -184,14 +184,18 @@ impl Cloudflare {
 
     /// Deploys the control plane, or updates it: an existing control plane keeps its id, its state (Durable Object) and its secrets.
     /// With Cloudflare runners (`runners`), its jobs' containers come along: their image and their container application.
-    pub fn deploy(&self, a: &str, name: &str, label: &str, runners: bool) -> Result<Deployed> { self.deploy_with(a, name, label, runners, &|_| {}) }
-
-    /// The same, telling `step` which of [`DEPLOY_STEPS`] it has started (0, then 1).
-    pub fn deploy_with(&self, a: &str, name: &str, label: &str, runners: bool, step: &dyn Fn(usize)) -> Result<Deployed> {
+    /// On updates verify the existing binding before uploading. Only a new installation may allocate an id.
+    pub fn deploy_with(&self, a: &str, name: &str, label: &str, runners: bool, expected: Option<&str>, step: &dyn Fn(usize)) -> Result<Deployed> {
         step(0);
-        let existing = self.call("GET", &format!("/accounts/{a}/workers/scripts/{name}/settings"), None).ok();
-        let old_id = existing.as_ref().and_then(|s| s["bindings"].as_array().and_then(|bs| bs.iter().find(|b| b["name"] == "PLANE_ID").and_then(|b| b["text"].as_str().map(str::to_string))));
-        let plane_id = old_id.clone().unwrap_or_else(new_plane_id);
+        let existing = self.call("GET", &format!("/accounts/{a}/workers/scripts/{name}/settings"), None);
+        let old_id = existing.as_ref().ok().and_then(|s| s["bindings"].as_array()).and_then(|bs| bs.iter().find(|b| b["name"] == "PLANE_ID")).and_then(|b| b["text"].as_str());
+        if let Some(id) = expected {
+            if old_id != Some(id) {
+                let why = existing.err().unwrap_or_else(|| "Cloudflare returned a missing or different PLANE_ID".into());
+                return Err(format!("Could not verify control plane {id}. No Worker uploaded. {why}"))
+            }
+        }
+        let plane_id = old_id.map(str::to_owned).unwrap_or_else(new_plane_id);
         let image = if runners { Some(self.runner_image(a)?) } else { None };
         let mut metadata = json!({
             "main_module": "index.js",
@@ -207,7 +211,7 @@ impl Cloudflare {
         });
         if let Some(image) = &image { metadata["containers"] = json!([{ "name": jobs_app(name), "class_name": "JobRunner", "images": { "runner": image } }]) }
         let tag = self.migration_tag(a, name);
-        if let Some(m) = migration(existing.is_some(), tag.as_deref(), &["PlaneObject"]) { metadata["migrations"] = m }
+        if let Some(m) = migration(existing.is_ok(), tag.as_deref(), &["PlaneObject"]) { metadata["migrations"] = m }
         // Containers of one size from before: their application goes (its class stays, empty).
         if tag.as_deref() == Some("v2") { self.delete_app(a, &format!("{name}-runners"))? }
         let (content_type, body) = script_upload(&metadata);
@@ -537,6 +541,22 @@ pub fn plane_post(plane_url: &str, key: &str, path: &str, body: &Value) -> Resul
     serde_json::from_str(&r.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
+/// A request to the control plane with this session's key: its status and JSON (none when it is not); one it did not
+/// answer, 503 and why.
+pub fn plane_send(method: &str, plane_url: &str, key: &str, path: &str, body: &Value) -> (u16, Value) {
+    let key = &plane_key(key, plane_url);
+    let url = crate::aws::stand_in(&format!("{plane_url}{path}"));
+    let agent = quick();
+    let r = match method {
+        "DELETE" => agent.delete(&url).header("authorization", &format!("Bearer {key}")).call(),
+        _ => agent.post(&url).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json").send(body.to_string()),
+    };
+    match r {
+        Ok(mut r) => (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()),
+        Err(e) => (503, serde_json::json!({ "error": format!("The control plane did not answer: {e}") })),
+    }
+}
+
 /// A write of the control plane's settings (`POST /settings`, see `superci_core::settings`): taken, or the fields it
 /// found changed since they were shown (409), each with what it holds now.
 /// Why a control plane refused a request, from its answer: its JSON's `error`, or its words as they are (a refusal of
@@ -774,6 +794,21 @@ mod answers {
         });
     }
 
+    #[test]
+    fn container_meter_adds_every_group_and_keeps_instances_separate() {
+        let at = clouds::serve(|_, _, _| {
+            let group = |id: &str| json!({"dimensions": {"instanceId": id}, "sum": {
+                "cpuTimeSec": 45.0, "allocatedMemory": 1.0e12, "allocatedDisk": 2.0e12, "txBytes": 1.0e8 }});
+            answer(200, &json!({"data":{"viewer":{"accounts":[{"g":[group("a"),group("b"),group("a")]}]}},"errors":null}).to_string())
+        });
+        with(&at, || {
+            let totals = Cloudflare::new("t").container_costs("a1", &["a".into(), "b".into()], 0, 1).unwrap();
+            let usd = superci_core::plane::cloudflare_measured_usd(45.0, 1.0e12, 2.0e12, 1.0e8);
+            assert_eq!(totals["a"], (2.0 * usd, 2.0e12 / 1_073_741_824.0));
+            assert_eq!(totals["b"], (usd, 1.0e12 / 1_073_741_824.0));
+        });
+    }
+
     /// A Worker at v2 whose container applications cannot be listed: its update stops there, for the control plane and
     /// for a launcher alike.
     #[test]
@@ -791,7 +826,7 @@ mod answers {
         });
         with(&at, || {
             let c = Cloudflare::new("t");
-            assert!(c.deploy("acc", "superci", "superci", false).err().unwrap().contains("Applications are not available"));
+            assert!(c.deploy_with("acc", "superci", "superci", false, None, &|_| {}).err().unwrap().contains("Applications are not available"));
             assert!(c.deploy_runners("acc", "https://plane.acme.workers.dev", "p1").unwrap_err().contains("Applications are not available"));
         });
     }
@@ -855,6 +890,15 @@ mod answers {
     #[test]
     fn a_workers_secrets_are_named() {
         with(&clouds::serve(|_, _, _| cf(json!([{ "name": "GITHUB_APP" }, { "type": "secret_text" }]))), || assert_eq!(Cloudflare::new("t").secret_names("acc", "superci").unwrap(), ["GITHUB_APP"]));
+    }
+
+    #[test]
+    fn only_a_browser_sign_in_has_a_refresh_token_to_revoke() {
+        let kept: Session = serde_json::from_value(json!({
+            "access": "old-access", "refresh": "kept-refresh", "expires_at_ms": 0
+        })).unwrap();
+        assert_eq!(kept.refresh_token(), Some("kept-refresh"));
+        assert_eq!(Session::from_token("given").refresh_token(), None);
     }
 
     #[test]

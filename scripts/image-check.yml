@@ -90,11 +90,11 @@ jobs:
         with: { path: stamp.txt, key: "image-check-windows-${{ github.run_id }}" }
 
   gpu-ubuntu24:
-    runs-on: superci/gpu=t4/image=ubuntu24
+    runs-on: superci/gpu=t4/image=ubuntu24/provider=aws
     steps: &gpu
       - run: nvidia-smi
       - run: docker run --rm --gpus all ubuntu:24.04 nvidia-smi -L
 
   gpu-ubuntu26:
-    runs-on: superci/gpu=t4/image=ubuntu26
+    runs-on: superci/gpu=t4/image=ubuntu26/provider=aws
     steps: *gpu

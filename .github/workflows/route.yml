@@ -1,0 +1,60 @@
+# SuperCI route: asks SuperCI's control plane where each job of the run goes, by the same labels `runs-on` takes.
+# One route job per workflow: it lists the jobs it routes, each with its label, and each job reads its own from the
+# route job's `runs-on` output.
+#
+#   jobs:
+#     superci:
+#       uses: supercorp-ai/superci/.github/workflows/route.yml@v0
+#       with:
+#         jobs: |
+#           build: superci
+#           test: superci/cpu=8
+#           e2e: { runs-on: superci/cpu=4, count: 3 }
+#     build:
+#       needs: superci
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}
+#     test:
+#       needs: [superci, build]
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test }}
+#     e2e:
+#       needs: [superci, build]
+#       strategy: { matrix: { shard: [1, 2, 3] } }
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).e2e[strategy.job-index] }}
+#
+# A matrix's legs: `count`, how many, and each leg reads its own by `strategy.job-index`. The control plane answers
+# the route job itself, as a runner with no machine: nothing runs and no minutes are billed, and it never reads the
+# repository. It places the jobs one after another by your runners' order, each where there is room for it after the
+# ones before it: a runner service's own label (GitHub's, Blacksmith's), so the job starts there directly, or the
+# label itself, for a machine SuperCI starts. A label that can never run fails the route job, saying why.
+name: SuperCI route
+
+on:
+  workflow_call:
+    inputs:
+      jobs:
+        description: "The jobs it routes, a line per job: its label (`build: superci`), or for a matrix's legs `e2e: { runs-on: superci/cpu=4, count: 3 }`."
+        type: string
+        required: true
+      label:
+        description: The label of yours the route job answers to, when your workflows name another than superci (`superci labels list`).
+        type: string
+        default: superci
+    outputs:
+      runs-on:
+        description: "Each job's label, as JSON: `fromJSON(needs.superci.outputs.runs-on).build`; a list of them for a matrix's legs."
+        value: ${{ jobs.route.outputs.runs-on }}
+
+jobs:
+  route:
+    name: SuperCI
+    runs-on: ${{ format('{0}/route', inputs.label) }}
+    # (Whoever answers the job is handed its token: it gets no rights.)
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.route.outputs.runs-on }}
+    steps:
+      # Runs only if an ordinary runner took this job: SuperCI's control plane answers it without running it.
+      - id: route
+        run: |
+          echo "::error title=SuperCI did not answer this route job::A runner other than SuperCI's control plane took this job. Update the control plane (superci planes update), and keep labels ending in /route off your own runners."
+          exit 1

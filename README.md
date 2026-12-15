@@ -1,4 +1,4 @@
-![CI on AWS spot. 8.6x cheaper.](https://raw.githubusercontent.com/supercorp-ai/superci/main/superci.jpg)
+![SuperCI, the open-source CI router, sends 2 of 100 Linux jobs to your Mac, 20 to Cloudflare and 78 to AWS Spot.](https://raw.githubusercontent.com/supercorp-ai/superci/main/superci.jpg)
 
 # SuperCI
 
@@ -68,7 +68,7 @@ target/release/superci
 
 `build.sh` needs Rust, [worker-build](https://crates.io/crates/worker-build), zig with [cargo-zigbuild](https://crates.io/crates/cargo-zigbuild), and `zip`.
 
-The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS, Linux and Windows, and a launcher). A release is the workflow **Publish to npm** (`.github/workflows/publish.yml`), run by hand with the version: it builds, tests, tries the packages on macOS and Windows, publishes through npm's trusted publishing, and tags the release; then it publishes the crates (`scripts/crates-publish.sh`), writes the Homebrew formula into the tap (`scripts/brew-formula.sh`), and tries `install.sh`, all three from npm's files or the same source. A pull request is built and tested by `.github/workflows/test.yml` and every test measured by `.github/workflows/coverage.yml`; main takes it through a merge queue, where Coverage measures what main becomes (passing at once when that exact code was measured already), and Test runs on main once a week.
+The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS, Linux and Windows, and a launcher). A release is the workflow **Publish to npm** (`.github/workflows/publish.yml`), run by hand with the version: it builds, tests, tries the packages on macOS and Windows, publishes through npm's trusted publishing, and tags the release; then it publishes the crates (`scripts/crates-publish.sh`), writes the Homebrew formula into the tap (`scripts/brew-formula.sh`), and tries `install.sh`, all three from npm's files or the same source. A pull request is built and checked by `.github/workflows/test.yml` (main requires its build); once merged, every test is measured on main by `.github/workflows/coverage.yml` (passing at once when that exact code was measured already), and Test runs on main once a week.
 
 ## Contributors
 
@@ -78,6 +78,7 @@ The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS,
 - [@alen-hubora](https://github.com/alen-hubora)
 - Nathan Palmer ([@nathanpalmer](https://github.com/nathanpalmer))
 - Philipp ([@Tentoxa](https://github.com/Tentoxa))
+- [@jayjain-splink](https://github.com/jayjain-splink)
 
 ## License
 

@@ -281,18 +281,19 @@ fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(!0u32, |crc, b| (0..8).fold(crc ^ *b as u32, |crc, _| if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }))
 }
 
-/// A runner's key. In a debug build one made once and kept: the tests start hundreds of runners, and making a 2048-bit
-/// key takes from a fraction of a second to several (nothing checks what a runner signs with it, see `jit_config`).
+/// A fresh key for each runner in production.
+fn fresh_runner_key() -> rsa::RsaPrivateKey {
+    rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("a 2048-bit RSA key")
+}
+
+#[cfg(not(debug_assertions))]
+use self::fresh_runner_key as runner_key;
+
+/// Debug builds reuse a key. The tests start hundreds of runners and generating a key takes seconds.
+#[cfg(debug_assertions)]
 fn runner_key() -> rsa::RsaPrivateKey {
-    // (Made from the system's randomness, of a size RSA takes: it never fails.)
-    let made = || rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("a 2048-bit RSA key");
-    #[cfg(debug_assertions)]
-    {
-        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
-        KEY.get_or_init(made).clone()
-    }
-    #[cfg(not(debug_assertions))]
-    made()
+    static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+    KEY.get_or_init(fresh_runner_key).clone()
 }
 
 /// The configuration a runner starts with (`run.sh --jitconfig …`), as GitHub hands one out for a just-in-time

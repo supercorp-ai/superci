@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -155,7 +155,7 @@ fn serve(externals: &Path) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(Duration::from_secs(900)))
         .max_idle_connections(256).max_idle_connections_per_host(64).build().into();
     let workers = std::thread::available_parallelism().map(|n| n.get() * 2).unwrap_or(8).clamp(8, 32);
-    let state = Arc::new(State { plane, base: base.clone(), github, agent, workers, uploads: Default::default(), stored: Condvar::new(), downloads: Default::default(), elsewhere: Default::default(), ids: AtomicU64::new(1) });
+    let state = Arc::new(State { plane, base: base.clone(), github, agent, workers, uploads: Default::default(), stored: Condvar::new(), downloads: Default::default(), elsewhere: Default::default(), finished: Default::default(), deleted: Default::default(), ids: AtomicU64::new(1) });
     let (at, next) = (externals.join(ADDRESS), externals.join(format!(".{ADDRESS}")));
     std::fs::write(&next, &base).and_then(|_| std::fs::rename(&next, &at)).map_err(|e| format!("{}: {e}", at.display()))?;
     eprintln!("serving GitHub's cache at {host}:{port}");
@@ -167,10 +167,13 @@ fn serve(externals: &Path) -> Result<(), String> {
 /// client's block id), then their order.
 /// Blocks are taken at once and put in the bucket beside, so many at a time (`pending`; what failed, `failed`).
 /// Kept once finished (`done`: nothing more is taken for it), so that a request on its way still finds it.
-struct Upload { token: String, key: String, version: String, artifact: bool, links: std::collections::VecDeque<(String, String)>, next: u32, blocks: HashMap<String, (String, u64)>, order: Option<Vec<(String, u64)>>, began: Instant, pending: usize, failed: Option<String>, done: bool }
+struct Upload { token: String, key: String, version: String, artifact: bool, links: std::collections::VecDeque<(String, String)>, next: u32, blocks: HashMap<String, (String, u64)>, order: Option<Vec<(String, u64)>>, began: Instant, pending: usize, failed: Option<String>, done: bool,
+    /// A copy of a GitHub job's artifact: GitHub's own upload link, where each request goes first (GitHub's answer is
+    /// the client's); what is kept here is only the copy, given up quietly when it cannot be kept.
+    github: Option<String> }
 
 impl Upload {
-    fn new(token: String, key: String, version: String, artifact: bool) -> Upload { Upload { token, key, version, artifact, links: Default::default(), next: 0, blocks: HashMap::new(), order: None, began: Instant::now(), pending: 0, failed: None, done: false } }
+    fn new(token: String, key: String, version: String, artifact: bool) -> Upload { Upload { token, key, version, artifact, links: Default::default(), next: 0, blocks: HashMap::new(), order: None, began: Instant::now(), pending: 0, failed: None, done: false, github: None } }
 }
 
 /// What every upload's lookup says: an upload, once begun, is never taken out (see `Upload`).
@@ -192,13 +195,24 @@ struct State {
     uploads: Mutex<HashMap<String, Upload>>,
     /// Told when a block of an upload is in the bucket.
     stored: Condvar,
-    /// What is given at a download address (a cache hit, an artifact: what it is, in words, and its pieces' links and
-    /// sizes), by the id in the address.
-    downloads: Mutex<HashMap<String, (String, Vec<(String, u64)>)>>,
+    /// What is given at a download address (a cache hit, an artifact), by the id in the address.
+    downloads: Mutex<HashMap<String, Download>>,
     /// Saves that went to GitHub's own cache (the control plane could not be reached): key and version.
     elsewhere: Mutex<HashSet<(String, String)>>,
+    /// A GitHub job's artifacts finished through here that GitHub has not listed yet (see `copies`).
+    finished: Mutex<Vec<Finished>>,
+    /// Names of a GitHub run's artifacts this job deleted at GitHub and has not made again (see `copies`).
+    deleted: Mutex<HashSet<(String, String)>>,
     ids: AtomicU64,
 }
+
+/// An artifact finished at GitHub through here: as GitHub lists one (its run and job, its id, name, size, digest and
+/// when it was made).
+struct Finished { listed: Value, run: String, name: String }
+
+/// Times a name GitHub still refuses after its delete is deleted again and asked for again (a while apart, longer
+/// each time: 0.2 s, then 0.4 s…, 3 s in all).
+const AGAIN: u64 = 5;
 
 fn json_reply(v: Value) -> Response { Response::bytes(200, "application/json", v.to_string().into_bytes()) }
 fn empty(status: u16) -> Response { Response::bytes(status, "text/plain", vec![]) }
@@ -220,6 +234,13 @@ fn rfc3339(ms: u64) -> String {
 /// A line for finding a fault, when `SUPERCI_CACHE_DEBUG` is set.
 fn debug(line: &str) { if std::env::var_os("SUPERCI_CACHE_DEBUG").is_some() { eprintln!("{line}") } }
 
+/// A field of a request of GitHub's artifact service as text: wrapped (`{"value": …}`) or not, as protobuf's JSON
+/// allows; a number as its digits; else empty.
+fn field(asked: &Value, k: &str) -> String {
+    let v = if asked[k].is_object() { &asked[k]["value"] } else { &asked[k] };
+    v.as_str().map(str::to_string).or(v.as_u64().map(|n| n.to_string())).unwrap_or_default()
+}
+
 fn mb(n: u64) -> String { format!("{:.0} MB", n as f64 / 1e6) }
 
 impl State {
@@ -240,6 +261,19 @@ impl State {
         let reply = match blob { Some(id) => self.upload(&req, id, query), None => self.results(&req, &url) };
         let reply = reply.unwrap_or_else(|e| { eprintln!("{e}"); Response::bytes(500, "text/plain", e.into_bytes()) });
         if blob.is_some() { reply.with_headers(azure_headers()) } else { reply }
+    }
+
+    /// A transfer of the job's, told to the control plane for the job's record (see the plane's `history`): a cache
+    /// entry or an artifact, read or written, its size and time. Where it went is the control plane's to say. Not
+    /// told: nothing changes.
+    fn tell(&self, token: &str, kind: &str, way: &str, name: &str, bytes: u64, ms: u64) {
+        let _ = self.agent.post(&format!("{}/moved", self.plane)).header("content-type", "application/json").send(moved(token, kind, way, name, bytes, ms).to_string());
+    }
+
+    /// A download's, told once it has all been given (see `Told`).
+    fn told(&self, token: &str, kind: &str, name: &str, pieces: &[(String, u64)]) -> Told {
+        let size = pieces.iter().map(|(_, s)| s).sum();
+        Told { agent: self.agent.clone(), url: format!("{}/moved", self.plane), body: moved(token, kind, "read", name, size, 0), size, given: AtomicU64::new(0), began: Mutex::new(None), done: AtomicBool::new(false) }
     }
 
     /// A call to the control plane's cache (see `superci_core::plane`'s `cache_route`): its status and answer.
@@ -280,7 +314,7 @@ impl State {
                         let pieces: Vec<(String, u64)> = hit["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                         let matched = hit["key"].as_str().unwrap_or(&key).to_string();
                         let id = self.id();
-                        self.downloads.lock().unwrap().insert(id.clone(), (format!("restore {matched}"), pieces));
+                        self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("restore {matched}"), pieces.clone(), None, self.told(&token, "cache", &matched, &pieces)));
                         eprintln!("restore {key}: found {matched} ({})", mb(hit["size"].as_u64().unwrap_or(0)));
                         Ok(json_reply(json!({ "ok": true, "signed_download_url": format!("{}/superci/d/{id}", self.base), "matched_key": matched })))
                     }
@@ -319,7 +353,7 @@ impl State {
             },
             Some("FinalizeCacheEntryUpload") => {
                 if self.elsewhere.lock().unwrap().contains(&(key.clone(), version.clone())) { return on() }
-                let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| !u.artifact && !u.done && u.key == key && u.version == version && u.order.is_some()).map(|(id, u)| (id.clone(), u.token.clone(), u.order.clone().unwrap_or_default(), u.began)) };
+                let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| !u.artifact && u.github.is_none() && !u.done && u.key == key && u.version == version && u.order.is_some()).map(|(id, u)| (id.clone(), u.token.clone(), u.order.clone().unwrap_or_default(), u.began)) };
                 let Some((id, token, pieces, began)) = found else { eprintln!("save {key}: finished before its upload"); return Ok(json_reply(json!({ "ok": false }))) };
                 let size: u64 = pieces.iter().map(|(_, s)| s).sum();
                 if asked["size_bytes"].as_str().and_then(|s| s.parse::<u64>().ok()).or(asked["size_bytes"].as_u64()).is_some_and(|said| said != size) {
@@ -332,6 +366,7 @@ impl State {
                         self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
                         let secs = began.elapsed().as_secs_f64();
                         eprintln!("save {key}: saved, {} in {secs:.1} s ({:.0} MB/s)", mb(size), size as f64 / 1e6 / secs.max(0.001));
+                        self.tell(&token, "cache", "write", &key, size, (secs * 1000.0) as u64);
                         Ok(json_reply(json!({ "ok": true, "entry_id": "1" })))
                     }
                     other => { eprintln!("save {key}: not finished ({other:?})"); Ok(json_reply(json!({ "ok": false }))) }
@@ -339,8 +374,135 @@ impl State {
             }
             _ => match rest.strip_prefix(ARTIFACTS) {
                 Some(what) if !github => self.artifacts(what, &token, &asked),
-                _ => on(),
+                Some(what) => self.copies(req, &original, rest, what, &token, &asked),
+                None => on(),
             },
+        }
+    }
+
+    /// A job of GitHub's artifacts: kept at GitHub as without SuperCI (GitHub's answers are the job's), and a copy
+    /// where the job runs (this computer's folder, the region's bucket), which the run's later jobs here are given in
+    /// place of GitHub's download. Any trouble with the copy only means there is none.
+    fn copies(&self, req: &Request, original: &str, rest: &str, what: &str, token: &str, asked: &Value) -> Result<Response, String> {
+        let name = asked["name"]["value"].as_str().or(asked["name"].as_str()).unwrap_or_default().to_string();
+        match what {
+            "CreateArtifact" => {
+                let url = format!("{}/{rest}", original.trim_end_matches('/'));
+                let (mut status, mut kind, mut body) = self.sent_on(req, &url)?;
+                // Refused as there already, just after this job deleted it (`upload-artifact`'s `overwrite`): GitHub's
+                // delete takes one artifact of the name in the run, not always this attempt's, and is not always
+                // done at once. Deleted again, and asked for again, a while apart.
+                let run = field(asked, "workflow_run_backend_id");
+                let lately = self.deleted.lock().unwrap().contains(&(run.clone(), name.clone()));
+                let mut tries = 0;
+                while status == 409 && lately && tries < AGAIN {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(200 * tries));
+                    let delete = json!({ "workflow_run_backend_id": run, "workflow_job_run_backend_id": field(asked, "workflow_job_run_backend_id"), "name": name });
+                    let (gone, _, _) = self.sent_with(req, &url.replace("/CreateArtifact", "/DeleteArtifact"), delete.to_string().into_bytes())?;
+                    eprintln!("artifact {name}: still at GitHub after its delete; deleted again ({gone})");
+                    (status, kind, body) = self.sent_on(req, &url)?;
+                }
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                if status == 200 { self.deleted.lock().unwrap().remove(&(run, name.clone())); }
+                let reply = Response::bytes(status, &kind, body);
+                let Some(theirs) = said["signed_upload_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
+                match self.plane("copy-begin", json!({ "token": token, "name": name })) {
+                    Ok((200, _)) => {
+                        let id = self.id();
+                        let mut up = Upload::new(token.to_string(), name.clone(), String::new(), false);
+                        up.github = Some(theirs.to_string());
+                        self.uploads.lock().unwrap().insert(id.clone(), up);
+                        eprintln!("artifact {name}: to GitHub, and a copy here");
+                        let mut mine = said.clone();
+                        mine["signed_upload_url"] = format!("{}/superci/u/{id}", self.base).into();
+                        Ok(json_reply(mine))
+                    }
+                    other => { eprintln!("artifact {name}: to GitHub only ({})", said_why(&other)); Ok(reply) }
+                }
+            }
+            "FinalizeArtifact" => {
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let id = field(&said, "artifact_id");
+                if status == 200 && !id.is_empty() {
+                    let run = field(asked, "workflow_run_backend_id");
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                    let listed = json!({ "workflow_run_backend_id": run, "workflow_job_run_backend_id": field(asked, "workflow_job_run_backend_id"), "database_id": id, "name": name,
+                        "size": field(asked, "size"), "created_at": rfc3339(now), "digest": field(asked, "hash") });
+                    self.finished.lock().unwrap().push(Finished { listed, run, name: name.clone() });
+                }
+                let reply = Response::bytes(status, &kind, body);
+                let found = { let up = self.uploads.lock().unwrap(); up.iter().find(|(_, u)| u.github.is_some() && !u.done && u.key == name).map(|(id, u)| (id.clone(), u.order.clone(), u.failed.clone(), u.began)) };
+                let Some((id, order, failed, began)) = found else { return Ok(reply) };
+                self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
+                match (reply.status, order, failed) {
+                    (200, Some(pieces), None) => {
+                        let size: u64 = pieces.iter().map(|(_, s)| s).sum();
+                        let list: Vec<Value> = pieces.iter().map(|(n, s)| json!([n, s])).collect();
+                        match self.plane("copy-finish", json!({ "token": token, "name": name, "pieces": list })) {
+                            Ok((200, _)) => {
+                                eprintln!("artifact {name}: at GitHub, and kept here, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64());
+                                self.tell(token, "artifact", "write", &name, size, began.elapsed().as_millis() as u64);
+                            }
+                            other => eprintln!("artifact {name}: at GitHub; no copy here ({})", said_why(&other)),
+                        }
+                    }
+                    (status, _, failed) => eprintln!("artifact {name}: no copy here (GitHub said {status}{})", failed.map(|f| format!("; {f}")).unwrap_or_default()),
+                }
+                Ok(reply)
+            }
+            // GitHub's answer first (an artifact GitHub no longer has is not given from here); the copy here when it is
+            // whole, with GitHub's link kept for a piece that cannot be read after all.
+            "GetSignedArtifactURL" => {
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let reply = Response::bytes(status, &kind, body);
+                let Some(theirs) = said["signed_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
+                let Ok((200, v)) = self.plane("copy-get", json!({ "token": token, "name": name })) else { return Ok(reply) };
+                let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
+                if let Err(e) = self.whole(&pieces) {
+                    eprintln!("artifact {name}: the copy here is not whole ({e}), GitHub's");
+                    let _ = self.plane("copy-delete", json!({ "token": token, "name": name }));
+                    return Ok(reply)
+                }
+                let id = self.id();
+                self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces.clone(), Some(theirs.to_string()), self.told(token, "artifact", &name, &pieces)));
+                eprintln!("artifact {name}: the copy here ({})", mb(v["size"].as_u64().unwrap_or(0)));
+                Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
+            }
+            "DeleteArtifact" => {
+                let reply = self.forward(req, original, rest)?;
+                if reply.status == 200 {
+                    let run = field(asked, "workflow_run_backend_id");
+                    self.finished.lock().unwrap().retain(|f| !(f.run == run && f.name == name));
+                    self.deleted.lock().unwrap().insert((run, name.clone()));
+                    let _ = self.plane("copy-delete", json!({ "token": token, "name": name }));
+                }
+                Ok(reply)
+            }
+            // GitHub's list, with what was finished here lately that it leaves out: its list lags an artifact for a
+            // moment, and `upload-artifact`'s `overwrite` takes one not listed as none (and is then refused it).
+            "ListArtifacts" => {
+                let (status, kind, body) = self.sent_on(req, &format!("{}/{rest}", original.trim_end_matches('/')))?;
+                let mut said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let run = field(asked, "workflow_run_backend_id");
+                let (by_name, by_id) = (field(asked, "name_filter"), field(asked, "id_filter"));
+                if status != 200 { return Ok(Response::bytes(status, &kind, body)) }
+                // (Once GitHub lists one, its list is the one to go by.)
+                let theirs = said["artifacts"].as_array().cloned().unwrap_or_default();
+                let missing: Vec<Value> = {
+                    let mut finished = self.finished.lock().unwrap();
+                    finished.retain(|f| !theirs.iter().any(|a| a["database_id"] == f.listed["database_id"]));
+                    finished.iter().filter(|f| f.run == run && (by_name.is_empty() || f.name == by_name) && (by_id.is_empty() || f.listed["database_id"] == by_id.as_str())).map(|f| f.listed.clone()).collect()
+                };
+                if missing.is_empty() { return Ok(Response::bytes(status, &kind, body)) }
+                let names: Vec<&str> = missing.iter().map(|m| m["name"].as_str().unwrap_or_default()).collect();
+                eprintln!("artifacts not in GitHub's list yet, listed: {}", names.join(", "));
+                said["artifacts"] = Value::Array(theirs.into_iter().chain(missing).collect());
+                Ok(json_reply(said))
+            }
+            _ => self.forward(req, original, rest),
         }
     }
 
@@ -374,6 +536,7 @@ impl State {
                     Ok(v) => {
                         self.uploads.lock().unwrap().get_mut(&id).expect(KEPT).done = true;
                         eprintln!("artifact {name}: kept, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64());
+                        self.tell(token, "artifact", "write", &name, size, began.elapsed().as_millis() as u64);
                         Ok(json_reply(json!({ "ok": true, "artifact_id": v["id"].as_u64().unwrap_or(1).to_string() })))
                     }
                     Err((s, why)) => twirp(s.max(400), "internal", &why),
@@ -395,7 +558,7 @@ impl State {
                 Ok(v) => {
                     let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                     let id = self.id();
-                    self.downloads.lock().unwrap().insert(id.clone(), (format!("artifact {name}"), pieces));
+                    self.downloads.lock().unwrap().insert(id.clone(), Download::new(format!("artifact {name}"), pieces.clone(), None, self.told(token, "artifact", &name, &pieces)));
                     Ok(json_reply(json!({ "signed_url": format!("{}/superci/d/{id}", self.base) })))
                 }
                 Err((404, why)) => twirp(404, "not_found", &why),
@@ -551,22 +714,54 @@ impl State {
 
     /// A call that is not the cache's, sent on to where the job's runner meant it to go, as it came.
     fn forward(&self, req: &Request, original: &str, rest: &str) -> Result<Response, String> {
-        let url = format!("{}/{rest}", original.trim_end_matches('/'));
-        let mut out = ureq::http::Request::builder().method(req.method.as_str()).uri(&url);
+        self.forward_url(req, &format!("{}/{rest}", original.trim_end_matches('/')))
+    }
+
+    /// The request as it came, to `url`: its answer.
+    fn forward_url(&self, req: &Request, url: &str) -> Result<Response, String> {
+        let (status, kind, body) = self.sent_on(req, url)?;
+        Ok(Response::bytes(status, &kind, body))
+    }
+
+    /// The request as it came, to `url`: its answer's status, kind and body.
+    fn sent_on(&self, req: &Request, url: &str) -> Result<(u16, String, Vec<u8>), String> { self.sent_with(req, url, req.body.clone()) }
+
+    /// The request's method and headers with another body, to `url`: its answer's status, kind and body.
+    fn sent_with(&self, req: &Request, url: &str, body: Vec<u8>) -> Result<(u16, String, Vec<u8>), String> {
+        let mut out = ureq::http::Request::builder().method(req.method.as_str()).uri(url);
         for (name, value) in &req.headers {
             if ["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect"].contains(&name.as_str()) { continue }
             out = out.header(name.as_str(), value.as_str());
         }
-        let r = self.agent.run(out.body(req.body.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let r = self.agent.run(out.body(body).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
         let body = r.into_body().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
-        Ok(Response::bytes(status, &kind, body))
+        Ok((status, kind, body))
+    }
+
+    /// An upload: kept here (`keep`); a GitHub job's artifact, first sent on to GitHub as it came, whose answer the job
+    /// gets, and kept here as a copy unless that fails (then the copy is given up, the job unaffected).
+    fn upload(self: &Arc<Self>, req: &Request, id: &str, query: &str) -> Result<Response, String> {
+        let theirs = self.uploads.lock().unwrap().get(id).and_then(|u| u.github.clone());
+        let Some(theirs) = theirs else { return self.keep(req, id, query) };
+        if req.method != "PUT" { return Ok(empty(405)) }
+        let url = if query.is_empty() { theirs } else { format!("{theirs}&{query}") };
+        let given = self.forward_url(req, &url)?;
+        let give_up = |why: String| { self.uploads.lock().unwrap().get_mut(id).expect(KEPT).failed.get_or_insert(why); };
+        if !(200..300).contains(&given.status) { give_up(format!("GitHub said {}", given.status)); return Ok(given) }
+        if self.uploads.lock().unwrap().get(id).is_some_and(|u| u.failed.is_some()) { return Ok(given) }
+        match self.keep(req, id, query) {
+            Ok(r) if r.status < 300 => {}
+            Ok(r) => give_up(format!("kept here: {}", r.status)),
+            Err(e) => give_up(e),
+        }
+        Ok(given)
     }
 
     /// GitHub's client uploading an entry as to Azure's blob storage: one piece (`PUT`), or blocks
     /// (`?comp=block&blockid=…`) and then their order (`?comp=blocklist`). Each piece goes to the bucket as it comes.
-    fn upload(self: &Arc<Self>, req: &Request, id: &str, query: &str) -> Result<Response, String> {
+    fn keep(self: &Arc<Self>, req: &Request, id: &str, query: &str) -> Result<Response, String> {
         if req.method != "PUT" { return Ok(empty(405)) }
         let q: HashMap<String, String> = query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (unpercent(k), unpercent(v))).collect();
         if !self.uploads.lock().unwrap().get(id).is_some_and(|u| !u.done) { return Ok(empty(404)) }
@@ -631,7 +826,8 @@ impl State {
             if let Some(l) = up.links.pop_front() { return Ok(l) }
             let names: Vec<String> = (up.next..up.next + LINKS_AT_A_TIME).map(|n| format!("p{n:05}")).collect();
             up.next += LINKS_AT_A_TIME;
-            if up.artifact { ("artifact-sign", json!({ "token": up.token, "name": up.key, "names": names }), names) } else { ("sign", json!({ "token": up.token, "key": up.key, "version": up.version, "names": names }), names) }
+            if up.github.is_some() { ("copy-sign", json!({ "token": up.token, "name": up.key, "names": names }), names) }
+            else if up.artifact { ("artifact-sign", json!({ "token": up.token, "name": up.key, "names": names }), names) } else { ("sign", json!({ "token": up.token, "key": up.key, "version": up.version, "names": names }), names) }
         };
         let (status, said) = self.plane(op, body)?;
         let urls: Vec<String> = said["urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(str::to_string)).collect();
@@ -661,8 +857,32 @@ impl State {
     /// A hit, as one stream (GitHub's client reads one from an address that is not Azure's), or the part of it a
     /// range asks for (BuildKit's reads from where it needs), fetched from the bucket many parts at a time and given on
     /// in order.
+    /// Whether each piece is in the bucket at its size (its last byte read, all at once): a copy's pieces can be gone
+    /// (the bucket's age rule, a hand) while the control plane still lists it.
+    fn whole(&self, pieces: &[(String, u64)]) -> Result<(), String> {
+        let next = AtomicU64::new(0);
+        let failed = Mutex::new(None);
+        std::thread::scope(|s| (0..self.workers.min(pieces.len())).for_each(|_| { s.spawn(|| loop {
+            let i = next.fetch_add(1, Ordering::Relaxed) as usize;
+            let Some((link, size)) = pieces.get(i).filter(|_| failed.lock().unwrap().is_none()) else { return };
+            // (A piece is never empty: one would be said amiss, and GitHub's taken.)
+            let last = size.saturating_sub(1);
+            match self.agent.get(&stand_in(link)).header("range", &format!("bytes={last}-{last}")).call() {
+                Ok(r) if r.status().as_u16() == 206 => {}
+                Ok(r) => { *failed.lock().unwrap() = Some(format!("piece {} of {}: the bucket said {}", i + 1, pieces.len(), r.status())) }
+                Err(e) => { *failed.lock().unwrap() = Some(format!("piece {} of {}: {e}", i + 1, pieces.len())) }
+            }
+        }); }));
+        failed.into_inner().unwrap().map_or(Ok(()), Err)
+    }
+
     fn download(&self, req: &Request, id: &str) -> Response {
-        let Some((what, pieces)) = self.downloads.lock().unwrap().get(id).cloned() else { return empty(404) };
+        let Some(Download { what, pieces, github, broken, told }) = self.downloads.lock().unwrap().get(id).cloned() else { return empty(404) };
+        // (A piece of the copy could not be read: the job's asks again, at GitHub.)
+        if let Some(theirs) = github.filter(|_| broken.load(Ordering::Relaxed)) {
+            eprintln!("{what}: a piece here could not be read, GitHub's");
+            return empty(307).with_headers(vec![("location".into(), theirs)])
+        }
         let size: u64 = pieces.iter().map(|(_, s)| s).sum();
         let mut headers = azure_headers();
         // (An artifact is the zip `upload-artifact` made, said as GitHub's storage says it: `download-artifact` unpacks
@@ -676,7 +896,7 @@ impl State {
         };
         if req.method == "HEAD" { return Response::stream(status, Box::new(std::io::empty()), len).with_headers(headers) }
         let reader = Parallel::start(self.agent.clone(), parts(&pieces, first, len), self.workers);
-        Response::stream(status, Box::new(Said { inner: reader, what, len, given: 0, began: Instant::now(), first }), len).with_headers(headers)
+        Response::stream(status, Box::new(Said { inner: reader, what, len, given: 0, began: Instant::now(), first, broken, told }), len).with_headers(headers)
     }
 }
 
@@ -691,6 +911,16 @@ fn parts(pieces: &[(String, u64)], first: u64, len: u64) -> Vec<(String, u64, u6
         start += size;
     }
     out
+}
+
+/// A `moved` call's body (see `State::tell`).
+fn moved(token: &str, kind: &str, way: &str, name: &str, bytes: u64, ms: u64) -> Value {
+    json!({ "token": token, "moved": { "kind": kind, "way": way, "name": name, "bytes": bytes, "ms": ms } })
+}
+
+/// What the control plane said, for a line of the log.
+fn said_why(r: &Result<(u16, Value), String>) -> String {
+    match r { Ok((s, v)) => format!("{s} {}", v["why"].as_str().unwrap_or_default()).trim().to_string(), Err(e) => e.clone() }
 }
 
 /// Whether a job's token is GitHub's (RS256, from GitHub's token service; a run from a computer's is its control
@@ -709,14 +939,44 @@ fn base64url(s: &str) -> Vec<u8> {
 }
 
 /// A download that says, once it is over, how it went (a whole one, or a large part).
-struct Said<R: Read> { inner: R, what: String, len: u64, given: u64, began: Instant, first: u64 }
+struct Said<R: Read> { inner: R, what: String, len: u64, given: u64, began: Instant, first: u64, broken: Arc<AtomicBool>, told: Arc<Told> }
+
+/// A download address's: what it is, in words; its pieces' links and sizes; for a copy of a GitHub job's artifact,
+/// GitHub's own link, where its asks go once a piece here could not be read (`broken`).
+#[derive(Clone)]
+struct Download { what: String, pieces: Vec<(String, u64)>, github: Option<String>, broken: Arc<AtomicBool>, told: Arc<Told> }
+
+/// A download's transfer, told to the control plane once all of it has been given (for the job's record: see the
+/// plane's `history`): the call to make, its size, and how much of it has been given since when. Not told: nothing
+/// changes.
+struct Told { agent: ureq::Agent, url: String, body: Value, size: u64, given: AtomicU64, began: Mutex<Option<Instant>>, done: AtomicBool }
+
+impl Told {
+    /// Bytes given at one ask, begun at `began`; told when they make the whole.
+    fn given(&self, n: u64, began: Instant) {
+        let first = *self.began.lock().unwrap().get_or_insert(began);
+        if self.given.fetch_add(n, Ordering::Relaxed) + n < self.size || self.done.swap(true, Ordering::Relaxed) { return }
+        let mut body = self.body.clone();
+        body["moved"]["ms"] = (first.elapsed().as_millis() as u64).into();
+        let _ = self.agent.post(&self.url).header("content-type", "application/json").send(body.to_string());
+    }
+}
+
+impl Download {
+    fn new(what: String, pieces: Vec<(String, u64)>, github: Option<String>, told: Told) -> Download { Download { what, pieces, github, broken: Default::default(), told: Arc::new(told) } }
+}
 
 impl<R: Read> Read for Said<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> { let n = self.inner.read(buf)?; self.given += n as u64; Ok(n) }
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf).inspect_err(|_| self.broken.store(true, Ordering::Relaxed))?;
+        self.given += n as u64;
+        Ok(n)
+    }
 }
 
 impl<R: Read> Drop for Said<R> {
     fn drop(&mut self) {
+        self.told.given(self.given, self.began);
         if self.first != 0 && self.len <= 64 << 20 { return }
         let secs = self.began.elapsed().as_secs_f64();
         eprintln!("{}: {} {} in {secs:.1} s ({:.0} MB/s)", self.what, if self.given == self.len { "given" } else { "broken off after" }, mb(self.given), self.given as f64 / 1e6 / secs.max(0.001));

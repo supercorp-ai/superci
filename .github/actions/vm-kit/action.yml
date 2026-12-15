@@ -1,0 +1,45 @@
+name: A VM kit
+description: >
+  What a job's VM needs on GitHub's x64 Ubuntu runner, for the VM tests: KVM open to the runner's user, Cloud
+  Hypervisor, and GitHub's own kernel (Ubuntu's linux-azure build GitHub's 26.04 runners boot: its two packages, under
+  ubuntu/ by their names, the kernel as vmlinuz and the module superci-init loads first under modules/), each pinned
+  and checked, in the folder SUPERCI_VM_KIT names.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      id: kit
+      with:
+        path: ${{ runner.temp }}/vm-kit
+        key: vm-kit-ch55.0-linux-azure-7.0.0-1020.21
+    - name: KVM and the kit
+      shell: bash
+      env:
+        KIT: ${{ runner.temp }}/vm-kit
+        CACHED: ${{ steps.kit.outputs.cache-hit }}
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+        sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+        ls -l /dev/kvm
+        mkdir -p "$KIT/ubuntu" "$KIT/modules"
+        get() {
+          if [ "$CACHED" != true ]; then
+            for i in 1 2 3; do curl -qfsSL --max-time 300 -o "$KIT/$2" "$1" && break; [ $i = 3 ] && exit 1; sleep 5; done
+          fi
+          echo "$3  $KIT/$2" | sha256sum -c -
+        }
+        get https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static cloud-hypervisor ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59
+        chmod +x "$KIT/cloud-hypervisor"
+        # (The pins of crates/host/src/kernel.rs for 26.04 on x64.)
+        ubuntu=https://launchpad.net/ubuntu/+archive/primary/+files
+        image=linux-image-unsigned-7.0.0-1020-azure_7.0.0-1020.21_amd64.deb
+        modules=linux-modules-7.0.0-1020-azure_7.0.0-1020.21_amd64.deb
+        get $ubuntu/$image ubuntu/$image 92cf027b04f49ab436836eb1ca1b4ee1dcf943ca48a4bdf1bd7582e979a062e3
+        get $ubuntu/$modules ubuntu/$modules 7482d6b61397b66f436c641d79ea2e05b246bae0171303bc0ab743eb634d0d97
+        dpkg-deb --fsys-tarfile "$KIT/ubuntu/$image" | tar -xO ./boot/vmlinuz-7.0.0-1020-azure > "$KIT/vmlinuz"
+        dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/overlayfs/overlay.ko.zst > "$KIT/modules/overlay.ko.zst"
+        sudo sh crates/layers/e2e/apt-install.sh erofs-utils
+        "$KIT/cloud-hypervisor" --version
+        ls -l "$KIT" "$KIT/modules"
+        echo "SUPERCI_VM_KIT=$KIT" >> "$GITHUB_ENV"

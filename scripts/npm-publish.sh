@@ -22,10 +22,11 @@ publish() {
   if [ -n "$(npm view "$spec" version 2>/dev/null)" ]; then echo "==> $spec is on npm already"; return; fi
   echo "==> $spec"
   # npm runs attached to the terminal: it may ask for a one-time password. It may also not show a version it has
-  # just taken; being told so (in its own log) is not a failure.
+  # just taken; being told so (in its own log: "previously published", or since late 2026 "previously staged") is
+  # not a failure.
   if ! npm publish "$file" --access public "$@"; then
     log=$(ls -t "${npm_config_cache:-$HOME/.npm}"/_logs/*-debug-0.log 2>/dev/null | head -1)
-    [ -n "$log" ] && grep -q "cannot publish over the previously published" "$log" || exit 1
+    [ -n "$log" ] && grep -qiE "cannot publish over (the )?previously (published|staged)" "$log" || exit 1
     echo "==> $spec is on npm already"
   fi
 }
@@ -52,18 +53,23 @@ while (waiting.size) {
 NODE
 }
 
+# A release candidate (0.22.0-rc.1) goes out under the tag `rc` alone, the programs too (npm takes no candidate
+# without a tag): `latest`, and what installs from it, stays on the release before. `npx @superci/cli@rc` runs it.
+launcher=$(ls target/npm/superci-cli-[0-9]*.tgz)
+case "$(named "$launcher")" in *@*-*) candidate=1 ;; *) candidate="" ;; esac
+
 programs=""
 for tgz in target/npm/superci-cli-*-*-[0-9]*.tgz; do
-  publish "$tgz" "$@"
+  if [ -n "$candidate" ]; then publish "$tgz" --tag rc "$@"; else publish "$tgz" "$@"; fi
   programs="$programs $(named "$tgz")"
 done
-launcher=$(ls target/npm/superci-cli-[0-9]*.tgz)
-if [ "${1:-}" = "--dry-run" ]; then publish "$launcher" "$@"; exit 0; fi
+if [ "${1:-}" = "--dry-run" ]; then if [ -n "$candidate" ]; then publish "$launcher" --tag rc "$@"; else publish "$launcher" "$@"; fi; exit 0; fi
 # shellcheck disable=SC2086
 downloadable $programs
-publish "$launcher" --tag next "$@"
+if [ -n "$candidate" ]; then publish "$launcher" --tag rc "$@"; else publish "$launcher" --tag next "$@"; fi
 released=$(named "$launcher")
 downloadable "$released"
+if [ -n "$candidate" ]; then echo "==> $released is rc (latest stays)"; exit 0; fi
 if [ "$(npm view "${released%@*}" dist-tags.latest 2>/dev/null)" = "${released##*@}" ]; then echo "==> $released is latest already"; exit 0; fi
 if ! npm dist-tag add "$released" latest; then
   echo "==> $released is published as \`next\`, and \`latest\` could not be moved to it. Nothing is broken: \`npx @superci/cli\` still gives the version before." >&2

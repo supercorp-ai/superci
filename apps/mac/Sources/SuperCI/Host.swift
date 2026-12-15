@@ -1,0 +1,308 @@
+// What the app knows of superci-host: its folder, its status file, its settings, and running it.
+import Foundation
+
+/// Where superci-host keeps its key and status, as superci-host finds it: the folder it last served from (`host-at`
+/// in SuperCI's folder, as from its command line before this app), where it joined; else `host` in SuperCI's folder
+/// (SUPERCI_HOME, else ~/.superci).
+let hostFolder: URL = {
+    if let at = try? String(contentsOf: superciHome.appendingPathComponent("host-at"), encoding: .utf8) {
+        let folder = URL(fileURLWithPath: at.trimmingCharacters(in: .newlines))
+        if FileManager.default.fileExists(atPath: folder.appendingPathComponent("host.json").path) { return folder }
+    }
+    return superciHome.appendingPathComponent("host")
+}()
+
+/// SuperCI's folder: SUPERCI_HOME, else ~/.superci.
+let superciHome: URL = {
+    if let h = ProcessInfo.processInfo.environment["SUPERCI_HOME"], !h.isEmpty { return URL(fileURLWithPath: h) }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".superci")
+}()
+
+/// The program: SUPERCI_HOST_PROGRAM (a build of it, for a preview), else a copy of the one inside the app in SuperCI's
+/// folder (it updates itself to its control plane's version, which it could not inside the signed app), installed once. A joined host follows the control plane, including a rollback.
+func installHost(current: [Int], bundled: [Int], joined: Bool) -> Bool {
+    current.isEmpty || (!joined && current.lexicographicallyPrecedes(bundled))
+}
+
+let hostProgram: URL? = {
+    if let p = ProcessInfo.processInfo.environment["SUPERCI_HOST_PROGRAM"], !p.isEmpty { return URL(fileURLWithPath: p) }
+    guard let inside = Bundle.main.url(forResource: "superci-host", withExtension: nil) else { return nil }
+    let copy = superciHome.appendingPathComponent("bin/superci-host")
+    if installHost(current: version(of: copy), bundled: version(of: inside), joined: HostProgram.joined) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let part = copy.appendingPathExtension("part")
+        try? fm.removeItem(at: part)
+        guard (try? fm.copyItem(at: inside, to: part)) != nil, rename(part.path, copy.path) == 0 else { return inside }
+    }
+    return copy
+}()
+
+/// A program's version (`--version`) as numbers, none when it does not run: a release's, then 1 for a release and 0
+/// for one of its candidates (`0.22.0-rc.1` before `0.22.0`), then the candidate's (`-rc.1` before `-rc.2`).
+func version(of program: URL) -> [Int] {
+    let p = Process()
+    p.executableURL = program
+    p.arguments = ["--version"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    let v = (said.split(separator: " ").last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = v.split(separator: "-", maxSplits: 1)
+    let numbers = { (s: Substring) in s.split(separator: ".").map { Int($0.drop { !$0.isNumber }.prefix { $0.isNumber }) ?? 0 } }
+    // (Never run: none, before any.)
+    if parts.isEmpty { return [] }
+    return numbers(parts[0]) + [parts.count == 1 ? 1 : 0] + (parts.count > 1 ? numbers(parts[1]) : [])
+}
+
+/// A job running here, as its status says it.
+struct Job: Decodable {
+    let name: String
+    /// Its CI's runner of computers.
+    let runner: String?
+    let os: String
+    let cpu: Int
+    let memory_mb: Int
+    let repo: String?
+    let title: String?
+    let started_ms: Int?
+}
+
+/// An image being made, made, or not made (why).
+struct Making: Decodable { let state: String; let said: String? }
+
+struct Room: Decodable {
+    let jobs: Int
+    let linux_jobs: Int?
+    let macos_jobs: Int?
+    let cpus: Int
+    let memory_mb: Int
+    let job_cpus: Int
+    let job_memory_mb: Int
+    let github_sizing: Bool?
+    let free_disk_gb: Int?
+    let notes: [String]?
+
+    // The host has already taken running VMs, free disk and the slot limit into account.
+    private var capacity: Capacity {
+        Capacity(slots: jobs, available: Resources(cpus: cpus, memoryGB: memory_mb / 1024),
+                 perJob: Resources(cpus: job_cpus, memoryGB: job_memory_mb / 1024))
+    }
+    var linuxCount: Int { min(linux_jobs ?? jobs, capacity.jobs) }
+    func githubCount(publicRepo: Bool) -> Int {
+        min(linux_jobs ?? jobs, capacity.githubJobs(publicRepo: publicRepo))
+    }
+    var macCount: Int? { macos_jobs.map { min($0, capacity.jobs) } }
+}
+
+/// A CI this Mac joined: its control plane, this Mac's id and runner there, and whether it answers (on, off).
+struct CI: Decodable {
+    let plane: String
+    let host: String
+    let runner: String
+    let state: String
+}
+
+/// `status.json`: where superci-host stands (it writes it every few seconds while it serves): on, paused, off (no
+/// control plane answers) or removed, for the CIs it joined.
+struct Status: Decodable {
+    let version: String?
+    let state: String
+    let at_ms: Int?
+    let joins: [CI]?
+    let room: Room?
+    let running: [Job]?
+    let image: Making?
+    let macos_image: Making?
+}
+
+/// `joining.json`: a join under way (its code) or refused (why), as superci-host writes it.
+struct Joining: Decodable {
+    let state: String
+    let plane: String?
+    let code: String?
+    let said: String?
+    let at_ms: Int?
+}
+
+func versions(app: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, host: String?) -> String {
+    let name = "SuperCI \(app ?? "Development")"
+    guard let host, host != app else { return name }
+    return "\(name) · Host \(host)"
+}
+
+enum HostProgram {
+    /// A join waiting for its approval (its code lasts ten minutes), if one is.
+    static func joining() -> Joining? {
+        guard let data = try? Data(contentsOf: hostFolder.appendingPathComponent("joining.json")),
+              let j = try? JSONDecoder().decode(Joining.self, from: data), j.state == "joining" else { return nil }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        return now - (j.at_ms ?? 0) < 600_000 ? j : nil
+    }
+
+    /// Its status, and whether it is fresh (written in the last 20 s: serve runs).
+    static func status() -> (Status?, Bool) {
+        guard let data = try? Data(contentsOf: hostFolder.appendingPathComponent("status.json")),
+              let s = try? JSONDecoder().decode(Status.self, from: data) else { return (nil, false) }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        return (s, now - (s.at_ms ?? 0) < 20_000)
+    }
+
+    /// Whether this Mac has joined a CI (its keys kept).
+    static var joined: Bool { FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("host.json").path) }
+
+    static var paused: Bool {
+        get { FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("paused").path) }
+        set {
+            let f = hostFolder.appendingPathComponent("paused")
+            if newValue { try? FileManager.default.createDirectory(at: hostFolder, withIntermediateDirectories: true); FileManager.default.createFile(atPath: f.path, contents: Data()) }
+            else { try? FileManager.default.removeItem(at: f) }
+        }
+    }
+
+    /// Runs superci-host with these words; what it said, and whether it succeeded.
+    @discardableResult
+    static func run(_ args: [String]) -> (Bool, String) {
+        guard let program = hostProgram else { return (false, "superci-host is missing from this app.") }
+        let p = Process()
+        p.executableURL = program
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        do { try p.run() } catch { return (false, error.localizedDescription) }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus == 0, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Starts superci-host joining in the background (its code then in `joining.json`); ends with it. A serve running
+    /// serves that CI too.
+    static func join(plane: String, name: String, done: @escaping (Bool, String) -> Void) -> Process? {
+        guard let program = hostProgram else { done(false, "superci-host is missing from this app."); return nil }
+        let p = Process()
+        p.executableURL = program
+        p.arguments = ["join", "--plane=\(plane)"] + (name.isEmpty ? [] : ["--name=\(name)"])
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        p.terminationHandler = { p in
+            let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { done(p.terminationStatus == 0, said.components(separatedBy: "\n").last ?? said) }
+        }
+        do { try p.run() } catch { done(false, error.localizedDescription); return nil }
+        return p
+    }
+
+    /// Serves with this Mac (a LaunchAgent, started at once and when it starts), with these settings.
+    static func serve(_ s: Settings) -> (Bool, String) { run(["service", "create"] + s.flags) }
+}
+
+struct Resources: Equatable {
+    var cpus: Int
+    var memoryGB: Int
+
+    static let machine = Resources(cpus: ProcessInfo.processInfo.activeProcessorCount,
+                                   memoryGB: Int(ProcessInfo.processInfo.physicalMemory >> 30))
+    var half: Resources { Resources(cpus: max(1, cpus / 2), memoryGB: max(2, memoryGB / 2)) }
+}
+
+struct Capacity {
+    let slots: Int
+    let available: Resources
+    let perJob: Resources
+
+    // Match Host::capacity in crates/core/src/hosts.rs. Never divide the budget among all slots.
+    var standard: Resources { Resources(cpus: min(4, perJob.cpus), memoryGB: min(16, perJob.memoryGB)) }
+    var jobs: Int {
+        guard standard.cpus > 0, standard.memoryGB > 0 else { return 0 }
+        return min(slots, available.cpus / standard.cpus, available.memoryGB / standard.memoryGB)
+    }
+    func githubJobs(publicRepo: Bool) -> Int {
+        let cpu = publicRepo ? 4 : 2
+        let ram = 4 * cpu
+        guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
+        return min(slots, available.cpus / cpu, available.memoryGB / ram)
+    }
+    // Upper bounds for jobs with explicit resource requests, which can differ in size.
+    var peak: Resources {
+        Resources(cpus: min(available.cpus, slots * perJob.cpus),
+                  memoryGB: min(available.memoryGB, slots * perJob.memoryGB))
+    }
+}
+
+/// What this Mac gives jobs: superci-host serve's flags, kept in the app's defaults.
+struct Settings: Equatable {
+    var jobs: Int
+    var cpus: Int
+    var memoryGB: Int
+    var diskGB: Int
+    var macosJobs: Int
+    var slim: Bool
+
+    var total: Resources
+    var totalDiskGB: Int
+    /// The most jobs' caches and artifacts may keep, in GB; 0: automatic (up to half the free disk, 30 GB left free).
+    var cacheGB: Int = 0
+
+    var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
+    var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
+
+    func capacity(freeGB: Int?) -> Capacity {
+        // Like Give::room, keep 10 GB free beyond the job disks.
+        let space = min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)
+        let slots = min(jobs, max(0, space) / linuxDiskGB)
+        // Even a custom request needs at least one CPU and one GB per VM.
+        return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB))
+    }
+
+    mutating func allowPublicJob(on machine: Resources) {
+        guard machine.cpus >= 4, machine.memoryGB >= 16 else { return }
+        total.cpus = max(4, total.cpus)
+        total.memoryGB = max(16, total.memoryGB)
+        cpus = max(4, cpus)
+        memoryGB = max(16, memoryGB)
+    }
+
+    static var saved: Settings { load(.standard, machine: .machine) }
+
+    static func load(_ d: UserDefaults, machine: Resources) -> Settings {
+        func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
+        let total = Resources(cpus: min(machine.cpus, max(1, int("totalCPUs", machine.half.cpus))),
+                              memoryGB: min(machine.memoryGB, max(2, int("totalMemoryGB", machine.half.memoryGB))))
+        let jobs = min(16, max(1, int("jobs", 2)))
+        let disk = min(1000, max(14, int("diskGB", 60)))
+        let macos = min(2, max(0, int("macosJobs", 1)))
+        // Preserve the old maximum across all possible concurrent VMs on first use.
+        let slots = min(jobs, total.cpus, total.memoryGB)
+        let shared = slots * disk + min(slots, macos) * max(0, 100 - disk)
+        return Settings(jobs: jobs,
+                        cpus: min(total.cpus, max(1, int("cpus", 4))),
+                        memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
+                        diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
+                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))),
+                        cacheGB: min(1000, max(0, int("cacheGB", 0))))
+    }
+
+    func save(_ d: UserDefaults = .standard) {
+        d.set(totalDiskGB, forKey: "totalDiskGB")
+        d.set(total.cpus, forKey: "totalCPUs")
+        d.set(total.memoryGB, forKey: "totalMemoryGB")
+        d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim"); d.set(cacheGB, forKey: "cacheGB")
+    }
+
+    var flags: [String] {
+        // A service rolled back before shared limits ignores the newer flags. Its legacy slot count
+        // must be safe even when every job uses its largest allowed CPU, memory and disk allocation.
+        let macSlots = min(macosJobs, totalDiskGB / 100)
+        let disk = max(linuxDiskGB, macSlots > 0 ? 100 : 0)
+        let legacy = max(1, min(jobs, total.cpus / cpus, total.memoryGB / memoryGB, totalDiskGB / disk))
+        return ["--github-sizing=true", "--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
+                "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(jobs)",
+                "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)",
+                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"] + (cacheGB > 0 ? ["--cache-gb=\(cacheGB)"] : [])
+    }
+}

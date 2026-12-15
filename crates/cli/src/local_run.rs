@@ -172,11 +172,47 @@ fn base_path(plane: &str, root: &Path) -> Option<std::path::PathBuf> {
 
 /// `owner/name` of the repository this checkout's `origin` is on GitHub (else the folder's name under `local/`), or
 /// the one given (`--repo`).
-fn repository(root: &Path, given: Option<&str>) -> String {
+pub fn repository(root: &Path, given: Option<&str>) -> String {
     if let Some(r) = given { return r.to_string() }
     let url = git(root, &["remote", "get-url", "origin"]).unwrap_or_default();
     let path = url.trim_end_matches(".git").rsplit_once("github.com").map(|(_, p)| p.trim_start_matches([':', '/']).to_string()).unwrap_or_default();
     if path.split('/').count() == 2 { path } else { format!("local/{}", root.file_name().and_then(|n| n.to_str()).unwrap_or("repository")) }
+}
+
+/// The top folder of the git checkout the command runs in, or why there is none (`why`: what it is needed for).
+pub fn checkout_root(why: &str) -> Result<std::path::PathBuf> {
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    Ok(std::path::PathBuf::from(git(&here, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("Run it in a git checkout: {why}."))?))
+}
+
+/// Leave the checkout's index, branches and any workflow of the repository's own alone. An older carrier of SuperCI's
+/// (by its first line) is brought up to date: written, as a missing one is.
+pub fn write_carrier(root: &Path) -> Result<bool> {
+    let dir = root.join(".github/workflows");
+    let file = dir.join(superci_core::plane::CARRIER_FILE);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let ours = superci_core::plane::CARRIER_YML.lines().next().unwrap_or_default();
+    if file.is_file() && std::fs::read_to_string(&file).map_or(true, |had| had == superci_core::plane::CARRIER_YML || had.lines().next() != Some(ours)) { return Ok(false) }
+    std::fs::write(&file, superci_core::plane::CARRIER_YML).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(true)
+}
+
+/// Git has no permanent parent-branch field. Use the creation record, verified against origin's tracking
+/// branch, without fetching or pushing. If the record has expired, do not guess the default branch.
+fn carrier_parent(root: &Path, reference: &str) -> Option<String> {
+    let branch = reference.strip_prefix("refs/heads/")?;
+    let history = git(root, &["reflog", "show", "--format=%gs", reference]).ok()?;
+    let source = history.lines().last()?.strip_prefix("branch: Created from ")?;
+    let parent = match source {
+        "HEAD" => {
+            let suffix = format!(" to {branch}");
+            git(root, &["reflog", "show", "--format=%gs", "HEAD"]).ok()?.lines().rev()
+                .find_map(|s| s.strip_prefix("checkout: moving from ")?.strip_suffix(&suffix))?.to_owned()
+        }
+        other => other.strip_prefix("origin/").unwrap_or(other).to_owned(),
+    };
+    git(root, &["merge-base", "HEAD", &format!("refs/remotes/origin/{parent}")]).ok()?;
+    Some(parent)
 }
 
 /// How a run is followed: `quiet`, its jobs' lines are not printed (each step's result is, and the end of a failed
@@ -189,7 +225,9 @@ pub struct Follow { pub quiet: bool, pub detach: bool, pub dry_run: bool }
 #[derive(Clone, Default)]
 pub struct Event { pub name: String, pub labels: Vec<String>, pub inputs: Vec<(String, String)>, pub payload: Option<String>,
     /// The GitHub repository the run is of (`--repo=OWNER/NAME`), for a checkout whose `origin` does not say it.
-    pub repo: Option<String> }
+    pub repo: Option<String>,
+    /// `api`: its jobs on SuperCI's own runners only, never carried to a vendor's (`--runners=api`).
+    pub runners: String }
 
 /// The event's payload as GitHub would send it (`github.event`), from the working tree and what was given, and a
 /// manual start's inputs, typed (`inputs`). What does not go together is refused, before anything is sent.
@@ -241,12 +279,13 @@ fn event_payload(root: &Path, text: &str, e: &Event, reference: &str, sha: &str,
 }
 
 pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: &Event, secrets: &[(String, String)], vars: &[(String, String)], how: Follow, say: &mut dyn FnMut(&str)) -> Result<Done> {
-    let here = std::env::current_dir().map_err(|e| e.to_string())?;
-    let root = std::path::PathBuf::from(git(&here, &["rev-parse", "--show-toplevel"]).map_err(|_| "Run it in a git checkout: the run takes its working tree.".to_string())?);
+    let root = checkout_root("the run takes its working tree")?;
+    // (Where it is run from: a workflow named from here. Read already by `checkout_root`.)
+    let here = std::env::current_dir().unwrap_or_default();
     let file = here.join(workflow);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{workflow}: {e}"))?;
     let path = file.canonicalize().ok().and_then(|f| f.strip_prefix(root.canonicalize().ok()?).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).unwrap_or_else(|| workflow.to_string());
-    let reference = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_else(|_| "refs/heads/main".into());
+    let reference = git(&root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
     let (sha, actor) = (git(&root, &["rev-parse", "HEAD"]).unwrap_or_default(), git(&root, &["config", "user.name"]).unwrap_or_else(|_| "superci".into()));
     let (payload, inputs) = event_payload(&root, &text, event, &reference, &sha, &actor)?;
     new_enough(crate::cloudflare::health(plane).as_ref().and_then(|h| h["version"].as_str()))?;
@@ -342,8 +381,8 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
             called.insert(p.to_string(), t.into());
         }
     }
-    let body = json!({ "workflow": text, "path": path, "job": job, "repository": repository(&root, event.repo.as_deref()), "ref": reference, "sha": sha,
-        "actor": actor, "event_name": event.name, "event": payload, "inputs": inputs, "secrets": secrets, "vars": vars, "tree": tree, "parts": parts, "layered": layered, "called": called });
+    let body = json!({ "workflow": text, "path": path, "job": job, "repository": repository(&root, event.repo.as_deref()), "ref": reference, "carrier_parent": carrier_parent(&root, &reference), "sha": sha,
+        "actor": actor, "event_name": event.name, "event": payload, "inputs": inputs, "secrets": secrets, "vars": vars, "tree": tree, "parts": parts, "layered": layered, "called": called, "runners": event.runners });
     let made = call("POST", "/runs", body.to_string().into_bytes())?;
     let run = made["run_id"].as_str().unwrap_or_default().to_string();
     // Secrets its workflows name that this CI does not keep for it and that were not given: empty, as on GitHub.
@@ -864,6 +903,33 @@ fn without_time(line: &str) -> &str { crate::log_view::split_time(line).1 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_remote_parent_can_carry_an_unpushed_branch() {
+        let dir = std::env::temp_dir().join(format!("superci-parent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| git(&dir, args).unwrap();
+        run(&["init", "-b", "release/1"]);
+        run(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "base"]);
+        run(&["checkout", "-b", "topic"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        run(&["update-ref", "refs/remotes/origin/release/1", "HEAD"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic").as_deref(), Some("release/1"));
+        run(&["branch", "draft", "origin/release/1"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/draft").as_deref(), Some("release/1"));
+        assert_eq!(carrier_parent(&dir, "refs/heads/release/1"), None);
+        assert_eq!(carrier_parent(&dir, "refs/tags/v1"), None);
+        assert_eq!(carrier_parent(&dir, "refs/heads/missing"), None);
+        // No matching checkout, then an unborn HEAD, then a branch whose reflog expired.
+        run(&["branch", "unvisited", "HEAD"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/unvisited"), None);
+        run(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        run(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+        run(&["reflog", "expire", "--expire=all", "refs/heads/topic"]);
+        assert_eq!(carrier_parent(&dir, "refs/heads/topic"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_failed_steps_last_lines_are_each_slots_own() {

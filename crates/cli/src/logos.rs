@@ -31,9 +31,24 @@ const MARKS: &[(&str, &str, &str)] = &[
 /// A provider's path and colour (none for one not drawn here).
 fn mark(provider: &str) -> Option<(&'static str, &'static str)> { MARKS.iter().find(|(p, ..)| *p == provider).map(|(_, path, color)| (*path, *color)) }
 
+/// Runner vendors' own icons, as each vendor's site serves it (Celesto's from its GitHub App, its site has none
+/// but a .ico): whole tiles, shown as images so that one's styles and ids stay its own.
+const VENDOR_ICONS: &[(&str, &str, &[u8])] = &[
+    ("blacksmith", "image/svg+xml", include_bytes!("vendor_logos/blacksmith.svg")),
+    ("namespace", "image/svg+xml", include_bytes!("vendor_logos/namespace.svg")),
+    ("groundbox", "image/svg+xml", include_bytes!("vendor_logos/groundbox.svg")),
+    ("monkci", "image/svg+xml", include_bytes!("vendor_logos/monkci.svg")),
+    ("celesto", "image/png", include_bytes!("vendor_logos/celesto.png")),
+    ("avrea", "image/svg+xml", include_bytes!("vendor_logos/avrea.svg")),
+];
+
 /// A provider's logo on a rounded tile (`size` in px).
 pub fn logo(provider: &str, size: u32) -> String {
+    use base64::Engine;
     let inner = size * 58 / 100;
+    if let Some((_, kind, bytes)) = VENDOR_ICONS.iter().find(|(w, ..)| *w == provider) {
+        return format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
     match provider {
         "aws" => {
             let w = size * 84 / 100;

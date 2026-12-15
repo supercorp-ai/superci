@@ -5,15 +5,12 @@ name: Coverage
 # the end-to-end suites (the browser's and the CLI's own, each driving the `superci` program), without unit tests.
 # The browser suite and the end-to-end suites are measured in eight shards side by side (GitHub's runners are free for
 # a public repository), their runs merged into one.
-# On a pull request to main, every test is measured, and it merges only at 100% (the merge job's last step).
-# In main's merge queue, every test is measured on what main would become; that code (its git tree) tested already,
-# with main's own workflows, passes at once (the `tested` job): a pull request that was up to date with main costs
-# no second run, and only pull requests merged together are tested together. So does a change to the top's Markdown
-# files alone (text no test measures).
+# On main, after each push: every test measured, at 100% (the merge job's last step). Pull requests take only Test's
+# quick checks; what Coverage finds on main is fixed by the next pull request. Code (its git tree) measured already
+# passes at once (the `tested` job); so does a push that changes only the top's Markdown files (text no test measures).
 on:
-  pull_request:
+  push:
     branches: [main]
-  merge_group:
   workflow_dispatch:
     inputs:
       tests:
@@ -34,10 +31,10 @@ on:
 permissions:
   contents: read
 
-# (A pull request's newer push stops its run before; a run by hand goes on.)
+# (Each push to main measured; one pushed meanwhile waits for it, the newest of those waiting run next.)
 concurrency:
   group: coverage-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   # (Nothing a test needs, Chrome, Node or the built Worker, may be missing here: such a test fails, not skipped.)
@@ -54,17 +51,22 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-cache
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
-  # How many parts every test is measured in, side by side (the mutants' shares are listed below). GitHub lets the
-  # organization run 120 jobs at once: a pull request's run, a mutants run and the Test workflow together stay under it.
-  PARTS: "32"
+    target/vm
+  # How many parts every test is measured in, side by side (the mutants' shares are listed below). Each part spends about
+  # 7 minutes on its own setup (the instrumented workspace, its build) whatever its share, so more parts cut a round
+  # less than in proportion: 56 took the slowest part from about 20 minutes to about 13. GitHub lets the organization
+  # run 120 jobs at once: a run here and the Test workflow together stay under it (mutants run apart).
+  PARTS: "56"
+  # Keep the fan-out fixed. The last part can run on a computer or a hosted ARM64 runner.
+  ARM_PARTS: "1"
 
 jobs:
-  # Whether this very code (its git tree) already passed every test here, measured: a merge queue's group that is one
-  # pull request on main as it was tested, or a pull request pushed again with nothing changed. Then nothing runs
+  # Whether this very code (its git tree) already passed every test here, measured: main as a run by hand on a branch
+  # measured it, or pushed again with nothing changed. Then nothing runs
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   tested:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -80,7 +82,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.before }}
           TREE: ${{ steps.tree.outputs.tree }}
         run: |
           git fetch -q --depth=1 origin "$BASE"
@@ -94,8 +96,13 @@ jobs:
             exit 0
           fi
           # (A run of this workflow that passed and kept the mark of this tree: see the last step of "100% coverage".)
-          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$TREE&per_page=20" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); do
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.conclusion == "success" and .path == ".github/workflows/coverage.yml") | .id')" = "$run" ]; then
+          # Slim has curl and jq. Keep this check independent of the GitHub CLI.
+          actions_api() {
+            curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
+          }
+          runs=$(actions_api "artifacts?name=tested-$TREE&per_page=20" | jq -r '.artifacts[] | select(.expired | not) | .workflow_run.id')
+          for run in $runs; do
+            if actions_api "runs/$run" | jq -e --arg id "$run" '(.id | tostring) == $id and .conclusion == "success" and .path == ".github/workflows/coverage.yml"' >/dev/null; then
               echo "Tested already, every test measured: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
               echo "by=$run" >> "$GITHUB_OUTPUT"
               exit 0
@@ -119,18 +126,20 @@ jobs:
       # (What the programs are built from: the control planes, the runner agent, the cache program and the layer
       # store, with the core they share.)
       - id: key
-        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage-prepare
+      # Restore once, after the Rust cache has cleaned target/. All programs have explicit targets.
       - uses: actions/cache/restore@v4
         id: programs
         with:
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ steps.programs.outputs.cache-hit != 'true' && 'aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown' || '' }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: coverage-prepare
+      - name: Install build targets
+        if: steps.programs.outputs.cache-hit != 'true'
+        run: rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnu wasm32-unknown-unknown
       - uses: mlugg/setup-zig@v2
         if: steps.programs.outputs.cache-hit != 'true'
         with:
@@ -142,7 +151,12 @@ jobs:
           tool: cargo-zigbuild
       - name: worker-build
         if: steps.programs.outputs.cache-hit != 'true'
-        run: cargo install --locked worker-build@0.8.7
+        uses: ./.github/actions/worker-build
+      - name: worker-build's programs, fetched with this run's token
+        if: steps.programs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/worker-tools.sh
       - name: Build
         if: steps.programs.outputs.cache-hit != 'true'
         run: ./build.sh
@@ -157,18 +171,13 @@ jobs:
         if: (inputs.tests || 'all') != 'all'
         id: deal
         run: |
-          if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
-          cargo test -p superci "$@" -- --list --format terse | sed -n 's/: test$//p' | sort -u > tests.txt
-          wc -l < tests.txt
-          # (Dealt in turn, in an order that mixes the suites' long and short tests, the same for the same names.)
-          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import hashlib, json
-          names = sorted(open("tests.txt").read().split(), key=lambda n: hashlib.sha256(n.encode()).hexdigest())
-          shards = [{"shard": i + 1, "tests": " ".join(names[i::8])} for i in range(8)]
-          print("shards=" + json.dumps(shards))
-          EOF
+          list() { cargo test -p superci --test "$1" -- --list --format terse | sed -n 's/: test$//p' | sort -u; }
+          list browser > browser.txt
+          if [ "${{ inputs.tests }}" = e2e ]; then list '*' > tests.txt; else cp browser.txt tests.txt; fi
+          shards=$(python3 .github/test-times.py e2e .github/test-times.json tests.txt browser.txt)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
-      # (Every test of every crate by its name, the sweeps apart: each part runs every test program, with its own names,
+      # (Every test of every crate by its name, the sweeps apart: each part runs the compatible test programs,
       # so that every part measures the same code; dealt as the end-to-end suites are.)
       # (Each test's time as the Test workflow last kept it, or as committed: the parts dealt by it, see below.)
       - uses: actions/cache/restore@v4
@@ -182,24 +191,43 @@ jobs:
         id: deal-all
         run: |
           # (Each test with its program: cargo says which program it runs before that program's list.)
-          cargo test --workspace --color never -- --list --format terse 2>&1 | awk '/^ *Running / { prog = $NF; next } /: test$/ { sub(/: test$/, ""); print prog "\t" $0 }' | sort -u > listed.txt
+          # (What cargo said kept: its end shown when it fails.)
+          cargo test --workspace --color never -- --list --format terse > list.out 2>&1 || { tail -n 60 list.out; exit 1; }
+          awk '/^ *Running / { prog = $NF; next } /: test$/ { sub(/: test$/, ""); print prog "\t" $0 }' list.out | sort -u > listed.txt
           cut -f2 listed.txt | sort -u > tests.txt
           wc -l < tests.txt
           [ -f test-times.json ] || cp .github/test-times.json test-times.json
           grep -E 'holds?_with_each_call_and_store_operation_failing' tests.txt > sweeps.txt || true
           awk -F '\t' 'NR == FNR { sweep[$0] = 1; next } !($2 in sweep)' sweeps.txt listed.txt > rest.txt
-          python3 .github/test-times.py deal test-times.json rest.txt "$PARTS" > parts.json
+          python3 .github/test-times.py deal test-times.json rest.txt "$PARTS" "$ARM_PARTS" > parts.json
+          # (Each part's tests in a file of its own, passed on with the run: in the job's outputs, every part's names and
+          # the sweeps' again for each, 56 parts went over GitHub's limit of a megabyte.)
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json
-          sweeps = " ".join(sorted(open("sweeps.txt").read().split()))
-          parts = [{"part": i + 1, "tests": " ".join(p), "sweeps": sweeps} for i, p in enumerate(json.load(open("parts.json")))]
-          print("parts=" + json.dumps(parts))
+          import json, os
+          os.makedirs("parts", exist_ok=True)
+          open("parts/sweeps.txt", "w").write(" ".join(sorted(open("sweeps.txt").read().split())) + "\n")
+          parts = json.load(open("parts.json"))
+          for i, p in enumerate(parts): open(f"parts/{i + 1}.txt", "w").write(" ".join(p) + "\n")
+          x64 = len(parts) - int(os.environ["ARM_PARTS"])
+          matrix = [dict(part=i, arch="x64" if i <= x64 else "arm64",
+                         slice=f"{i}/{x64}" if i <= x64 else "", save=i in (1, x64 + 1))
+                    for i in range(1, len(parts) + 1)]
+          print("parts=" + json.dumps(matrix))
           EOF
+      - uses: actions/upload-artifact@v4
+        if: (inputs.tests || 'all') == 'all'
+        with:
+          name: coverage-parts
+          path: parts
+          retention-days: 7
+          if-no-files-found: error
 
   shard:
     needs: prepare
     if: (inputs.tests || 'all') != 'all'
-    runs-on: ubuntu-26.04
+    name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
+    # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -210,11 +238,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
-      # (One shard keeps the Rust cache; the others read it.)
+      # One writer per architecture. Keep native targets on the computer that built them.
+      - id: location
+        run: |
+          if [ -x /usr/local/bin/superci-cache ]; then echo "prefix=vm-rust" >> "$GITHUB_OUTPUT"; fi
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: ${{ steps.location.outputs.prefix || 'v0-rust' }}
           shared-key: coverage-shard
-          save-if: ${{ matrix.shard == 1 }}
+          save-if: ${{ matrix.save }}
       # (After the Rust cache: restoring it takes away what else is in its target folder.)
       - uses: actions/cache/restore@v4
         with:
@@ -232,10 +264,11 @@ jobs:
           SUPERCI_SWEEP_FAULTS: "1"
         run: |
           # (Its tests skip themselves where there is no Chrome: a measure of skipped tests would say nothing.)
-          google-chrome --version || { echo "No Chrome on this runner: the browser suite would skip itself." >&2; exit 1; }
+          if [ "${{ matrix.arch }}" = x64 ]; then google-chrome --version; fi
+          test -n "$TESTS"
           if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
           # shellcheck disable=SC2086
-          npx -y supercov@4.31.0 -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
+          npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -243,14 +276,17 @@ jobs:
           path: .supercov/runs
           include-hidden-files: true
 
-  # Every test of every crate, in parts side by side (PARTS): each its share of the tests (dealt by name) and its slice of
-  # every sweep's faults, one run merged with the others'. Ubuntu 26.04, as SuperCI's machines that keep Docker's
-  # images: its kernel mounts EROFS files, so the layer store's setup is measured switching Docker over.
+  # Only the x64 parts split the fault sweeps. One sweep changes a Docker machine's layer
+  # store. Each fault must still run once even when some parts have no VM kit or Chrome.
   all:
     needs: prepare
     if: (inputs.tests || 'all') == 'all'
-    runs-on: ubuntu-26.04
+    name: all (${{ matrix.part }}, ${{ matrix.arch }})
+    # (x64 only GitHub's own machines take: named directly, not through a carrier, which adds half a minute.)
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || 'superci/arch=arm64/image=ubuntu26' }}
     timeout-minutes: 60
+    # (actions: read, for the parts' list this run made.)
+    permissions: { contents: read, actions: read }
     strategy:
       fail-fast: false
       matrix:
@@ -267,22 +303,39 @@ jobs:
         with:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
-          save-rust-cache: ${{ matrix.part == 1 }}
-      # (One run: its share of the tests and its slice of every sweep's faults together. The faults change nothing for
-      # the other tests, and a run of the sweeps alone would leave out what only some tests build.)
-      - name: Part ${{ matrix.part }} of the tests and slice ${{ matrix.part }} of every sweep's faults, measured
+          save-rust-cache: ${{ matrix.save }}
+      # (Through GitHub's API with gh, not the download-artifact action: ~60 parts setting up at once had GitHub refuse
+      # that action's download with 429, failing a part before its first step. Outside the checkout: supercov counts
+      # what is in it as the source a run measured, and each part's would differ.)
+      - name: The parts' list
+        env: { GH_TOKEN: "${{ github.token }}" }
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n coverage-parts -D "$RUNNER_TEMP/parts" && exit 0
+            rm -rf "$RUNNER_TEMP/parts"; echo "Not got ($i of 5), again in 20 s."; sleep 20
+          done
+          exit 1
+      - name: Measure part ${{ matrix.part }} on ${{ matrix.arch }}
         env:
-          TESTS: ${{ matrix.tests }}
-          SWEEPS: ${{ matrix.sweeps }}
           SUPERCI_SWEEP_FAULTS: "1"
-          SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/${{ strategy.job-total }}
+          SUPERCI_SWEEP_SLICE: ${{ matrix.slice }}
           SUPERCI_BUILT: ${{ github.workspace }}
           # (The values its mutants' verdicts read, recorded as the tests run: a mutant no test infects is decided
           # without running. With 4.29.17 one that overflowed, `now * 31 * 86_400_000` for `now + …`, panicked in the
           # code under test.)
           SUPERCOV_MUTANTS: "1"
-        # shellcheck disable=SC2086
-        run: npx -y supercov@4.31.0 -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact $TESTS $SWEEPS
+        shell: bash
+        run: |
+          parts="$RUNNER_TEMP/parts"
+          read -ra tests < "$parts/${{ matrix.part }}.txt"
+          (( ${#tests[@]} > 0 ))
+          if [[ -n "$SUPERCI_SWEEP_SLICE" ]]; then
+            read -ra sweeps < "$parts/sweeps.txt"
+            (( ${#sweeps[@]} > 0 ))
+            tests+=("${sweeps[@]}")
+          fi
+          npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -315,18 +368,26 @@ jobs:
           merge-multiple: true
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
-        run: npx -y supercov@4.31.0 merge
+        run: npx -y supercov@latest merge
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
+      - name: Every CLI shard passed
+        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') != 'all'
+        run: test "${{ needs.shard.result }}" = success
       # Every test: each part passed, and every line, branch and MC/DC condition reached (a pull request to main
       # merges only then).
       - name: Every test passed
         if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         run: test "${{ needs.all.result }}" = success || { echo "A part of the tests failed or did not finish (${{ needs.all.result }})" >&2; exit 1; }
       - name: 100% of lines, branches and MC/DC conditions
-        if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
+        if: ${{ !cancelled() && needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all' }}
         run: .github/coverage-gate.sh
+      # (Each file short of it, its missing conditions written in gaps/: only those files, side by side. Every file's,
+      # one after another, took ten minutes of each run, passed or not.)
+      - name: Each file short of it, its gaps
+        if: ${{ failure() && needs.tested.outputs.by == '' }}
+        run: .github/coverage-gaps.sh files
       - uses: actions/upload-artifact@v4
         if: always() && needs.tested.outputs.by == ''
         with:
@@ -349,20 +410,56 @@ jobs:
           path: mark
           retention-days: 30
 
-  # The merged run's mutants (cargo-mutants' own) tested, in 48 shares of about the same cost side by side: each
-  # mutant built into one switched copy, and run against only the tests that reached it, by their exact names, until
-  # one fails. A share that runs out of time saves what it decided; the next pass runs the rest.
+  # Decide ownership once before starting workers. Only exact SuperCI core tests
+  # can go to the ARM64 share. A core mutation can also be exercised through Chrome.
+  mutation-plan:
+    needs: merge
+    if: ${{ !cancelled() && (inputs.tests || 'all') == 'all' && (inputs.mutants || 'none') != 'none' && (needs.merge.result == 'success' || needs.merge.result == 'failure') }}
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage
+          path: .supercov/runs
+      - id: plan
+        env:
+          FILES: ${{ inputs.files }}
+        shell: bash
+        run: |
+          set -- --plan --json --plan-shards 96
+          if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
+          for f in $FILES; do set -- "$@" --file "$f"; done
+          npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
+          # Keep at least half the VM disk for tools, Cargo, the switched builds and results.
+          arch=x64
+          mib=$(du -sm .supercov/runs | cut -f1)
+          if (( mib > 0 && mib <= 10240 )); then arch=arm64; fi
+          python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" "$arch" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutation-owners
+          path: ${{ runner.temp }}/owners.json
+          if-no-files-found: error
+
   mutants:
-    needs: [prepare, merge]
-    # (always(): merge follows the shard job, skipped when every test runs, and a skip upstream skips this too. A merge
-    # short of 100% still has the merged run its mutants are read from.)
-    if: ${{ always() && (inputs.tests || 'all') == 'all' && (inputs.mutants || 'none') != 'none' && (needs.merge.result == 'success' || needs.merge.result == 'failure') }}
-    runs-on: ubuntu-26.04
+    needs: [prepare, mutation-plan]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.mutation-plan.result == 'success' && needs.mutation-plan.outputs.matrix != '[]' }}
+    # Only the portable core share can use a computer. Ask for its entire disk
+    # requirement up front, before an offer, so smaller VMs stay available.
+    runs-on: ${{ matrix.arch == 'arm64' && 'superci/arch=arm64/image=ubuntu26/disk=20' || 'ubuntu-26.04' }}
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]
+        include: ${{ fromJSON(needs.mutation-plan.outputs.matrix) }}
     env:
       SUPERCI_BUILT: ${{ github.workspace }}
       SUPERCI_LAYERS_E2E: "1"
@@ -371,9 +468,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          # (main's history, for the lines this branch changed.)
           fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.arch == 'arm64'
       - uses: ./.github/actions/suite
+        if: matrix.arch == 'x64'
         with:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
@@ -381,55 +481,65 @@ jobs:
         with:
           name: coverage
           path: .supercov/runs
-      - name: Share ${{ matrix.shard }} of the mutants, tested
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutation-owners
+          path: ${{ runner.temp }}
+      - name: Test share ${{ matrix.shard }}
         env:
           FILES: ${{ inputs.files }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
         run: |
-          set -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --budget 19800
+          set -- --shard "$SHARD/${{ needs.mutation-plan.outputs.count }}" --shard-plan "$RUNNER_TEMP/owners.json" --budget 19800 --json
           if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
-          # (The command named: supercov 4.29.18 refuses the measured run's own, every test's name after --exact, as
-          # no stable Cargo invocation. It runs the #[ignore]d live tests too, which fail without their sign-ins: the
-          # verdicts are reached, and the command exits 2 as they cannot gate.)
-          npx -y supercov@4.31.0 runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast; code=$?
-          # (This share's verdicts, as it says them: a share writes them into the measured run it was handed, the same
-          # run for every share, so the shares' run folders laid over one another kept only the last one's. Its mutants
-          # left alive, and its tally, are what the merge needs: a few kilobytes, not the measured run sent back.)
           mkdir -p share
-          npx -y supercov@4.31.0 runs latest mutants --status survived,no-coverage,timeout,error --format jsonl --output share/left-${{ matrix.shard }}.jsonl || true
-          npx -y supercov@4.31.0 runs latest mutants > share/tally-${{ matrix.shard }}.txt 2>&1 || true
-          exit $code
+          cargo_args=(--workspace)
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            # Only core libtest candidates, no browser, worker, Docker or VM kit.
+            cargo_args=(-p superci-core)
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+            df -h .
+          fi
+          code=0
+          npx -y supercov@latest runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
+          # Preserve partial progress for a later pass if this worker ran out of time.
+          if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
+            for file in .supercov/runs/*/strong-mutation.json; do
+              if [ -f "$file" ]; then cp "$file" "share/strong-$SHARD.json"; fi
+            done
+          fi
+          jq '.summary' "share/summary-$SHARD.json"
+          npx -y supercov@latest runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
+          jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
+          exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mutants-${{ matrix.shard }}
           path: share
+          if-no-files-found: error
 
-  # The shares' verdicts, as one run with the coverage: the mutation score, and every mutant the tests let live.
   mutants-merge:
     needs: mutants
-    if: ${{ always() && needs.mutants.result != 'skipped' }}
-    runs-on: ubuntu-26.04
+    if: ${{ !cancelled() && needs.mutants.result != 'skipped' }}
+    runs-on: superci/arch=arm64/image=ubuntu26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
+          name: mutation-owners
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
           pattern: mutants-*
           path: share
           merge-multiple: true
-      # (Every share's mutants left alive, together; those `supercov.accepted.json` gives a reason for said apart.)
-      - name: The mutants
-        run: |
-          mkdir -p mutants
-          cat share/left-*.jsonl > mutants/left.jsonl 2>/dev/null || true
-          for f in share/tally-*.txt; do grep -E '^ *Strong ' "$f" || true; done | tee mutants/tallies.txt
-          jq -r '.[].id' supercov.accepted.json > accepted.txt
-          # (A mutant's verdict from running the tests is `strong.status`; `status` is what the probes saw.)
-          jq -c '{id, status: (.strong.status // .status)}' mutants/left.jsonl > mutants/all-left.jsonl
-          jq -c 'select(.status != "timeout")' mutants/all-left.jsonl | grep -vFf accepted.txt > mutants/unaccepted.jsonl || true
-          echo "Left alive across $(ls share/left-*.jsonl 2>/dev/null | wc -l) shares: $(wc -l < mutants/all-left.jsonl) (timeouts included, which count as caught)"
-          echo "Not timed out and not accepted:"; cat mutants/unaccepted.jsonl
+      - name: Account for every mutation
+        shell: bash
+        run: python3 .github/mutation-plan.py collect "$RUNNER_TEMP/owners.json" share mutants | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

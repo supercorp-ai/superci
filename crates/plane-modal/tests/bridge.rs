@@ -203,7 +203,10 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
     py.answers.insert("migrate".into(), json!({ "error": "the old Dict is not there" }));
     py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
-    eprintln!("asked: {:?}", py.ops());
+    // The bridge must send these to plane.py, even when the caller ignores the result.
+    assert!(py.asked.iter().any(|q| q["op"] == "put_if_absent" && q["key"].is_string() && q["value"].is_string()), "{:?}", py.ops());
+    assert!(py.asked.iter().any(|q| q["op"] == "delete" && q["key"].is_string()), "{:?}", py.ops());
+    assert!(py.asked.iter().any(|q| q["op"] == "wake" && q["at_ms"].is_u64()), "{:?}", py.ops());
     // Its upkeep, as the schedule calls it.
     let done = py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
     assert_eq!(done, json!({ "type": "done", "error": null }));
@@ -337,10 +340,15 @@ fn the_status_reads_its_records_several_at_once_however_many_jobs_there_are() {
         }
         // (Asked twice: the first after a new key also notes it.)
         let status = |py: &mut PlanePy| py.exchange(request("GET", "/status", json!({ "authorization": "Bearer dashboard-key-for-tests-0001" }), b"", &secrets)).unwrap();
+        py.answers.insert("migrate".into(), json!({ "done": false }));
+        let pending: Value = serde_json::from_str(&body(&status(&mut py))).unwrap();
+        assert_eq!(pending["store"]["moved"], false);
         status(&mut py);
         let before = py.asked.len();
         let status = status(&mut py);
         let said: Value = serde_json::from_str(&body(&status)).unwrap();
+        assert_eq!(said["store"]["moved"], true);
+        assert!(py.asked[before..].iter().any(|q| q["op"] == "migrate" && q["budget"] == 0));
         assert_eq!(said["jobs"].as_array().map(Vec::len), Some(jobs), "{}", body(&status));
         let asked: Vec<String> = py.ops()[before..].to_vec();
         assert!(asked.iter().any(|o| o == "get_many"), "{asked:?}");

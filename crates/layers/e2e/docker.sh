@@ -60,16 +60,18 @@ work() {
   cat > Dockerfile <<'DF'
 ARG ALPINE BUSYBOX
 FROM $ALPINE AS build
-RUN --mount=type=cache,target=/var/cache/apk apk add --no-cache jq > /dev/null && jq --version > /jq-version
+# Reuse an installed package across two mounts without fetching anything from Alpine.
+RUN --network=none --mount=type=cache,target=/cache cp /bin/busybox /cache/busybox
+RUN --network=none --mount=type=cache,target=/cache cmp /bin/busybox /cache/busybox && /cache/busybox sha256sum /cache/busybox > /checksum
 RUN mkdir -p /out && echo built > /out/built && ln -s built /out/link && rm -f /etc/motd
 FROM $BUSYBOX
 COPY --from=build /out /out
-COPY --from=build /jq-version /jq-version
+COPY --from=build /checksum /checksum
 COPY hello.txt /hello.txt
 RUN echo "$(cat /hello.txt) $(cat /out/link)" > /result && rm /hello.txt
 DF
   docker build -q --build-arg ALPINE=$ALPINE --build-arg BUSYBOX=$BUSYBOX -t e2e/built:1 . > /dev/null
-  docker run --rm e2e/built:1 sh -c 'cat /result /jq-version; ls /hello.txt 2>&1 || true' > "$o.built"
+  docker run --rm e2e/built:1 sh -c 'cat /result /checksum; ls /hello.txt 2>&1 || true' > "$o.built"
   cd /root
   T "$1: commit, diff, cp, export"
   docker run --name c1 $ALPINE sh -c 'echo changed > /etc/changed; rm /etc/hostname 2>/dev/null; mkdir -p /new/dir' 
@@ -88,6 +90,7 @@ DF
   docker save e2e/built:1 -o /root/built.tar && docker rmi e2e/built:1 > /dev/null && docker load -q -i /root/built.tar > /dev/null
   docker run --rm e2e/built:1 cat /result >> "$o.built"
   T "$1: push to a registry and pull it back"
+  pull $REGISTRY # (asked again as the others: Google's mirror at times answers 429)
   docker run -d --name reg -p 127.0.0.1:5000:5000 $REGISTRY > /dev/null
   for i in $(seq 50); do curl -q -sf http://127.0.0.1:5000/v2/ > /dev/null && break; sleep 0.2; done
   docker tag e2e/built:1 127.0.0.1:5000/built:1
@@ -231,10 +234,15 @@ done
 T "superci-layers started again while Docker runs; then everything started again"
 pull $ALPINE
 docker run -d --name live $ALPINE sleep 600 > /dev/null
-pkill -x superci-layers; sleep 0.5
+pkill -x superci-layers
+for i in $(seq 50); do pgrep -x superci-layers > /dev/null || break; sleep 0.1; done
+# (The old socket is left behind: the new one is waited for, not it.)
+rm -f /run/superci-layers.sock
 layers
-for i in $(seq 100); do [ -S /run/superci-layers.sock ] && break; sleep 0.1; done; sleep 0.5
-docker run --rm $ALPINE echo "a container after superci-layers came back" 
+for i in $(seq 100); do [ -S /run/superci-layers.sock ] && break; sleep 0.1; done
+# (containerd dials a plugin it lost again on its own backoff, at most 3 s apart: refused till then.)
+for i in $(seq 10); do docker run --rm $ALPINE true 2> /dev/null && break; sleep 0.5; done
+docker run --rm $ALPINE echo "a container after superci-layers came back"
 docker exec live echo "the running container kept going"
 docker rm -f live > /dev/null
 stop; start superci

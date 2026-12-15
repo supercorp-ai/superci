@@ -970,9 +970,10 @@ fn an_update_of_a_control_plane_in_cloudflare_gives_its_aws_role_what_it_asks_fo
         k["key"]["planes"] = serde_json::json!(["cfplane00003"]);
         k["cloudflare"] = cloudflare_signed_in();
     });
-    served.aws.replaying(include_str!("../fixtures/update/05-update-cf.jsonl"), &[("http://new-plane.test", &cf.url)]);
     // (Its role, as AWS answered for a control plane in Cloudflare.)
     served.aws.replaying(include_str!("../fixtures/runners/08-move.jsonl"), &[("http://new-plane.test", &cf.url)]);
+    // The move also recorded Cloudflare settings for cfplane00004. Give this plane's recording precedence.
+    served.aws.replaying(include_str!("../fixtures/update/05-update-cf.jsonl"), &[("http://new-plane.test", &cf.url)]);
     cf.store.0.lock().unwrap().insert("denied:aws:ec2:RunInstances".into(), r#"{"at":1}"#.into());
     // (Its address as Cloudflare gives it after the deploy, served here.)
     served.aws.workers.lock().unwrap().insert("superci.acme.workers.dev".into(), cf.url.clone());

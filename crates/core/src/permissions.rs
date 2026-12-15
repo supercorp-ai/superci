@@ -105,10 +105,20 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     ]
 }
 
-/// What GitHub permissions (as an App or an installation has them: name to "read"/"write") lack of what is needed.
-pub fn github_missing(have: &Value, org: bool) -> Vec<Need> {
+/// What label rows (runner services' machines, GitHub's own among them) may add to an organization's App: its
+/// administration (read), to read the organization's plan, which runner services' Apps it has, and GitHub's own minutes
+/// used. Optional: without it, the plan is taken as Free's and only the jobs SuperCI sent are counted.
+pub fn github_label_rows(org: bool) -> Vec<(&'static str, &'static str, Need)> {
+    if !org { return vec![] }
+    vec![("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To read the organization's plan, which runner services' Apps it has, and GitHub's own minutes used. Without it, the plan is taken as Free's (2,000 minutes a month).", since: "0.22.0", writes: false })]
+}
+
+/// What GitHub permissions (as an App or an installation has them: name to "read"/"write") lack of what is needed;
+/// with `optional`, of what label rows may add instead (see `github_label_rows`).
+pub fn github_missing(have: &Value, org: bool, optional: bool) -> Vec<Need> {
     let rank = |l: &str| match l { "write" | "admin" => 2, "read" => 1, _ => 0 };
-    github(org).into_iter().filter(|(name, level, _)| rank(have[*name].as_str().unwrap_or("")) < rank(level)).map(|(_, _, n)| n).collect()
+    let asked = if optional { github_label_rows(org) } else { github(org) };
+    asked.into_iter().filter(|(name, level, _)| rank(have[*name].as_str().unwrap_or("")) < rank(level)).map(|(_, _, n)| n).collect()
 }
 
 /// What the dashboard asks Cloudflare for at a sign-in (OAuth scopes). Nothing is kept in the account: a newer
@@ -175,11 +185,18 @@ mod tests {
 
     #[test]
     fn github_and_gitlab_say_what_is_missing() {
-        assert!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }), true).is_empty());
+        assert!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }), true, false).is_empty());
         // An App from before jobs were run again after a spot interruption: Actions (read) only.
-        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "read", "metadata": "read" }), true).iter().map(|n| n.id).collect::<Vec<_>>(), ["actions"]);
-        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "read", "metadata": "read" }), true).iter().map(|n| n.id).collect::<Vec<_>>(), ["organization_self_hosted_runners", "actions"]);
-        assert_eq!(github_missing(&json!({ "administration": "write", "actions": "write", "metadata": "read" }), false).len(), 0);
+        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "write", "actions": "read", "metadata": "read" }), true, false).iter().map(|n| n.id).collect::<Vec<_>>(), ["actions"]);
+        assert_eq!(github_missing(&json!({ "organization_self_hosted_runners": "read", "metadata": "read" }), true, false).iter().map(|n| n.id).collect::<Vec<_>>(), ["organization_self_hosted_runners", "actions"]);
+        assert_eq!(github_missing(&json!({ "administration": "write", "actions": "write", "metadata": "read" }), false, false).len(), 0);
+        // What label rows may add, by itself: an organization's administration (read); a personal account has none.
+        let app = json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" });
+        assert_eq!(github_missing(&app, true, true).iter().map(|n| n.id).collect::<Vec<_>>(), ["organization_administration"]);
+        assert!(github_missing(&app, false, true).is_empty());
+        let mut all = app.clone();
+        for (name, level, need) in github_label_rows(true) { all[name] = level.into(); assert_eq!((need.since, need.writes), ("0.22.0", false)) }
+        assert!(github_missing(&all, true, true).is_empty());
         assert_eq!(gitlab_missing(&["api".into(), "create_runner".into()]).iter().map(|n| n.id).collect::<Vec<_>>(), ["manage_runner"]);
     }
 }

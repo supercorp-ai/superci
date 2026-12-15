@@ -1,0 +1,16 @@
+name: Release checks
+description: Check the Windows build, crate packages and installer
+runs:
+  using: composite
+  steps:
+    - name: The program for Windows builds
+      shell: bash
+      run: cargo zigbuild --release --target x86_64-pc-windows-gnu -p superci
+    - name: The crates pack and build as crates.io would get them
+      shell: bash
+      run: ./scripts/crates-publish.sh --dry-run
+    - name: The installer installs the latest release
+      shell: bash
+      run: |
+        SUPERCI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+        "$RUNNER_TEMP/bin/superci" --version

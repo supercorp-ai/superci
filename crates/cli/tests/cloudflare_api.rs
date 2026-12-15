@@ -308,7 +308,7 @@ fn a_cloudflare_control_planes_containers_are_set_and_cloudflare_and_modal_contr
     std::fs::write(&file, kept.to_string()).unwrap();
     let step = |name: &str| served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let run = |id: &str, args: &[&str]| {
-        let o = common::command(&home).args(args).env("SUPERCI_NEW_PLANE_ID", id).output().unwrap();
+        let o = common::command(&home).args(args).env("SUPERCI_NEW_PLANE_ID", id).env("SUPERCI_PAUSE_MS", "1").output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
     };
     step("01-deploy-cf");
@@ -332,6 +332,28 @@ fn a_cloudflare_control_planes_containers_are_set_and_cloudflare_and_modal_contr
     step("05-update-cf");
     let (ok, said) = run("", &["planes", "update", "cfplane00003", "--plane=cfplane00003"]);
     assert!(ok && said.contains(&format!("Updated to {}", env!("CARGO_PKG_VERSION"))), "{said}");
+    // A settings outage or another Worker's identity must stop the update before any upload.
+    let uploads = || served.aws.asked.lock().unwrap().iter().filter(|a| a["method"] == "PUT" && a["url"].as_str().unwrap_or_default().ends_with("/workers/scripts/superci")).count();
+    let before = uploads();
+    assert!(before > 0);
+    for (status, reply) in [
+        (503, r#"{"success":false,"errors":[{"code":10000,"message":"Unavailable"}]}"#),
+        (200, r#"{"success":true,"result":{"bindings":[]}}"#),
+        (200, r#"{"success":true,"result":{"bindings":[{"name":"PLANE_ID","text":"cfplane00004","type":"plain_text"}]}}"#),
+    ] {
+        step("05-update-cf");
+        served.aws.fail("/workers/scripts/superci/settings", status, reply, Some(1));
+        let (ok, said) = run("", &["planes", "update", "cfplane00003", "--plane=cfplane00003"]);
+        assert!(!ok && said.contains("Could not verify control plane cfplane00003"), "{said}");
+        assert_eq!(uploads(), before);
+    }
+    // The same successful upload can leave the old version answering for longer than the CLI waits.
+    cf.answer_as("0.23.3", &[]);
+    step("05-update-cf");
+    let (ok, said) = run("", &["planes", "update", "cfplane00003", "--plane=cfplane00003"]);
+    assert!(!ok && said.contains(&format!("Update sent. The control plane has yet to report version {}.", env!("CARGO_PKG_VERSION"))), "{said}");
+    assert!(!said.contains("Updated to"), "{said}");
+    cf.answer_as("", &[]);
     step("06-update-md");
     let (ok, said) = run("", &["planes", "update", "mdplane00003", "--plane=mdplane00003"]);
     assert!(ok && said.contains(&format!("Updated to {}", env!("CARGO_PKG_VERSION"))), "{said}");

@@ -621,6 +621,29 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_newer_writes_and_refuses_a_stale_swap() {
+        let fake = FakeDynamo::default();
+        let s = store(&fake);
+        let old_key = ("s".to_string(), "job:1".to_string());
+        fake.items.borrow_mut().insert(old_key.clone(), json!({ "p": { "S": "s" }, "k": { "S": "job:1" }, "v": { "S": "queued" } }));
+        assert!(!block_on(s.swap("job:1", Some("running"), "done".into())).unwrap());
+        assert_eq!(block_on(s.get("job:1")).unwrap().as_deref(), Some("queued"));
+        block_on(s.put("job:1", "running".into())).unwrap();
+        assert!(!block_on(s.swap("job:1", Some("queued"), "stale".into())).unwrap());
+        assert!(block_on(s.swap("job:1", Some("running"), "done".into())).unwrap());
+        assert!(fake.items.borrow().contains_key(&old_key), "the new write leaves cleanup to migration");
+        assert!(!block_on(s.migrate(1)).unwrap(), "the last page still had work");
+        assert!(!fake.items.borrow().contains_key(&old_key));
+        assert!(block_on(s.migrate(1)).unwrap(), "an empty page confirms completion");
+        let current = store(&fake);
+        assert_eq!(block_on(current.get("job:1")).unwrap().as_deref(), Some("done"));
+        assert!(!block_on(current.old()).unwrap());
+        fake.calls.replace(0);
+        assert!(block_on(current.swap("job:1", Some("done"), "saved".into())).unwrap());
+        assert_eq!(*fake.calls.borrow(), 1, "a migrated write needs no lookup");
+    }
+
+    #[test]
     fn records_of_the_layout_before_are_read_where_they_are_and_moved_over_a_little_at_a_time() {
         let fake = FakeDynamo::default();
         let old = |k: &str, v: &str| (("s".to_string(), k.to_string()), json!({ "p": { "S": "s" }, "k": { "S": k }, "v": { "S": v } }));

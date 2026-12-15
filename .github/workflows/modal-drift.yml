@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   drift:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
