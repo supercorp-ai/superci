@@ -111,6 +111,16 @@ pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
     part.push(".part");
     let part = PathBuf::from(part);
     let _ = std::fs::remove_dir_all(&part);
+    // (Not made: nothing of it left.)
+    let made = made(pin, blobs, &part);
+    if made.is_err() { let _ = std::fs::remove_dir_all(&part); }
+    made?;
+    let _ = std::fs::remove_dir_all(at);
+    std::fs::rename(&part, at).step().map_err(|e| e.to_string())
+}
+
+/// The kernel and its first modules unpacked into `part`.
+fn made(pin: &Pin, blobs: &Path, part: &Path) -> Result<(), String> {
     std::fs::create_dir_all(part.join("modules")).step().map_err(|e| e.to_string())?;
     let [(image_file, image), (modules_file, modules)] = pin.files();
     let blob = |sha: &str| blobs.join(format!("sha256-{sha}"));
@@ -137,8 +147,7 @@ pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
         Ok(found == FIRST.len())
     })?;
     if found < FIRST.len() { return Err(format!("{modules_file} has not all of {}", FIRST.join(", "))) }
-    let _ = std::fs::remove_dir_all(at);
-    std::fs::rename(&part, at).step().map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// Each file of a Debian package (its `data.tar`, plain as Ubuntu's kernel packages have it), by its path without the

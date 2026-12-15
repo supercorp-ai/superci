@@ -1216,9 +1216,16 @@ fn deb(files: &[(&str, &[u8])]) -> Vec<u8> {
         tar.append_data(&mut h, path, *what).unwrap();
     }
     let data = tar.into_inner().unwrap();
+    let size = data.len().to_string();
+    ar(&[("debian-binary", "4", b"2.0\n"), ("control.tar", "3", b"odd"), ("data.tar", &size, &data)])
+}
+
+/// An `ar` archive of these members, each `(name, size as its header says it, bytes)`: a header of 60 bytes, its bytes
+/// padded to an even length.
+fn ar(members: &[(&str, &str, &[u8])]) -> Vec<u8> {
     let mut a = b"!<arch>\n".to_vec();
-    for (name, b) in [("debian-binary", &b"2.0\n"[..]), ("control.tar", b"odd"), ("data.tar", &data)] {
-        a.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, b.len()).into_bytes());
+    for (name, size, b) in members {
+        a.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 100644).into_bytes());
         a.extend_from_slice(b);
         if b.len() % 2 == 1 { a.push(b'\n') }
     }
@@ -1231,17 +1238,23 @@ const DEB_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd6
 /// Ubuntu's archive as a test's own (`SUPERCI_HOST_UBUNTU`) with a kernel of its own pinned (`SUPERCI_HOST_KERNEL`,
 /// `9.9-test`): its two packages these (each `(file's bytes, served's)`: one served otherwise is not the one pinned),
 /// a status of their own when not 200.
-fn ubuntu_of(kernel: (Vec<u8>, Vec<u8>, u16), modules: (Vec<u8>, Vec<u8>, u16)) -> [(&'static str, String); 2] {
+fn ubuntu_of(kernel: (Vec<u8>, Vec<u8>, u16), modules: (Vec<u8>, Vec<u8>, u16)) -> [(&'static str, String); 2] { ubuntu_pinning("9.9-test 9.9.1", kernel, modules) }
+
+/// The same, its kernel `version build`.
+fn ubuntu_pinning(kernel_is: &str, kernel: (Vec<u8>, Vec<u8>, u16), modules: (Vec<u8>, Vec<u8>, u16)) -> [(&'static str, String); 2] {
     let hex = |b: &[u8]| sha(b).trim_start_matches("sha256:").to_string();
-    let (image, mods) = (format!("/linux-image-unsigned-9.9-test_9.9.1_{DEB_ARCH}.deb"), format!("/linux-modules-9.9-test_9.9.1_{DEB_ARCH}.deb"));
-    let pin = format!("9.9-test 9.9.1 {} {}", hex(&kernel.0), hex(&modules.0));
+    let (version, build) = kernel_is.split_once(' ').unwrap();
+    let (image, mods) = (format!("/linux-image-unsigned-{version}_{build}_{DEB_ARCH}.deb"), format!("/linux-modules-{version}_{build}_{DEB_ARCH}.deb"));
+    let pin = format!("{kernel_is} {} {}", hex(&kernel.0), hex(&modules.0));
     let at = registry(vec![(image, kernel.2, String::new(), Some(kernel.1)), (mods, modules.2, String::new(), Some(modules.1))], None, "");
     [("SUPERCI_HOST_UBUNTU", at), ("SUPERCI_HOST_KERNEL", pin)]
 }
 
-/// GitHub's kernel's packages as tests have them: `a kernel`, and its modules' overlayfs.
+/// GitHub's kernel's packages as tests have them: `a kernel` (with a file besides), and its modules' overlayfs (with a
+/// module besides).
 fn kernel_debs() -> (Vec<u8>, Vec<u8>) {
-    (deb(&[("./boot/vmlinuz-9.9-test", b"a kernel")]), deb(&[("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay")]))
+    (deb(&[("./usr/share/doc/linux/copyright", b"GPL"), ("./boot/vmlinuz-9.9-test", b"a kernel")]),
+        deb(&[("./usr/lib/modules/9.9-test/kernel/fs/fuse/virtiofs.ko.zst", b"virtiofs"), ("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst", b"overlay"), ("./usr/lib/modules/9.9-test/modules.order", b"")]))
 }
 
 /// The archive every test's program is given (`ended`, `within`), unless it says another.
@@ -1371,8 +1384,11 @@ fn sha(b: &[u8]) -> String { use sha2::Digest; format!("sha256:{:x}", sha2::Sha2
 
 /// An image's answers in a registry: its manifest at its tag (or an index there, and its manifest by digest), and its
 /// layers.
-fn image_routes(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool) -> Vec<Route> {
-    let manifest = serde_json::json!({ "layers": layers.iter().map(|(b, kind)| serde_json::json!({ "digest": sha(b), "mediaType": kind, "size": b.len() })).collect::<Vec<_>>() }).to_string().into_bytes();
+fn image_routes(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool) -> Vec<Route> { image_routes_saying(repo, tag, layers, index, serde_json::Value::Null) }
+
+/// The same, its manifest saying these `annotations` (as SuperCI's copy of GitHub's image says its own).
+fn image_routes_saying(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool, annotations: serde_json::Value) -> Vec<Route> {
+    let manifest = serde_json::json!({ "annotations": annotations, "layers": layers.iter().map(|(b, kind)| serde_json::json!({ "digest": sha(b), "mediaType": kind, "size": b.len() })).collect::<Vec<_>>() }).to_string().into_bytes();
     let digest = sha(&manifest);
     let mut routes: Vec<Route> = layers.iter().map(|(b, _)| (format!("/v2/{repo}/blobs/{}", sha(b)), 200, String::new(), Some(b.to_vec()))).collect();
     let json = "content-type: application/vnd.oci.image.manifest.v1+json\r\n".to_string();
@@ -1542,7 +1558,7 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free)]);
     let folder = temp("made");
     for d in ["disks/other.ext4", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
-    std::fs::create_dir_all(folder.join("disks/other.build")).unwrap();
+    for d in ["disks/other.build", "disks/other.ext4.kernel", "disks/running.ext4.kernel"] { std::fs::create_dir_all(folder.join(d)).unwrap() }
     for (job, kept) in [("a", Some(serde_json::json!({ "disk": folder.join("disks/running.ext4") }).to_string())), ("b", Some("not json".to_string())), ("c", None)] {
         std::fs::create_dir_all(folder.join("jobs").join(job)).unwrap();
         if let Some(k) = kept { std::fs::write(folder.join("jobs").join(job).join("job.json"), k).unwrap() }
@@ -1555,7 +1571,7 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     let mut disks: Vec<String> = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     disks.sort();
     let name = std::path::Path::new(&made).file_name().unwrap().to_string_lossy().to_string();
-    let mut want = vec!["running.ext4".to_string(), format!("{name}.kernel"), name];
+    let mut want = vec!["running.ext4".to_string(), "running.ext4.kernel".to_string(), format!("{name}.kernel"), name];
     want.sort();
     assert_eq!(disks, want);
     assert!(!folder.join("blobs/sha256-old").exists() && folder.join("blobs").join(sha(b"layer one").replace(':', "-")).exists());
@@ -1674,6 +1690,68 @@ fn a_kit_is_made_of_what_the_program_carries_and_what_it_fetches_checked_by_its_
     let (code, said) = disk(&folder, &kit_parts(|r| if r.0 == "/ch" { r.3 = Some(b"another program".to_vec()) }));
     assert!(code == Some(1) && said.contains("/ch is not the one pinned"), "{said}");
     assert!(!folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("cloud-hypervisor.part").exists() && !folder.join("kit").join(env!("CARGO_PKG_VERSION")).join("cloud-hypervisor").exists());
+}
+
+/// GitHub's kernel for an image's disk: fetched from Ubuntu's archive, each package checked by its SHA-256 and kept with
+/// the layers, the kernel (an arm one's gzipped in its package: uncompressed) and the modules superci-init loads first
+/// unpacked beside the disk, the builder VM booted with them; the one an image says its runner booted (SuperCI's copy
+/// of GitHub's image) taken in place of the one for its Ubuntu release. A package not there, not the one pinned, not a
+/// Debian package or not whole, or without what is taken from it: said, nothing unpacked.
+#[cfg(target_os = "linux")]
+#[test]
+fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() {
+    let free = disk_test_space();
+    let kit = failing_kit();
+    let gz = |b: &[u8]| { use std::io::Write; let mut g = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()); g.write_all(b).unwrap(); g.finish().unwrap() };
+    let disk = |reg: &str, ubuntu: &[(&'static str, String)], folder: &std::path::Path, image: &str| {
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg), ("SUPERCI_HOST_FREE", free.as_str())].into_iter().chain(ubuntu.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), &format!("--image={image}"), "--job-disk-gb=1"], &envs)
+    };
+    let kernel_of = |folder: &std::path::Path| std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".kernel"));
+    let reg = registry(images(), None, "");
+    let (k, m) = kernel_debs();
+    let same = |b: &Vec<u8>| (b.clone(), b.clone(), 200);
+    // Fetched, kept, unpacked (an arm kernel, gzipped: uncompressed); the builder VM boots it (here it fails).
+    let arm = deb(&[("./boot/vmlinuz-9.9-test", &gz(b"an arm kernel"))]);
+    let folder = temp("kernel");
+    let (code, said) = disk(&reg, &ubuntu_of(same(&arm), same(&m)), &folder, "reg.example/acme/app:1");
+    assert!(code == Some(1) && said.contains("Getting GitHub's kernel: linux-image-unsigned-9.9-test_9.9.1_") && said.contains("the image's disk was not made"), "{said}");
+    let kernel = kernel_of(&folder).expect("its kernel");
+    assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
+    assert_eq!(std::fs::read_dir(kernel.join("modules")).unwrap().count(), 1);
+    assert!(folder.join("blobs").join(sha(&arm).replace(':', "-")).is_file() && folder.join("blobs").join(sha(&m).replace(':', "-")).is_file());
+    // The one the image says its runner booted, in place of its release's.
+    let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
+    let said_m = deb(&[("./usr/lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay")]);
+    let ubuntu = ubuntu_pinning("9.8-said 9.8.1", same(&said_k), same(&said_m));
+    let pin = ubuntu[1].1.clone();
+    let saying = registry([image_routes_saying("acme/runner", "1", &[(b"layer one", GZIP)], false, serde_json::json!({ "dev.superci.kernel": pin })), images()].concat(), None, "");
+    let folder = temp("kernel-said");
+    // (This program's own pin for the image's release, not the one said: its archive has neither.)
+    let (_, said) = disk(&saying, &[ubuntu[0].clone()], &folder, "reg.example/acme/runner:1");
+    assert!(said.contains("the image's disk was not made"), "{said}");
+    assert_eq!(std::fs::read(kernel_of(&folder).expect("its kernel").join("vmlinuz")).unwrap(), b"the runner's kernel");
+    // Each package not there, not the one pinned, not a Debian package or not whole, or without what is taken from it.
+    let named = |b: &[u8]| (b.to_vec(), b.to_vec(), 200);
+    let cases: Vec<([(&'static str, String); 2], String)> = vec![
+        (ubuntu_of((k.clone(), k.clone(), 404), same(&m)), format!("linux-image-unsigned-9.9-test_9.9.1_{DEB_ARCH}.deb: http status: 404")),
+        (ubuntu_of(same(&k), (m.clone(), b"other".to_vec(), 200)), format!("linux-modules-9.9-test_9.9.1_{DEB_ARCH}.deb came as {}", sha(b"other"))),
+        (ubuntu_of(named(&deb(&[("./boot/vmlinuz-other", b"k")])), same(&m)), format!("linux-image-unsigned-9.9-test_9.9.1_{DEB_ARCH}.deb has no boot/vmlinuz-9.9-test")),
+        (ubuntu_of(named(&deb(&[("./boot/vmlinuz-9.9-test", &[0x1f, 0x8b, 1, 2, 3])])), same(&m)), "its kernel: ".to_string()),
+        (ubuntu_of(same(&k), named(&deb(&[("./usr/lib/modules/9.9-test/modules.order", b"")]))), "has not all of kernel/fs/overlayfs/overlay.ko.zst".to_string()),
+        (ubuntu_of(named(b"a plain file"), same(&m)), "not a Debian package".to_string()),
+        (ubuntu_of(named(b"abc"), same(&m)), "failed to fill whole buffer".to_string()),
+        (ubuntu_of(named(&ar(&[("debian-binary", "4", b"2.0\n")])), same(&m)), "no data.tar in it".to_string()),
+        (ubuntu_of(named(&ar(&[("control.tar", "lots", b"x")])), same(&m)), "not whole".to_string()),
+        (ubuntu_of(named(&ar(&[("control.tar", "99", b"cut")])), same(&m)), "not whole".to_string()),
+    ];
+    for (ubuntu, says) in cases {
+        let folder = temp("kernel-not");
+        let (code, said) = disk(&reg, &ubuntu, &folder, "reg.example/acme/app:1");
+        assert!(code == Some(1) && said.contains(&says), "{says}: {said}");
+        // (Nothing of its kernel left, nor a disk.)
+        assert_eq!(std::fs::read_dir(folder.join("disks")).map_or(0, |d| d.count()), 0, "{says}");
+    }
 }
 
 /// A job's cache node with its Docker Hub mirror (`superci-host cache-node`), Docker Hub being this registry: it, its
