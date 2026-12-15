@@ -438,6 +438,7 @@ mod disks {
                 if let Err(e) = install_packages(&["kmod"]) { println!("kmod not installed: {e}") }
             }
             index_modules(image)?;
+            cache_apparmor(image);
             Ok::<u64, String>(n)
         })();
         // (Made or not, the disk let go of: what was written is on it.)
@@ -499,6 +500,30 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
             println!("modules of {kernel}: indexed");
         }
         Ok(())
+    }
+
+    /// The image's AppArmor profiles compiled once, here, into the cache its parser reads at boot (the same kernel's
+    /// features: this VM boots the kernel its jobs do): GitHub's runner image has 160 or so, and compiling them at each
+    /// boot took AppArmor 1 s on a Mac and 10 s on a busy runner, before the job could start. Wanted, not needed: one
+    /// not cached is said, and compiled at boot as before.
+    fn cache_apparmor(root: &Path) {
+        use std::os::unix::process::CommandExt;
+        let Some(parser) = ["usr/sbin/apparmor_parser", "sbin/apparmor_parser"].into_iter().find(|p| root.join(p).exists()) else { return };
+        // (Its features read where the kernel says them: securityfs, under the image's /sys.)
+        let _ = mount("securityfs", "/sys/kernel/security", "securityfs", 0, "");
+        let _ = mount("/sys", "/image/sys", "", libc::MS_BIND | libc::MS_REC, "");
+        let mut compile = std::process::Command::new(format!("/{parser}"));
+        compile.args(["--skip-kernel-load", "--write-cache", "--quiet", "--", "/etc/apparmor.d"]).env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        // SAFETY: in the child before exec: chroot(2) and chdir(2) only.
+        unsafe { compile.pre_exec(|| std::os::unix::fs::chroot("/image").and_then(|()| std::env::set_current_dir("/"))); }
+        let out = compile.output();
+        // SAFETY: umount2(2) with a valid string; the child has exited.
+        unsafe { libc::umount2(c("/image/sys").as_ptr(), libc::MNT_DETACH) };
+        match out {
+            Ok(o) if o.status.success() => println!("apparmor: profiles cached"),
+            Ok(o) => println!("apparmor: not cached ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or_default()),
+            Err(e) => println!("apparmor: not cached: {e}"),
+        }
     }
 
     /// The kernels whose modules are in the image without their index, by name.
