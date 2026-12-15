@@ -740,7 +740,8 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
     // (Soon after systemd starts: its own start, without the cloud's, before the job's.)
-    let at_line = |what: &str| mended(&lines).lines().find(|l| l.contains(what)).and_then(|l| l.split_once('[')?.1.split_once("s]")?.0.parse::<f64>().ok()).unwrap();
+    // (From superci-init's own words on: systemd may have written its terminal's codes before them on that line.)
+    let at_line = |what: &str| mended(&lines).lines().find(|l| l.contains(what)).and_then(|l| l.split_once("superci-init [")?.1.split_once("s]")?.0.parse::<f64>().ok()).unwrap();
     let (handed, ran) = (at_line("systemd from here on"), at_line("running /bin/bash"));
     assert!(ran - handed < 5.0, "the job started {:.2} s after systemd did", ran - handed);
 }
