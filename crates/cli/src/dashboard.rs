@@ -6304,6 +6304,9 @@ impl Dashboard {
             let known = lock(&self.aws_missing).get(v.plane.plane_id()).map(|(m, at)| match m {
                 // Still being read after 45 s: AWS did not answer (read again on the next look after five minutes).
                 Err(e) if e.is_empty() && now_ms() > at + 45_000 => Err("AWS did not answer in time".to_string()),
+                // (Read with credentials AWS had ended: still being read, until the next look sees to the sign-in and
+                // reads it again; a page drawn between the two never shows it.)
+                Err(e) if aws::expired(e) => Err(String::new()),
                 m => m.clone(),
             });
             let reading = || ("Checking its role…".to_string(), r#"<span class="mini-spin"></span><div data-refresh="2"></div>"#.to_string());
@@ -11065,6 +11068,10 @@ mod tests {
         assert!(html.contains("Checking its role…") && html.contains(r#"<div data-refresh="2"></div>"#));
         lock(&d.aws_missing).insert("p1".into(), (Err(String::new()), now_ms() - 60_000));
         assert!(d.render("planes", &[view(status(serde_json::json!({})))], None).contains("Not read: AWS did not answer in time"));
+        // Read with credentials AWS had ended, drawn before the next look sees to the sign-in: still being read.
+        lock(&d.aws_missing).insert("p1".into(), (Err("RequestExpired: Request has expired.".into()), now_ms()));
+        let html = d.render("planes", &[view(status(serde_json::json!({})))], None);
+        assert!(html.contains("Checking its role…") && !html.contains("Request has expired"), "{html}");
         lock(&d.aws_missing).insert("p1".into(), (Ok(vec![]), now_ms()));
         let html = d.render("planes", &[view(status(serde_json::json!({})))], None);
         assert!(html.contains("<small>Role in account 123456789012</small>") && !html.contains(r#"id="perm-aws""#));
