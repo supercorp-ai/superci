@@ -48,12 +48,24 @@ pub fn pin(release: Option<u32>) -> Pin {
     Pin { version: version.to_string(), build: build.to_string(), image: image.to_string(), modules: modules.to_string() }
 }
 
-/// Where Ubuntu keeps its packages' files: Launchpad's, which keeps every build (a pinned one stays there). (A debug
-/// build may be given another: `SUPERCI_HOST_UBUNTU`.)
-fn archive() -> String {
+/// Where Ubuntu keeps this architecture's packages: its archive (its mirrors, everywhere) and its ports' for arm.
+#[cfg(target_arch = "x86_64")]
+const POOL: &str = "http://archive.ubuntu.com/ubuntu/pool/main/l";
+#[cfg(target_arch = "aarch64")]
+const POOL: &str = "http://ports.ubuntu.com/ubuntu-ports/pool/main/l";
+
+/// Where a pinned kernel's packages' files are, in the order asked: Ubuntu's archive (its source's folder: a backport,
+/// `~24.04.2`, is `linux-azure-7.0`'s), then Launchpad's, which keeps every build (one the archive has dropped since).
+/// Each file is checked by its SHA-256, so any of them will do. (A debug build may be given its own, a space between
+/// each: `SUPERCI_HOST_UBUNTU`.)
+fn archives(pin: &Pin) -> Vec<String> {
     #[cfg(debug_assertions)]
-    if let Some(at) = std::env::var("SUPERCI_HOST_UBUNTU").ok().filter(|a| !a.is_empty()) { return at }
-    "https://launchpad.net/ubuntu/+archive/primary/+files".into()
+    if let Some(at) = std::env::var("SUPERCI_HOST_UBUNTU").ok().filter(|a| !a.is_empty()) { return at.split_whitespace().map(str::to_string).collect() }
+    let source = match pin.build.contains('~') {
+        true => format!("linux-azure-{}", pin.version.split('.').take(2).collect::<Vec<_>>().join(".")),
+        false => "linux-azure".into(),
+    };
+    vec![format!("{POOL}/{source}"), "https://launchpad.net/ubuntu/+archive/primary/+files".into()]
 }
 
 impl Pin {
@@ -87,9 +99,19 @@ pub fn layers(pin: &Pin, blobs: &Path) -> Result<Layers, String> {
         let at = blobs.join(d.replace(':', "-"));
         if !at.exists() {
             eprintln!("Getting GitHub's kernel: {file}.");
-            let url = format!("{}/{file}", archive());
-            let mut r = agent.get(&url).call().step().map_err(|e| format!("{url}: {e}"))?;
-            crate::image::keep(r.body_mut().with_config().limit(u64::MAX).reader(), &url, &d, &at)?;
+            // (Each archive asked in turn, all three times, 1 s and 2 s apart: one that resets, times out, is missing
+            // it or gives other bytes passed over. What each said the last time, when none gave it.)
+            let mut said = vec![];
+            for round in 0..3u64 {
+                if round > 0 { std::thread::sleep(Duration::from_secs(round)) }
+                said.clear();
+                for url in archives(pin).iter().map(|a| format!("{a}/{file}")) {
+                    let got = agent.get(&url).call().map_err(|e| format!("{url}: {e}"))
+                        .and_then(|mut r| crate::image::keep(r.body_mut().with_config().limit(u64::MAX).reader(), &url, &d, &at));
+                    match got { Ok(()) => return Ok(d), Err(e) => said.push(e) }
+                }
+            }
+            return Err(said.join("; "));
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
@@ -185,6 +207,13 @@ fn a_kernel_an_image_says_is_taken_only_as_names_and_sha256s() {
     let sha = "a".repeat(64);
     assert_eq!(Pin::said(&format!("7.0.0-1018-aws 7.0.0-1018.18~24.04.1 {sha} {sha}")).map(|p| p.build), Some("7.0.0-1018.18~24.04.1".into()));
     for bad in [format!("../x 1 {sha} {sha}"), format!("v b/c {sha} {sha}"), format!("v b {sha} abc"), format!("v b xyz{} {sha}", &sha[3..]), format!("v b {sha}"), String::new()] { assert_eq!(Pin::said(&bad), None, "{bad}") }
+}
+
+#[test]
+fn a_kernels_packages_are_asked_of_ubuntus_archive_in_its_sources_folder_then_of_launchpad() {
+    let pin = |build: &str| Pin { version: "7.0.0-1020-azure".into(), build: build.into(), image: String::new(), modules: String::new() };
+    assert_eq!(archives(&pin("7.0.0-1020.21")), [format!("{POOL}/linux-azure"), "https://launchpad.net/ubuntu/+archive/primary/+files".into()]);
+    assert_eq!(archives(&pin("7.0.0-1020.21~24.04.2"))[0], format!("{POOL}/linux-azure-7.0"));
 }
 
 #[test]
