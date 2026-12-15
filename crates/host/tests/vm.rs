@@ -432,7 +432,7 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
     let folder = temp("codeql");
     let disk = |github: &str| {
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
-            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).output().unwrap();
+            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).env("SUPERCI_HOST_UBUNTU", ubuntu()).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let set = |m: &str, rel: Option<(u16, Vec<u8>)>| {
@@ -515,7 +515,7 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
     let disk = |boot: Option<&str>| {
         routes.lock().unwrap().insert("/v2/actions/actions-runner/manifests/latest".into(), (200, manifest(boot)));
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=4"])
-            .env("SUPERCI_HOST_REGISTRY", &url).output().unwrap();
+            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_UBUNTU", ubuntu()).output().unwrap();
         assert!(o.status.success(), "{o:?}");
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
