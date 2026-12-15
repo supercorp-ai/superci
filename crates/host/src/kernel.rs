@@ -105,11 +105,9 @@ pub fn layers(pin: &Pin, blobs: &Path) -> Result<Layers, String> {
             for round in 0..3u64 {
                 if round > 0 { std::thread::sleep(Duration::from_secs(round)) }
                 said.clear();
-                for url in archives(pin).iter().map(|a| format!("{a}/{file}")) {
-                    let got = agent.get(&url).call().map_err(|e| format!("{url}: {e}"))
-                        .and_then(|mut r| crate::image::keep(r.body_mut().with_config().limit(u64::MAX).reader(), &url, &d, &at));
-                    match got { Ok(()) => return Ok(d), Err(e) => said.push(e) }
-                }
+                let got = archives(pin).iter().map(|a| format!("{a}/{file}")).find_map(|url| agent.get(&url).call().map_err(|e| format!("{url}: {e}"))
+                    .and_then(|mut r| crate::image::keep(r.body_mut().with_config().limit(u64::MAX).reader(), &url, &d, &at)).map_err(|e| said.push(e)).ok());
+                if got.is_some() { return Ok(d) }
             }
             return Err(said.join("; "));
         }
