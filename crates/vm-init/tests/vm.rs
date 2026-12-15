@@ -816,6 +816,8 @@ fn kernel_layers(kit: &Path) -> (Vec<(&'static str, Vec<u8>)>, String) {
 /// The job's script for a systemd boot: what a job relies on at GitHub, each said on a line of its own.
 const SYSTEMD_JOB: &str = r#"for i in $(seq 1 300); do docker info >/dev/null 2>&1 && break; sleep 0.1; done
 echo "pid1=$(cat /proc/1/comm) kernel=$(uname -r) kvm=$([ -c /dev/kvm ] && echo yes || echo no)"
+systemd-analyze critical-chain --no-pager superci-job.service 2>&1 | sed -n '4,12s/^/chain /p'
+systemd-analyze blame --no-pager 2>&1 | head -8 | sed 's/^/blame /'
 echo "apparmor=$(cat /sys/module/apparmor/parameters/enabled) profiles=$(grep -c . /sys/kernel/security/apparmor/profiles)"
 modprobe br_netfilter && echo "modprobe=$(lsmod | grep -c '^br_netfilter ')"
 echo "docker=$(docker info --format '{{.CgroupDriver}} {{.RegistryConfig.Mirrors}}')"
@@ -865,11 +867,14 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
     assert!(!said(&lines, "profiles=0"), "{lines:#?}");
-    // (Soon after systemd starts: its own start, without the cloud's, before the job's.)
+    // (Soon after systemd starts: its own start, without the cloud's, before the job's. Its sysinit comes first, as on
+    // GitHub's runner: udev's walk of the devices and AppArmor's profiles, compiled at each boot here (no cache in this
+    // image), seconds in a measured run on a busy runner; a wait for what never comes (a network, a device) far more.
+    // What took the time is said: `chain`, `blame`.)
     // (From superci-init's own words on: systemd may have written its terminal's codes before them on that line.)
     let at_line = |what: &str| mended(&lines).lines().find(|l| l.contains(what)).and_then(|l| l.split_once("superci-init [")?.1.split_once("s]")?.0.parse::<f64>().ok()).unwrap();
     let (handed, ran) = (at_line("systemd from here on"), at_line("running /bin/bash"));
-    assert!(ran - handed < 5.0, "the job started {:.2} s after systemd did", ran - handed);
+    assert!(ran - handed < 10.0, "the job started {:.2} s after systemd did: {lines:#?}", ran - handed);
 }
 
 /// Asked to boot with systemd where the image has none: said, and the job runs as without it.
