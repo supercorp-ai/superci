@@ -736,7 +736,7 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], env: vec![], most_s: 240 });
     network.stack.stop();
     for s in ["systemd from here on", "running /bin/bash", "pid1=systemd", "docker=systemd [http://169.254.169.254:83/]", "hello=started", "nofile=65536 maps=1048576",
-        "active=active,active,active,active,", "failed=,", "masked=masked,masked,", "journal=yes", "container=ran", "ended: exit status: 3", "power off"] {
+        "active=active,active,active,active,", "failed=\n", "masked=masked,masked,", "journal=yes", "container=ran", "ended: exit status: 3", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
     // (Soon after systemd starts: its own start, without the cloud's, before the job's.)
