@@ -415,6 +415,9 @@ fn layers(here: std::net::Ipv4Addr, served: Vec<(&'static str, Vec<u8>)>) -> Soc
 
 /// What debugfs says of a disk's files (read without mounting it): `debugfs -R COMMAND`.
 fn debugfs(disk: &Path, command: &str) -> String {
+    // (Its journal replayed first: a VM powered off with a disk still mounted has its last writes there, synced but
+    // not yet in place, and debugfs reads around the journal: a job's own disk read so was at times empty.)
+    let _ = Command::new("e2fsck").env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin").args(["-p"]).arg(disk).output();
     let out = Command::new("debugfs").env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin").args(["-R", command]).arg(disk).output().expect("debugfs (e2fsprogs)");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
