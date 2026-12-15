@@ -54,9 +54,10 @@ const POOL: &str = "http://archive.ubuntu.com/ubuntu/pool/main/l";
 #[cfg(target_arch = "aarch64")]
 const POOL: &str = "http://ports.ubuntu.com/ubuntu-ports/pool/main/l";
 
-/// Where a pinned kernel's packages' files are, in the order asked: Ubuntu's archive (its source's folder: a backport,
-/// `~24.04.2`, is `linux-azure-7.0`'s), then Launchpad's, which keeps every build (one the archive has dropped since).
-/// Each file is checked by its SHA-256, so any of them will do. (A debug build may be given its own, a space between
+/// Where a pinned kernel's packages' files are, in the order asked: Launchpad's, which keeps every build and is quick
+/// from clouds (Ubuntu's archive took over 6 minutes for 150 MB from a GitHub runner), then Ubuntu's archive (its
+/// source's folder: a backport, `~24.04.2`, is `linux-azure-7.0`'s). Each file is checked by its SHA-256, so any of
+/// them will do. (A debug build may be given its own, a space between
 /// each: `SUPERCI_HOST_UBUNTU`.)
 fn archives(pin: &Pin) -> Vec<String> {
     #[cfg(debug_assertions)]
@@ -65,7 +66,7 @@ fn archives(pin: &Pin) -> Vec<String> {
         true => format!("linux-azure-{}", pin.version.split('.').take(2).collect::<Vec<_>>().join(".")),
         false => "linux-azure".into(),
     };
-    vec![format!("{POOL}/{source}"), "https://launchpad.net/ubuntu/+archive/primary/+files".into()]
+    vec!["https://launchpad.net/ubuntu/+archive/primary/+files".into(), format!("{POOL}/{source}")]
 }
 
 impl Pin {
@@ -93,14 +94,14 @@ impl Pin {
 /// layers of an image's disk.
 pub fn layers(pin: &Pin, blobs: &Path) -> Result<Layers, String> {
     std::fs::create_dir_all(blobs).step().map_err(|e| e.to_string())?;
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(600))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(300))).build().into();
     let layers = pin.files().into_iter().map(|(file, sha)| {
         let d = format!("sha256:{sha}");
         let at = blobs.join(d.replace(':', "-"));
         if !at.exists() {
             eprintln!("Getting GitHub's kernel: {file}.");
-            // (Each archive asked in turn, all three times, 1 s and 2 s apart: one that resets, times out, is missing
-            // it or gives other bytes passed over. What each said the last time, when none gave it.)
+            // (Each archive asked in turn, all three times, 1 s and 2 s apart: one that resets, times out (5 minutes
+            // for a file at most), is missing it or gives other bytes passed over. What each said the last time, when none gave it.)
             let mut said = vec![];
             for round in 0..3u64 {
                 if round > 0 { std::thread::sleep(Duration::from_secs(round)) }
@@ -208,10 +209,10 @@ fn a_kernel_an_image_says_is_taken_only_as_names_and_sha256s() {
 }
 
 #[test]
-fn a_kernels_packages_are_asked_of_ubuntus_archive_in_its_sources_folder_then_of_launchpad() {
+fn a_kernels_packages_are_asked_of_launchpad_then_of_ubuntus_archive_in_its_sources_folder() {
     let pin = |build: &str| Pin { version: "7.0.0-1020-azure".into(), build: build.into(), image: String::new(), modules: String::new() };
-    assert_eq!(archives(&pin("7.0.0-1020.21")), [format!("{POOL}/linux-azure"), "https://launchpad.net/ubuntu/+archive/primary/+files".into()]);
-    assert_eq!(archives(&pin("7.0.0-1020.21~24.04.2"))[0], format!("{POOL}/linux-azure-7.0"));
+    assert_eq!(archives(&pin("7.0.0-1020.21")), ["https://launchpad.net/ubuntu/+archive/primary/+files".into(), format!("{POOL}/linux-azure")]);
+    assert_eq!(archives(&pin("7.0.0-1020.21~24.04.2"))[1], format!("{POOL}/linux-azure-7.0"));
 }
 
 #[test]
