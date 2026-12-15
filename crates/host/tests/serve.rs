@@ -1715,10 +1715,18 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     // Fetched, kept, unpacked (an arm kernel, gzipped: uncompressed); the builder VM boots it (here it fails).
     let arm = deb(&[("./boot/vmlinuz-9.9-test", &gz(b"an arm kernel"))]);
     let folder = temp("kernel");
+    // (Disks an earlier version made, with no kernel beside them: removed first, but one a running job boots from.)
+    let disks = folder.join("disks");
+    std::fs::create_dir_all(disks.join("booted.ext4.kernel")).unwrap();
+    std::fs::create_dir_all(folder.join("jobs/running")).unwrap();
+    for f in ["old.ext4", "running.ext4", "booted.ext4", "notes.txt"] { std::fs::write(disks.join(f), b"a disk").unwrap() }
+    std::fs::write(folder.join("jobs/running/job.json"), serde_json::json!({ "disk": disks.join("running.ext4") }).to_string()).unwrap();
     // (An archive that cannot be reached first: the next one asked.)
     let [(k_at, at), pin] = ubuntu_of(same(&arm), same(&m));
     let (code, said) = disk(&reg, &[(k_at, format!("http://127.0.0.1:9 {at}")), pin], &folder, "reg.example/acme/app:1");
     assert!(code == Some(1) && said.contains("Getting GitHub's kernel: linux-image-unsigned-9.9-test_9.9.1_") && said.contains("the image's disk was not made"), "{said}");
+    assert!(!disks.join("old.ext4").exists() && ["running.ext4", "booted.ext4", "booted.ext4.kernel", "notes.txt"].iter().all(|f| disks.join(f).exists()));
+    std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
     // (Overlayfs; on arm the VM's clock too, PL031.)

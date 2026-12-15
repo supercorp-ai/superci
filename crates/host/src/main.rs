@@ -687,6 +687,8 @@ fn disk(args: &Args) -> Result<()> {
     let kernel = said_kernel.as_deref().and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
     let kernel_digest = format!("sha256:{}", kernel.modules);
     let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _, _)| (d.as_str(), "home/runner/"))).chain([(kernel_digest.as_str(), "")]).collect();
+    // (Disks of an earlier version, which no job of this one can boot, give back their room first.)
+    image::unbootable(&folder.join("disks"), &folder.join("jobs"));
     if !folder.join("disks").join(image::disk_name(&parts, packages, boot)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
