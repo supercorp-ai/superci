@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+- Your own computers get an image's layers on slower internet. Each layer is fetched in parts of 64 MB, and one cut off midway goes on from where it stopped. Before, a layer had 5 minutes to arrive whole and started over on each try, so the full image's 4.2 GB layer never came under about 14 MB/s.
+
 ## 0.24.0 — 2026-12-15
 - Linux jobs on your own computers boot GitHub's own kernel: Ubuntu's linux-azure build that GitHub's hosted runners boot for the same Ubuntu release (7.0 today), with its full set of modules, instead of a kernel of SuperCI's. Each computer fetches it from Launchpad, or Ubuntu's archive when Launchpad does not answer, and checks it against the SHA-256 SuperCI pins. KVM is there inside the job where the computer allows nested VMs (Linux with KVM's nesting on, Macs with M3 and later), as on GitHub's runners. The first job after updating waits while each computer makes its image's disk again (about as long as when it was first made). Disks an earlier version made are removed first, except one a running job uses, so a computer with less free room than a second disk still updates.
 - The full image is now SuperCI's own copy of GitHub's runner image: `ghcr.io/supercorp-ai/superci-image:ubuntu26` (`full24`: `:ubuntu24`), public, with the same tools as GitHub's `ubuntu-latest`. It boots with systemd as GitHub's runner does: the job is a unit of its own, Docker and service containers are started by systemd, and GitHub's limits and settings apply. Its disk is about 32 GB on a Mac. Any image that says so (`dev.superci.boot=systemd`) boots the same way. Its AppArmor profiles are compiled once, when the computer makes the image's disk, instead of at each boot (1 s on a Mac, up to 10 s on a busy Linux machine, before the job could start).

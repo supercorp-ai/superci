@@ -42,10 +42,14 @@ impl Registry {
         (Registry { agent, base: format!("{}/v2/{repo}", registry(host)), repo, bearer: None }, at)
     }
 
-    pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> { self.get_part(path, accept, None) }
+
+    /// As `get`, for the bytes `range` names (`bytes=FROM-TO`), where it names some.
+    pub(crate) fn get_part(&mut self, path: &str, accept: &str, range: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, String> {
         let call = |me: &Self| {
             let once = || {
                 let mut req = me.agent.get(&format!("{}/{path}", me.base)).header("accept", accept);
+                if let Some(r) = range { req = req.header("range", r) }
                 if let Some(t) = &me.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
                 req.call()
             };
@@ -139,10 +143,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         let file = blobs.join(d.replace(':', "-"));
         if !file.exists() {
             eprintln!("Pulling {reference}: layer {} of {all} ({} MB).", i + 1, l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
-            // (A download cut off midway, as a registry's CDN may: asked again twice, a second apart.)
-            let mut got = fetch(&mut reg, reference, &d, &file);
-            for _ in 0..2 { if got.is_ok() { break } std::thread::sleep(std::time::Duration::from_secs(1)); got = fetch(&mut reg, reference, &d, &file); }
-            got?;
+            fetch(&mut reg, reference, &d, l["size"].as_u64().unwrap_or(0), &file)?;
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
@@ -180,11 +181,48 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
 }
 
 /// A layer fetched into `file`, checked by its digest `d`.
-fn fetch(reg: &mut Registry, reference: &str, d: &str, file: &Path) -> Result<(), String> {
-    let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
-    if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
-    keep(r.body_mut().with_config().limit(u64::MAX).reader(), &format!("{reference}: layer {d}"), d, file)
+fn fetch(reg: &mut Registry, reference: &str, d: &str, size: u64, file: &Path) -> Result<(), String> {
+    let what = format!("{reference}: layer {d}");
+    let part = file.with_extension("part");
+    // (Tries in a row that brought nothing: after the third, the layer is not got.)
+    let mut failed = 0;
+    loop {
+        let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+        if size > 0 && have >= size { break }
+        // (A layer of no size said: asked for whole.)
+        let range = (size > 0).then(|| format!("bytes={have}-{}", (have + PART).min(size) - 1));
+        let got = (|| {
+            let mut r = reg.get_part(&format!("blobs/{d}"), "*/*", range.as_deref()).step()?;
+            let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).step().map_err(|e| e.to_string())?;
+            match r.status().as_u16() {
+                206 => {}
+                // (A registry that gives the whole layer, not the part: taken from its start.)
+                200 => out.set_len(0).step().map_err(|e| e.to_string())?,
+                s => return Err(format!("{what}: {s}")),
+            }
+            let whole = r.status() == 200;
+            std::io::copy(&mut r.body_mut().with_config().limit(u64::MAX).reader(), &mut out).step().map_err(|e| format!("{what}: {e}"))?;
+            Ok(whole)
+        })();
+        let now = std::fs::metadata(&part).map_or(0, |m| m.len());
+        match got {
+            Ok(true) => break,
+            Ok(false) => failed = 0,
+            Err(e) if now > have => { failed = 0; eprintln!("  ({e}: going on from {} MB)", now >> 20) }
+            Err(e) => { failed += 1; if failed == 3 { return Err(e) } std::thread::sleep(std::time::Duration::from_secs(1)) }
+        }
+    }
+    // (Checked whole by its digest: one that is not what was asked for, let go of, for the next pull to fetch anew.)
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(&part).step().map_err(|e| e.to_string())?, &mut hash).step().map_err(|e| e.to_string())?;
+    let got = format!("sha256:{:x}", hash.finalize());
+    if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{what} came as {got}")) }
+    std::fs::rename(&part, file).step().map_err(|e| e.to_string())
 }
+
+/// The most of a layer asked for at once: each part must come within the body's time (300 s, so 0.22 MB/s at least),
+/// and one cut off midway goes on from where it stopped.
+const PART: u64 = 64 << 20;
 
 /// What `body` gives kept in `file`, when its digest is `d` (`what`: it, for what is said when not).
 pub(crate) fn keep(mut body: impl Read, what: &str, d: &str, file: &Path) -> Result<(), String> {
