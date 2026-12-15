@@ -32,8 +32,13 @@ const PINS: [(u32, &str, &str, &str, &str); 2] = [
     (24, "7.0.0-1020-azure", "7.0.0-1020.21~24.04.2", "72270d13e4b1e6bf281bf3302a2009db75e9439f5ee3bfbc13720ca6cd404680", "081d926f507fb8519cdd59322a2e35efc988ca89e77c8617ee430f10422f1da3"),
 ];
 
-/// The modules superci-init loads before the image's root is up, where its kernel's modules are.
-const FIRST: [&str; 1] = ["kernel/fs/overlayfs/overlay.ko.zst"];
+/// The modules superci-init loads before the image's root is up, where its kernel's modules are: overlayfs, and on arm
+/// the VM's clock (PL031: Apple's framework and Cloud Hypervisor give an arm VM one; the kernel sets the time from it as
+/// it comes up, so a VM does not start in 1970, where apt takes Ubuntu's indexes as not valid yet).
+#[cfg(target_arch = "x86_64")]
+const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst"];
+#[cfg(target_arch = "aarch64")]
+const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst", "kernel/drivers/rtc/rtc-pl031.ko.zst"];
 
 /// The kernel an image of this Ubuntu release boots (one not known: the newest's, as `ubuntu-latest`). (A debug build
 /// may be given another, for its tests: `SUPERCI_HOST_KERNEL`, `version build sha256 sha256`.)
@@ -128,7 +133,8 @@ pub fn beside(disk: &Path) -> PathBuf {
 /// at all; kept already, as it is): `vmlinuz`, as this computer's VMs boot it (an arm kernel uncompressed: Apple's
 /// framework and Cloud Hypervisor boot it so), and `modules/`.
 pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
-    if at.join("vmlinuz").is_file() { return Ok(()) }
+    // (Kept with every module taken now: one kept with fewer, as an earlier build took, made again.)
+    if at.join("vmlinuz").is_file() && FIRST.iter().all(|m| at.join("modules").join(m.rsplit('/').next().unwrap_or(m)).is_file()) { return Ok(()) }
     let mut part = at.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
