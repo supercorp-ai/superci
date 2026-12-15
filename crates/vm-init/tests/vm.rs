@@ -435,8 +435,8 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     assert_eq!(debugfs(&image, "cat /etc/group"), "root:x:0:\nrunner:x:1001:\n");
     assert!(debugfs(&image, "cat /etc/shadow").ends_with("runner:*:19000:0:99999:7:::\n"));
     assert_eq!(debugfs(&image, "cat /etc/sudoers.d/runner"), "runner ALL=(ALL) NOPASSWD:ALL\n");
-    // The job's own disk: what it wrote (a system's own files, made as the job started), and Docker's folder.
-    assert_eq!(names(&own, "/"), ["data/", "docker/", "lost+found/", "tmp/", "work/", "workspace/"]);
+    // The job's own disk: what it wrote (a system's own files, made as the job started), and Docker's and containerd's folders.
+    assert_eq!(names(&own, "/"), ["containerd/", "data/", "docker/", "lost+found/", "tmp/", "work/", "workspace/"]);
     let stat = debugfs(&own, "stat /tmp");
     let mode = stat.split_once("Mode:").and_then(|(_, rest)| rest.split_whitespace().next());
     assert_eq!(mode.map(|s| s.trim_start_matches('0')), Some("1777"), "{stat}");
