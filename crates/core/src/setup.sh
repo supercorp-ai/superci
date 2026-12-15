@@ -8,6 +8,8 @@
   else
     cpu=$(sysctl -n machdep.cpu.brand_string)
   fi
-  cpu=$(printf %s "${cpu:-$(uname -m)}" | LC_ALL=C tr -cd '[:alnum:] ._()+@/-' | cut -c1-128)
+  # Some guests (including Modal Functions) report the literal model "unknown".
+  case "$cpu" in ""|unknown|Unknown) cpu=$(uname -m);; esac
+  cpu=$(printf %s "$cpu" | LC_ALL=C tr -cd '[:alnum:] ._()+@/-' | cut -c1-128)
   printf '[{"group":"SuperCI: %s","detail":"CPU: %s"}]\n' "$machine" "${cpu:-unknown}" > "$root/.setup_info"
 ) 2>/dev/null || :
