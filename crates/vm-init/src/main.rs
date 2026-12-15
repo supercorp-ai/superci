@@ -574,10 +574,8 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
     /// A layer's tar from its bytes, by what they begin with: gzipped (as a registry's layers are), a Debian package
     /// (an `ar` archive: its files' `data.tar`, as Ubuntu's kernel packages have it), else a plain tar.
     pub(crate) fn opened<'a>(mut r: Box<dyn Read + 'a>) -> std::io::Result<Box<dyn Read + 'a>> {
-        let mut head = vec![0u8; 8];
-        let mut n = 0;
-        while n < head.len() { match r.read(&mut head[n..]).step()? { 0 => break, k => n += k } }
-        head.truncate(n);
+        let mut head = Vec::with_capacity(8);
+        (&mut r).take(8).read_to_end(&mut head).step()?;
         // (The archive's own mark read: its members follow.)
         if head == b"!<arch>\n" { return opened(member(r, "data.tar")?) }
         let gzip = head.starts_with(&[0x1f, 0x8b]);
