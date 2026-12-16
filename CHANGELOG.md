@@ -4,6 +4,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## Unreleased
 - Your own computers get an image's layers on slower internet. Each layer is fetched in parts of 64 MB, and one cut off midway goes on from where it stopped. Before, a layer had 5 minutes to arrive whole and started over on each try, so the full image's 4.2 GB layer never came under about 14 MB/s.
+- A job on your own computers whose script is bigger than 256 KB runs. Before, the VM got only the first 256 KB of its setup and started no job ("no job: no config").
 
 ## 0.24.0 — 2026-12-15
 - Linux jobs on your own computers boot GitHub's own kernel: Ubuntu's linux-azure build that GitHub's hosted runners boot for the same Ubuntu release (7.0 today), with its full set of modules, instead of a kernel of SuperCI's. Each computer fetches it from Launchpad, or Ubuntu's archive when Launchpad does not answer, and checks it against the SHA-256 SuperCI pins. KVM is there inside the job where the computer allows nested VMs (Linux with KVM's nesting on, Macs with M3 and later), as on GitHub's runners. The first job after updating waits while each computer makes its image's disk again (about as long as when it was first made). Disks an earlier version made are removed first, except one a running job uses, so a computer with less free room than a second disk still updates.

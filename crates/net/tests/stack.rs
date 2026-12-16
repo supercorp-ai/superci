@@ -406,6 +406,20 @@ fn connections_to_the_computer_its_network_or_nowhere_are_reset() {
 }
 
 #[test]
+fn a_config_bigger_than_the_sockets_buffer_arrives_whole() {
+    // (A job's script of a few hundred KB: once cut at the socket's buffer, the VM got no job.)
+    let big: Vec<u8> = (0..1 << 20).map(|i| b'a' + (i % 26) as u8).collect();
+    let (mut vm, _) = Vm::up(Settings { config: big.clone(), ..allowing(&[]) });
+    let c = vm.connect(METADATA);
+    assert!(vm.opened(c));
+    vm.send(c, format!("GET {CONFIG_PATH} HTTP/1.1\r\n\r\n").as_bytes());
+    let got = vm.read_all(c);
+    let body = got.windows(4).position(|w| w == b"\r\n\r\n").map(|i| &got[i + 4..]).unwrap_or_default();
+    assert!(got.starts_with(b"HTTP/1.1 200 OK\r\n") && body == big, "{} bytes of {}", body.len(), big.len());
+    vm.stack.stop();
+}
+
+#[test]
 fn the_vm_reads_its_config_once_at_the_metadata_address() {
     let (mut vm, _) = Vm::up(allowing(&[]));
     let read = |vm: &mut Vm, said: &[&[u8]]| {
