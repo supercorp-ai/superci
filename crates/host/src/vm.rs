@@ -123,7 +123,8 @@ impl Kit {
         };
         let (init, mke2fs) = (std::fs::read(self.0.join("superci-init")).step()?, std::fs::read(self.0.join("mke2fs")).step()?);
         let none = (0, 0);
-        let mut modules: Vec<(String, Vec<u8>)> = std::fs::read_dir(kernel.join("modules")).step()?.flatten()
+        // (Its modules alone: not the record of which were taken.)
+        let mut modules: Vec<(String, Vec<u8>)> = std::fs::read_dir(kernel.join("modules")).step()?.flatten().filter(|m| m.file_name().to_string_lossy().ends_with(".ko.zst"))
             .map(|m| Ok((format!("modules/{}", m.file_name().to_string_lossy()), std::fs::read(m.path()).step()?))).collect::<std::io::Result<_>>()?;
         modules.sort();
         let mut out = [
@@ -141,7 +142,9 @@ impl Kit {
 /// A VM to run: its size, its kernel (the folder `kernel::unpack` keeps), disks (a file each, read-only or not), what
 /// its init reads at the metadata address, the ports of that address forwarded to this computer, its folder (sockets,
 /// console), and how long it may run.
-pub struct Boot { pub cpus: u32, pub memory_mb: u64, pub kernel: PathBuf, pub disks: Vec<(PathBuf, bool)>, pub config: Vec<u8>, pub forward: Vec<(u16, SocketAddr)>, pub dir: PathBuf, pub most: Duration }
+pub struct Boot { pub cpus: u32, pub memory_mb: u64, pub kernel: PathBuf, pub disks: Vec<(PathBuf, bool)>, pub config: Vec<u8>, pub forward: Vec<(u16, SocketAddr)>, pub dir: PathBuf, pub most: Duration,
+    /// x64 programs run by Rosetta (a Mac's x64 jobs): its share given to the VM, tag `rosetta`.
+    pub rosetta: bool }
 
 /// How much of its memory a VM keeps (MB), from what its job uses now (its init says it each second): that, half
 /// again and 2 GB more besides, at most all it was given. It grows back at once; it gives memory back 1 GB a second at
@@ -176,6 +179,8 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
     use superci_net::{pair, vhost, Settings, Stack};
+    // (x64 jobs by Rosetta are a Mac's: a Linux computer runs its own architecture's.)
+    if boot.rosetta { return Err("Rosetta runs on a Mac only".into()) }
     std::fs::create_dir_all(&boot.dir).step().map_err(|e| e.to_string())?;
     let initrd = kit.initrd(&boot.dir, &boot.kernel).step().map_err(|e| format!("its initramfs: {e}"))?;
     let console = boot.dir.join("console.log");
@@ -283,6 +288,13 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         }
         let disks: Vec<&VZStorageDeviceConfiguration> = disks.iter().map(|d| &***d).collect();
         config.setStorageDevices(&NSArray::from_slice(&disks));
+        // (Rosetta's share, for an x64 job's programs: superci-init registers it for them.)
+        if boot.rosetta {
+            let share = VZLinuxRosettaDirectoryShare::initWithError(VZLinuxRosettaDirectoryShare::alloc()).map_err(|e| format!("Rosetta: {}", e.localizedDescription())).step()?;
+            let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(VZVirtioFileSystemDeviceConfiguration::alloc(), &NSString::from_str("rosetta"));
+            fs.setShare(Some(&share));
+            config.setDirectorySharingDevices(&NSArray::from_slice(&[&**fs]));
+        }
         config.validateWithError().map_err(|e| format!("its configuration: {}", e.localizedDescription())).step()?;
         let vm: Retained<VZVirtualMachine> = VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config);
         // (Stopped until its start completes: only then is a stop its end.)

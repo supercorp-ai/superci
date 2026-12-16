@@ -8274,7 +8274,7 @@ pub(crate) fn waiting_on(h: &serde_json::Value) -> Option<String> {
 
 /// The step of each image a computer is making, as it last said ("Making the macOS image: Installing macOS: 40%.").
 pub(crate) fn making_words(h: &serde_json::Value) -> Vec<String> {
-    [("image", "Linux"), ("macos_image", "macOS")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
+    [("image", "Linux"), ("macos_image", "macOS"), ("x64_image", "x64 Linux")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
 }
 
 pub(crate) fn kept_words(bytes: u64) -> String { if bytes == 0 { "none".to_string() } else { size_words(bytes) } }

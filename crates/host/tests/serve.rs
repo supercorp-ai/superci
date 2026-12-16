@@ -116,6 +116,8 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     assert!(work["jit"].is_string() && work["max_minutes"] == 360 && work["title"] == "build" && work["repo"].as_str().is_some_and(|r| !r.is_empty()), "{work}");
+    // (Its architecture said: an x64 one, on a Mac with Apple silicon, runs on its x64 jobs' disk by Rosetta.)
+    assert_eq!(work["arch"], if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }, "{work}");
     // Its status, for this computer's app: on, the job running with its repository and job.
     let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
     let until = |what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
@@ -296,6 +298,19 @@ fn its_room_is_a_number_of_each_within_what_a_computer_has() {
         let o = mac(flags, os);
         assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os}: {o:?}");
     }
+    // x64 jobs by Rosetta: on a Mac with Apple silicon alone (here an arm64 one taken for it, `SUPERCI_HOST_ARCH`).
+    let apple = |flags: &[&str], os: &str, arm: bool| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=http://127.0.0.1:9", &format!("--folder={}", folder.display())])
+        .args(if os == "macos" { &["--macos-jobs=0"][..] } else { &[] }).args(flags).env("SUPERCI_HOST_OS", os).env("SUPERCI_HOST_ARCH", if arm { "arm64" } else { "" }).env_remove("SUPERCI_HOST_VM").output().unwrap();
+    let intel = if cfg!(target_arch = "aarch64") { (&["--x64-jobs=true"][..], "macos", true, 1, "did not answer") } else { (&["--x64-jobs=true"][..], "macos", false, 2, "--x64-jobs is for Macs with Apple silicon: this one runs x64 jobs as they are.") };
+    for (flags, os, arm, code, why) in [(&["--x64-jobs=true"][..], "linux", true, 2, "--x64-jobs is for Macs with Apple silicon."), (&["--x64-jobs=yes"], "macos", true, 2, "--x64-jobs is true or false."),
+        (&["--x64-jobs=true"], "macos", true, 1, "did not answer"), (&["--x64-jobs=false"], "linux", false, 1, "did not answer"), intel] {
+        let o = apple(flags, os, arm);
+        assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os} {arm}: {o:?}");
+    }
+    // (Its x64 jobs' disk, made apart: asked for only on an arm64 computer.)
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--arch=x64"]).env("SUPERCI_HOST_ARCH", "").output().unwrap();
+    let native = cfg!(target_arch = "aarch64");
+    assert!(native || (o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("--arch is x64, on an arm64 computer.")), "{o:?}");
 }
 
 #[test]
@@ -1747,10 +1762,12 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
-    // (Overlayfs; on arm the VM's clock too, PL031.)
+    // (Overlayfs; on arm the VM's clock too, PL031, and Rosetta's virtiofs where the kernel has it as a module (its
+    // binfmt_misc not: built in), which of those it was kept beside them.)
     let mut taken: Vec<String> = std::fs::read_dir(kernel.join("modules")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     taken.sort();
-    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["overlay.ko.zst", "rtc-pl031.ko.zst"] } else { vec!["overlay.ko.zst"] });
+    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["optional", "overlay.ko.zst", "rtc-pl031.ko.zst", "virtiofs.ko.zst"] } else { vec!["optional", "overlay.ko.zst"] });
+    assert_eq!(std::fs::read_to_string(kernel.join("modules/optional")).unwrap(), if cfg!(target_arch = "aarch64") { "virtiofs.ko.zst" } else { "" });
     assert!(folder.join("blobs").join(sha(&arm).replace(':', "-")).is_file() && folder.join("blobs").join(sha(&m).replace(':', "-")).is_file());
     // One kept without a module taken now (as an earlier build kept it): unpacked again from the packages kept.
     std::fs::remove_file(kernel.join("modules/overlay.ko.zst")).unwrap();
@@ -1759,7 +1776,8 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     assert_eq!(std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap(), b"overlay");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
-    let said_m = deb(&[("./usr/lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay"), ("./usr/lib/modules/9.8-said/kernel/drivers/rtc/rtc-pl031.ko.zst", b"its pl031")]);
+    // (Its modules under /lib/modules, as 24.04's packages have them.)
+    let said_m = deb(&[("./lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay"), ("./lib/modules/9.8-said/kernel/drivers/rtc/rtc-pl031.ko.zst", b"its pl031")]);
     let ubuntu = ubuntu_pinning("9.8-said 9.8.1", same(&said_k), same(&said_m));
     let pin = ubuntu[1].1.clone();
     let saying = registry([image_routes_saying("acme/runner", "1", &[(b"layer one", GZIP)], false, serde_json::json!({ "dev.superci.kernel": pin })), images()].concat(), None, "");

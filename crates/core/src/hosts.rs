@@ -149,7 +149,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "Option::is_none")] pub images: Option<Vec<String>>,
     /// Its Linux VMs give back the memory their jobs do not use (a Mac's balloon): a job whose runs used less than it
     /// asks for is counted at what they used, with room to grow (`grown_mb`). (The job still sees all it asked for.)
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool }
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool,
+    /// A Mac with Apple silicon that takes x64 Linux jobs too, run by Rosetta (their disk made).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool }
 
 /// What a VM whose job used at most `peak_mb` keeps, as a computer whose VMs give memory back keeps it: that, half again
 /// and 2 GB (as superci-host's balloon does).
@@ -200,7 +202,7 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub running: Vec<String>,
     /// What it keeps, in bytes, as it last said: its jobs' images, their caches, Docker Hub's layers.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub stored: std::collections::BTreeMap<String, u64>,
-    /// The step of each image it is making, as it last said (`image`, `macos_image`).
+    /// The step of each image it is making, as it last said (`image`, `macos_image`, `x64_image`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub making: std::collections::BTreeMap<String, String>,
     /// Its caches to be cleared, as a person asked: said on its next ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub clear: bool,
@@ -228,7 +230,9 @@ impl Host {
     /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less; macOS VMs too where it takes them.
     pub fn capacity(&self) -> Capacity {
         let ram = (self.room.job_memory_mb / 1024) as u32;
-        Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch: vec![self.machine.arch.clone()], os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
+        // (Its own architecture; x64 too on a Mac that runs x64 jobs by Rosetta.)
+        let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
+        Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
             images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
             ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false }
     }
@@ -408,7 +412,7 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     for name in running { if !mine.iter().any(|(_, _, o)| o.name == name) { stop.push(name.to_string()) } }
     let said: Vec<String> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let stored: std::collections::BTreeMap<String, u64> = v["stored"].as_object().map(|o| o.iter().filter(|(k, _)| ["images", "caches", "layers"].contains(&k.as_str())).filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_else(|| host.stored.clone());
-    let making: std::collections::BTreeMap<String, String> = v["making"].as_object().map(|o| o.iter().filter(|(k, _)| ["image", "macos_image"].contains(&k.as_str()))
+    let making: std::collections::BTreeMap<String, String> = v["making"].as_object().map(|o| o.iter().filter(|(k, _)| ["image", "macos_image", "x64_image"].contains(&k.as_str()))
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.chars().take(200).collect()))).collect()).unwrap_or_default();
     let clear = std::mem::take(&mut host.clear);
     // (Its version as it runs now, once superci-host has updated itself; one from before it said so keeps its join's.)
@@ -686,6 +690,28 @@ mod tests {
         intel.room.job_cpus = 4;
         assert_eq!(super::fit(&[linux, intel, h], &mac, 2, Some(true)).unwrap_err(),
             (false, "runs at most 1 CPU".into()));
+    }
+
+    #[test]
+    fn a_mac_that_runs_x64_jobs_by_rosetta_takes_them_and_one_that_does_not_never_does() {
+        let mut mac: super::Host = serde_json::from_value(serde_json::json!({
+            "id": "h1", "runner": "computers", "machine": { "name": "Mac", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 32768, "version": "0.24.1" },
+            "key_hash": "", "by": "", "joined_ms": 1, "last_ms": 1, "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "images": ["ubuntu26"] }
+        })).unwrap();
+        // (A plain Linux job is x64, as GitHub's ubuntu-latest.)
+        let x64 = crate::spec::Spec::parse("superci", "superci").unwrap().unwrap();
+        let arm = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
+        assert_eq!(x64.arch(), "x64");
+        assert!(super::fit(&[mac.clone()], &x64, 2, Some(true)).is_err() && super::fit(&[mac.clone()], &arm, 2, Some(true)).is_ok());
+        mac.room.x64 = true;
+        assert_eq!(mac.capacity().arch, ["arm64", "x64"]);
+        assert!(super::fit(&[mac.clone()], &x64, 2, Some(true)).is_ok() && super::fit(&[mac.clone()], &arm, 2, Some(true)).is_ok());
+        // (Said by the computer, read back as it said it; an x64 computer says nothing more.)
+        let room: super::Room = serde_json::from_value(serde_json::json!({ "jobs": 1, "cpus": 4, "memory_mb": 8192, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 60, "x64": true })).unwrap();
+        assert!(room.x64);
+        let mut intel = mac.clone();
+        intel.machine.arch = "x64".into();
+        assert_eq!(intel.capacity().arch, ["x64"]);
     }
 
     #[test]

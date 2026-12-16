@@ -118,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for j in jobs { job(j, runner: cis.count > 1 ? j.runner : nil) }
             menu.addItem(.separator())
             if let r = s.room { line(room(r)) }
-            for (what, m) in [("Linux image", s.image), ("macOS image", s.macos_image)] {
+            for (what, m) in [("Linux image", s.image), ("macOS image", s.macos_image), ("x64 Linux image", s.x64_image)] {
                 if let m, m.state == "making" { line("Making the \(what)" + (m.said.map { ": \($0)" } ?? "")) }
             }
             for n in s.room?.notes ?? [] where !n.hasPrefix("Paused") { line(inApp(n), warn: true) }
