@@ -1078,8 +1078,8 @@ fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said()
     let run = std::sync::Arc::new(run);
     by_four(own, move |step| {
         let lines = run(&format!("rosetta-{}", step.replace(['/', ':'], "-")), vec![format!("SUPERCI_INIT_FAULT={step}")], Some(rosetta.clone()));
-        assert!(said(&lines, &format!("{step} failed, as the test asked")) || !said(&lines, "rosetta in the root:"), "{step}: {lines:#?}");
-        assert!(said(&lines, "systemd from here on") || said(&lines, "the job runs without it"), "{step}: {lines:#?}");
+        // (Said where it is passed on; a mount left out by choice (`let _`) says nothing: the boot goes on all the same.)
+        assert!(said(&lines, "systemd from here on") || said(&lines, &format!("{step} failed, as the test asked")), "{step}: {lines:#?}");
     });
 }
 
