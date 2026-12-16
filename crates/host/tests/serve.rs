@@ -1520,7 +1520,8 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
         let folder = temp("x64");
         let (code, said) = ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--arch=x64", &format!("--image={image}"), "--job-disk-gb=1"],
             &[("SUPERCI_HOST_REGISTRY", &registry(routes, None, "")), ("SUPERCI_HOST_FREE", &free), ("SUPERCI_HOST_ARCH", "arm64")]);
-        assert!(code == Some(1) && said.contains("the image's disk was not made") && folder.join("x64/blobs").is_dir() && !folder.join("blobs").exists(), "{said}");
+        // (Its builder VM run by Rosetta, which a computer that is no Mac has not.)
+        assert!(code == Some(1) && said.contains("Rosetta runs on a Mac only") && folder.join("x64/blobs").is_dir() && !folder.join("blobs").exists(), "{said}");
         said
     };
     let said = x64(amd64(images()), "reg.example/acme/app:1");

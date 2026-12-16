@@ -638,13 +638,14 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let free = folder.join("free-gb");
     std::fs::write(&free, "200").unwrap();
     let joined = |plane: &str| std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let serving_also = |args: &[&str], envs: &[(&str, &str)]| serving_with("http://127.0.0.1:9", &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &[&["--macos-jobs=0"][..], args].concat(),
+    let serving_also = |plane: &str, args: &[&str], envs: &[(&str, &str)]| serving_with(plane, &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &[&["--macos-jobs=0"][..], args].concat(),
         &[&[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_REGISTRY", &registry), ("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())][..], envs].concat());
-    let serving = |args: &[&str]| serving_also(args, &[]);
+    let serving = |plane: &str, args: &[&str]| serving_also(plane, args, &[]);
     let builders = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<Vec<_>>().join("\n");
-    // The job image's disk first (here by a service taking no x64 jobs yet, its CI not answering).
-    joined("http://127.0.0.1:9");
-    let (mut service, rx) = serving(&[]);
+    // The job image's disk first (here by a service taking no x64 jobs yet: an x64 job offered is refused).
+    let (first, _) = offering(serde_json::json!({ "name": "early", "work": { "script": "true", "title": "x64 (0)", "max_minutes": 1, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    joined(&first);
+    let (mut service, rx) = serving(&first, &[]);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(420))));
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "{}", builders(&folder.join("disks")));
     let _ = service.kill();
@@ -653,7 +654,7 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     std::fs::write(&free, "11").unwrap();
     let (plane, _stop) = offering(serde_json::json!({ "name": "x", "work": { "script": script, "title": "x64 (1)", "max_minutes": 5, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     joined(&plane);
-    let (mut service, rx) = serving(&["--x64-jobs=true"]);
+    let (mut service, rx) = serving(&plane, &["--x64-jobs=true"]);
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(60)), "The job image's disk is made.");
     let short = line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(60));
     assert!(short.starts_with("The x64 jobs' image's disk was not made: ") && short.contains("Free some room"), "{short}");
@@ -673,7 +674,7 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let _ = service.kill();
     let _ = service.wait();
     // A newer image looked for now and then (here the same one, found made): the x64 jobs' disk looked for with it.
-    let (mut service, rx) = serving_also(&["--x64-jobs=true"], &[("SUPERCI_HOST_IMAGE_CHECK_MS", "3000")]);
+    let (mut service, rx) = serving_also(&plane, &["--x64-jobs=true"], &[("SUPERCI_HOST_IMAGE_CHECK_MS", "3000")]);
     for _ in 0..2 { assert_eq!(line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(120)), "The x64 jobs' image's disk is made.") }
     let _ = service.kill();
     let _ = service.wait();
