@@ -575,11 +575,6 @@ fn jobs_run_in_images_without_pam_and_with_custom_runner_homes() {
 /// A VM making a disk from `layers` (served as `/1.tar.gz`, … in order, or at the paths `urls` say), or doing what
 /// `config` says: what its console said, and the disk.
 fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(SocketAddrV4) -> serde_json::Value, env: Vec<String>) -> Option<(Vec<String>, PathBuf)> {
-    make_with(name, served, config, env, None)
-}
-
-/// `make`, with a Mac's Rosetta given (a stand-in, see `rosetta`) where said.
-fn make_with(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(SocketAddrV4) -> serde_json::Value, env: Vec<String>, rosetta: Option<PathBuf>) -> Option<(Vec<String>, PathBuf)> {
     let (kit, mke2fs) = (kit()?, mke2fs()?);
     let dir = folder(name);
     let root = disk_root(&dir, &mke2fs);
@@ -587,7 +582,7 @@ fn make_with(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(S
     let at = layers(here, served);
     let (image, own) = (disk(&dir, "image.raw", 64), disk(&dir, "own.raw", 64));
     let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0, bare: false, rosetta: rosetta.map(|r| (r, true)) });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0, bare: false, rosetta: None });
     network.stack.stop();
     assert!(said(&lines, "power off"), "{lines:#?}");
     Some((lines, image))
@@ -1047,7 +1042,7 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
 /// Rosetta's mount in the root, left out) and the job handed over without it.
 #[test]
 fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said() {
-    let (Some(mke2fs), Some(rosetta)) = (mke2fs(), rosetta()) else { return };
+    let (Some(_), Some(mke2fs), Some(rosetta)) = (kit(), mke2fs(), rosetta()) else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
     let served = move || vec![("/1.tar.gz", layer(&[
         ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool),
@@ -1061,15 +1056,28 @@ fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said()
         c
     };
     let steps = |lines: &[String]| -> Vec<String> { mended(lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect() };
-    let Some((plain, _)) = make("rosetta-none", served(), config, vec!["SUPERCI_INIT_FAULTS=1".into()]) else { return };
-    let (lines, _) = make_with("rosetta-small", served(), config, vec!["SUPERCI_INIT_FAULTS=1".into()], Some(rosetta.clone())).unwrap();
+    // (The program in systemd's place ending at once, the VM may start again: its console up to systemd's start.)
+    let run = move |name: &str, env: Vec<String>, rosetta: Option<PathBuf>| -> Vec<String> {
+        let dir = folder(name);
+        let (kit, root) = (kit().unwrap(), disk_root(&dir, &mke2fs));
+        let here = own_addresses().into_iter().find(|a| !a.is_loopback()).unwrap();
+        let at = layers(here, served());
+        let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+        let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env, most_s: 30, bare: false, rosetta: rosetta.map(|r| (r, true)) });
+        network.stack.stop();
+        let mended = mended(&lines);
+        mended[..mended.find("systemd from here on").map_or(mended.len(), |n| n + 20)].lines().map(str::to_string).collect()
+    };
+    let plain = run("rosetta-none", vec!["SUPERCI_INIT_FAULTS=1".into()], None);
+    let lines = run("rosetta-small", vec!["SUPERCI_INIT_FAULTS=1".into()], Some(rosetta.clone()));
     assert!(said(&lines, "rosetta: registered") && said(&lines, "rosetta in the root: registered") && !said(&lines, "twins:") && said(&lines, "systemd from here on"), "{lines:#?}");
     // (Rosetta's own: the steps said with it and not without.)
     let (without, with) = (steps(&plain), steps(&lines));
     let own: Vec<String> = with.into_iter().filter(|s| !without.contains(s)).collect();
     assert!(own.len() >= 3, "{own:?}");
+    let run = std::sync::Arc::new(run);
     by_four(own, move |step| {
-        let (lines, _) = make_with(&format!("rosetta-{}", step.replace(['/', ':'], "-")), served(), config, vec![format!("SUPERCI_INIT_FAULT={step}")], Some(rosetta.clone())).unwrap();
+        let lines = run(&format!("rosetta-{}", step.replace(['/', ':'], "-")), vec![format!("SUPERCI_INIT_FAULT={step}")], Some(rosetta.clone()));
         assert!(said(&lines, &format!("{step} failed, as the test asked")) || !said(&lines, "rosetta in the root:"), "{step}: {lines:#?}");
         assert!(said(&lines, "systemd from here on") || said(&lines, "the job runs without it"), "{step}: {lines:#?}");
     });
