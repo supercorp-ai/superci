@@ -13,4 +13,6 @@ fi
 sudo mkdir -p /etc/docker
 { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } | jq '. + {"dns": ["1.1.1.1", "8.8.8.8"]}' | sudo tee /etc/docker/daemon.json.new >/dev/null
 sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+# (Its start limit cleared first: three starts a minute is all systemd allows it, and a job may have restarted it already.)
+sudo systemctl reset-failed docker.service docker.socket 2>/dev/null || true
 sudo systemctl restart docker
