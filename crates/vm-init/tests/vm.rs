@@ -1037,15 +1037,16 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
     });
 }
 
-/// An x64 job by Rosetta on a small image with nothing Rosetta's steps change (no PHP, runc, AppArmor or twins): its
-/// root made all the same, Rosetta registered again from it; each step only Rosetta has, failing in turn: said where
+/// An x64 job by Rosetta on a small image with little Rosetta's steps change (no PHP, runc or twins; AppArmor's
+/// abstractions, for its rule): its root made all the same, Rosetta registered again from it; each step only Rosetta has, failing in turn: said where
 /// it is passed on, and the boot goes on without it.
 #[test]
 fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said() {
     let (Some(_), Some(mke2fs), Some(rosetta)) = (kit(), mke2fs(), rosetta()) else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
     let served = move || vec![("/1.tar.gz", layer(&[
-        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool),
+        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("etc/apparmor.d/", 'd', b""), ("etc/apparmor.d/abstractions/", 'd', b""),
+        ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool),
         ("lib/", 'd', b""), ("lib/systemd/", 'd', b""), ("lib/systemd/systemd", 'x', &tool),
     ]))];
     let config = |at: SocketAddrV4| {
