@@ -20,6 +20,11 @@ for i in 1 2 3; do
   ls -l /usr/bin/sqv /usr/bin/gpgv /usr/bin/gpgv1 /usr/bin/gpgv2 2>&1 || true
   apt-config dump 2>/dev/null | grep -iE 'gpgv|sqv|Dir::Bin' || true
   dpkg -l sqv gpgv apt 2>&1 | tail -3 || true
+  # (apt's own words, which -qq and the install's quiet leave out: the update again, whole, and its code.)
+  apt-get --version | head -1
+  ubuntu_apt apt-get update > /tmp/apt-u.txt 2>&1; echo "apt-get update: $?"; tail -15 /tmp/apt-u.txt
+  ubuntu_apt apt-get install -y "$@" > /tmp/apt-i.txt 2>&1; echo "apt-get install: $?"; tail -15 /tmp/apt-i.txt
+  df -h / /var /tmp 2>&1 | tail -3
   [ "$i" = 3 ] && exit 1
   sleep 15
 done
