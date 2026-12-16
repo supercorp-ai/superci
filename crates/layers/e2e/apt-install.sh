@@ -16,6 +16,10 @@ for i in 1 2 3; do
   echo "apt could not install $* (try $i of 3); what it knows:"
   cat /etc/apt/superci-ubuntu.sources 2>/dev/null || true
   ubuntu_apt apt-cache policy "$1" || true
+  # (And what verifies its lists: apt says "Cannot find gpgv" when neither sqv nor gpgv is there for it.)
+  ls -l /usr/bin/sqv /usr/bin/gpgv /usr/bin/gpgv1 /usr/bin/gpgv2 2>&1 || true
+  apt-config dump 2>/dev/null | grep -iE 'gpgv|sqv|Dir::Bin' || true
+  dpkg -l sqv gpgv apt 2>&1 | tail -3 || true
   [ "$i" = 3 ] && exit 1
   sleep 15
 done
