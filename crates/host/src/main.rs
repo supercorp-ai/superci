@@ -641,16 +641,17 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said, x64: boo
 /// What an image not made for want of room says (its own words end with what to do).
 const SHORT: &str = "Free some room";
 
-/// An image not made for want of room is made again once more is free than when it could not be: whether now. `then`
-/// keeps how much was free then (none while it is made, or was).
-fn room_again(image: &Disk, free: Option<u64>, then: &mut Option<u64>) -> bool {
-    let short = matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(e)) if e.contains(SHORT));
-    let now = free.unwrap_or(0);
-    match (short, *then) {
-        (false, _) => { *then = None; false }
-        (true, None) => { *then = Some(now); false }
-        (true, Some(t)) => { let again = now > t; if again { *then = None } again }
-    }
+/// An image not made for want of room is made again once more is free than when it could not be: whether now. (How
+/// much was free then is what its words say, "N GB is free": room freed before this computer looked again counts.)
+fn room_again(image: &Disk, free: Option<u64>) -> bool {
+    matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(e)) if e.contains(SHORT) && free.unwrap_or(0) > free_said(e))
+}
+
+/// How much was free as an image's words say it ("N GB is free"); more than any where they say none.
+fn free_said(e: &str) -> u64 {
+    let before = e.split(" GB is free").next().unwrap_or_default();
+    let digits: String = before.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+    digits.parse().unwrap_or(u64::MAX)
 }
 
 /// What a program making an image's disk or the macOS jobs' image (in a process of its own) made: the path it says,
@@ -997,7 +998,6 @@ fn serve(args: &Args) -> Result<()> {
     let mut menu_task = None::<std::thread::JoinHandle<()>>;
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
-    let (mut disk_short, mut macos_short, mut x64_short) = (None, None, None);
     // (A newer image looked for now and then: made beside the one in use, see below.)
     let (mut next_disk, mut looked, next_said) = (None::<Disk>, std::time::Instant::now(), Said::default());
     let mut round = 0usize;
@@ -1009,7 +1009,7 @@ fn serve(args: &Args) -> Result<()> {
         // (An image not made for want of room: made again by itself once there is more; jobs of the other kind
         // meanwhile.)
         let free = free_gb(&folder);
-        if room_again(&vms.disk, free, &mut disk_short) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said, false).0 }
+        if room_again(&vms.disk, free) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said, false).0 }
         // A newer image (GitHub's, each week): made beside the one in use, taken once it is made; jobs running keep
         // the disk they began on. One that cannot be made leaves the one in use.
         if next_disk.is_none() && looked.elapsed() >= image_check() && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) {
@@ -1023,8 +1023,8 @@ fn serve(args: &Args) -> Result<()> {
             next_disk = None;
         }
         if give.x64_jobs && !x64_begun && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { vms.x64 = x64_disk(&vms); x64_begun = true }
-        if give.x64_jobs && room_again(&vms.x64, free, &mut x64_short) { vms.x64 = x64_disk(&vms) }
-        if room_again(&vms.macos, free, &mut macos_short) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
+        if give.x64_jobs && room_again(&vms.x64, free) { vms.x64 = x64_disk(&vms) }
+        if room_again(&vms.macos, free) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
         // after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {
