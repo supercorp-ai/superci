@@ -203,10 +203,10 @@ fn macos_ready(folder: &Path) -> Option<PathBuf> {
 #[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
 #[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
 
-/// This computer's architecture: `ARCH`, or in a debug build `SUPERCI_HOST_ARCH=arm64`, a test's x64 computer taken for
-/// an arm64 one (with `SUPERCI_HOST_OS=macos`, for a Mac with Apple silicon's x64 jobs).
+/// This computer's architecture: `ARCH`, or in a debug build `SUPERCI_HOST_ARCH` (arm64 or x64), a test's computer taken
+/// for one of the other (with `SUPERCI_HOST_OS=macos`, for a Mac with Apple silicon's x64 jobs, or an Intel Mac).
 #[cfg(debug_assertions)]
-fn arch() -> &'static str { if std::env::var("SUPERCI_HOST_ARCH").as_deref() == Ok("arm64") { "arm64" } else { ARCH } }
+fn arch() -> &'static str { match std::env::var("SUPERCI_HOST_ARCH").as_deref() { Ok("arm64") => "arm64", Ok("x64") => "x64", _ => ARCH } }
 #[cfg(not(debug_assertions))]
 fn arch() -> &'static str { ARCH }
 
