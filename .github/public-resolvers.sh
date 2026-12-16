@@ -3,8 +3,9 @@
 # On hosted Ubuntu, give both the runner and Docker public DNS for apt.
 set -eo pipefail
 [ "$(cat /proc/1/comm)" = systemd ] || exit 0
-# (Where systemd-resolved runs: GitHub's arm runners have it masked, their resolv.conf their own.)
-if [ "$(systemctl is-enabled systemd-resolved 2>/dev/null)" != masked ]; then
+# (Where systemd-resolved runs: GitHub's arm runners have it masked (at runtime too, which is-enabled says otherwise),
+# their resolv.conf their own.)
+if [ "$(systemctl show -p LoadState --value systemd-resolved 2>/dev/null)" = loaded ]; then
   sudo mkdir -p /etc/systemd/resolved.conf.d
   printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
   sudo systemctl restart systemd-resolved
