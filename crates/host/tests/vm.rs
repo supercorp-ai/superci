@@ -625,8 +625,9 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let free = folder.join("free-gb");
     std::fs::write(&free, "200").unwrap();
     let joined = |plane: &str| std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let serving = |args: &[&str]| serving_with("http://127.0.0.1:9", &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &[&["--macos-jobs=0"][..], args].concat(),
-        &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_REGISTRY", &registry), ("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+    let serving_also = |args: &[&str], envs: &[(&str, &str)]| serving_with("http://127.0.0.1:9", &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &[&["--macos-jobs=0"][..], args].concat(),
+        &[&[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_REGISTRY", &registry), ("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())][..], envs].concat());
+    let serving = |args: &[&str]| serving_also(args, &[]);
     let builders = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<Vec<_>>().join("\n");
     // The job image's disk first (here by a service taking no x64 jobs yet, its CI not answering).
     joined("http://127.0.0.1:9");
@@ -655,6 +656,11 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let console = || std::fs::read_to_string(folder.join("jobs/habc-x/console.log")).unwrap_or_default();
     until(Duration::from_secs(180), "the x64 job did not say", || console().contains("natively="), console);
     assert!(console().contains("pid1=systemd rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=1 natively=yes"), "{}", console());
+    let _ = service.kill();
+    let _ = service.wait();
+    // A newer image looked for now and then (here the same one, found made): the x64 jobs' disk looked for with it.
+    let (mut service, rx) = serving_also(&["--x64-jobs=true"], &[("SUPERCI_HOST_IMAGE_CHECK_MS", "3000")]);
+    for _ in 0..2 { assert_eq!(line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(120)), "The x64 jobs' image's disk is made.") }
     let _ = service.kill();
     let _ = service.wait();
 }
