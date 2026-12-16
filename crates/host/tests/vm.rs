@@ -659,8 +659,9 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let short = line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(60));
     assert!(short.starts_with("The x64 jobs' image's disk was not made: ") && short.contains("Free some room"), "{short}");
     std::fs::write(&free, "200").unwrap();
-    // (An x64 job offered while it is made: refused, its CI told why.)
-    assert_eq!(line_with(&rx, "Job x", Duration::from_secs(30)), "Job x not started: its x64 image is still being made.");
+    // (An x64 job offered before it is made: refused, its CI told why (made again, or not made for want of room).)
+    let refused = line_with(&rx, "Job x", Duration::from_secs(30));
+    assert!(refused == "Job x not started: its x64 image is still being made." || (refused.starts_with("Job x not started: ") && refused.contains("Free some room")), "{refused}");
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(420))));
     assert_eq!(made.as_deref().unwrap_or("none"), "The x64 jobs' image's disk is made.", "{}", builders(&folder.join("x64/disks")));
     // (Its own folder: its disk (booting with systemd), its kernel beside it.)
