@@ -81,7 +81,7 @@ fn rosetta() -> Option<PathBuf> {
         if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no virtiofsd here, and this run skips nothing") }
         return None;
     };
-    let dir = folder("rosetta");
+    let dir = folder("rosetta-stand-in");
     let built = Command::new("cc").args(["-static", "-O2", "-o"]).arg(dir.join("rosetta")).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../host/tests/fixtures/rosetta-stand-in.c")).status();
     assert!(built.is_ok_and(|s| s.success()), "the Rosetta stand-in was not built");
     let mut bytes = std::fs::read(dir.join("rosetta")).unwrap();
@@ -889,7 +889,7 @@ fn kernel_layers(kit: &Path) -> (Vec<(&'static str, Vec<u8>)>, String) {
 #[test]
 fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let (Some(kit), Some(mke2fs), Some(image), Some(rosetta)) = (kit(), mke2fs(), systemd_image(), rosetta()) else { return };
-    let dir = folder("rosetta");
+    let dir = folder("rosetta-job");
     let root = disk_root(&dir, &mke2fs);
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
     let (kernel, _) = kernel_layers(&kit);
