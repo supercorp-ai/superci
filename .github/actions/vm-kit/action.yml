@@ -4,7 +4,7 @@ description: >
   Hypervisor, and GitHub's own kernel (Ubuntu's linux-azure build GitHub's 26.04 runners boot: its two packages, under
   ubuntu/ by their names, the kernel as vmlinuz and the module superci-init loads first under modules/), each pinned
   and checked, in the folder SUPERCI_VM_KIT names. With Ubuntu's virtiofsd, which shares the host tests' stand-in for a
-  Mac's Rosetta with an x64 job's VM, and the kernel's virtiofs module for such a VM (under rosetta-modules/).
+  Mac's Rosetta with an x64 job's VM, and the kernel's virtiofs and binfmt_misc modules for such a VM (under rosetta-modules/).
 
 runs:
   using: composite
@@ -42,6 +42,7 @@ runs:
         dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/overlayfs/overlay.ko.zst > "$KIT/modules/overlay.ko.zst"
         mkdir -p "$KIT/rosetta-modules"
         dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/fuse/virtiofs.ko.zst > "$KIT/rosetta-modules/virtiofs.ko.zst"
+        dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/binfmt_misc.ko.zst > "$KIT/rosetta-modules/binfmt_misc.ko.zst"
         sudo sh crates/layers/e2e/apt-install.sh erofs-utils virtiofsd
         ls -l /usr/libexec/virtiofsd
         "$KIT/cloud-hypervisor" --version

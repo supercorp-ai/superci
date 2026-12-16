@@ -506,7 +506,9 @@ fn systemd_layer() -> Option<(Vec<u8>, String)> {
 RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json && useradd -m -u 1001 runner && printf '[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/primer.service && ln -s /etc/systemd/system/primer.service /etc/systemd/system/multi-user.target.wants/primer.service
 "#)).unwrap();
     let tag = format!("superci-test-host-systemd:{}", std::process::id());
-    assert!(Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap().success(), "the test's systemd image was not built");
+    // (What Docker said kept: apt's own words where it failed.)
+    let built = Command::new("docker").args(["build", "--progress=plain", "-t", &tag]).arg(&dir).output().unwrap();
+    assert!(built.status.success(), "the test's systemd image was not built: {}", String::from_utf8_lossy(&built.stderr));
     let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
     let tar = dir.join("layer.tar");
     assert!(Command::new("docker").args(["export", "-o", tar.to_str().unwrap(), &id]).status().unwrap().success());
