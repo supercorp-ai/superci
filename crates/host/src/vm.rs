@@ -173,14 +173,21 @@ fn a_vm_keeps_what_its_job_uses_and_headroom_growing_at_once_and_shrinking_slowl
 pub struct Ended { pub status: String, pub over: bool, pub console: String }
 
 /// Runs a VM until it powers off (or its time is up).
+/// A folder standing in for a Mac's Rosetta (`rosetta`, and the `virtiofsd` that shares it), in a debug build
+/// `SUPERCI_HOST_ROSETTA`: a test's x64 computer taken for a Mac with Apple silicon runs its x64 jobs' VMs with it.
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn rosetta_stand_in() -> Option<PathBuf> { std::env::var_os("SUPERCI_HOST_ROSETTA").map(PathBuf::from).filter(|d| d.join("rosetta").is_file()) }
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+fn rosetta_stand_in() -> Option<PathBuf> { None }
+
 #[cfg(target_os = "linux")]
 pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::os::unix::fs::DirBuilderExt;
     use std::process::{Command, Stdio};
     use std::time::Instant;
     use superci_net::{pair, vhost, Settings, Stack};
-    // (x64 jobs by Rosetta are a Mac's: a Linux computer runs its own architecture's.)
-    if boot.rosetta { return Err("Rosetta runs on a Mac only".into()) }
+    // (x64 jobs by Rosetta are a Mac's: a Linux computer runs its own architecture's. A test's stand-in for it aside.)
+    let rosetta = match boot.rosetta { false => None, true => Some(rosetta_stand_in().ok_or("Rosetta runs on a Mac only")?) };
     std::fs::create_dir_all(&boot.dir).step().map_err(|e| e.to_string())?;
     let initrd = kit.initrd(&boot.dir, &boot.kernel).step().map_err(|e| format!("its initramfs: {e}"))?;
     let console = boot.dir.join("console.log");
@@ -192,6 +199,23 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     let socket = private.join("net.sock");
     let served = vhost::serve(&socket, vm_end).map_err(|e| format!("its network: {e}"));
     let served = match served { Ok(s) => s, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
+    // (The stand-in's folder shared as a Mac shares Rosetta's: by virtiofs, tag `rosetta`, its server beside the VM.)
+    let fs = private.join("fs.sock");
+    let mut virtiofsd = match &rosetta {
+        None => None,
+        Some(dir) => {
+            let d = Command::new(dir.join("virtiofsd")).arg(format!("--socket-path={}", fs.display())).arg(format!("--shared-dir={}", dir.display()))
+                .args(["--sandbox=none", "--cache=never", "--rlimit-nofile=0"]).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().step().map_err(|e| format!("virtiofsd: {e}"));
+            let mut d = match d { Ok(d) => d, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
+            // (Its socket there before the VM asks for it: once it says it waits on it. What it says read to its end, so
+            // it never fills the pipe.)
+            let (tx, rx) = std::sync::mpsc::channel();
+            let said = std::io::BufRead::lines(std::io::BufReader::new(d.stderr.take().expect("piped")));
+            std::thread::spawn(move || said.map_while(Result::ok).for_each(|l| { let _ = tx.send(l); }));
+            let _ = rx.iter().find(|l| l.contains("Waiting for vhost-user socket"));
+            Some(d)
+        }
+    };
     let disks: Vec<String> = boot.disks.iter().map(|(p, ro)| format!("path={},image_type=raw{}", p.display(), if *ro { ",readonly=on" } else { "" })).collect();
     let mut ch = Command::new(kit.0.join("cloud-hypervisor"));
     // (KVM in the VM too, where this computer's KVM lets VMs have their own: as GitHub's runners have it.)
@@ -201,6 +225,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         .args(["--net", &format!("vhost_user=true,socket={},num_queues=2,queue_size=256", socket.display())])
         .args(["--serial", &format!("file={}", console.display()), "--console", "off"]);
     ch.arg("--disk").args(&disks);
+    if virtiofsd.is_some() { ch.args(["--fs", &format!("tag=rosetta,socket={}", fs.display())]); }
     // (What it says, in a file: a pipe read only at its end could fill and stop it.)
     let said = boot.dir.join("cloud-hypervisor.log");
     let log = std::fs::File::create(&said).step().map_err(|e| e.to_string())?;
@@ -216,6 +241,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     // (Its network's thread ends once the VM let go of it; a VM that never took it leaves it waiting, for this
     // process's end.)
     if served.is_finished() { let _ = served.join(); }
+    if let Some(d) = &mut virtiofsd { let _ = d.kill(); let _ = d.wait(); }
     stack.stop();
     let _ = std::fs::remove_dir_all(&private);
     let status = match out.success() { true => "ended".to_string(), false => format!("{out} ({})", std::fs::read_to_string(&said).unwrap_or_default().trim()) };

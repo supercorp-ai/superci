@@ -21,8 +21,8 @@ static ARCH: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 /// Pull amd64 images from here on (a process making a Mac's x64 jobs' disk).
 pub fn amd64() { let _ = ARCH.set("amd64"); }
 fn arch() -> &'static str { ARCH.get().copied().unwrap_or(NATIVE) }
-/// Whether this process makes an x64 disk on an arm64 computer: its build VM runs the image's tools by Rosetta.
-fn rosetta() -> bool { arch() != NATIVE }
+/// Whether this process makes a Mac's x64 jobs' disk (`amd64` was called): its build VM runs the image's tools by Rosetta.
+fn rosetta() -> bool { ARCH.get().is_some() }
 
 /// An image's layers to unpack: each one's digest, and the folder taken from it alone (empty: all of it).
 #[derive(Clone, Debug)]
