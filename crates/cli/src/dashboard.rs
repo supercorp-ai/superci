@@ -7121,16 +7121,20 @@ fn update_progress(u: &Update) -> String {
 /// The changelog (CHANGELOG.md, in this program): each version with its date and changes.
 const CHANGELOG: &str = include_str!(env!("SUPERCI_CHANGELOG"));
 
-fn changelog() -> Vec<(String, String, Vec<String>)> {
+fn changelog() -> Vec<(String, String, Vec<String>)> { changelog_of(CHANGELOG) }
+
+/// A changelog's versions offered by this dashboard: each with its date and changes.
+fn changelog_of(text: &str) -> Vec<(String, String, Vec<String>)> {
     let mut out: Vec<(String, String, Vec<String>)> = vec![];
-    CHANGELOG.lines().for_each(|line| {
+    text.lines().for_each(|line| {
         if let Some(h) = line.strip_prefix("## ") {
             let (v, date) = h.split_once(" — ").unwrap_or((h, ""));
             out.push((v.trim().to_string(), date.trim().to_string(), vec![]));
         } else if let (Some(item), Some(last)) = (line.strip_prefix("- "), out.last_mut()) { last.2.push(item.to_string()) }
     });
-    // (A version newer than this dashboard, not released yet in a build from the repository, is not one to offer.)
-    out.retain(|(v, _, _)| !view::older(Some(DASHBOARD_VERSION), v));
+    // (A version newer than this dashboard, not released yet in a build from the repository, is not one to offer: nor
+    // what is under Unreleased, which has no version yet.)
+    out.retain(|(v, _, _)| v != "Unreleased" && !view::older(Some(DASHBOARD_VERSION), v));
     out
 }
 
@@ -8274,7 +8278,7 @@ pub(crate) fn waiting_on(h: &serde_json::Value) -> Option<String> {
 
 /// The step of each image a computer is making, as it last said ("Making the macOS image: Installing macOS: 40%.").
 pub(crate) fn making_words(h: &serde_json::Value) -> Vec<String> {
-    [("image", "Linux"), ("macos_image", "macOS")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
+    [("image", "Linux"), ("macos_image", "macOS"), ("x64_image", "x64 Linux")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
 }
 
 pub(crate) fn kept_words(bytes: u64) -> String { if bytes == 0 { "none".to_string() } else { size_words(bytes) } }
@@ -12217,6 +12221,16 @@ mod tests {
         next.sign_out().unwrap();
         assert!(!store.path().exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is under Unreleased, and a version newer than this dashboard (a build from the repository before its release),
+    /// are not offered; this version and older are, with their dates and changes.
+    #[test]
+    fn the_changelog_offers_only_versions_this_dashboard_has() {
+        let text = format!("# Changelog\n\n## Unreleased\n- soon\n\n## 999.0.0 — 2099-01-01\n- later\n\n## {DASHBOARD_VERSION} — 2026-12-15\n- now\n- also\n\n## 0.1.0 — 2026-01-01\n- first\n");
+        let got = changelog_of(&text);
+        assert_eq!(got.iter().map(|(v, d, _)| format!("{v} {d}")).collect::<Vec<_>>(), [format!("{DASHBOARD_VERSION} 2026-12-15"), "0.1.0 2026-01-01".to_string()]);
+        assert_eq!(got[0].2, ["now", "also"]);
     }
 }
 

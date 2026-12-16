@@ -4,7 +4,7 @@ is one more layer of it: for a Mac, whose x64 jobs run on Rosetta, arm64 builds 
 compilers at the image's own versions, run natively in their place.
 
 Usage: sudo python3 twins.py <root> <tools>   (tools: the handler, preload and rustc twin built for arm64, and
-cpuinfo-x64 built for x64; see twins/)
+cpuinfo-x64 and openat2.so built for x64; see twins/)
 
 The layer holds:
 - /.arm: the arm64 packages (Ubuntu's ports archive, else Launchpad, at the x64 package's exact version), Rust's own
@@ -19,7 +19,7 @@ import glob, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request
 
 root, tools = sys.argv[1], sys.argv[2]
 os.makedirs(f"{root}/.twin", exist_ok=True)
-for name, mode in (("handler", 0o755), ("rustc-twin", 0o755), ("cpuinfo-x64", 0o755), ("twinpre.so", 0o644)):
+for name, mode in (("handler", 0o755), ("rustc-twin", 0o755), ("cpuinfo-x64", 0o755), ("twinpre.so", 0o644), ("openat2.so", 0o644)):
     shutil.copy(f"{tools}/{name}", f"{root}/.twin/{name}"); os.chmod(f"{root}/.twin/{name}", mode)
 
 def run(*argv, check=True, **kw):

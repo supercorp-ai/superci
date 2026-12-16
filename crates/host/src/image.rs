@@ -13,8 +13,16 @@ const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vn
 const LAYERS_PORT: u16 = 81;
 
 /// GitHub's architecture names for this computer's, as registries say them.
-#[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
-#[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "amd64";
+#[cfg(target_arch = "aarch64")] const NATIVE: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))] const NATIVE: &str = "amd64";
+/// The architecture this process pulls images of: this computer's, or amd64 where it makes a Mac's x64 jobs' disk
+/// (`disk --arch=x64`, run by Rosetta).
+static ARCH: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+/// Pull amd64 images from here on (a process making a Mac's x64 jobs' disk).
+pub fn amd64() { let _ = ARCH.set("amd64"); }
+fn arch() -> &'static str { ARCH.get().copied().unwrap_or(NATIVE) }
+/// Whether this process makes a Mac's x64 jobs' disk (`amd64` was called): its build VM runs the image's tools by Rosetta.
+fn rosetta() -> bool { ARCH.get().is_some() }
 
 /// An image's layers to unpack: each one's digest, and the folder taken from it alone (empty: all of it).
 #[derive(Clone, Debug)]
@@ -92,7 +100,7 @@ fn manifest(reference: &str) -> Result<(Registry, String, serde_json::Value), St
     let (mut reg, at) = Registry::of(reference);
     let m = reg.manifest(&at).step()?;
     let Some(list) = m["manifests"].as_array() else { return Ok((reg, at, m)) };
-    let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == ARCH).ok_or_else(|| format!("{reference} has no linux/{ARCH} image"))?;
+    let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == arch()).ok_or_else(|| format!("{reference} has no linux/{} image", arch()))?;
     let digest = one["digest"].as_str().unwrap_or_default().to_string();
     let m = reg.manifest(&digest).step()?;
     Ok((reg, digest, m))
@@ -280,7 +288,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only, "into": i.into, "touch": i.touch })).collect::<Vec<_>>()).collect();
     let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
-    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, kernel: crate::kernel::beside(&disk), disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
+    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, kernel: crate::kernel::beside(&disk), disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600), rosetta: rosetta() }).step()?;
     let _ = std::fs::remove_dir_all(&dir);
     match ended.console.lines().find(|l| l.contains("build: ")) {
         Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }

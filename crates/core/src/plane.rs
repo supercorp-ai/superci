@@ -5205,6 +5205,8 @@ impl<'a> ControlPlane<'a> {
                         // (What the computer's own app shows of it: its repository and job.)
                         told["repo"] = job.repo.clone().into();
                         told["title"] = job.name.clone().into();
+                        // (Its architecture: a Mac with Apple silicon runs an x64 job by Rosetta, on a disk of its own.)
+                        told["arch"] = spec.arch().into();
                         // (What its VM runs, as root in the job's image: an AWS machine's start-up script, Docker
                         // started by it, as a VM has no systemd.)
                         // (A macOS job: in a macOS VM, its runner the image's.)

@@ -1,6 +1,8 @@
 # A SuperCI machine as `superci-layers setup` finds one: Ubuntu 26.04 with systemd as its first process, and Docker
 # and containerd from Docker's own packages (the versions as build arguments), started by systemd. Run privileged.
-FROM ubuntu:26.04
+# (Through Google's mirror of Docker Hub, as the tests' other images: Docker Hub refuses anonymous pulls at times.)
+ARG IMAGES=mirror.gcr.io/library
+FROM ${IMAGES}/ubuntu:26.04
 ARG DOCKER=5:29.4.2-1~ubuntu.26.04~resolute
 ARG CONTAINERD=2.3.6-1~ubuntu.26.04~resolute
 # (Ubuntu's packages from the first of several mirrors that answers: see apt-mirrors.sh.)

@@ -148,8 +148,17 @@ pub fn part(link: &str, path: &str) -> (u16, String) {
     let (base, key) = link.split_once("/?k=").unwrap();
     let port = base.rsplit(':').next().unwrap();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into();
-    let mut r = agent.get(&format!("{base}{path}")).header("cookie", &format!("superci_local_{port}={key}")).header("sec-fetch-site", "same-origin").call().unwrap();
+    let mut r = agent.get(&format!("{base}{path}")).header("cookie", &format!("superci_local_{port}={key}")).header("sec-fetch-site", "same-origin").call().unwrap_or_else(|e| refused(base, e));
     (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default())
+}
+
+/// A request to the dashboard not answered: what "localhost" is here and what answers on each, to see why.
+fn refused(base: &str, e: ureq::Error) -> ! {
+    use std::net::ToSocketAddrs;
+    let port: u16 = base.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let each = ("localhost", port).to_socket_addrs().map(|a| a.map(|a| format!("{a}: {:?}", std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).map(|_| "answers"))).collect::<Vec<_>>());
+    let direct = ["127.0.0.1", "[::1]"].map(|h| format!("{h}: {:?}", std::net::TcpStream::connect(format!("{h}:{port}")).map(|_| "answers")));
+    panic!("{base}: {e}; localhost is {each:?}; {direct:?}; /etc/hosts {:?}", std::fs::read_to_string("/etc/hosts"))
 }
 
 /// A page's words, without its markup.
@@ -174,7 +183,7 @@ pub fn post(link: &str, path: &str, fields: &[(&str, &str)]) -> (u16, String, St
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into();
     let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
     let mut r = agent.post(&format!("{base}{path}")).header("cookie", &format!("superci_local_{port}={key}")).header("sec-fetch-site", "same-origin")
-        .header("content-type", "application/x-www-form-urlencoded").send(body).unwrap();
+        .header("content-type", "application/x-www-form-urlencoded").send(body).unwrap_or_else(|e| refused(base, e));
     let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     (r.status().as_u16(), to, r.body_mut().read_to_string().unwrap_or_default())
 }
@@ -184,7 +193,7 @@ pub fn get(link: &str, path: &str) -> (u16, String, String) {
     let (base, key) = link.split_once("/?k=").unwrap();
     let port = base.rsplit(':').next().unwrap();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into();
-    let mut r = agent.get(&format!("{base}{path}")).header("cookie", &format!("superci_local_{port}={key}")).header("sec-fetch-site", "same-origin").call().unwrap();
+    let mut r = agent.get(&format!("{base}{path}")).header("cookie", &format!("superci_local_{port}={key}")).header("sec-fetch-site", "same-origin").call().unwrap_or_else(|e| refused(base, e));
     let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     (r.status().as_u16(), to, r.body_mut().read_to_string().unwrap_or_default())
 }

@@ -68,12 +68,12 @@ fn serving_disks(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32) -
     serving_image(plane, folder, kit, disk_gb, "ghcr.io/actions/actions-runner:latest")
 }
 
-fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) { serving_with(plane, folder, kit, disk_gb, image, &[]) }
+fn serving_image(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str) -> (Child, Receiver<String>) { serving_with(plane, folder, kit, disk_gb, image, &[], &[]) }
 
-/// The same, with this environment besides.
-fn serving_with(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str, envs: &[(&str, &str)]) -> (Child, Receiver<String>) {
+/// The same, with these arguments and this environment besides.
+fn serving_with(plane: &str, folder: &Path, kit: Option<&Path>, disk_gb: u32, image: &str, args: &[&str], envs: &[(&str, &str)]) -> (Child, Receiver<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), &format!("--image={image}")])
+    c.args(["serve", &format!("--plane={plane}"), "--name=office-linux", &format!("--folder={}", folder.display())]).args(kit.map(|k| format!("--kit={}", k.display()))).args(["--jobs=1", "--cpus=2", "--memory-gb=4", &format!("--disk-gb={disk_gb}"), &format!("--image={image}")]).args(args)
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     // (Given CI's kit: GitHub's kernel from its packages there too. Else all fetched, the kernel from Ubuntu itself.)
     if kit.is_some() { c.env("SUPERCI_HOST_UBUNTU", ubuntu()); }
@@ -162,7 +162,7 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
 
     // A newer image looked for now and then: the same one found made, kept; one that cannot be made leaves the one in
     // use, and jobs still start.
-    let (mut service, rx) = serving_with(&served.url, &folder, None, 4, "ghcr.io/actions/actions-runner:latest", &[("SUPERCI_HOST_IMAGE_CHECK_MS", "300")]);
+    let (mut service, rx) = serving_with(&served.url, &folder, None, 4, "ghcr.io/actions/actions-runner:latest", &[], &[("SUPERCI_HOST_IMAGE_CHECK_MS", "300")]);
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
     line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
@@ -181,15 +181,19 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
 
 /// A control plane that offers this computer one job (`work`), once, when it says it has room, and asks for it to be
 /// stopped once `stop` is set.
-fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let told = stop.clone();
+    // (What its computer said of itself: its notes, each once.)
+    let notes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let noted = notes.clone();
     std::thread::spawn(move || {
-        let mut offered = false;
+        // (An x64 job: offered once too as soon as there is room for a job, before its disk is made, and refused.)
+        let (mut offered, mut early) = (false, false);
         for mut c in listener.incoming().flatten() {
             let (mut got, mut buf) = (vec![], [0u8; 4096]);
             let asked = loop {
@@ -202,20 +206,25 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
                 }
             };
             let asked: serde_json::Value = serde_json::from_str(&asked).unwrap_or_default();
+            for n in asked["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
+                let mut noted = noted.lock().unwrap();
+                if !noted.iter().any(|m| m == n) { noted.push(n.to_string()) }
+            }
             let said = if told.load(Ordering::SeqCst) { serde_json::json!({ "stop": [work["name"]] }) }
-                else if !offered && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 { offered = true; serde_json::json!({ "work": [work.clone()] }) }
+                else if !offered && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 && (work["work"]["arch"] != "x64" || asked["room"]["x64"] == true) { offered = true; serde_json::json!({ "work": [work.clone()] }) }
+                else if !early && work["work"]["arch"] == "x64" && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 { early = true; serde_json::json!({ "work": [work.clone()] }) }
                 else { serde_json::json!({}) };
             let said = said.to_string();
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len()).as_bytes());
         }
     });
-    (url, stop)
+    (url, stop, notes)
 }
 
 #[test]
 fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_when_told() {
     let Some(kit) = kit() else { return };
-    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && echo '2026-12-11 21:43:13Z: Running job: sweeps (4)' && sleep 600", "title": "test (2)", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, stop, _) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && echo '2026-12-11 21:43:13Z: Running job: sweeps (4)' && sleep 600", "title": "test (2)", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving_image(&plane, &folder, Some(&kit), 4, "slim");
@@ -252,7 +261,7 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
 #[test]
 fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
     let Some(kit) = kit() else { return };
-    let (plane, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, _, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("deleted");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving(&plane, &folder, Some(&kit));
@@ -317,7 +326,10 @@ fn a_computer_with_too_little_free_disk_for_a_jobs_disk_takes_none_and_says_why(
 
 /// `superci-host job` in its folder (`job.json`: a disk of 1 MB for its image, its own 1 GB, its longest time none),
 /// with these values, ended after 30 s if it has not ended: all it said.
-fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String {
+fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String { a_job_of(kit, envs, false) }
+
+/// The same, an x64 job (a Mac's, by Rosetta) where `x64`.
+fn a_job_of(kit: &Path, envs: &[(&str, &str)], x64: bool) -> String {
     let dir = temp("job");
     let image = dir.join("image.raw");
     std::fs::File::create(&image).unwrap().set_len(1 << 20).unwrap();
@@ -326,16 +338,19 @@ fn a_job(kit: &Path, envs: &[(&str, &str)]) -> String {
     let ci = PathBuf::from(std::env::var("SUPERCI_VM_KIT").unwrap());
     std::fs::copy(ci.join("vmlinuz"), dir.join("image.raw.kernel/vmlinuz")).unwrap();
     std::fs::copy(ci.join("modules/overlay.ko.zst"), dir.join("image.raw.kernel/modules/overlay.ko.zst")).unwrap();
+    // (An x64 job's: virtiofs too, for its Rosetta's share; binfmt_misc not, so Rosetta cannot be registered. Its time
+    // a minute, so it comes up so far: its disk, no image's, ends it.)
+    if x64 { std::fs::copy(ci.join("rosetta-modules/virtiofs.ko.zst"), dir.join("image.raw.kernel/modules/virtiofs.ko.zst")).unwrap(); }
     // (With its cache node and Docker Hub mirror, as the service gives them.)
-    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256,
-        "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry") }).to_string()).unwrap();
+    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": u64::from(x64), "script": "true", "cpu": 1, "memory_mb": 256,
+        "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry"), "x64": x64 }).to_string()).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())])
-        .envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        .env_remove("SUPERCI_HOST_ROSETTA").envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     while c.try_wait().unwrap().is_none() && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)) }
     let _ = c.kill();
     let out = c.wait_with_output().unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr) + &std::fs::read_to_string(dir.join("console.log")).unwrap_or_default()
 }
 
 #[test]
@@ -349,6 +364,18 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
     std::fs::write(&no, "N\n").unwrap();
     let said = a_job(&kit, &[("SUPERCI_HOST_NESTED", no.to_str().unwrap())]);
     assert!(said.contains("The job's VM its longest time passed."), "{said}");
+    // An x64 job (a Mac's, by Rosetta): refused where there is no Rosetta, and where its share's server does not start.
+    let said = a_job_of(&kit, &[], true);
+    assert!(said.contains("Rosetta runs on a Mac only"), "{said}");
+    let lone = temp("no-virtiofsd");
+    std::fs::write(lone.join("rosetta"), "").unwrap();
+    let said = a_job_of(&kit, &[("SUPERCI_HOST_ROSETTA", lone.to_str().unwrap())], true);
+    assert!(said.contains("virtiofsd: "), "{said}");
+    // Its Rosetta shared, binfmt_misc not in its kernel: not registered, said.
+    if let Some(rosetta) = rosetta() {
+        let said = a_job_of(&kit, &[("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap())], true);
+        assert!(said.contains("rosetta: not registered: "), "{said}");
+    }
     // A folder with no job in it: said.
     let out = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", temp("nojob").display()), &format!("--kit={}", kit.display())]).output().unwrap();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no job.json"), "{out:?}");
@@ -483,10 +510,12 @@ fn systemd_layer() -> Option<(Vec<u8>, String)> {
     let dir = temp("systemd-image");
     let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
     std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json && useradd -m -u 1001 runner && printf '[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/primer.service && ln -s /etc/systemd/system/primer.service /etc/systemd/system/multi-user.target.wants/primer.service
+RUN for i in 1 2 3 4 5 6; do apt-get -o Acquire::Retries=5 update && break; [ $i = 6 ] && exit 1; sleep 20; done && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus docker.io sudo && rm -rf /var/lib/apt/lists/* && mkdir -p /etc/docker && echo '{{"iptables":false,"ip6tables":false,"bridge":"none"}}' > /etc/docker/daemon.json && useradd -m -u 1001 runner && printf '[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/primer.service && ln -s /etc/systemd/system/primer.service /etc/systemd/system/multi-user.target.wants/primer.service
 "#)).unwrap();
     let tag = format!("superci-test-host-systemd:{}", std::process::id());
-    assert!(Command::new("docker").args(["build", "-q", "-t", &tag]).arg(&dir).status().unwrap().success(), "the test's systemd image was not built");
+    // (What Docker said kept: apt's own words where it failed.)
+    let built = Command::new("docker").args(["build", "--progress=plain", "-t", &tag]).arg(&dir).output().unwrap();
+    assert!(built.status.success(), "the test's systemd image was not built: {}", String::from_utf8_lossy(&built.stderr));
     let id = String::from_utf8(Command::new("docker").args(["create", &tag]).output().unwrap().stdout).unwrap().trim().to_string();
     let tar = dir.join("layer.tar");
     assert!(Command::new("docker").args(["export", "-o", tar.to_str().unwrap(), &id]).status().unwrap().success());
@@ -539,4 +568,126 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
     assert!(plain.ends_with(".ext4") && !plain.ends_with(".systemd.ext4") && disk(None) == plain, "{plain}");
     let console = job(&plain);
     assert!(!console.contains("systemd from here on") && console.contains("pid1=") && !console.contains("pid1=systemd"), "{console}");
+}
+
+/// A stand-in for a Mac's Rosetta (`SUPERCI_HOST_ROSETTA`): its folder, with the stand-in built static and marked as
+/// neither Rosetta's entry nor the twins' matches (`fixtures/rosetta-stand-in.c`), and Ubuntu's virtiofsd beside it.
+/// None where there is no virtiofsd (then skipped, unless this run skips nothing).
+fn rosetta() -> Option<PathBuf> {
+    let Some(virtiofsd) = ["/usr/libexec/virtiofsd", "/usr/lib/qemu/virtiofsd", "/usr/bin/virtiofsd"].into_iter().find(|p| Path::new(p).exists()) else {
+        if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no virtiofsd here, and this run skips nothing") }
+        return None;
+    };
+    let dir = temp("rosetta");
+    let built = Command::new("cc").args(["-static", "-O2", "-o"]).arg(dir.join("rosetta")).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rosetta-stand-in.c")).status();
+    assert!(built.is_ok_and(|s| s.success()), "the Rosetta stand-in was not built");
+    let mut bytes = std::fs::read(dir.join("rosetta")).unwrap();
+    bytes[8] = 2;
+    std::fs::write(dir.join("rosetta"), bytes).unwrap();
+    std::os::unix::fs::symlink(virtiofsd, dir.join("virtiofsd")).unwrap();
+    Some(dir)
+}
+
+/// A Mac with Apple silicon's x64 jobs, on this x64 computer taken for one (`SUPERCI_HOST_OS=macos`,
+/// `SUPERCI_HOST_ARCH=arm64`), its Rosetta a stand-in (`SUPERCI_HOST_ROSETTA`: a program run for every x64 program as
+/// Rosetta is, which runs it natively, shared by virtiofsd): the x64 jobs' disk is made after the job image's, of the
+/// image's amd64 build with its twins over it, in a folder of its own; an x64 job offered once it is made runs on it,
+/// with each thing done for Rosetta in its VM: Rosetta registered in the root, PHP's OPcache's shm model, Docker's runc
+/// hook, AppArmor's rule, no /dev/mem, the twins' entry, and services allowed memory both written and run.
+#[test]
+fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
+    let (Some(kit), Some((layer, digest)), Some(rosetta)) = (kit(), systemd_layer(), rosetta()) else { return };
+    // The image (amd64 in its index, booting with systemd: Docker's runc in it) with PHP's and AppArmor's folders, and
+    // its twins (their handler), made by its CI and named by its amd64 build's digest.
+    let layer_of = |files: &[(&str, &str, u32)]| {
+        let dir = temp("layer");
+        for (p, c, mode) in files {
+            let at = dir.join("in").join(p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, c).unwrap();
+            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(*mode)).unwrap();
+        }
+        let out = dir.join("layer.tar.gz");
+        let tops: Vec<String> = files.iter().map(|(p, _, _)| p.split('/').next().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        assert!(Command::new("tar").args(["--owner=0", "--group=0", "--numeric-owner", "-czf", out.to_str().unwrap(), "-C", dir.join("in").to_str().unwrap()]).args(&tops).status().unwrap().success());
+        let sum = String::from_utf8(Command::new("sha256sum").arg(&out).output().unwrap().stdout).unwrap();
+        (std::fs::read(&out).unwrap(), format!("sha256:{}", sum.split_whitespace().next().unwrap()))
+    };
+    let (extras, extras_digest) = layer_of(&[("etc/php/8.5/cli/conf.d/10-opcache.ini", "zend_extension=opcache.so\n", 0o644), ("etc/apparmor.d/abstractions/base", "", 0o644)]);
+    let (twins, twins_digest) = layer_of(&[(".twin/handler", "#!/bin/sh\nexit 0\n", 0o755)]);
+    let manifest = |layers: &[(&str, usize)], boot: bool| serde_json::json!({ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": layers.iter().map(|(d, n)| serde_json::json!({ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": d, "size": n })).collect::<Vec<_>>(),
+        "annotations": if boot { serde_json::json!({ "dev.superci.boot": "systemd" }) } else { serde_json::json!({}) } }).to_string().into_bytes();
+    let amd64 = manifest(&[(&digest, layer.len()), (&extras_digest, extras.len())], true);
+    let amd64_digest = format!("sha256:{}", String::from_utf8(Command::new("sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().and_then(|mut c| {
+        use std::io::Write;
+        c.stdin.take().unwrap().write_all(&amd64)?;
+        c.wait_with_output()
+    }).unwrap().stdout).unwrap().split_whitespace().next().unwrap());
+    let index = serde_json::json!({ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [
+        { "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "size": 1, "platform": { "os": "linux", "architecture": "arm64" } },
+        { "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd64_digest, "size": amd64.len(), "platform": { "os": "linux", "architecture": "amd64" } }] }).to_string().into_bytes();
+    let routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Vec<u8>)>>> = Default::default();
+    {
+        let mut r = routes.lock().unwrap();
+        let at = "/v2/actions/actions-runner";
+        r.insert(format!("{at}/manifests/latest"), (200, index));
+        r.insert(format!("{at}/manifests/{amd64_digest}"), (200, amd64));
+        // (Its layer's size not said: asked for whole.)
+        r.insert(format!("{at}/manifests/twins-{}", amd64_digest.trim_start_matches("sha256:")), (200, manifest(&[(&twins_digest, 0)], false)));
+        for (d, b) in [(&digest, layer), (&extras_digest, extras), (&twins_digest, twins)] { r.insert(format!("{at}/blobs/{d}"), (200, b)); }
+    }
+    let registry = stand_in(routes);
+    let script = "for i in $(seq 1 300); do [ -e /proc/sys/fs/binfmt_misc/twin ] && break; sleep 0.1; done; \
+        echo \"pid1=$(cat /proc/1/comm) rosetta=$(grep -c /run/rosetta/rosetta /proc/sys/fs/binfmt_misc/rosetta) twin=$(grep -c /.twin/handler /proc/sys/fs/binfmt_misc/twin) \
+        php=$(cat /etc/php/8.5/cli/conf.d/99-rosetta.ini) runc=$([ -x /usr/local/sbin/runc ] && echo hook) apparmor=$(grep -c /run/rosetta/ /etc/apparmor.d/abstractions/base.d/rosetta) \
+        mem=$([ -e /dev/mem ] && echo there || echo gone) services=$(grep -c MemoryDenyWriteExecute=no /run/systemd/system/service.d/rosetta.conf) \
+        natively=$(ls /run/rosetta-stand-in | wc -l | tr -d ' ' | sed 's/^0$/none/;s/^[1-9][0-9]*$/yes/')\"";
+    let folder = temp("x64");
+    let free = folder.join("free-gb");
+    std::fs::write(&free, "200").unwrap();
+    let joined = |plane: &str| std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let serving_also = |plane: &str, args: &[&str], envs: &[(&str, &str)]| serving_with(plane, &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &[&["--macos-jobs=0"][..], args].concat(),
+        &[&[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_REGISTRY", &registry), ("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())][..], envs].concat());
+    let serving = |plane: &str, args: &[&str]| serving_also(plane, args, &[]);
+    let builders = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<Vec<_>>().join("\n");
+    // The job image's disk first (here by a service taking no x64 jobs yet: an x64 job offered is refused).
+    let (first, _, _) = offering(serde_json::json!({ "name": "early", "work": { "script": "true", "title": "x64 (0)", "max_minutes": 1, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    joined(&first);
+    let (mut service, rx) = serving(&first, &[]);
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(420))));
+    assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "{}", builders(&folder.join("disks")));
+    let _ = service.kill();
+    let _ = service.wait();
+    // Taking x64 jobs, too little room for their disk: not made, said; made once there is more.
+    std::fs::write(&free, "11").unwrap();
+    let (plane, _stop, notes) = offering(serde_json::json!({ "name": "x", "work": { "script": script, "title": "x64 (1)", "max_minutes": 5, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    joined(&plane);
+    let (mut service, rx) = serving(&plane, &["--x64-jobs=true"]);
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(60)), "The job image's disk is made.");
+    let short = line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(60));
+    assert!(short.starts_with("The x64 jobs' image's disk was not made: ") && short.contains("Free some room"), "{short}");
+    // (Its CI told why it takes no x64 jobs; then more room.)
+    until(Duration::from_secs(30), "its CI not told why no x64 jobs", || notes.lock().unwrap().iter().any(|n| n.starts_with("No x64 jobs: ") && n.contains("Free some room")), || format!("{:?}", notes.lock().unwrap()));
+    std::fs::write(&free, "200").unwrap();
+    // (An x64 job offered before it is made: refused, its CI told why (made again, or not made for want of room).)
+    let refused = line_with(&rx, "Job x", Duration::from_secs(30));
+    assert!(refused == "Job x not started: its x64 image is still being made." || (refused.starts_with("Job x not started: ") && refused.contains("Free some room")), "{refused}");
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(420))));
+    assert_eq!(made.as_deref().unwrap_or("none"), "The x64 jobs' image's disk is made.", "{}", builders(&folder.join("x64/disks")));
+    // (Its own folder: its disk (booting with systemd), its kernel beside it.)
+    let disks: Vec<String> = std::fs::read_dir(folder.join("x64/disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".ext4")).collect();
+    assert!(disks.len() == 1 && disks[0].ends_with(".systemd.ext4"), "{disks:?}");
+    assert_eq!(line_with(&rx, "Job x", Duration::from_secs(30)), "Job x started.");
+    let console = || std::fs::read_to_string(folder.join("jobs/habc-x/console.log")).unwrap_or_default();
+    until(Duration::from_secs(180), "the x64 job did not say", || console().contains("natively="), console);
+    assert!(["rosetta: registered", "rosetta in the root: registered", "twins: registered"].iter().all(|l| console().contains(l)), "{}", console());
+    assert!(console().contains("pid1=systemd rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=1 natively=yes"), "{}", console());
+    let _ = service.kill();
+    let _ = service.wait();
+    // A newer image looked for now and then (here the same one, found made): the x64 jobs' disk looked for with it.
+    let (mut service, rx) = serving_also(&plane, &["--x64-jobs=true"], &[("SUPERCI_HOST_IMAGE_CHECK_MS", "3000")]);
+    for _ in 0..2 { assert_eq!(line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(120)), "The x64 jobs' image's disk is made.") }
+    let _ = service.kill();
+    let _ = service.wait();
 }
