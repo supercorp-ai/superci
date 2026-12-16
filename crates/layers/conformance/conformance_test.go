@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -45,14 +46,17 @@ func start(root string, args ...string) (*grpc.ClientConn, func() error, error) 
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
-	for i := 0; ; i++ {
+	// (A measured build on a busy runner may take seconds to start, and a run's speed differs by four times from one
+	// runner to the next: a start not seen in 30 s is a program that never answers, said with what it was doing.)
+	for t := time.Now(); ; {
 		if c, err := net.Dial("unix", sock); err == nil {
 			c.Close()
 			break
 		}
-		if i > 200 {
+		if time.Since(t) > 30*time.Second {
+			why := stuck(cmd.Process.Pid)
 			cmd.Process.Kill()
-			return nil, nil, fmt.Errorf("superci-layers did not answer on %s", sock)
+			return nil, nil, fmt.Errorf("superci-layers did not answer on %s in 30 s%s", sock, why)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -68,12 +72,40 @@ func start(root string, args ...string) (*grpc.ClientConn, func() error, error) 
 		go func() { done <- cmd.Wait() }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
+			why := stuck(cmd.Process.Pid)
 			cmd.Process.Kill()
-			return fmt.Errorf("superci-layers did not stop on SIGTERM")
+			return fmt.Errorf("superci-layers did not stop on SIGTERM in 30 s%s", why)
 		}
 		return nil
 	}, nil
+}
+
+// What a process that did not answer or stop was doing, and what the computer was short of then: its state, where its
+// threads wait in the kernel, the computer's pressure (CPU, I/O, memory), load and free memory.
+func stuck(pid int) string {
+	read := func(p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err.Error()
+		}
+		return strings.TrimSpace(string(b))
+	}
+	out := "\nstate: " + read(fmt.Sprintf("/proc/%d/stat", pid))
+	tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*", pid))
+	for _, task := range tasks {
+		out += fmt.Sprintf("\nthread %s (%s) waits in %s:\n%s", filepath.Base(task), read(task+"/comm"), read(task+"/wchan"), read(task+"/stack"))
+	}
+	for _, p := range []string{"cpu", "io", "memory"} {
+		out += "\npressure " + p + ": " + strings.ReplaceAll(read("/proc/pressure/"+p), "\n", "; ")
+	}
+	mem := read("/proc/meminfo")
+	for _, l := range strings.Split(mem, "\n") {
+		if strings.HasPrefix(l, "MemAvailable") || strings.HasPrefix(l, "Dirty") || strings.HasPrefix(l, "Writeback:") || strings.HasPrefix(l, "SwapFree") || strings.HasPrefix(l, "Shmem:") {
+			out += "\n" + l
+		}
+	}
+	return out + "\nload: " + read("/proc/loadavg")
 }
 
 func snapshotter(args ...string) snapshotsuite.SnapshotterFunc {
