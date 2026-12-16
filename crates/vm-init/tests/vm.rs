@@ -1038,8 +1038,8 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
 }
 
 /// An x64 job by Rosetta on a small image with nothing Rosetta's steps change (no PHP, runc, AppArmor or twins): its
-/// root made all the same, Rosetta registered again from it; each step only Rosetta has, failing in turn, said (or,
-/// Rosetta's mount in the root, left out) and the job handed over without it.
+/// root made all the same, Rosetta registered again from it; each step only Rosetta has, failing in turn: said where
+/// it is passed on, and the boot goes on without it.
 #[test]
 fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said() {
     let (Some(_), Some(mke2fs), Some(rosetta)) = (kit(), mke2fs(), rosetta()) else { return };
