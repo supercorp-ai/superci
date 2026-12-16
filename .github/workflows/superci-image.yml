@@ -17,7 +17,7 @@ env:
   # (How it is packed: a newer one copies GitHub's version again, as the packer changed what it holds.)
   SETUP: "8"
   # (How the twins are made: a newer one makes them again for each image.)
-  TWINS: "1"
+  TWINS: "2"
 jobs:
   # The twins' own programs, for arm64: the handler binfmt runs for a marked x64 file, the preload the twins run with,
   # the rustc twin. (Built on GitHub's arm64 runner, natively.)
