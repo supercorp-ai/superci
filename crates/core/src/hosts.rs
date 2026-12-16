@@ -543,13 +543,28 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
             let mb = h.room.counted_mb(size, macos, peak_mb);
             if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less_mb(size, macos, mb), ..h.clone() })).await? { lost = true; continue }
             let counted_mb = (mb < size.ram_gb as u64 * 1024).then_some(mb);
-            let offer = Offer { name: name.to_string(), job: job.to_string(), work: work.clone(), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb };
+            let mut work = work;
+            if work["jit"].is_string() {
+                if let Some(script) = work["script"].as_str() {
+                    work["script"] = with_setup_info(script, &h.machine.name, size, macos).into();
+                }
+            }
+            let offer = Offer { name: name.to_string(), job: job.to_string(), work, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb };
             store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
             return Ok(Some((h.id, h.machine.name, size)))
         }
         if !lost { return Ok(None) }
     }
     Ok(None)
+}
+
+/// Only after taking its room do we know the computer and the size. A computer's
+/// name is supplied by the host, so only a short slug may enter the boot script.
+fn with_setup_info(script: &str, computer: &str, size: Size, macos: bool) -> String {
+    let slug: String = computer.chars().take(63).map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
+    let root = if macos { "/Users/runner/actions-runner" } else { "/home/runner" };
+    let setup = format!("(root={root}; machine=self-{slug}-{}cpu-{}gb\n{})\n", size.cpu, size.ram_gb, crate::github::SETUP_INFO);
+    script.replacen("#!/bin/bash\n", &format!("#!/bin/bash\n{setup}"), 1)
 }
 
 /// How many times a job's machine is offered again when other jobs took the room it was offered first.
@@ -690,6 +705,17 @@ mod tests {
         intel.room.job_cpus = 4;
         assert_eq!(super::fit(&[linux, intel, h], &mac, 2, Some(true)).unwrap_err(),
             (false, "runs at most 1 CPU".into()));
+    }
+
+    #[test]
+    fn setup_names_the_selected_host_and_size_without_shell_syntax() {
+        let size = super::Size { cpu: 4, ram_gb: 16, disk_gb: 60, gpu: None };
+        let script = "#!/bin/bash\nrun\n";
+        let linux = super::with_setup_info(script, "kaylee-frye", size, false);
+        assert!(linux.contains("root=/home/runner; machine=self-kaylee-frye-4cpu-16gb"));
+        let mac = super::with_setup_info(script, "work $(id)\n'\"", size, true);
+        assert!(mac.contains("root=/Users/runner/actions-runner; machine=self-work---id-----4cpu-16gb"));
+        assert!(!mac.contains("$(id)") && mac.ends_with("\nrun\n"));
     }
 
     #[test]

@@ -149,7 +149,10 @@ const FULL_IMAGE: &str = r#"full_image() {
 /// `FULL_IMAGE`; a job whose image cannot be had fails saying so), else as the container's own image has it: the wrapper first (from SUPERCI_DOCKER), then the runner with
 /// its just-in-time configuration (from SUPERCI_JIT, kept off the command line). A queue with rules gives its runner a
 /// job-started hook (`SUPERCI_CHECK`, base64 of `aws::check_hook`'s script) that asks whether the job may use it.
-pub fn start() -> String { format!("{FULL_IMAGE}{PLAIN}") }
+pub fn start() -> String {
+    // The full image bind-mounts this directory at /opt/actions-runner.
+    format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=cloudflare-${{SUPERCI_SIZE:-4cpu-12gb}}\n{})\nunset SUPERCI_SIZE\n{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
+}
 
 const PLAIN: &str = r#"if [ -n "$SUPERCI_FAIL" ]; then printf '#!/bin/bash\necho %s | base64 -d\nexit 1\n' "$SUPERCI_FAIL" > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh
 elif [ -n "$SUPERCI_CHECK" ]; then echo "$SUPERCI_CHECK" | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh || exit 1; fi
@@ -157,3 +160,32 @@ unset SUPERCI_CHECK
 printf '%s' "$SUPERCI_DOCKER" | sudo tee /usr/local/bin/docker >/dev/null && sudo chmod 755 /usr/local/bin/docker
 unset SUPERCI_DOCKER
 exec /home/runner/run.sh --jitconfig "$SUPERCI_JIT""#;
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn github_sees_the_container_size_and_cpu_even_before_the_full_image_starts() {
+        let dir = std::env::temp_dir().join(format!("superci-setup-{}", crate::crypto::random_id(10)));
+        std::fs::create_dir(&dir).unwrap();
+        let start = super::start();
+        let (setup, _) = start.split_once("full_image()").unwrap();
+        let run = || std::process::Command::new("bash").args(["-ec", setup])
+            .env("SUPERCI_RUNNER_DIR", &dir).env("SUPERCI_SIZE", "2cpu-8gb").status().unwrap();
+        assert!(run().success());
+        let path = dir.join(".setup_info");
+        let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(info[0]["group"], "SuperCI: cloudflare-2cpu-8gb");
+        assert!(info[0]["detail"].as_str().unwrap().starts_with("CPU: "));
+        std::fs::remove_file(&path).unwrap();
+        // Simulate a guest that exposes its architecture but masks the CPU model.
+        let masked = format!("awk() {{ echo unknown; }}\nsysctl() {{ echo unknown; }}\nuname() {{ echo x86_64; }}\n{setup}");
+        assert!(std::process::Command::new("bash").args(["-ec", &masked])
+            .env("SUPERCI_RUNNER_DIR", &dir).status().unwrap().success());
+        let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(info[0]["detail"], "CPU: x86_64");
+        std::fs::write(&path, "existing").unwrap();
+        assert!(run().success());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "existing");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

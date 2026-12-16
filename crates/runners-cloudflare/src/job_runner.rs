@@ -53,11 +53,14 @@ fn operation(container: &Container, name: &str) -> Function {
 /// is sized for the job, from the runner image the Worker names (Cloudflare's per-container scheduling).
 async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value) -> Result<()> {
     let options = Object::new();
+    let n = |k: &str, d: u64| body[k].as_u64().unwrap_or(d) as f64;
+    let (cpu, ram) = (n("cpu", 4), n("ram_gb", 12));
     if body["gitlab"].is_object() { gitlab_options(&options, body) }
     else {
         // GitHub's runner, with Docker that works here (see superci_core::docker).
         set(&options, "entrypoint", &Array::of3(&"bash".into(), &"-c".into(), &superci_core::docker::start().into()));
         let env = Object::new();
+        set(&env, "SUPERCI_SIZE", &format!("{cpu}cpu-{ram}gb").into());
         set(&env, "SUPERCI_JIT", &jit.into());
         set(&env, "SUPERCI_DOCKER", &superci_core::docker::WRAPPER.into());
         // A failing runner (a job nothing here can run): why, for its job-started hook.
@@ -76,10 +79,9 @@ async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value
     let image = Reflect::get(container.as_ref(), &"images".into()).ok().filter(|i| i.is_object()).and_then(|i| Reflect::get(&i, &"runner".into()).ok()).filter(|i| !i.is_undefined());
     let image = image.ok_or("this Worker names no runner image: update the control plane from the dashboard")?;
     set(&options, "image", &image);
-    let n = |k: &str, d: u64| body[k].as_u64().unwrap_or(d) as f64;
     let instance = Object::new();
-    set(&instance, "vcpu", &n("cpu", 4).into());
-    set(&instance, "memoryMib", &(n("ram_gb", 12) * 1024.0).into());
+    set(&instance, "vcpu", &cpu.into());
+    set(&instance, "memoryMib", &(ram * 1024.0).into());
     set(&instance, "diskMb", &(n("disk_gb", 20) * 1000.0).into());
     set(&options, "instance", &instance);
     // A start that fails (an image or size Cloudflare refuses) says so, rather than leaving the job waiting.

@@ -21,14 +21,14 @@ const CLIENT_TYPE: &str = "9";
 /// whose version it cannot read ("Could not determine the SDK version for client type CLIENT_TYPE_LIBMODAL_GO"); a
 /// deploy creates one in a workspace that has none of SuperCI's yet. When Modal comes to stop taking a release, it says
 /// so beside its answers first (see `heard`).
-const LIBMODAL_VERSION: &str = "modal-go/0.11.1";
+const LIBMODAL_VERSION: &str = "modal-go/0.12.0";
 /// Modal's Python client the deploys run (`modal deploy` in a sandbox, and so the control plane's and launchers' own
 /// client), and the image builder version every image is built with, the deploy's and theirs (`MODAL_IMAGE_BUILDER_VERSION`):
 /// tested together. A client builds with the workspace's own version unless told, and refuses one newer than it knows,
 /// which is any new workspace's once Modal has a newer one ("This version of the modal client supports the following
 /// image builder versions": 1.6.0 in a workspace on 2026.10). Told, every workspace builds alike, however old or new.
 /// scripts/modal-drift.py holds the pair to Modal's: the version among the client's, and none newer out.
-const MODAL_CLIENT: &str = "1.6.3";
+const MODAL_CLIENT: &str = "1.7.0";
 const IMAGE_BUILDER: &str = "2026.10";
 
 /// The image `modal` runs in for a deploy: Python with Modal's client.
@@ -290,13 +290,19 @@ fn ask(client: &mut Client, flow_id: &str, wait_secret: &str, seconds: f32) -> R
     Ok((!r.timeout).then(|| Session { token_id: r.token_id, token_secret: r.token_secret, workspace: r.workspace_username }))
 }
 
+/// Each Modal deployment is a single Python file. Use the same runner command in all three.
+fn runner_source(source: &str) -> String {
+    let command = include_str!("modal_runner.py").replace("__SETUP_INFO__", superci_core::github::SETUP_INFO);
+    source.replace("# __RUNNER_COMMAND__", &command)
+}
+
 /// Deploys the launcher for one control plane (Modal's `modal deploy`, run in a sandbox in your workspace) and
 /// returns its URL. The agent trusts only that control plane (its keys pinned here).
 pub fn deploy_runners(session: &Session, plane_url: &str, plane_id: &str, keys: &serde_json::Value) -> Result<String> {
     let name = format!("superci-runners-{plane_id}");
     let trust = serde_json::json!({ "issuer": plane_url, "subject": format!("plane:{plane_id}"), "keys": keys });
     use base64::Engine;
-    let launcher = include_str!("modal_launcher.py").replace("__TRUST__", &base64::engine::general_purpose::STANDARD.encode(trust.to_string())).replace("__NAME__", &name).replace("__IMAGE_BUILDER__", IMAGE_BUILDER);
+    let launcher = runner_source(include_str!("modal_launcher.py")).replace("__TRUST__", &base64::engine::general_purpose::STANDARD.encode(trust.to_string())).replace("__NAME__", &name).replace("__IMAGE_BUILDER__", IMAGE_BUILDER);
     let suffix = modal_deploy(session, &launcher, None)?;
     Ok(format!("https://{}--{name}.{suffix}", session.workspace))
 }
@@ -307,7 +313,7 @@ pub fn deploy_runners(session: &Session, plane_url: &str, plane_id: &str, keys: 
 pub fn deploy_jobs(session: &Session, plane_id: &str, images: &std::collections::BTreeMap<String, superci_core::plane::RunnerImage>) -> Result<()> {
     use base64::Engine;
     let images: Vec<(&str, Option<&str>)> = images.values().map(|i| (i.reference.as_str(), i.modal_secret.as_deref())).collect();
-    let script = include_str!("modal_jobs.py").replace("__NAME__", &functions_app(plane_id)).replace("__IMAGE_BUILDER__", IMAGE_BUILDER).replace("__IMAGES__", &base64::engine::general_purpose::STANDARD.encode(serde_json::json!(images).to_string()));
+    let script = runner_source(include_str!("modal_jobs.py")).replace("__NAME__", &functions_app(plane_id)).replace("__IMAGE_BUILDER__", IMAGE_BUILDER).replace("__IMAGES__", &base64::engine::general_purpose::STANDARD.encode(serde_json::json!(images).to_string()));
     modal_deploy(session, &script, None).map(|_| ())
 }
 
@@ -330,7 +336,7 @@ pub const DEPLOY_STEPS: [&str; 3] = ["Building its images in your workspace", "D
 pub fn deploy_plane(session: &Session, plane_id: &str, label: &str, recreate: bool, step: &dyn Fn(usize)) -> Result<String> {
     step(0);
     let name = plane_app(plane_id);
-    let script = include_str!("modal_plane.py").replace("__NAME__", &name).replace("__PLANE_ID__", plane_id).replace("__LABEL__", label).replace("__JOBS__", &jobs_app(plane_id)).replace("__IMAGE_BUILDER__", IMAGE_BUILDER);
+    let script = runner_source(include_str!("modal_plane.py")).replace("__NAME__", &name).replace("__PLANE_ID__", plane_id).replace("__LABEL__", label).replace("__JOBS__", &jobs_app(plane_id)).replace("__IMAGE_BUILDER__", IMAGE_BUILDER);
     let deploy = if recreate {
         // (4: Modal said no sandbox runs in its app. Anything else, a failure to ask among it: side by side.)
         format!(r#"{{ python3 -c "import modal, sys; app = modal.App.lookup('{name}'); sys.exit(3 if any(True for _ in modal.Sandbox.list(app_id=app.app_id)) else 4)"; if [ $? -eq 4 ]; then modal deploy --strategy=recreate app.py; else echo 'Jobs run in its own app still: deployed side by side.'; modal deploy app.py; fi; }}"#)
@@ -722,6 +728,7 @@ mod answers {
 
 #[cfg(test)]
 mod tests {
+    use super::runner_source;
     use super::{setup_image, IMAGE_BUILDER, MODAL_CLIENT};
     /// The bytes Python's pickle (protocol 4, as Modal's client uses) gives a string, checked against Python if present.
     #[test]
@@ -751,7 +758,7 @@ mod tests {
         use std::process::{Command, Stdio};
         let python = Command::new("python3").args(["-I", "-c", include_str!("../fixtures/modal/plane-store.py")]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let Some(mut python) = python_or_skip(python) else { return };
-        python.stdin.take().unwrap().write_all(include_str!("modal_plane.py").as_bytes()).unwrap();
+        python.stdin.take().unwrap().write_all(runner_source(include_str!("modal_plane.py")).as_bytes()).unwrap();
         let out = python.wait_with_output().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ok plane store"), "{}", String::from_utf8_lossy(&out.stderr));
     }
@@ -765,7 +772,7 @@ mod tests {
         let source = format!("{}{lines}", include_str!("../fixtures/modal/harness.py"));
         let python = Command::new("python3").args(["-I", "-c", &source]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let Ok(mut python) = python else { assert!(std::env::var_os("CI").is_none(), "CI has no python3 for the Modal fixtures"); return };
-        python.stdin.take().unwrap().write_all(include_str!("modal_plane.py").as_bytes()).unwrap();
+        python.stdin.take().unwrap().write_all(runner_source(include_str!("modal_plane.py")).as_bytes()).unwrap();
         let out = python.wait_with_output().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(said), "{}", String::from_utf8_lossy(&out.stderr));
     }
@@ -791,7 +798,7 @@ mod tests {
         use std::process::{Command, Stdio};
         let python = Command::new("python3").args(["-I", "-c", include_str!("../fixtures/modal/plane-ends.py")]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let Some(mut python) = python_or_skip(python) else { return };
-        python.stdin.take().unwrap().write_all(include_str!("modal_plane.py").as_bytes()).unwrap();
+        python.stdin.take().unwrap().write_all(runner_source(include_str!("modal_plane.py")).as_bytes()).unwrap();
         let out = python.wait_with_output().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ok plane ends"), "{}", String::from_utf8_lossy(&out.stderr));
     }
@@ -804,8 +811,8 @@ mod tests {
         use base64::Engine;
         use std::io::Write;
         use std::process::{Command, Stdio};
-        let launcher = include_str!("modal_launcher.py").replace("__TRUST__", &base64::engine::general_purpose::STANDARD.encode("{}"));
-        for (kind, source) in [("launcher", launcher.as_str()), ("plane", include_str!("modal_plane.py"))] {
+        let launcher = runner_source(include_str!("modal_launcher.py")).replace("__TRUST__", &base64::engine::general_purpose::STANDARD.encode("{}"));
+        for (kind, source) in [("launcher", launcher.as_str()), ("plane", runner_source(include_str!("modal_plane.py")).as_str())] {
             let python = Command::new("python3").args(["-I", "-c", include_str!("../fixtures/modal/job-images.py"), kind]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
             let Some(mut python) = python_or_skip(python) else { return };
             python.stdin.take().unwrap().write_all(source.as_bytes()).unwrap();
@@ -823,9 +830,9 @@ mod tests {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let b64 = base64::engine::general_purpose::STANDARD;
-        let launcher = include_str!("modal_launcher.py").replace("__TRUST__", &b64.encode("{}")).replace("__NAME__", "superci-runners-abc");
-        let plane = include_str!("modal_plane.py").replace("__PLANE_ID__", "abc");
-        let jobs = include_str!("modal_jobs.py").replace("__NAME__", &super::functions_app("abc")).replace("__IMAGE_BUILDER__", IMAGE_BUILDER).replace("__IMAGES__", &b64.encode(r#"[["ghcr.io/acme/ci:1", "ghcr-read"]]"#));
+        let launcher = runner_source(include_str!("modal_launcher.py")).replace("__TRUST__", &b64.encode("{}")).replace("__NAME__", "superci-runners-abc");
+        let plane = runner_source(include_str!("modal_plane.py")).replace("__PLANE_ID__", "abc");
+        let jobs = runner_source(include_str!("modal_jobs.py")).replace("__NAME__", &super::functions_app("abc")).replace("__IMAGE_BUILDER__", IMAGE_BUILDER).replace("__IMAGES__", &b64.encode(r#"[["ghcr.io/acme/ci:1", "ghcr-read"]]"#));
         for (kind, source) in [("launcher", launcher.as_str()), ("plane", plane.as_str()), ("jobs", jobs.as_str())] {
             let python = Command::new("python3").args(["-I", "-c", include_str!("../fixtures/modal/job-functions.py"), kind]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
             let Some(mut python) = python_or_skip(python) else { return };

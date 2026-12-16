@@ -48,6 +48,16 @@ To let a coding agent move a repository's jobs (from GitHub's runners, Blacksmit
 npx skills add supercorp-ai/superci
 ```
 
+## Where did a GitHub job run?
+
+Open **Set up job** in GitHub Actions. Under the machine name, look for **SuperCI** and expand it to see the CPU model or architecture the job sees. The heading shows the machine that took the job, even when the first provider had no room.
+
+- `cloudflare-4cpu-12gb` or `modal-2cpu-8gb` for a container, `modal-function` for a Modal Function
+- `aws-us-east-1-c8a.xlarge` for an EC2 instance
+- `self-buildbox-4cpu-16gb` for a VM on your own computer. The computer’s name is visible to anyone who can read the job log.
+
+SuperCI leaves an image’s existing setup information intact. It skips the extra details when the EC2 startup script would exceed 16 KiB.
+
 ## How it is put together
 
 - **The dashboard** (`crates/cli`) runs on your computer. It deploys and updates everything else with SuperCI's own sign-ins to your clouds, kept in `~/.superci` (it reads no other tool's credentials), by workspace when you look after several CIs from one computer; everything it does is also a command on the same sign-ins, for scripts and coding agents (`superci status --json`, `superci planes update`, `superci runners update aws --max-jobs=20`; `superci` alone lists them), and `superci logout` removes them.

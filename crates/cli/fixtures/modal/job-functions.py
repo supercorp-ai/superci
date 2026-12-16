@@ -62,7 +62,8 @@ if kind == "jobs":
     ns["time"] = mock.Mock(time=lambda: 1_790_000_000, sleep=lambda s: None, monotonic=lambda: clock[0])
     notice = "https://plane.example/interrupted?runner=superci-abc-7&t=0123456789abcdef"
     assert ns["run_job"]("J", None, notice) == {"exit": 0}
-    ns["subprocess"].Popen.assert_called_once_with(["/home/runner/run.sh", "--jitconfig", "J"], cwd="/home/runner", start_new_session=True)
+    ns["subprocess"].Popen.assert_called_once_with(ns["runner_command"]("J"), cwd="/home/runner", start_new_session=True)
+    assert "machine=modal-function" in ns["runner_command"]("J")[2]
     assert told == []
     assert ns["run_job"]("J", None, notice) == {"preempted": True}
     assert ns["subprocess"].Popen.call_count == 1, "no runner started again"
@@ -212,10 +213,11 @@ modal.Sandbox.create.aio.assert_not_called()
 asyncio.run(started(check="Q0hFQ0s="))
 modal.Function.from_name.return_value.with_options.return_value.spawn.aio.assert_called_once_with("J", None, "https://plane.example/interrupted?runner=r&t=t", "Q0hFQ0s=")
 checked = ns["runner_command"]("J", None, "Q0hFQ0s=")
-assert checked[:2] == ["bash", "-c"] and "echo Q0hFQ0s= | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh exec /home/runner/run.sh --jitconfig J" == checked[2], checked
+assert checked[:2] == ["bash", "-c"] and checked[4:] == ["J", "Q0hFQ0s="]
+assert "export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh || exit 1" in checked[2]
 failing = ns["runner_command"]("J", "V0hZ", "Q0hFQ0s=")
 assert "superci-fail.sh" in failing[2] and "superci-check.sh" not in failing[2], failing
-assert ns["runner_command"]("J") == ["/home/runner/run.sh", "--jitconfig", "J"]
+assert ns["runner_command"]("J")[2].endswith('exec /home/runner/run.sh --jitconfig "$1"')
 # A Function not deployed: the job is told how to deploy it.
 said = asyncio.run(started(NotFoundError("Function not found")))
 assert said["error"].startswith("Modal refused: no Function run in the app superci-functions-abc") and "`superci runners create modal`" in said["error"] and said.get("status", 400) == 400, said
