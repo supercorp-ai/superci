@@ -189,7 +189,8 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let told = stop.clone();
     std::thread::spawn(move || {
-        let mut offered = false;
+        // (An x64 job: offered once too as soon as there is room for a job, before its disk is made, and refused.)
+        let (mut offered, mut early) = (false, false);
         for mut c in listener.incoming().flatten() {
             let (mut got, mut buf) = (vec![], [0u8; 4096]);
             let asked = loop {
@@ -203,8 +204,8 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
             };
             let asked: serde_json::Value = serde_json::from_str(&asked).unwrap_or_default();
             let said = if told.load(Ordering::SeqCst) { serde_json::json!({ "stop": [work["name"]] }) }
-                // (An x64 job once the computer says it takes them.)
                 else if !offered && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 && (work["work"]["arch"] != "x64" || asked["room"]["x64"] == true) { offered = true; serde_json::json!({ "work": [work.clone()] }) }
+                else if !early && work["work"]["arch"] == "x64" && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 { early = true; serde_json::json!({ "work": [work.clone()] }) }
                 else { serde_json::json!({}) };
             let said = said.to_string();
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len()).as_bytes());
@@ -620,14 +621,31 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
         php=$(cat /etc/php/8.5/cli/conf.d/99-rosetta.ini) runc=$([ -x /usr/local/sbin/runc ] && echo hook) apparmor=$(grep -c /run/rosetta/ /etc/apparmor.d/abstractions/base.d/rosetta) \
         mem=$([ -e /dev/mem ] && echo there || echo gone) services=$(grep -c MemoryDenyWriteExecute=no /run/systemd/system/service.d/rosetta.conf) \
         natively=$(ls /run/rosetta-stand-in | wc -l | tr -d ' ' | sed 's/^0$/none/;s/^[1-9][0-9]*$/yes/')\"";
-    let (plane, _stop) = offering(serde_json::json!({ "name": "x", "work": { "script": script, "title": "x64 (1)", "max_minutes": 5, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("x64");
-    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let (mut service, rx) = serving_with(&plane, &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &["--macos-jobs=0", "--x64-jobs=true"],
-        &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_REGISTRY", &registry), ("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap())]);
+    let free = folder.join("free-gb");
+    std::fs::write(&free, "200").unwrap();
+    let joined = |plane: &str| std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let serving = |args: &[&str]| serving_with("http://127.0.0.1:9", &folder, Some(&kit), 4, "ghcr.io/actions/actions-runner:latest", &[&["--macos-jobs=0"][..], args].concat(),
+        &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_REGISTRY", &registry), ("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
     let builders = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<Vec<_>>().join("\n");
+    // The job image's disk first (here by a service taking no x64 jobs yet, its CI not answering).
+    joined("http://127.0.0.1:9");
+    let (mut service, rx) = serving(&[]);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(420))));
     assert_eq!(made.as_deref().unwrap_or("none"), "The job image's disk is made.", "{}", builders(&folder.join("disks")));
+    let _ = service.kill();
+    let _ = service.wait();
+    // Taking x64 jobs, too little room for their disk: not made, said; made once there is more.
+    std::fs::write(&free, "11").unwrap();
+    let (plane, _stop) = offering(serde_json::json!({ "name": "x", "work": { "script": script, "title": "x64 (1)", "max_minutes": 5, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    joined(&plane);
+    let (mut service, rx) = serving(&["--x64-jobs=true"]);
+    assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(60)), "The job image's disk is made.");
+    let short = line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(60));
+    assert!(short.starts_with("The x64 jobs' image's disk was not made: ") && short.contains("Free some room"), "{short}");
+    std::fs::write(&free, "200").unwrap();
+    // (An x64 job offered while it is made: refused, its CI told why.)
+    assert_eq!(line_with(&rx, "Job x", Duration::from_secs(30)), "Job x not started: its x64 image is still being made.");
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(420))));
     assert_eq!(made.as_deref().unwrap_or("none"), "The x64 jobs' image's disk is made.", "{}", builders(&folder.join("x64/disks")));
     // (Its own folder: its disk (booting with systemd), its kernel beside it.)
