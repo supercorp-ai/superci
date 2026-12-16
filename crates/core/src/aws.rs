@@ -1672,7 +1672,9 @@ chmod 755 /tmp/superci-history.sh
 /// How an AWS machine starts its runner as the runner's user, and how a VM does (`vm_script`).
 const RUN_AS_RUNNER: &str = "sudo -u runner -H ";
 const DOCKER_GROUP: &str = "usermod -aG docker runner";
-const VM_NAME: &str = r#"grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
+// (Not for a VM named localhost: 127.0.1.1 would then be localhost, where nothing listens, and a job's own server on
+// localhost would be refused. Its hosts file has localhost already.)
+const VM_NAME: &str = r#"[ "$(hostname)" = localhost ]||grep -q " $(hostname)$" /etc/hosts||echo "127.0.1.1 $(hostname)">>/etc/hosts"#;
 
 /// How a computer's job's VM starts Docker: with the computer's mirror for Docker Hub. Where its image's systemd runs,
 /// systemd started Docker already, with the mirror superci-init wrote in. Else there is no systemd to bring it up at
