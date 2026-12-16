@@ -103,15 +103,23 @@ mod linux {
     pub static ROSETTA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// Rosetta, where the computer shares it (tag `rosetta`, a Mac's x64 job): registered for x64 programs.
     fn rosetta() -> Option<String> {
-        let mount = |what: &str, at: &str, kind: &str, flags| {
-            let _ = std::fs::create_dir_all(at);
-            let (w, a, k) = (CString::new(what).ok()?, CString::new(at).ok()?, CString::new(kind).ok()?);
+        let mount = |what: &std::ffi::CStr, at: &std::ffi::CStr, kind: &std::ffi::CStr, flags| {
+            let _ = std::fs::create_dir_all(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(at.to_bytes()));
             // SAFETY: mount(2) with valid strings.
-            (unsafe { libc::mount(w.as_ptr(), a.as_ptr(), k.as_ptr(), flags, std::ptr::null()) } == 0).then_some(())
+            (unsafe { libc::mount(what.as_ptr(), at.as_ptr(), kind.as_ptr(), flags, std::ptr::null()) } == 0).then_some(())
         };
-        mount("rosetta", "/rosetta", "virtiofs", libc::MS_RDONLY)?;
-        let _ = mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0);
-        Some(match std::fs::write("/proc/sys/fs/binfmt_misc/register", ROSETTA_ENTRY) { Ok(()) => { ROSETTA.store(true, std::sync::atomic::Ordering::Relaxed); "registered".into() } Err(e) => format!("not registered: {e}") })
+        mount(c"rosetta", c"/rosetta", c"virtiofs", libc::MS_RDONLY)?;
+        let _ = mount(c"binfmt_misc", c"/proc/sys/fs/binfmt_misc", c"binfmt_misc", 0);
+        let said = register(ROSETTA_ENTRY);
+        ROSETTA.store(said == REGISTERED, std::sync::atomic::Ordering::Relaxed);
+        Some(said)
+    }
+
+    /// What registering a binfmt_misc entry says.
+    const REGISTERED: &str = "registered";
+    /// A binfmt_misc entry registered: what that says (`REGISTERED`, or why not).
+    pub fn register(entry: &str) -> String {
+        match std::fs::write("/proc/sys/fs/binfmt_misc/register", entry) { Ok(()) => REGISTERED.into(), Err(e) => format!("not registered: {e}") }
     }
 
     /// How a job ended, as superci-init says it (systemd's unit for it says it so too).
@@ -455,15 +463,13 @@ mod disks {
                     let _ = mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, "");
                     let _ = std::fs::write("/proc/sys/fs/binfmt_misc/rosetta", "-1");
                     let entry = crate::linux::ROSETTA_ENTRY.replace("/rosetta/rosetta", "/run/rosetta/rosetta");
-                    if let Err(e) = std::fs::write("/proc/sys/fs/binfmt_misc/register", entry) { println!("rosetta: not registered in the root: {e}") }
+                    println!("rosetta in the root: {}", crate::linux::register(&entry));
                 }
                 // (The twins (arm64 builds of the image's short-lived tools, its twins layer). What they work out on first use (x64 cpuinfo as Rosetta shows it, what -march=native
                 // is) goes in /run/twin, for any user; their entry is matched only for files marked.)
                 let _ = std::fs::create_dir_all("/run/twin");
                 let _ = std::fs::set_permissions("/run/twin", std::os::unix::fs::PermissionsExt::from_mode(0o1777));
-                if Path::new("/.twin/handler").exists() {
-                    if let Err(e) = std::fs::write("/proc/sys/fs/binfmt_misc/register", crate::linux::TWIN_ENTRY) { println!("twins: not registered: {e}") }
-                }
+                if Path::new("/.twin/handler").exists() { println!("twins: {}", crate::linux::register(crate::linux::TWIN_ENTRY)) }
             }
             // The runner starts through runuser. Load the image's /etc/environment for that user session.
             let pam = Path::new("/etc/pam.d/runuser");

@@ -331,8 +331,11 @@ fn a_job_of(kit: &Path, envs: &[(&str, &str)], x64: bool) -> String {
     let ci = PathBuf::from(std::env::var("SUPERCI_VM_KIT").unwrap());
     std::fs::copy(ci.join("vmlinuz"), dir.join("image.raw.kernel/vmlinuz")).unwrap();
     std::fs::copy(ci.join("modules/overlay.ko.zst"), dir.join("image.raw.kernel/modules/overlay.ko.zst")).unwrap();
+    // (An x64 job's: virtiofs too, for its Rosetta's share; binfmt_misc not, so Rosetta cannot be registered. Its time
+    // a minute, so it comes up so far: its disk, no image's, ends it.)
+    if x64 { std::fs::copy(ci.join("rosetta-modules/virtiofs.ko.zst"), dir.join("image.raw.kernel/modules/virtiofs.ko.zst")).unwrap(); }
     // (With its cache node and Docker Hub mirror, as the service gives them.)
-    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": 0, "script": "true", "cpu": 1, "memory_mb": 256,
+    std::fs::write(dir.join("job.json"), serde_json::json!({ "disk": image, "disk_gb": 1, "max_minutes": u64::from(x64), "script": "true", "cpu": 1, "memory_mb": 256,
         "plane": "http://127.0.0.1:9", "cache": dir.join("cache"), "cache_gb": 1, "registry": dir.join("registry"), "x64": x64 }).to_string()).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", dir.display()), &format!("--kit={}", kit.display())])
         .env_remove("SUPERCI_HOST_ROSETTA").envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -340,7 +343,7 @@ fn a_job_of(kit: &Path, envs: &[(&str, &str)], x64: bool) -> String {
     while c.try_wait().unwrap().is_none() && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)) }
     let _ = c.kill();
     let out = c.wait_with_output().unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr) + &std::fs::read_to_string(dir.join("console.log")).unwrap_or_default()
 }
 
 #[test]
@@ -357,10 +360,15 @@ fn a_jobs_vm_past_its_longest_time_is_ended_and_each_step_of_starting_one_failin
     // An x64 job (a Mac's, by Rosetta): refused where there is no Rosetta, and where its share's server does not start.
     let said = a_job_of(&kit, &[], true);
     assert!(said.contains("Rosetta runs on a Mac only"), "{said}");
-    let rosetta = temp("no-virtiofsd");
-    std::fs::write(rosetta.join("rosetta"), "").unwrap();
-    let said = a_job_of(&kit, &[("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap())], true);
+    let lone = temp("no-virtiofsd");
+    std::fs::write(lone.join("rosetta"), "").unwrap();
+    let said = a_job_of(&kit, &[("SUPERCI_HOST_ROSETTA", lone.to_str().unwrap())], true);
     assert!(said.contains("virtiofsd: "), "{said}");
+    // Its Rosetta shared, binfmt_misc not in its kernel: not registered, said.
+    if let Some(rosetta) = rosetta() {
+        let said = a_job_of(&kit, &[("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap())], true);
+        assert!(said.contains("rosetta: not registered: "), "{said}");
+    }
     // A folder with no job in it: said.
     let out = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["job", &format!("--dir={}", temp("nojob").display()), &format!("--kit={}", kit.display())]).output().unwrap();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no job.json"), "{out:?}");
@@ -553,6 +561,24 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
     assert!(!console.contains("systemd from here on") && console.contains("pid1=") && !console.contains("pid1=systemd"), "{console}");
 }
 
+/// A stand-in for a Mac's Rosetta (`SUPERCI_HOST_ROSETTA`): its folder, with the stand-in built static and marked as
+/// neither Rosetta's entry nor the twins' matches (`fixtures/rosetta-stand-in.c`), and Ubuntu's virtiofsd beside it.
+/// None where there is no virtiofsd (then skipped, unless this run skips nothing).
+fn rosetta() -> Option<PathBuf> {
+    let Some(virtiofsd) = ["/usr/libexec/virtiofsd", "/usr/lib/qemu/virtiofsd", "/usr/bin/virtiofsd"].into_iter().find(|p| Path::new(p).exists()) else {
+        if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no virtiofsd here, and this run skips nothing") }
+        return None;
+    };
+    let dir = temp("rosetta");
+    let built = Command::new("cc").args(["-static", "-O2", "-o"]).arg(dir.join("rosetta")).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rosetta-stand-in.c")).status();
+    assert!(built.is_ok_and(|s| s.success()), "the Rosetta stand-in was not built");
+    let mut bytes = std::fs::read(dir.join("rosetta")).unwrap();
+    bytes[8] = 2;
+    std::fs::write(dir.join("rosetta"), bytes).unwrap();
+    std::os::unix::fs::symlink(virtiofsd, dir.join("virtiofsd")).unwrap();
+    Some(dir)
+}
+
 /// A Mac with Apple silicon's x64 jobs, on this x64 computer taken for one (`SUPERCI_HOST_OS=macos`,
 /// `SUPERCI_HOST_ARCH=arm64`), its Rosetta a stand-in (`SUPERCI_HOST_ROSETTA`: a program run for every x64 program as
 /// Rosetta is, which runs it natively, shared by virtiofsd): the x64 jobs' disk is made after the job image's, of the
@@ -561,20 +587,7 @@ fn an_image_that_boots_with_systemd_gets_a_disk_of_its_own_and_its_jobs_boot_so(
 /// hook, AppArmor's rule, no /dev/mem, the twins' entry, and services allowed memory both written and run.
 #[test]
 fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
-    let (Some(kit), Some((layer, digest))) = (kit(), systemd_layer()) else { return };
-    // (Its Rosetta: the stand-in, built static and marked as neither Rosetta's entry nor the twins' matches, and Ubuntu's
-    // virtiofsd beside it.)
-    let rosetta = temp("rosetta");
-    let built = Command::new("cc").args(["-static", "-O2", "-o"]).arg(rosetta.join("rosetta")).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rosetta-stand-in.c")).status();
-    assert!(built.is_ok_and(|s| s.success()), "the Rosetta stand-in was not built");
-    let mut bytes = std::fs::read(rosetta.join("rosetta")).unwrap();
-    bytes[8] = 2;
-    std::fs::write(rosetta.join("rosetta"), bytes).unwrap();
-    let Some(virtiofsd) = ["/usr/libexec/virtiofsd", "/usr/lib/qemu/virtiofsd", "/usr/bin/virtiofsd"].into_iter().find(|p| Path::new(p).exists()) else {
-        if std::env::var_os("SUPERCI_NO_SKIPS").is_some() { panic!("no virtiofsd here, and this run skips nothing") }
-        return;
-    };
-    std::os::unix::fs::symlink(virtiofsd, rosetta.join("virtiofsd")).unwrap();
+    let (Some(kit), Some((layer, digest)), Some(rosetta)) = (kit(), systemd_layer(), rosetta()) else { return };
     // The image (amd64 in its index, booting with systemd: Docker's runc in it) with PHP's and AppArmor's folders, and
     // its twins (their handler), made by its CI and named by its amd64 build's digest.
     let layer_of = |files: &[(&str, &str, u32)]| {
@@ -655,6 +668,7 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     assert_eq!(line_with(&rx, "Job x", Duration::from_secs(30)), "Job x started.");
     let console = || std::fs::read_to_string(folder.join("jobs/habc-x/console.log")).unwrap_or_default();
     until(Duration::from_secs(180), "the x64 job did not say", || console().contains("natively="), console);
+    assert!(["rosetta: registered", "rosetta in the root: registered", "twins: registered"].iter().all(|l| console().contains(l)), "{}", console());
     assert!(console().contains("pid1=systemd rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=1 natively=yes"), "{}", console());
     let _ = service.kill();
     let _ = service.wait();
