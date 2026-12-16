@@ -63,7 +63,7 @@ if kind == "jobs":
     notice = "https://plane.example/interrupted?runner=superci-abc-7&t=0123456789abcdef"
     assert ns["run_job"]("J", None, notice) == {"exit": 0}
     ns["subprocess"].Popen.assert_called_once_with(ns["runner_command"]("J"), cwd="/home/runner", start_new_session=True)
-    assert "machine=modal-function" in ns["runner_command"]("J")[2]
+    assert "machine='Modal Functions'" in ns["runner_command"]("J")[2]
     assert told == []
     assert ns["run_job"]("J", None, notice) == {"preempted": True}
     assert ns["subprocess"].Popen.call_count == 1, "no runner started again"

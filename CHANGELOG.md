@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+- A GitHub job's **Set up job** log says where SuperCI ran it, under the machine name: `SuperCI: AWS c7i.xlarge, us-east-1`, `SuperCI: Cloudflare, 4 CPU, 12 GB`, `SuperCI: Modal, 2 CPU, 8 GB`, `SuperCI: Modal Functions` or `SuperCI: your computer, 4 CPU, 16 GB` (never the computer's name), with the CPU the job sees. Thanks @nathanpalmer, who wrote it (#122).
+
 ## 0.25.0 — 2026-12-17
 - A Mac with Apple silicon can take x64 Linux jobs too, as GitHub's `ubuntu-latest` runs them: turn on "x64 Linux jobs too" in SuperCI for Mac's settings (`superci-host serve --x64-jobs=true`). The Mac makes a second disk from the image's x64 build and boots those jobs with Apple's Rosetta, so they see an x64 machine (`uname -m`, `dpkg --print-architecture`, `RUNNER_ARCH`) with the image's x64 tools. Short-lived tools and compilers run as arm64 builds at the same versions (the image's *twins*, made by SuperCI's image build with each image and pulled with it): coreutils, bash, git, make, tar, gcc and binutils, Rust's rustc (which still builds for x86_64) and Go. A Rust build or a C project's `make` runs about as fast as on GitHub's x64 runner, often faster; what stays on Rosetta (Node, Python, Java, Docker's containers) runs at about Rosetta's speed. The second disk is about as big as the first (32 GB for the full image). Only x64 jobs go there; a Mac without the setting takes none, as before. Docker works in x64 jobs, service containers too, and Ubuntu 26.04 containers' `tar` works there although Rosetta lacks the system call it uses (`openat2`).
 - Ubuntu 24.04 images (`--image=full24`) get their disk made on your own computers. GitHub's 24.04 kernel keeps its modules under `/lib/modules` in Ubuntu's packages, where SuperCI did not look, so the disk was not made ("has not all of kernel/fs/overlayfs/overlay.ko.zst").

@@ -151,7 +151,7 @@ const FULL_IMAGE: &str = r#"full_image() {
 /// job-started hook (`SUPERCI_CHECK`, base64 of `aws::check_hook`'s script) that asks whether the job may use it.
 pub fn start() -> String {
     // The full image bind-mounts this directory at /opt/actions-runner.
-    format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=cloudflare-${{SUPERCI_SIZE:-4cpu-12gb}}\n{})\nunset SUPERCI_SIZE\n{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
+    format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=\"Cloudflare, ${{SUPERCI_SIZE:-4 CPU, 12 GB}}\"\n{})\nunset SUPERCI_SIZE\n{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
 }
 
 const PLAIN: &str = r#"if [ -n "$SUPERCI_FAIL" ]; then printf '#!/bin/bash\necho %s | base64 -d\nexit 1\n' "$SUPERCI_FAIL" > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh
@@ -170,11 +170,11 @@ mod tests {
         let start = super::start();
         let (setup, _) = start.split_once("full_image()").unwrap();
         let run = || std::process::Command::new("bash").args(["-ec", setup])
-            .env("SUPERCI_RUNNER_DIR", &dir).env("SUPERCI_SIZE", "2cpu-8gb").status().unwrap();
+            .env("SUPERCI_RUNNER_DIR", &dir).env("SUPERCI_SIZE", "2 CPU, 8 GB").status().unwrap();
         assert!(run().success());
         let path = dir.join(".setup_info");
         let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(info[0]["group"], "SuperCI: cloudflare-2cpu-8gb");
+        assert_eq!(info[0]["group"], "SuperCI: Cloudflare, 2 CPU, 8 GB");
         assert!(info[0]["detail"].as_str().unwrap().starts_with("CPU: "));
         std::fs::remove_file(&path).unwrap();
         // Simulate a guest that exposes its architecture but masks the CPU model.

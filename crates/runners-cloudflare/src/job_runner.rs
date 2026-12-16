@@ -60,7 +60,7 @@ async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value
         // GitHub's runner, with Docker that works here (see superci_core::docker).
         set(&options, "entrypoint", &Array::of3(&"bash".into(), &"-c".into(), &superci_core::docker::start().into()));
         let env = Object::new();
-        set(&env, "SUPERCI_SIZE", &format!("{cpu}cpu-{ram}gb").into());
+        set(&env, "SUPERCI_SIZE", &format!("{cpu} CPU, {ram} GB").into());
         set(&env, "SUPERCI_JIT", &jit.into());
         set(&env, "SUPERCI_DOCKER", &superci_core::docker::WRAPPER.into());
         // A failing runner (a job nothing here can run): why, for its job-started hook.

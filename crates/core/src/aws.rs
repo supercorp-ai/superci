@@ -1589,14 +1589,14 @@ fn launch_script(script: &str, region: &str) -> String {
   if (!(Test-Path .setup_info)) {{
     $kind = (Get-CimInstance Win32_ComputerSystem).Model
     $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
-    ConvertTo-Json -InputObject @(@{{group="SuperCI: aws-{region}-$kind";detail="CPU: $cpu"}}) | Set-Content .setup_info -Encoding UTF8
+    ConvertTo-Json -InputObject @(@{{group="SuperCI: AWS $kind, {region}";detail="CPU: $cpu"}}) | Set-Content .setup_info -Encoding UTF8
   }}
 }} catch {{ }}
 "#))
     } else {
         ("cd /home/runner && ", format!(r#"(root=/home/runner
 kind=$(tr -cd 'A-Za-z0-9.-' </sys/class/dmi/id/product_name 2>/dev/null)
-machine=aws-{region}${{kind:+-$kind}}
+machine="AWS${{kind:+ $kind}}, {region}"
 {})
 "#, crate::github::SETUP_INFO))
     };
@@ -1804,7 +1804,7 @@ mod tests {
         for os in ["linux", "windows"] {
             let original = runner_user_data_for(&job, 60, os, None).unwrap();
             let script = launch_script(&original, "us-east-1");
-            assert!(script.contains("aws-us-east-1") && script.contains(if os == "linux" { "product_name" } else { "Win32_ComputerSystem" }));
+            assert!(script.contains(", us-east-1") && script.contains(if os == "linux" { "product_name" } else { "Win32_ComputerSystem" }));
             assert!(script.find(".setup_info").unwrap() < script.find("--jitconfig abc").unwrap());
             assert_eq!(launch_script(&original, "bad region"), compact(&original));
             let large = original.replace("--jitconfig abc", &format!("--jitconfig {}", "A".repeat(16_000)));

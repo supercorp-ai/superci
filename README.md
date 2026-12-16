@@ -50,13 +50,13 @@ npx skills add supercorp-ai/superci
 
 ## Where did a GitHub job run?
 
-Open **Set up job** in GitHub Actions. Under the machine name, look for **SuperCI** and expand it to see the CPU model or architecture the job sees. The heading shows the machine that took the job, even when the first provider had no room.
+Open **Set up job** in the job's log. Under the machine name, **SuperCI** says what took the job, even when the first place in your order had no room; open it to see the CPU the job sees:
 
-- `cloudflare-4cpu-12gb` or `modal-2cpu-8gb` for a container, `modal-function` for a Modal Function
-- `aws-us-east-1-c8a.xlarge` for an EC2 instance
-- `self-buildbox-4cpu-16gb` for a VM on your own computer. The computer’s name is visible to anyone who can read the job log.
+- `SuperCI: Cloudflare, 4 CPU, 12 GB` or `SuperCI: Modal, 2 CPU, 8 GB` for a container, `SuperCI: Modal Functions` for a Modal Function
+- `SuperCI: AWS c7i.xlarge, us-east-1` for an AWS machine
+- `SuperCI: your computer, 4 CPU, 16 GB` for a job on your own computers (never the computer's name: a log may be public)
 
-SuperCI leaves an image’s existing setup information intact. It skips the extra details when the EC2 startup script would exceed 16 KiB.
+An image's own setup information is left as it is.
 
 ## How it is put together
 

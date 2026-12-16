@@ -546,7 +546,7 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
             let mut work = work;
             if work["jit"].is_string() {
                 if let Some(script) = work["script"].as_str() {
-                    work["script"] = with_setup_info(script, &h.machine.name, size, macos).into();
+                    work["script"] = with_setup_info(script, size, macos).into();
                 }
             }
             let offer = Offer { name: name.to_string(), job: job.to_string(), work, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb };
@@ -558,12 +558,10 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     Ok(None)
 }
 
-/// Only after taking its room do we know the computer and the size. A computer's
-/// name is supplied by the host, so only a short slug may enter the boot script.
-fn with_setup_info(script: &str, computer: &str, size: Size, macos: bool) -> String {
-    let slug: String = computer.chars().take(63).map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
+/// Only after taking its room is the size known. The computer's name stays out: a job's log may be public.
+fn with_setup_info(script: &str, size: Size, macos: bool) -> String {
     let root = if macos { "/Users/runner/actions-runner" } else { "/home/runner" };
-    let setup = format!("(root={root}; machine=self-{slug}-{}cpu-{}gb\n{})\n", size.cpu, size.ram_gb, crate::github::SETUP_INFO);
+    let setup = format!("(root={root}; machine='your computer, {} CPU, {} GB'\n{})\n", size.cpu, size.ram_gb, crate::github::SETUP_INFO);
     script.replacen("#!/bin/bash\n", &format!("#!/bin/bash\n{setup}"), 1)
 }
 
@@ -708,14 +706,12 @@ mod tests {
     }
 
     #[test]
-    fn setup_names_the_selected_host_and_size_without_shell_syntax() {
+    fn setup_says_the_size_and_never_the_computers_name() {
         let size = super::Size { cpu: 4, ram_gb: 16, disk_gb: 60, gpu: None };
         let script = "#!/bin/bash\nrun\n";
-        let linux = super::with_setup_info(script, "kaylee-frye", size, false);
-        assert!(linux.contains("root=/home/runner; machine=self-kaylee-frye-4cpu-16gb"));
-        let mac = super::with_setup_info(script, "work $(id)\n'\"", size, true);
-        assert!(mac.contains("root=/Users/runner/actions-runner; machine=self-work---id-----4cpu-16gb"));
-        assert!(!mac.contains("$(id)") && mac.ends_with("\nrun\n"));
+        let linux = super::with_setup_info(script, size, false);
+        assert!(linux.contains("root=/home/runner; machine='your computer, 4 CPU, 16 GB'") && linux.ends_with("\nrun\n"));
+        assert!(super::with_setup_info(script, size, true).contains("root=/Users/runner/actions-runner;"));
     }
 
     #[test]
