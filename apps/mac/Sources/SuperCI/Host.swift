@@ -117,6 +117,7 @@ struct Status: Decodable {
     let running: [Job]?
     let image: Making?
     let macos_image: Making?
+    let x64_image: Making?
 }
 
 /// `joining.json`: a join under way (its code) or refused (why), as superci-host writes it.
@@ -247,6 +248,8 @@ struct Settings: Equatable {
     var totalDiskGB: Int
     /// The most jobs' caches and artifacts may keep, in GB; 0: automatic (up to half the free disk, 30 GB left free).
     var cacheGB: Int = 0
+    /// x64 Linux jobs too, run by Rosetta, on the image's x64 build (a disk of its own).
+    var x64Jobs: Bool = false
 
     var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
     var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
@@ -284,14 +287,14 @@ struct Settings: Equatable {
                         memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
                         diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
                         totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))),
-                        cacheGB: min(1000, max(0, int("cacheGB", 0))))
+                        cacheGB: min(1000, max(0, int("cacheGB", 0))), x64Jobs: d.bool(forKey: "x64Jobs"))
     }
 
     func save(_ d: UserDefaults = .standard) {
         d.set(totalDiskGB, forKey: "totalDiskGB")
         d.set(total.cpus, forKey: "totalCPUs")
         d.set(total.memoryGB, forKey: "totalMemoryGB")
-        d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim"); d.set(cacheGB, forKey: "cacheGB")
+        d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim"); d.set(cacheGB, forKey: "cacheGB"); d.set(x64Jobs, forKey: "x64Jobs")
     }
 
     var flags: [String] {
@@ -303,6 +306,6 @@ struct Settings: Equatable {
         return ["--github-sizing=true", "--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
                 "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(jobs)",
                 "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)",
-                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"] + (cacheGB > 0 ? ["--cache-gb=\(cacheGB)"] : [])
+                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"] + (cacheGB > 0 ? ["--cache-gb=\(cacheGB)"] : []) + (x64Jobs ? ["--x64-jobs=true"] : [])
     }
 }

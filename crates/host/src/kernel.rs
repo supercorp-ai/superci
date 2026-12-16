@@ -39,6 +39,11 @@ const PINS: [(u32, &str, &str, &str, &str); 2] = [
 const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst"];
 #[cfg(target_arch = "aarch64")]
 const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst", "kernel/drivers/rtc/rtc-pl031.ko.zst"];
+/// Modules taken too where the kernel has them as modules (else built in): binfmt_misc and virtiofs, for Rosetta (a
+/// Mac's x64 jobs), a virtiofs share registered for x64 programs (on x64, the host tests' stand-in for it). Which were
+/// taken, kept beside them (`OPTIONAL_FILE`).
+const OPTIONAL: &[&str] = &["kernel/fs/binfmt_misc.ko.zst", "kernel/fs/fuse/virtiofs.ko.zst"];
+const OPTIONAL_FILE: &str = "optional";
 
 /// The kernel an image of this Ubuntu release boots (one not known: the newest's, as `ubuntu-latest`). (A debug build
 /// may be given another, for its tests: `SUPERCI_HOST_KERNEL`, `version build sha256 sha256`.)
@@ -134,7 +139,7 @@ pub fn beside(disk: &Path) -> PathBuf {
 /// framework and Cloud Hypervisor boot it so), and `modules/`.
 pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
     // (Kept with every module taken now: one kept with fewer, as an earlier build took, made again.)
-    if at.join("vmlinuz").is_file() && FIRST.iter().all(|m| at.join("modules").join(m.rsplit('/').next().unwrap_or(m)).is_file()) { return Ok(()) }
+    if at.join("vmlinuz").is_file() && at.join("modules").join(OPTIONAL_FILE).is_file() && FIRST.iter().all(|m| at.join("modules").join(m.rsplit('/').next().unwrap_or(m)).is_file()) { return Ok(()) }
     let mut part = at.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -166,16 +171,19 @@ fn made(pin: &Pin, blobs: &Path, part: &Path) -> Result<(), String> {
         kernel = plain;
     }
     std::fs::write(part.join("vmlinuz"), &kernel).step().map_err(|e| e.to_string())?;
-    let mut found = 0;
+    let mut found: Vec<&str> = vec![];
+    // (Under /usr/lib/modules in 26.04's packages, /lib/modules in 24.04's.)
+    let module_of = |path: &str| path.strip_prefix("usr/").unwrap_or(path).strip_prefix(&format!("lib/modules/{}/", pin.version)).map(str::to_string);
     files(&blob(modules), &modules_file, |path, r| {
-        let Some(m) = FIRST.iter().find(|m| path == format!("usr/lib/modules/{}/{m}", pin.version)) else { return Ok(false) };
+        let Some(m) = module_of(path).and_then(|p| FIRST.iter().chain(OPTIONAL).find(|m| **m == p).copied()) else { return Ok(false) };
         let mut out = std::fs::File::create(part.join("modules").join(m.rsplit('/').next().unwrap_or(m))).step().map_err(|e| e.to_string())?;
         std::io::copy(r, &mut out).step().map_err(|e| format!("{modules_file}: {e}"))?;
-        found += 1;
-        Ok(found == FIRST.len())
+        found.push(m);
+        Ok(found.len() == FIRST.len() + OPTIONAL.len())
     })?;
-    if found < FIRST.len() { return Err(format!("{modules_file} has not all of {}", FIRST.join(", "))) }
-    Ok(())
+    if !FIRST.iter().all(|m| found.contains(m)) { return Err(format!("{modules_file} has not all of {}", FIRST.join(", "))) }
+    let taken: Vec<&str> = OPTIONAL.iter().filter(|m| found.contains(m)).map(|m| m.rsplit('/').next().unwrap_or(m)).collect();
+    std::fs::write(part.join("modules").join(OPTIONAL_FILE), taken.join("\n")).step().map_err(|e| e.to_string())
 }
 
 /// Each file of a Debian package (its `data.tar`, plain as Ubuntu's kernel packages have it), by its path without the

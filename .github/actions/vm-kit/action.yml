@@ -3,7 +3,8 @@ description: >
   What a job's VM needs on GitHub's x64 Ubuntu runner, for the VM tests: KVM open to the runner's user, Cloud
   Hypervisor, and GitHub's own kernel (Ubuntu's linux-azure build GitHub's 26.04 runners boot: its two packages, under
   ubuntu/ by their names, the kernel as vmlinuz and the module superci-init loads first under modules/), each pinned
-  and checked, in the folder SUPERCI_VM_KIT names.
+  and checked, in the folder SUPERCI_VM_KIT names. With Ubuntu's virtiofsd, which shares the host tests' stand-in for a
+  Mac's Rosetta with an x64 job's VM, and the kernel's virtiofs and binfmt_misc modules for such a VM (under rosetta-modules/).
 
 runs:
   using: composite
@@ -39,7 +40,11 @@ runs:
         get $ubuntu/$modules ubuntu/$modules 7482d6b61397b66f436c641d79ea2e05b246bae0171303bc0ab743eb634d0d97
         dpkg-deb --fsys-tarfile "$KIT/ubuntu/$image" | tar -xO ./boot/vmlinuz-7.0.0-1020-azure > "$KIT/vmlinuz"
         dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/overlayfs/overlay.ko.zst > "$KIT/modules/overlay.ko.zst"
-        sudo sh crates/layers/e2e/apt-install.sh erofs-utils
+        mkdir -p "$KIT/rosetta-modules"
+        dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/fuse/virtiofs.ko.zst > "$KIT/rosetta-modules/virtiofs.ko.zst"
+        dpkg-deb --fsys-tarfile "$KIT/ubuntu/$modules" | tar -xO ./usr/lib/modules/7.0.0-1020-azure/kernel/fs/binfmt_misc.ko.zst > "$KIT/rosetta-modules/binfmt_misc.ko.zst"
+        sudo sh crates/layers/e2e/apt-install.sh erofs-utils virtiofsd
+        ls -l /usr/libexec/virtiofsd
         "$KIT/cloud-hypervisor" --version
-        ls -l "$KIT" "$KIT/modules"
+        ls -l "$KIT" "$KIT/modules" "$KIT/rosetta-modules"
         echo "SUPERCI_VM_KIT=$KIT" >> "$GITHUB_ENV"
