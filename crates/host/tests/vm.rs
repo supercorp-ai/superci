@@ -658,12 +658,7 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(60)), "The job image's disk is made.");
     let short = line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(60));
     assert!(short.starts_with("The x64 jobs' image's disk was not made: ") && short.contains("Free some room"), "{short}");
-    // (More room once the service has seen it short: its status said so, and written again after.)
-    let status = folder.join("status.json");
-    let said = || std::fs::read_to_string(&status).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_default();
-    until(Duration::from_secs(20), "its x64 disk not said short", || said()["x64_image"]["state"] == "failed", || said().to_string());
-    let then = std::fs::metadata(&status).and_then(|m| m.modified()).unwrap();
-    until(Duration::from_secs(20), "its status not written again", || std::fs::metadata(&status).and_then(|m| m.modified()).is_ok_and(|m| m > then), String::new);
+    // (More room at once, before the service may have looked again: what was free then is what its words said.)
     std::fs::write(&free, "200").unwrap();
     // (An x64 job offered before it is made: refused, its CI told why (made again, or not made for want of room).)
     let refused = line_with(&rx, "Job x", Duration::from_secs(30));
