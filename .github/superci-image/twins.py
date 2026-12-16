@@ -27,9 +27,11 @@ def run(*argv, check=True, **kw):
 
 # Short-lived tools that say nothing of the architecture, and the compilers. (perl stays on Rosetta: an arm64 perl
 # says aarch64 in $Config{archname} and loads no XS module built for x64.)
-TWINS = ["rust-coreutils", "gnu-coreutils", "bash", "dash", "sed", "grep", "gawk", "mawk", "findutils", "diffutils", "make", "tar", "gzip",
+TWINS = ["coreutils", "rust-coreutils", "gnu-coreutils", "bash", "dash", "sed", "grep", "gawk", "mawk", "findutils", "diffutils", "make", "tar", "gzip",
          "xz-utils", "zstd", "bzip2", "patch", "git", "m4", "file", "util-linux-extra", "dmidecode",
-         "gcc-15-x86-64-linux-gnu", "g++-15-x86-64-linux-gnu", "cpp-15-x86-64-linux-gnu", "binutils-x86-64-linux-gnu"]
+         "binutils-x86-64-linux-gnu"]
+# (The compilers the image has, whichever gcc it is: gcc-15 on 26.04, gcc-13 and -14 on 24.04.)
+TWINS += sorted(p for p in run("dpkg-query", "-W", "-f=${Package}\n", "gcc-*-x86-64-linux-gnu", "g++-*-x86-64-linux-gnu", "cpp-*-x86-64-linux-gnu", check=False).splitlines() if p)
 CODENAME = run("sh", "-c", ". /etc/os-release; echo $VERSION_CODENAME")
 
 # apt in a folder of its own, with Ubuntu's ports archive for arm64 only (the versions come from the image's dpkg): the
