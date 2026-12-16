@@ -850,7 +850,7 @@ fn systemd_image() -> Option<Vec<u8>> {
         let dir = folder("systemd-image");
         let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
         std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus udev docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
+RUN for i in 1 2 3 4 5 6; do apt-get -o Acquire::Retries=5 update && break; [ $i = 6 ] && exit 1; sleep 20; done && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus udev docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
  && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
 "#)).unwrap();
@@ -1034,6 +1034,52 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
     by_four(steps, move |step| {
         let Some((lines, _)) = make(&format!("systemd-{}", step.replace(['/', ':'], "-")), served('x'), config, vec![format!("SUPERCI_INIT_FAULT={step}")]) else { return };
         assert!(said(&lines, &format!("{step} failed, as the test asked; the job runs without it")) && said(&lines, "ended: exit status: 0"), "{step}: {lines:#?}");
+    });
+}
+
+/// An x64 job by Rosetta on a small image with nothing Rosetta's steps change (no PHP, runc, AppArmor or twins): its
+/// root made all the same, Rosetta registered again from it; each step only Rosetta has, failing in turn: said where
+/// it is passed on, and the boot goes on without it.
+#[test]
+fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said() {
+    let (Some(_), Some(mke2fs), Some(rosetta)) = (kit(), mke2fs(), rosetta()) else { return };
+    let tool = std::fs::read(&mke2fs).unwrap();
+    let served = move || vec![("/1.tar.gz", layer(&[
+        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool),
+        ("lib/", 'd', b""), ("lib/systemd/", 'd', b""), ("lib/systemd/systemd", 'x', &tool),
+    ]))];
+    let config = |at: SocketAddrV4| {
+        let mut c = build(at, &["/1.tar.gz"]);
+        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb" });
+        c["run"] = serde_json::json!(["/sbin/tool", "-V"]);
+        c["boot"] = "systemd".into();
+        c
+    };
+    let steps = |lines: &[String]| -> Vec<String> { mended(lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect() };
+    // (The program in systemd's place ending at once, the VM may start again: its console up to systemd's start.)
+    let run = move |name: &str, env: Vec<String>, rosetta: Option<PathBuf>| -> Vec<String> {
+        let dir = folder(name);
+        let (kit, root) = (kit().unwrap(), disk_root(&dir, &mke2fs));
+        let here = own_addresses().into_iter().find(|a| !a.is_loopback()).unwrap();
+        let at = layers(here, served());
+        let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+        let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env, most_s: 30, bare: false, rosetta: rosetta.map(|r| (r, true)) });
+        network.stack.stop();
+        let mended = mended(&lines);
+        mended[..mended.find("systemd from here on").map_or(mended.len(), |n| n + 20)].lines().map(str::to_string).collect()
+    };
+    let plain = run("rosetta-none", vec!["SUPERCI_INIT_FAULTS=1".into()], None);
+    let lines = run("rosetta-small", vec!["SUPERCI_INIT_FAULTS=1".into()], Some(rosetta.clone()));
+    assert!(said(&lines, "rosetta: registered") && said(&lines, "rosetta in the root: registered") && !said(&lines, "twins:") && said(&lines, "systemd from here on"), "{lines:#?}");
+    // (Rosetta's own: the steps said with it and not without.)
+    let (without, with) = (steps(&plain), steps(&lines));
+    let own: Vec<String> = with.into_iter().filter(|s| !without.contains(s)).collect();
+    assert!(own.len() >= 3, "{own:?}");
+    let run = std::sync::Arc::new(run);
+    by_four(own, move |step| {
+        let lines = run(&format!("rosetta-{}", step.replace(['/', ':'], "-")), vec![format!("SUPERCI_INIT_FAULT={step}")], Some(rosetta.clone()));
+        // (Said where it is passed on; a mount left out by choice (`let _`) says nothing: the boot goes on all the same.)
+        assert!(said(&lines, "systemd from here on") || said(&lines, &format!("{step} failed, as the test asked")), "{step}: {lines:#?}");
     });
 }
 
