@@ -610,7 +610,8 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
         let at = "/v2/actions/actions-runner";
         r.insert(format!("{at}/manifests/latest"), (200, index));
         r.insert(format!("{at}/manifests/{amd64_digest}"), (200, amd64));
-        r.insert(format!("{at}/manifests/twins-{}", amd64_digest.trim_start_matches("sha256:")), (200, manifest(&[(&twins_digest, twins.len())], false)));
+        // (Its layer's size not said: asked for whole.)
+        r.insert(format!("{at}/manifests/twins-{}", amd64_digest.trim_start_matches("sha256:")), (200, manifest(&[(&twins_digest, 0)], false)));
         for (d, b) in [(&digest, layer), (&extras_digest, extras), (&twins_digest, twins)] { r.insert(format!("{at}/blobs/{d}"), (200, b)); }
     }
     let registry = stand_in(routes);

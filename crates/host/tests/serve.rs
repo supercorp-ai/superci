@@ -1762,18 +1762,22 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
-    // (Overlayfs; on arm the VM's clock too, PL031, and Rosetta's virtiofs where the kernel has it as a module (its
+    // (Overlayfs; on arm the VM's clock too, PL031; and Rosetta's virtiofs where the kernel has it as a module (its
     // binfmt_misc not: built in), which of those it was kept beside them.)
     let mut taken: Vec<String> = std::fs::read_dir(kernel.join("modules")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     taken.sort();
-    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["optional", "overlay.ko.zst", "rtc-pl031.ko.zst", "virtiofs.ko.zst"] } else { vec!["optional", "overlay.ko.zst"] });
-    assert_eq!(std::fs::read_to_string(kernel.join("modules/optional")).unwrap(), if cfg!(target_arch = "aarch64") { "virtiofs.ko.zst" } else { "" });
+    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["optional", "overlay.ko.zst", "rtc-pl031.ko.zst", "virtiofs.ko.zst"] } else { vec!["optional", "overlay.ko.zst", "virtiofs.ko.zst"] });
+    assert_eq!(std::fs::read_to_string(kernel.join("modules/optional")).unwrap(), "virtiofs.ko.zst");
     assert!(folder.join("blobs").join(sha(&arm).replace(':', "-")).is_file() && folder.join("blobs").join(sha(&m).replace(':', "-")).is_file());
     // One kept without a module taken now (as an earlier build kept it): unpacked again from the packages kept.
     std::fs::remove_file(kernel.join("modules/overlay.ko.zst")).unwrap();
     let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
     assert!(!said.contains("Getting GitHub's kernel") && said.contains("the image's disk was not made"), "{said}");
     assert_eq!(std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap(), b"overlay");
+    // (So too one kept without the list of those taken too.)
+    std::fs::remove_file(kernel.join("modules/optional")).unwrap();
+    let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/optional").is_file(), "{said}");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
     // (Its modules under /lib/modules, as 24.04's packages have them.)
