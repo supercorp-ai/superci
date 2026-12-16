@@ -1,0 +1,17 @@
+name: Probe arm KVM
+on:
+  push:
+    branches: [claude/probe-arm-kvm]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      matrix:
+        os: [ubuntu-26.04-arm, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: |
+          uname -a; nproc; ls -l /dev/kvm || true
+          grep -o -m1 -E 'Features.*' /proc/cpuinfo || true
+          sudo dmesg | grep -iE 'kvm|hyp' | head -5 || true
