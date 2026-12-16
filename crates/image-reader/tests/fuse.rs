@@ -58,10 +58,12 @@ fn an_image_is_shown_from_its_pieces_and_mounted_as_a_machine_mounts_it() {
     let mut args: Vec<String> = ["run", "--rm", "--privileged", "-v", &format!("{}:/t", t.display())].iter().map(|s| s.to_string()).collect();
     args.extend(measured());
     // (Ubuntu 26.04: a C library as new as the one the program was built against, as machines have.)
-    args.extend(["ubuntu:26.04".to_string(), "bash".into(), "-c".into(), script.into()]);
-    // (Pulled first, asked again on a registry's passing failure, as Docker Hub's handshake times out at times.)
-    let pulled = (0..4).any(|n| { if n > 0 { std::thread::sleep(std::time::Duration::from_secs(5 << n)) } Command::new("docker").args(["pull", "-q", "ubuntu:26.04"]).status().is_ok_and(|s| s.success()) });
-    assert!(pulled, "ubuntu:26.04 could not be pulled");
+    // (Through Google's mirror of Docker Hub, as the tests' other images: Docker Hub refuses anonymous pulls at times.)
+    let ubuntu = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
+    args.extend([ubuntu.clone(), "bash".into(), "-c".into(), script.into()]);
+    // (Pulled first, asked again on a registry's passing failure.)
+    let pulled = (0..4).any(|n| { if n > 0 { std::thread::sleep(std::time::Duration::from_secs(5 << n)) } Command::new("docker").args(["pull", "-q", &ubuntu]).status().is_ok_and(|s| s.success()) });
+    assert!(pulled, "{ubuntu} could not be pulled");
     let o = Command::new("docker").args(&args).output().unwrap();
     let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     let _ = std::fs::remove_dir_all(&t);

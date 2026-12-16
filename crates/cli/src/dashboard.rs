@@ -7121,9 +7121,12 @@ fn update_progress(u: &Update) -> String {
 /// The changelog (CHANGELOG.md, in this program): each version with its date and changes.
 const CHANGELOG: &str = include_str!(env!("SUPERCI_CHANGELOG"));
 
-fn changelog() -> Vec<(String, String, Vec<String>)> {
+fn changelog() -> Vec<(String, String, Vec<String>)> { changelog_of(CHANGELOG) }
+
+/// A changelog's versions offered by this dashboard: each with its date and changes.
+fn changelog_of(text: &str) -> Vec<(String, String, Vec<String>)> {
     let mut out: Vec<(String, String, Vec<String>)> = vec![];
-    CHANGELOG.lines().for_each(|line| {
+    text.lines().for_each(|line| {
         if let Some(h) = line.strip_prefix("## ") {
             let (v, date) = h.split_once(" — ").unwrap_or((h, ""));
             out.push((v.trim().to_string(), date.trim().to_string(), vec![]));
@@ -12218,6 +12221,16 @@ mod tests {
         next.sign_out().unwrap();
         assert!(!store.path().exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is under Unreleased, and a version newer than this dashboard (a build from the repository before its release),
+    /// are not offered; this version and older are, with their dates and changes.
+    #[test]
+    fn the_changelog_offers_only_versions_this_dashboard_has() {
+        let text = format!("# Changelog\n\n## Unreleased\n- soon\n\n## 999.0.0 — 2099-01-01\n- later\n\n## {DASHBOARD_VERSION} — 2026-12-15\n- now\n- also\n\n## 0.1.0 — 2026-01-01\n- first\n");
+        let got = changelog_of(&text);
+        assert_eq!(got.iter().map(|(v, d, _)| format!("{v} {d}")).collect::<Vec<_>>(), [format!("{DASHBOARD_VERSION} 2026-12-15"), "0.1.0 2026-01-01".to_string()]);
+        assert_eq!(got[0].2, ["now", "also"]);
     }
 }
 

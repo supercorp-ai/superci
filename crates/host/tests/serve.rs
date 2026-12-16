@@ -298,19 +298,19 @@ fn its_room_is_a_number_of_each_within_what_a_computer_has() {
         let o = mac(flags, os);
         assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os}: {o:?}");
     }
-    // x64 jobs by Rosetta: on a Mac with Apple silicon alone (here an arm64 one taken for it, `SUPERCI_HOST_ARCH`).
+    // x64 jobs by Rosetta: on a Mac with Apple silicon alone (this computer taken for an arm64 or an x64 one,
+    // `SUPERCI_HOST_ARCH`).
     let apple = |flags: &[&str], os: &str, arm: bool| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=http://127.0.0.1:9", &format!("--folder={}", folder.display())])
-        .args(if os == "macos" { &["--macos-jobs=0"][..] } else { &[] }).args(flags).env("SUPERCI_HOST_OS", os).env("SUPERCI_HOST_ARCH", if arm { "arm64" } else { "" }).env_remove("SUPERCI_HOST_VM").output().unwrap();
-    let intel = if cfg!(target_arch = "aarch64") { (&["--x64-jobs=true"][..], "macos", true, 1, "did not answer") } else { (&["--x64-jobs=true"][..], "macos", false, 2, "--x64-jobs is for Macs with Apple silicon: this one runs x64 jobs as they are.") };
+        .args(if os == "macos" { &["--macos-jobs=0"][..] } else { &[] }).args(flags).env("SUPERCI_HOST_OS", os).env("SUPERCI_HOST_ARCH", if arm { "arm64" } else { "x64" }).env_remove("SUPERCI_HOST_VM").output().unwrap();
     for (flags, os, arm, code, why) in [(&["--x64-jobs=true"][..], "linux", true, 2, "--x64-jobs is for Macs with Apple silicon."), (&["--x64-jobs=yes"], "macos", true, 2, "--x64-jobs is true or false."),
-        (&["--x64-jobs=true"], "macos", true, 1, "did not answer"), (&["--x64-jobs=false"], "linux", false, 1, "did not answer"), intel] {
+        (&["--x64-jobs=true"], "macos", true, 1, "did not answer"), (&["--x64-jobs=false"], "linux", false, 1, "did not answer"),
+        (&["--x64-jobs=true"], "macos", false, 2, "--x64-jobs is for Macs with Apple silicon: this one runs x64 jobs as they are.")] {
         let o = apple(flags, os, arm);
         assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os} {arm}: {o:?}");
     }
     // (Its x64 jobs' disk, made apart: asked for only on an arm64 computer.)
-    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--arch=x64"]).env("SUPERCI_HOST_ARCH", "").output().unwrap();
-    let native = cfg!(target_arch = "aarch64");
-    assert!(native || (o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("--arch is x64, on an arm64 computer.")), "{o:?}");
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--arch=x64"]).env("SUPERCI_HOST_ARCH", "x64").output().unwrap();
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("--arch is x64, on an arm64 computer."), "{o:?}");
 }
 
 #[test]
@@ -1711,7 +1711,9 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
 #[test]
 fn every_step_of_an_images_disk_made_failing_is_said() {
     let free = disk_test_space();
-    let reg = registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#);
+    // (Its layers given whole when a part is asked for, as some registries give them: that way's steps too.)
+    let whole = changed_routes(images(), &|r: &mut Route| if r.0.contains("/blobs/") { r.2 = "accept-ranges: none\r\n".into() });
+    let reg = registry(whole, Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#);
     let parts = kit_parts(|_| {});
     sweep(&|envs| {
         let mut envs = envs.to_vec();

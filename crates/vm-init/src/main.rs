@@ -452,11 +452,7 @@ mod disks {
                     let _ = std::fs::write("/usr/local/sbin/runc", include_str!("runc-rosetta.py"));
                     let _ = std::fs::set_permissions("/usr/local/sbin/runc", std::os::unix::fs::PermissionsExt::from_mode(0o755));
                 }
-                let rule = Path::new("/etc/apparmor.d/abstractions/base.d/rosetta");
-                if Path::new("/etc/apparmor.d/abstractions").is_dir() && !rule.exists() {
-                    let _ = std::fs::create_dir_all("/etc/apparmor.d/abstractions/base.d");
-                    let _ = std::fs::write(rule, crate::linux::ROSETTA_RULE);
-                }
+                // (AppArmor's rule for Rosetta's file: written into the image's disk as it was made, by Rosetta too.)
                 // (Rosetta registered again from inside the root, so the path of its file (/proc/self/exe of every x64
                 // program) is one the root's AppArmor profiles can name: /run/rosetta/rosetta.)
                 if mount("rosetta", "/run/rosetta", "virtiofs", libc::MS_RDONLY, "").is_ok() {
