@@ -1,6 +1,7 @@
 name: SuperCI image
 # GitHub's runner image (ghcr.io/supercorp-ai/superci-image:ubuntu26 and :ubuntu24), copied each day GitHub has a new one from its own runners into SuperCI's registry: the image
-# own computers' Linux jobs run on, as they would on GitHub. One image per Ubuntu, both architectures.
+# own computers' Linux jobs run on, as they would on GitHub. One image per Ubuntu, both architectures. With each amd64 one,
+# its twins (`twins-<its manifest's sha256>`): one more layer, for a Mac running its x64 jobs on Rosetta (see .github/superci-image/twins.py).
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -8,14 +9,39 @@ on:
   push:
     branches: [claude/runner-image]
     paths: [.github/workflows/superci-image.yml, .github/superci-image/**]
+    # (Twins changed: made again for the images copied already, with no new copy.)
 permissions: {}
 concurrency: { group: superci-image, cancel-in-progress: false }
 env:
   REPO: ghcr.io/supercorp-ai/superci-image
   # (How it is packed: a newer one copies GitHub's version again, as the packer changed what it holds.)
   SETUP: "8"
+  # (How the twins are made: a newer one makes them again for each image.)
+  TWINS: "1"
 jobs:
+  # The twins' own programs, for arm64: the handler binfmt runs for a marked x64 file, the preload the twins run with,
+  # the rustc twin. (Built on GitHub's arm64 runner, natively.)
+  twin-tools:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v6
+        with: { sparse-checkout: .github/superci-image, persist-credentials: false }
+      - run: |
+          cd .github/superci-image/twins
+          mkdir -p out
+          gcc -O2 -static -s -o out/handler handler.c
+          gcc -O2 -shared -fPIC -s -o out/twinpre.so twinpre.c -ldl
+          cargo build --release --locked --manifest-path rustc-twin/Cargo.toml --target-dir /tmp/rustc-twin
+          cp /tmp/rustc-twin/release/rustc-twin out/
+          file out/*
+      - uses: actions/upload-artifact@v4
+        with: { name: twin-tools, path: .github/superci-image/twins/out/ }
   copy:
+    # (The image copied whatever became of the twins' programs: its twins are made only when they were built.)
+    needs: twin-tools
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +85,26 @@ jobs:
         run: |
           dir=/mnt/image
           sudo skopeo copy --retry-times 5 --dest-creds "x:$GH_TOKEN" "oci:$dir:image" "docker://$REPO:${{ steps.tag.outputs.tag }}"
+      # The twins, made once the image is packed (from the runner as the image has it), for its version alone.
+      - id: twins
+        if: matrix.arch == 'amd64' && needs.twin-tools.result == 'success'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          # (Named by the image's own digest: the twins mark copies of its files, so they belong to it alone.)
+          digest=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" --format '{{.Digest}}' "docker://$REPO:${{ steps.tag.outputs.tag }}")
+          echo "name=twins-${digest#sha256:}" >> "$GITHUB_OUTPUT"
+          had=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" "docker://$REPO:twins-${digest#sha256:}" 2> /dev/null | jq -r '.Labels["dev.superci.twins"] // ""')
+          if [ "$had" = "$TWINS" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "twins made already"; fi
+      - if: matrix.arch == 'amd64' && steps.twins.outcome == 'success' && steps.twins.outputs.have != '1'
+        uses: actions/download-artifact@v4
+        with: { name: twin-tools, path: /tmp/twin-tools }
+      - if: matrix.arch == 'amd64' && steps.twins.outcome == 'success' && steps.twins.outputs.have != '1'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gcc -O2 -static -s -o /tmp/twin-tools/cpuinfo-x64 .github/superci-image/twins/cpuinfo-x64.c
+          sudo python3 .github/superci-image/twins.py /mnt/twins /tmp/twin-tools
+          sudo TWINS=$TWINS python3 .github/superci-image/layer.py /mnt/twins /mnt/twins-image "${{ steps.tag.outputs.tag }}"
+          sudo skopeo copy --retry-times 5 --dest-creds "x:$GH_TOKEN" "oci:/mnt/twins-image:image" "docker://$REPO:${{ steps.twins.outputs.name }}"
   # (Both architectures under one name: the newest of each.)
   name:
     needs: copy

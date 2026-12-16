@@ -1,0 +1,12 @@
+[package]
+name = "rustc-twin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# (Not one of the workspace's crates: built for the image's twins alone.)
+[workspace]
+
+[profile.release]
+opt-level = 2
+strip = true
