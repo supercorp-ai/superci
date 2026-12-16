@@ -181,13 +181,16 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
 
 /// A control plane that offers this computer one job (`work`), once, when it says it has room, and asks for it to be
 /// stopped once `stop` is set.
-fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let told = stop.clone();
+    // (What its computer said of itself: its notes, each once.)
+    let notes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let noted = notes.clone();
     std::thread::spawn(move || {
         // (An x64 job: offered once too as soon as there is room for a job, before its disk is made, and refused.)
         let (mut offered, mut early) = (false, false);
@@ -203,6 +206,10 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
                 }
             };
             let asked: serde_json::Value = serde_json::from_str(&asked).unwrap_or_default();
+            for n in asked["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
+                let mut noted = noted.lock().unwrap();
+                if !noted.iter().any(|m| m == n) { noted.push(n.to_string()) }
+            }
             let said = if told.load(Ordering::SeqCst) { serde_json::json!({ "stop": [work["name"]] }) }
                 else if !offered && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 && (work["work"]["arch"] != "x64" || asked["room"]["x64"] == true) { offered = true; serde_json::json!({ "work": [work.clone()] }) }
                 else if !early && work["work"]["arch"] == "x64" && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 { early = true; serde_json::json!({ "work": [work.clone()] }) }
@@ -211,13 +218,13 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len()).as_bytes());
         }
     });
-    (url, stop)
+    (url, stop, notes)
 }
 
 #[test]
 fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_when_told() {
     let Some(kit) = kit() else { return };
-    let (plane, stop) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && echo '2026-12-11 21:43:13Z: Running job: sweeps (4)' && sleep 600", "title": "test (2)", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, stop, _) = offering(serde_json::json!({ "name": "a", "work": { "script": "runuser -u runner -- /home/runner/bin/Runner.Listener --version && echo the job runs && echo '2026-12-11 21:43:13Z: Running job: sweeps (4)' && sleep 600", "title": "test (2)", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("outlives");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving_image(&plane, &folder, Some(&kit), 4, "slim");
@@ -254,7 +261,7 @@ fn a_job_outlives_its_service_ended_and_is_taken_on_by_the_next_then_stopped_whe
 #[test]
 fn a_computer_deleted_mid_job_after_its_service_crashed_is_left_as_before() {
     let Some(kit) = kit() else { return };
-    let (plane, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, _, _) = offering(serde_json::json!({ "name": "b", "work": { "script": "echo the job runs; sleep 600", "max_minutes": 10 }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     let folder = temp("deleted");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (mut service, rx) = serving(&plane, &folder, Some(&kit));
@@ -645,7 +652,7 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let serving = |plane: &str, args: &[&str]| serving_also(plane, args, &[]);
     let builders = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| ["console.log", "cloud-hypervisor.log"].map(|f| std::fs::read_to_string(e.path().join(f)).unwrap_or_default()).join("\n")).collect::<Vec<_>>().join("\n");
     // The job image's disk first (here by a service taking no x64 jobs yet: an x64 job offered is refused).
-    let (first, _) = offering(serde_json::json!({ "name": "early", "work": { "script": "true", "title": "x64 (0)", "max_minutes": 1, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (first, _, _) = offering(serde_json::json!({ "name": "early", "work": { "script": "true", "title": "x64 (0)", "max_minutes": 1, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     joined(&first);
     let (mut service, rx) = serving(&first, &[]);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The job image's disk", Duration::from_secs(420))));
@@ -654,13 +661,14 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let _ = service.wait();
     // Taking x64 jobs, too little room for their disk: not made, said; made once there is more.
     std::fs::write(&free, "11").unwrap();
-    let (plane, _stop) = offering(serde_json::json!({ "name": "x", "work": { "script": script, "title": "x64 (1)", "max_minutes": 5, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
+    let (plane, _stop, notes) = offering(serde_json::json!({ "name": "x", "work": { "script": script, "title": "x64 (1)", "max_minutes": 5, "arch": "x64" }, "cpu": 2, "ram_gb": 2, "disk_gb": 4 }));
     joined(&plane);
     let (mut service, rx) = serving(&plane, &["--x64-jobs=true"]);
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(60)), "The job image's disk is made.");
     let short = line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(60));
     assert!(short.starts_with("The x64 jobs' image's disk was not made: ") && short.contains("Free some room"), "{short}");
-    // (More room at once, before the service may have looked again: what was free then is what its words said.)
+    // (Its CI told why it takes no x64 jobs; then more room.)
+    until(Duration::from_secs(30), "its CI not told why no x64 jobs", || notes.lock().unwrap().iter().any(|n| n.starts_with("No x64 jobs: ") && n.contains("Free some room")), || format!("{:?}", notes.lock().unwrap()));
     std::fs::write(&free, "200").unwrap();
     // (An x64 job offered before it is made: refused, its CI told why (made again, or not made for want of room).)
     let refused = line_with(&rx, "Job x", Duration::from_secs(30));
