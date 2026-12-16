@@ -116,6 +116,8 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     assert!(work["jit"].is_string() && work["max_minutes"] == 360 && work["title"] == "build" && work["repo"].as_str().is_some_and(|r| !r.is_empty()), "{work}");
+    // (Its architecture said: an x64 one, on a Mac with Apple silicon, runs on its x64 jobs' disk by Rosetta.)
+    assert_eq!(work["arch"], if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }, "{work}");
     // Its status, for this computer's app: on, the job running with its repository and job.
     let status = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(folder.join("status.json")).unwrap_or_default()).unwrap_or_default();
     let until = |what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
@@ -296,6 +298,19 @@ fn its_room_is_a_number_of_each_within_what_a_computer_has() {
         let o = mac(flags, os);
         assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os}: {o:?}");
     }
+    // x64 jobs by Rosetta: on a Mac with Apple silicon alone (here an arm64 one taken for it, `SUPERCI_HOST_ARCH`).
+    let apple = |flags: &[&str], os: &str, arm: bool| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=http://127.0.0.1:9", &format!("--folder={}", folder.display())])
+        .args(if os == "macos" { &["--macos-jobs=0"][..] } else { &[] }).args(flags).env("SUPERCI_HOST_OS", os).env("SUPERCI_HOST_ARCH", if arm { "arm64" } else { "" }).env_remove("SUPERCI_HOST_VM").output().unwrap();
+    let intel = if cfg!(target_arch = "aarch64") { (&["--x64-jobs=true"][..], "macos", true, 1, "did not answer") } else { (&["--x64-jobs=true"][..], "macos", false, 2, "--x64-jobs is for Macs with Apple silicon: this one runs x64 jobs as they are.") };
+    for (flags, os, arm, code, why) in [(&["--x64-jobs=true"][..], "linux", true, 2, "--x64-jobs is for Macs with Apple silicon."), (&["--x64-jobs=yes"], "macos", true, 2, "--x64-jobs is true or false."),
+        (&["--x64-jobs=true"], "macos", true, 1, "did not answer"), (&["--x64-jobs=false"], "linux", false, 1, "did not answer"), intel] {
+        let o = apple(flags, os, arm);
+        assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os} {arm}: {o:?}");
+    }
+    // (Its x64 jobs' disk, made apart: asked for only on an arm64 computer.)
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--arch=x64"]).env("SUPERCI_HOST_ARCH", "").output().unwrap();
+    let native = cfg!(target_arch = "aarch64");
+    assert!(native || (o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("--arch is x64, on an arm64 computer.")), "{o:?}");
 }
 
 #[test]
@@ -1009,6 +1024,24 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let _ = child.wait();
 }
 
+/// A Mac with Apple silicon taking x64 jobs (this computer taken for one), its VMs a stand-in's: x64 jobs said as taken
+/// at once (a stand-in needs no disk made for them).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_mac_taking_x64_jobs_with_a_stand_ins_vms_says_so() {
+    let served = with_computers();
+    served.connect_github();
+    let folder = temp("as-mac-x64");
+    let stand_in = vm(&folder, true);
+    let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=0", "--x64-jobs=true"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_VM", &stand_in)]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    let host_of = || served.store.under("host:").first().map(|(_, h)| h.clone()).unwrap_or_default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while host_of()["room"]["x64"] != true { assert!(std::time::Instant::now() < end, "no x64 room said: {}", host_of()); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// `superci-host` with these arguments and environment, ended after `most` if it has not ended: all it said.
 fn within(args: &[&str], envs: &[(&str, &str)], most: std::time::Duration) -> String { within_of(env!("CARGO_BIN_EXE_superci-host").as_ref(), args, envs, most) }
 
@@ -1286,6 +1319,12 @@ fn registry(routes: Vec<Route>, token: Option<&'static str>, challenge: &'static
                 else if path == "/empty" { (200, String::new(), Some(b"{}".to_vec())) }
                 else if token.is_some() && !authorized { (401, format!("www-authenticate: {challenge}\r\n"), Some(vec![])) }
                 else { routes.iter().find(|r| r.0 == path).map_or((404, String::new(), Some(vec![])), |r| (r.1, r.2.clone(), r.3.clone())) };
+            // (A layer's part, where one is asked for: as registries give it, unless its route says it takes none.)
+            let asked = head.iter().find_map(|h| h.to_ascii_lowercase().strip_prefix("range: bytes=").map(|r| r.trim().to_string()));
+            let (status, body) = match (asked.and_then(|r| r.split_once('-').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))), &body) {
+                (Some((from, to)), Some(b)) if status == 200 && path.contains("/blobs/") && !headers.contains("accept-ranges: none") => (206, Some(b[from.min(b.len())..(to + 1).min(b.len())].to_vec())),
+                _ => (status, body),
+            };
             let _ = match &body {
                 Some(b) => c.write_all(&[format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", b.len()).into_bytes(), b.clone()].concat()),
                 None => c.write_all(format!("HTTP/1.1 {status} X\r\nconnection: close\r\n{headers}\r\n").as_bytes()),
@@ -1311,28 +1350,31 @@ fn dropping_first(url: &str) -> String {
 
 /// A server in front of the one at `url` that cuts off its first layer's answer midway (its head and a few bytes of
 /// it passed on): whether it has.
-fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let to = url.trim_start_matches("http://").to_string();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
     let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let was = cut.clone();
+    let ranges = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let (was, asked) = (cut.clone(), ranges.clone());
     std::thread::spawn(move || for mut c in l.incoming().flatten() {
-        let (to, cut) = (to.clone(), cut.clone());
+        let (to, cut, ranges) = (to.clone(), cut.clone(), ranges.clone());
         std::thread::spawn(move || {
             let mut server = std::net::TcpStream::connect(&to).unwrap();
             let mut asked = [0u8; 8192];
             let n = c.read(&mut asked).unwrap_or(0);
             let _ = server.write_all(&asked[..n]);
-            let layer = String::from_utf8_lossy(&asked[..n]).contains("/blobs/") && !cut.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let said = String::from_utf8_lossy(&asked[..n]).to_string();
+            if said.contains("/blobs/") { ranges.lock().unwrap().extend(said.lines().find_map(|h| h.strip_prefix("range: ").map(str::to_string))) }
+            let layer = said.contains("/blobs/") && !cut.swap(true, std::sync::atomic::Ordering::SeqCst);
             let mut answer = vec![];
             let _ = server.read_to_end(&mut answer);
             let head = answer.windows(4).position(|w| w == b"\r\n\r\n").map_or(answer.len(), |p| p + 4);
             let _ = c.write_all(if layer { &answer[..(head + 4).min(answer.len())] } else { &answer });
         });
     });
-    (at, was)
+    (at, was, asked)
 }
 
 /// This computer's architecture, as registries say it.
@@ -1385,6 +1427,9 @@ fn sha(b: &[u8]) -> String { use sha2::Digest; format!("sha256:{:x}", sha2::Sha2
 
 /// An image's answers in a registry: its manifest at its tag (or an index there, and its manifest by digest), and its
 /// layers.
+/// Routes, each changed by `f`.
+fn changed_routes(mut routes: Vec<Route>, f: &dyn Fn(&mut Route)) -> Vec<Route> { routes.iter_mut().for_each(f); routes }
+
 fn image_routes(repo: &str, tag: &str, layers: &[(&[u8], &str)], index: bool) -> Vec<Route> { image_routes_saying(repo, tag, layers, index, serde_json::Value::Null) }
 
 /// The same, its manifest saying these `annotations` (as SuperCI's copy of GitHub's image says its own).
@@ -1442,11 +1487,13 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let app = ["--image=reg.example/acme/app:1", "--job-disk-gb=1"];
     // Pulled (an index's image for this computer), its layers kept by their digests; the VM that makes the disk fails.
     // (The registry drops its first connection: asked again.)
-    // (And cuts its first layer off midway: fetched again.)
-    let (reg, cut) = cutting_first_layer(&dropping_first(&registry(images(), None, "")));
+    // (And cuts its first layer off midway, 4 of its 9 bytes come: the rest asked for, from where it stopped.)
+    let (reg, cut, ranges) = cutting_first_layer(&dropping_first(&registry(images(), None, "")));
     let folder = temp("pull");
     let (code, said) = disk(&reg, &folder, &app);
     assert!(cut.load(std::sync::atomic::Ordering::SeqCst), "{said}");
+    assert_eq!(ranges.lock().unwrap()[..2], ["bytes=0-8".to_string(), "bytes=4-8".to_string()], "{said}");
+    assert!(said.contains("going on from 0 MB"), "{said}");
     assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
         && said.contains("Unpacking 4 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
     // (No disk; GitHub's kernel beside where it would be, the builder's too.)
@@ -1458,6 +1505,33 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let manifests: Vec<Route> = images().into_iter().filter(|r| !r.0.contains("/blobs/")).collect();
     let (_, said) = disk(&registry(manifests, None, ""), &folder, &app);
     assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
+    // From a registry that gives a layer whole when a part is asked for: taken whole.
+    let whole = changed_routes(images(), &|r: &mut Route| if r.0.contains("/blobs/") { r.2 = "accept-ranges: none\r\n".into() });
+    let (_, said) = disk(&registry(whole, None, ""), &temp("whole"), &app);
+    assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
+    // A Mac's x64 jobs' disk (an arm64 computer's: here this one taken for it): the image's amd64 build, in a folder of
+    // its own, and its twins over it, named by that build's digest. None made: said, Rosetta alone; so for an image
+    // named without its tag (the twins of one named so asked for by its whole name).
+    let amd64 = |mut routes: Vec<Route>| {
+        for r in routes.iter_mut().filter(|r| r.0 == "/v2/acme/app/manifests/1" || r.0 == "/v2/acme/app/manifests/latest") { r.3 = Some(String::from_utf8(r.3.clone().unwrap()).unwrap().replace(REG_ARCH, "amd64").into_bytes()) }
+        routes
+    };
+    let x64 = |routes: Vec<Route>, image: &str| {
+        let folder = temp("x64");
+        let (code, said) = ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--arch=x64", &format!("--image={image}"), "--job-disk-gb=1"],
+            &[("SUPERCI_HOST_REGISTRY", &registry(routes, None, "")), ("SUPERCI_HOST_FREE", &free), ("SUPERCI_HOST_ARCH", "arm64")]);
+        // (Its builder VM run by Rosetta, which a computer that is no Mac has not.)
+        assert!(code == Some(1) && said.contains("Rosetta runs on a Mac only") && folder.join("x64/blobs").is_dir() && !folder.join("blobs").exists(), "{said}");
+        said
+    };
+    let said = x64(amd64(images()), "reg.example/acme/app:1");
+    assert!(said.contains("No twins for this image (acme/app:twins-") && said.contains("its x64 jobs run on Rosetta alone.") && said.contains("Unpacking 4 layers in a VM."), "{said}");
+    let said = x64(amd64([images(), image_routes("acme/app", "latest", &[(b"layer one", GZIP)], true)].concat()), "reg.example:5000/acme/app");
+    assert!(said.contains("No twins for this image (acme/app:twins-") && said.contains("Unpacking 4 layers in a VM."), "{said}");
+    let build = amd64(images()).into_iter().find(|r| r.0.starts_with("/v2/acme/app/manifests/sha256:")).unwrap().0.rsplit(':').next().unwrap().to_string();
+    let twins = image_routes("acme/app", &format!("twins-{build}"), &[(b"its twins", GZIP)], false);
+    let said = x64(amd64([images(), twins].concat()), "reg.example/acme/app:1");
+    assert!(said.contains("Pulled its twins.") && said.contains("Unpacking 5 layers in a VM."), "{said}");
     // Behind a registry's token, as GitHub's and Docker Hub's are (anonymous, for public images).
     let (_, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#), &temp("token"), &app);
     assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
@@ -1481,7 +1555,7 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     for (routes, token, challenge, why) in [
         (index_of("s390x"), None, "", format!("reg.example/acme/app:1 has no linux/{REG_ARCH} image")),
         (changed(&|r: &mut Route| if r.0.starts_with("/v2/acme/app/manifests/sha256") { r.3 = Some(String::from_utf8(r.3.clone().unwrap()).unwrap().replace("tar+gzip", "tar+zstd").into_bytes()) }), None, "", "a layer of application/vnd.oci.image.layer.v1.tar+zstd, not gzip".into()),
-        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.3 = Some(b"another layer".to_vec()) }), None, "", format!("layer {} came as {}", sha(b"layer one"), sha(b"another layer"))),
+        (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.3 = Some(b"another layer".to_vec()) }), None, "", format!("layer {} came as {}", sha(b"layer one"), sha(&b"another layer"[..9]))),
         (changed(&|r: &mut Route| if r.0.contains("/acme/app/blobs/") { r.1 = 500 }), None, "", format!("layer {}: 500", sha(b"layer one"))),
         (changed(&|r: &mut Route| if r.0 == "/v2/acme/app/manifests/1" { r.1 = 404 }), None, "", "acme/app:1: 404".into()),
         (images(), Some("t1"), r#"Bearer realm="{url}/empty",service="reg",scope="pull""#, "acme/app: no token".into()),
@@ -1729,19 +1803,26 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
-    // (Overlayfs; on arm the VM's clock too, PL031.)
+    // (Overlayfs; on arm the VM's clock too, PL031; and Rosetta's virtiofs where the kernel has it as a module (its
+    // binfmt_misc not: built in), which of those it was kept beside them.)
     let mut taken: Vec<String> = std::fs::read_dir(kernel.join("modules")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     taken.sort();
-    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["overlay.ko.zst", "rtc-pl031.ko.zst"] } else { vec!["overlay.ko.zst"] });
+    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["optional", "overlay.ko.zst", "rtc-pl031.ko.zst", "virtiofs.ko.zst"] } else { vec!["optional", "overlay.ko.zst", "virtiofs.ko.zst"] });
+    assert_eq!(std::fs::read_to_string(kernel.join("modules/optional")).unwrap(), "virtiofs.ko.zst");
     assert!(folder.join("blobs").join(sha(&arm).replace(':', "-")).is_file() && folder.join("blobs").join(sha(&m).replace(':', "-")).is_file());
     // One kept without a module taken now (as an earlier build kept it): unpacked again from the packages kept.
     std::fs::remove_file(kernel.join("modules/overlay.ko.zst")).unwrap();
     let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
     assert!(!said.contains("Getting GitHub's kernel") && said.contains("the image's disk was not made"), "{said}");
     assert_eq!(std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap(), b"overlay");
+    // (So too one kept without the list of those taken too.)
+    std::fs::remove_file(kernel.join("modules/optional")).unwrap();
+    let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/optional").is_file(), "{said}");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
-    let said_m = deb(&[("./usr/lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay"), ("./usr/lib/modules/9.8-said/kernel/drivers/rtc/rtc-pl031.ko.zst", b"its pl031")]);
+    // (Its modules under /lib/modules, as 24.04's packages have them.)
+    let said_m = deb(&[("./lib/modules/9.8-said/kernel/fs/overlayfs/overlay.ko.zst", b"its overlay"), ("./lib/modules/9.8-said/kernel/drivers/rtc/rtc-pl031.ko.zst", b"its pl031")]);
     let ubuntu = ubuntu_pinning("9.8-said 9.8.1", same(&said_k), same(&said_m));
     let pin = ubuntu[1].1.clone();
     let saying = registry([image_routes_saying("acme/runner", "1", &[(b"layer one", GZIP)], false, serde_json::json!({ "dev.superci.kernel": pin })), images()].concat(), None, "");

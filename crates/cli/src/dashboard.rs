@@ -7129,8 +7129,9 @@ fn changelog() -> Vec<(String, String, Vec<String>)> {
             out.push((v.trim().to_string(), date.trim().to_string(), vec![]));
         } else if let (Some(item), Some(last)) = (line.strip_prefix("- "), out.last_mut()) { last.2.push(item.to_string()) }
     });
-    // (A version newer than this dashboard, not released yet in a build from the repository, is not one to offer.)
-    out.retain(|(v, _, _)| !view::older(Some(DASHBOARD_VERSION), v));
+    // (A version newer than this dashboard, not released yet in a build from the repository, is not one to offer: nor
+    // what is under Unreleased, which has no version yet.)
+    out.retain(|(v, _, _)| v != "Unreleased" && !view::older(Some(DASHBOARD_VERSION), v));
     out
 }
 
@@ -8274,7 +8275,7 @@ pub(crate) fn waiting_on(h: &serde_json::Value) -> Option<String> {
 
 /// The step of each image a computer is making, as it last said ("Making the macOS image: Installing macOS: 40%.").
 pub(crate) fn making_words(h: &serde_json::Value) -> Vec<String> {
-    [("image", "Linux"), ("macos_image", "macOS")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
+    [("image", "Linux"), ("macos_image", "macOS"), ("x64_image", "x64 Linux")].into_iter().filter_map(|(k, os)| Some(format!("Making the {os} image: {}", h["making"][k].as_str()?))).collect()
 }
 
 pub(crate) fn kept_words(bytes: u64) -> String { if bytes == 0 { "none".to_string() } else { size_words(bytes) } }

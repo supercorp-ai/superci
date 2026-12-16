@@ -234,6 +234,8 @@ impl Drop for Flow {
 struct Asked {
     socket: SocketHandle,
     said: Vec<u8>,
+    /// The answer, what of it the socket has not taken yet (it takes up to its buffer at a time); `None` until asked.
+    left: Option<Vec<u8>>,
 }
 
 /// A UDP flow: its socket on the computer, connected to where the VM sends.
@@ -362,10 +364,15 @@ impl Net {
             let mut b = [0; 2048];
             let n = s.recv_slice(&mut b).unwrap_or(0);
             a.said.extend_from_slice(&b[..n]);
-            if s.may_send() && a.said.windows(4).any(|w| w == b"\r\n\r\n") {
-                let _ = s.send_slice(&answer(&a.said, &mut self.config));
-                s.close();
-                moved = true;
+            if a.left.is_none() && s.may_send() && a.said.windows(4).any(|w| w == b"\r\n\r\n") {
+                a.left = Some(answer(&a.said, &mut self.config));
+            }
+            // (Given as the socket takes it: a config bigger than its buffer arrives whole, then the socket closes.)
+            if let Some(left) = a.left.as_mut().filter(|l| !l.is_empty()) {
+                let sent = s.send_slice(left).unwrap_or(0);
+                left.drain(..sent);
+                if left.is_empty() { s.close() }
+                moved |= sent > 0;
             }
         }
         moved
@@ -416,7 +423,7 @@ impl Net {
             self.packets.rx.push_back(packet.to_vec());
         } else if key.1 == METADATA {
             let socket = self.listen(METADATA);
-            self.asked.insert(key, Asked { socket, said: vec![] });
+            self.asked.insert(key, Asked { socket, said: vec![], left: None });
             self.packets.rx.push_back(packet.to_vec());
         } else if let Some(far) = self.far_end(key.1) {
             let events = self.events.clone();

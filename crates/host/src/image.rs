@@ -13,8 +13,16 @@ const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vn
 const LAYERS_PORT: u16 = 81;
 
 /// GitHub's architecture names for this computer's, as registries say them.
-#[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
-#[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "amd64";
+#[cfg(target_arch = "aarch64")] const NATIVE: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))] const NATIVE: &str = "amd64";
+/// The architecture this process pulls images of: this computer's, or amd64 where it makes a Mac's x64 jobs' disk
+/// (`disk --arch=x64`, run by Rosetta).
+static ARCH: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+/// Pull amd64 images from here on (a process making a Mac's x64 jobs' disk).
+pub fn amd64() { let _ = ARCH.set("amd64"); }
+fn arch() -> &'static str { ARCH.get().copied().unwrap_or(NATIVE) }
+/// Whether this process makes a Mac's x64 jobs' disk (`amd64` was called): its build VM runs the image's tools by Rosetta.
+fn rosetta() -> bool { ARCH.get().is_some() }
 
 /// An image's layers to unpack: each one's digest, and the folder taken from it alone (empty: all of it).
 #[derive(Clone, Debug)]
@@ -42,10 +50,14 @@ impl Registry {
         (Registry { agent, base: format!("{}/v2/{repo}", registry(host)), repo, bearer: None }, at)
     }
 
-    pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    pub(crate) fn get(&mut self, path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> { self.get_part(path, accept, None) }
+
+    /// As `get`, for the bytes `range` names (`bytes=FROM-TO`), where it names some.
+    pub(crate) fn get_part(&mut self, path: &str, accept: &str, range: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, String> {
         let call = |me: &Self| {
             let once = || {
                 let mut req = me.agent.get(&format!("{}/{path}", me.base)).header("accept", accept);
+                if let Some(r) = range { req = req.header("range", r) }
                 if let Some(t) = &me.bearer { req = req.header("authorization", &format!("Bearer {t}")) }
                 req.call()
             };
@@ -88,7 +100,7 @@ fn manifest(reference: &str) -> Result<(Registry, String, serde_json::Value), St
     let (mut reg, at) = Registry::of(reference);
     let m = reg.manifest(&at).step()?;
     let Some(list) = m["manifests"].as_array() else { return Ok((reg, at, m)) };
-    let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == ARCH).ok_or_else(|| format!("{reference} has no linux/{ARCH} image"))?;
+    let one = list.iter().find(|d| d["platform"]["os"] == "linux" && d["platform"]["architecture"] == arch()).ok_or_else(|| format!("{reference} has no linux/{} image", arch()))?;
     let digest = one["digest"].as_str().unwrap_or_default().to_string();
     let m = reg.manifest(&digest).step()?;
     Ok((reg, digest, m))
@@ -139,10 +151,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         let file = blobs.join(d.replace(':', "-"));
         if !file.exists() {
             eprintln!("Pulling {reference}: layer {} of {all} ({} MB).", i + 1, l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
-            // (A download cut off midway, as a registry's CDN may: asked again twice, a second apart.)
-            let mut got = fetch(&mut reg, reference, &d, &file);
-            for _ in 0..2 { if got.is_ok() { break } std::thread::sleep(std::time::Duration::from_secs(1)); got = fetch(&mut reg, reference, &d, &file); }
-            got?;
+            fetch(&mut reg, reference, &d, l["size"].as_u64().unwrap_or(0), &file)?;
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
@@ -180,11 +189,48 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
 }
 
 /// A layer fetched into `file`, checked by its digest `d`.
-fn fetch(reg: &mut Registry, reference: &str, d: &str, file: &Path) -> Result<(), String> {
-    let mut r = reg.get(&format!("blobs/{d}"), "*/*").step()?;
-    if r.status() != 200 { return Err(format!("{reference}: layer {d}: {}", r.status())) }
-    keep(r.body_mut().with_config().limit(u64::MAX).reader(), &format!("{reference}: layer {d}"), d, file)
+fn fetch(reg: &mut Registry, reference: &str, d: &str, size: u64, file: &Path) -> Result<(), String> {
+    let what = format!("{reference}: layer {d}");
+    let part = file.with_extension("part");
+    // (Tries in a row that brought nothing: after the third, the layer is not got.)
+    let mut failed = 0;
+    loop {
+        let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+        if size > 0 && have >= size { break }
+        // (A layer of no size said: asked for whole.)
+        let range = (size > 0).then(|| format!("bytes={have}-{}", (have + PART).min(size) - 1));
+        let got = (|| {
+            let mut r = reg.get_part(&format!("blobs/{d}"), "*/*", range.as_deref()).step()?;
+            let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).step().map_err(|e| e.to_string())?;
+            match r.status().as_u16() {
+                206 => {}
+                // (A registry that gives the whole layer, not the part: taken from its start.)
+                200 => out.set_len(0).step().map_err(|e| e.to_string())?,
+                s => return Err(format!("{what}: {s}")),
+            }
+            let whole = r.status() == 200;
+            std::io::copy(&mut r.body_mut().with_config().limit(u64::MAX).reader(), &mut out).step().map_err(|e| format!("{what}: {e}"))?;
+            Ok(whole)
+        })();
+        let now = std::fs::metadata(&part).map_or(0, |m| m.len());
+        match got {
+            Ok(true) => break,
+            Ok(false) => failed = 0,
+            Err(e) if now > have => { failed = 0; eprintln!("  ({e}: going on from {} MB)", now >> 20) }
+            Err(e) => { failed += 1; if failed == 3 { return Err(e) } std::thread::sleep(std::time::Duration::from_secs(1)) }
+        }
+    }
+    // (Checked whole by its digest: one that is not what was asked for, let go of, for the next pull to fetch anew.)
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(&part).step().map_err(|e| e.to_string())?, &mut hash).step().map_err(|e| e.to_string())?;
+    let got = format!("sha256:{:x}", hash.finalize());
+    if got != d { let _ = std::fs::remove_file(&part); return Err(format!("{what} came as {got}")) }
+    std::fs::rename(&part, file).step().map_err(|e| e.to_string())
 }
+
+/// The most of a layer asked for at once: each part must come within the body's time (300 s, so 0.22 MB/s at least),
+/// and one cut off midway goes on from where it stopped.
+const PART: u64 = 64 << 20;
 
 /// What `body` gives kept in `file`, when its digest is `d` (`what`: it, for what is said when not).
 pub(crate) fn keep(mut body: impl Read, what: &str, d: &str, file: &Path) -> Result<(), String> {
@@ -242,7 +288,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only, "into": i.into, "touch": i.touch })).collect::<Vec<_>>()).collect();
     let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
-    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, kernel: crate::kernel::beside(&disk), disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600) }).step()?;
+    let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, kernel: crate::kernel::beside(&disk), disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600), rosetta: rosetta() }).step()?;
     let _ = std::fs::remove_dir_all(&dir);
     match ended.console.lines().find(|l| l.contains("build: ")) {
         Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }

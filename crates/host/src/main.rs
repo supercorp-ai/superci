@@ -27,6 +27,7 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N] [--total-disk-gb=N]
                      [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
+                     [--x64-jobs=true]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags]
   superci-host service delete [--folder=DIR]
@@ -48,6 +49,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
         from Apple's (about 60 GB).
+        --x64-jobs=true: on a Mac with Apple silicon, x64 Linux jobs too, run by Rosetta: the image's x64
+        build is made into a disk of its own first (as big again as the image's).
 join    Only joins, as serve does first (its app's way: then service create). A serve running from
         the folder runs that CI's jobs too.
 service Once joined: serve started with this computer and kept running (a systemd user unit on
@@ -200,6 +203,13 @@ fn macos_ready(folder: &Path) -> Option<PathBuf> {
 #[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
 #[cfg(not(target_arch = "aarch64"))] const ARCH: &str = "x64";
 
+/// This computer's architecture: `ARCH`, or in a debug build `SUPERCI_HOST_ARCH=arm64`, a test's x64 computer taken for
+/// an arm64 one (with `SUPERCI_HOST_OS=macos`, for a Mac with Apple silicon's x64 jobs).
+#[cfg(debug_assertions)]
+fn arch() -> &'static str { if std::env::var("SUPERCI_HOST_ARCH").as_deref() == Ok("arm64") { "arm64" } else { ARCH } }
+#[cfg(not(debug_assertions))]
+fn arch() -> &'static str { ARCH }
+
 /// What this computer keeps free on its disk besides its jobs' disks.
 pub(crate) const DISK_KEPT_GB: u64 = 10;
 /// A macOS VM gets a clone of the whole macOS disk.
@@ -208,6 +218,8 @@ const MACOS_DISK_GB: u64 = 100;
 /// Limits on concurrent jobs, each VM and all VMs together.
 #[derive(Clone, Debug, PartialEq)]
 struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32,
+    /// x64 Linux jobs too, by Rosetta (`--x64-jobs=true`, a Mac with Apple silicon).
+    x64_jobs: bool,
     /// The most its caches may keep, in GB (`--cache-gb`, SuperCI for Mac's setting); else as `cache_gb` says.
     cache_gb: Option<u64> }
 
@@ -225,7 +237,7 @@ impl Give {
         };
         let total_disk_gb = args.get("total-disk-gb").map(|_| number("total-disk-gb", 0, 1_024_000)).transpose().step()?;
         Ok(Give { github_sizing: args.get("github-sizing") == Some("true"), total_disk_gb, jobs: number("shared-jobs", number("jobs", 2, 64).step()?, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
-            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()?,
+            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()?, x64_jobs: x64_jobs(args).step()?,
             cache_gb: args.get("cache-gb").map(|_| number("cache-gb", 0, 1_024_000)).transpose().step()? })
     }
     // Sparse disks can fill up later. Charge their entire size until the VM ends.
@@ -255,7 +267,7 @@ impl Give {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
         }
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut notes = vms.notes(self.macos_jobs);
+        let mut notes = vms.notes(self.macos_jobs, self.x64_jobs);
         #[cfg(target_os = "macos")]
         if short_of_memory() {
             room["jobs"] = 0.into();
@@ -263,6 +275,8 @@ impl Give {
         }
         if !notes.is_empty() { room["notes"] = notes.into() }
         if !vms.ready() { room["linux_jobs"] = 0.into() }
+        // (x64 Linux jobs once their disk is made, by Rosetta.)
+        if self.x64_jobs && vms.x64_ready() { room["x64"] = true.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
         // the jobs it takes. An image that could not be made: no macOS jobs.)
         if self.macos_jobs > 0 && image != Some(false) {
@@ -339,6 +353,16 @@ fn macos_jobs(args: &Args) -> Result<u32> {
     }
 }
 
+/// Whether it takes x64 Linux jobs too (`--x64-jobs=true`), run by Rosetta: a Mac with Apple silicon only.
+fn x64_jobs(args: &Args) -> Result<bool> {
+    match args.get("x64-jobs") {
+        None | Some("false") => Ok(false),
+        Some("true") if os() == "macos" && arch() == "arm64" => Ok(true),
+        Some("true") => Err(Fail::Usage(if os() == "macos" { "--x64-jobs is for Macs with Apple silicon: this one runs x64 jobs as they are." } else { "--x64-jobs is for Macs with Apple silicon." }.into())),
+        Some(_) => Err(Fail::Usage("--x64-jobs is true or false.".into())),
+    }
+}
+
 /// A job's process: started by this service, or by one before it (adopted: see `Vms::adopt`).
 enum Proc { Started(std::process::Child), Adopted(i32, PathBuf) }
 
@@ -375,7 +399,9 @@ type Said = std::sync::Arc<std::sync::Mutex<String>>;
 /// the macOS jobs' image's folder.
 /// (`peaks`: the most memory each ended job used (by its CI, its runner's name: MB), as its VM's init said it, till its
 /// CI is told.)
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said, peaks: std::collections::BTreeMap<String, serde_json::Map<String, Value>> }
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said, peaks: std::collections::BTreeMap<String, serde_json::Map<String, Value>>,
+    /// The x64 jobs' disk, on a Mac that takes them (none made: it takes none).
+    x64: Disk, x64_said: Said }
 
 /// What starts a job's VM in a debug build, in place of one: `SUPERCI_HOST_VM`, a program given the runner's name
 /// and its work on its input.
@@ -391,7 +417,7 @@ struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default(), peaks: Default::default() } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default(), peaks: Default::default(), x64: Default::default(), x64_said: Default::default() } }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (its image's disk made).
     fn free_gb(&self) -> Option<u64> {
@@ -401,15 +427,18 @@ impl Vms {
 
     /// Whether jobs can start here now (none while the image's disk is being made, or when it could not be).
     fn ready(&self) -> bool { stand_in().is_some() || matches!(*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
+    /// Whether x64 jobs can start here now (their disk made).
+    fn x64_ready(&self) -> bool { stand_in().is_some() || matches!(*self.x64.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
 
     /// Why it takes no jobs, or no macOS jobs, for good (until it is started again): what its page says.
-    fn notes(&self, macos_jobs: u32) -> Vec<String> {
+    fn notes(&self, macos_jobs: u32, x64_jobs: bool) -> Vec<String> {
         let why = |d: &Disk| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
         let mut notes = vec![];
         // (A Mac that takes macOS jobs takes those still.)
         let jobs = if macos_jobs > 0 { "Linux jobs" } else { "jobs" };
         if stand_in().is_none() { if let Some(e) = why(&self.disk) { notes.push(format!("No {jobs}: {e}.")) } }
         if macos_jobs > 0 { if let Some(e) = why(&self.macos) { notes.push(format!("No macOS jobs: {e}.")) } }
+        if x64_jobs && stand_in().is_none() { if let Some(e) = why(&self.x64) { notes.push(format!("No x64 jobs: {e}.")) } }
         notes
     }
 
@@ -422,6 +451,8 @@ impl Vms {
         let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
         let minutes = job["work"]["max_minutes"].as_u64().unwrap_or(360);
         let macos = job["work"]["os"] == "macos";
+        // (An x64 job on an arm64 computer (a Mac's, by Rosetta): on the x64 jobs' disk.)
+        let x64 = !macos && job["work"]["arch"] == "x64" && arch() == "arm64";
         let disk_gb = if macos { MACOS_DISK_GB } else { job["disk_gb"].as_u64().unwrap_or(60) };
         // Recheck each offer, including batches from older control planes and other joined CIs.
         if disk_left.is_some_and(|left| disk_gb > left) { return Err("the disk limit for all jobs would be exceeded".into()) }
@@ -439,8 +470,8 @@ impl Vms {
             }
             None => {
                 // (A job of either OS, on its image: made, or why not.)
-                let made = if macos { &self.macos } else { &self.disk };
-                let image = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or(Err(format!("its {}image is still being made", ["", "macOS "][macos as usize])))?;
+                let made = if macos { &self.macos } else if x64 { &self.x64 } else { &self.disk };
+                let image = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or(Err(format!("its {}image is still being made", if macos { "macOS " } else if x64 { "x64 " } else { "" })))?;
                 let dir = self.jobs.join(job_key(&k.host, &name));
                 // (Its CI's own cache and mirror: no other CI's.)
                 let folder = self.jobs.parent().unwrap_or(&self.jobs);
@@ -449,7 +480,7 @@ impl Vms {
                 let (all, mine) = (cache::kept_gb(&folder.join("cache")), cache::kept_gb(&cache));
                 let cache_gb = cache_gb(self.free_gb(), all, cache_most).saturating_sub(all.saturating_sub(mine));
                 let spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb }) }
-                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry }) };
+                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry, "x64": x64 }) };
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
                 (self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?, dir)
             }
@@ -571,7 +602,7 @@ fn old_kits(folder: &Path) {
 /// The job image's disk, made in the background (with a VM kit), by `superci-host disk` in a process of its own (on a
 /// Mac its builder VM needs a program's main thread): `--image`, else GitHub's full image (as AWS machines run), the
 /// runner's folder from GitHub's runner image over it.
-fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk, Option<String>) {
+fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said, x64: bool) -> (Disk, Option<String>) {
     let disk: Disk = Default::default();
     let set = |d: &Disk, v| *d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(v);
     let given = args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty());
@@ -586,9 +617,11 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
         None => vm::Kit::dir(folder).display().to_string(),
     };
     let image = image_of(args).to_string();
-    println!("Making the job image's disk ({image}).");
+    let what = if x64 { "x64 jobs' image" } else { "job image" };
+    println!("Making the {what}'s disk ({image}).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
     command.args(["disk".to_string(), format!("--folder={}", folder.display()), format!("--image={image}"), format!("--kit={kit}"), format!("--job-disk-gb={job_disk_gb}")]);
+    if x64 { command.arg("--arch=x64"); }
     let made = disk.clone();
     let fetch = given.is_none().then(|| PathBuf::from(&kit));
     let said = said.clone();
@@ -599,7 +632,7 @@ fn make_disk(args: &Args, folder: &Path, job_disk_gb: u32, said: &Said) -> (Disk
         }.and_then(|()| kvm());
         // (What it says as it goes, said here; its last line, why it failed.)
         let got = ready.and_then(|()| made_by(command, &said));
-        match &got { Ok(_) => println!("The job image's disk is made."), Err(e) => println!("The job image's disk was not made: {}.", e.trim_end_matches('.')) }
+        match &got { Ok(_) => println!("The {what}'s disk is made."), Err(e) => println!("The {what}'s disk was not made: {}.", e.trim_end_matches('.')) }
         set(&made, got);
     });
     (disk, Some(kit))
@@ -675,7 +708,12 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
 /// `disk --folder=DIR --image=REF [--job-disk-gb=N]`: the image's disk, made (or found made) in the folder; its path.
 /// The first one is made only with room for it and a job's disk besides (never a smaller image in its place).
 fn disk(args: &Args) -> Result<()> {
-    let (folder, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?), image_of(args));
+    let (top, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?), image_of(args));
+    // (`--arch=x64`: a Mac's x64 jobs' disk, of the image's amd64 build, run by Rosetta; in a folder of its own (`x64`),
+    // its disks and layers apart from those of its own architecture, which each one's tidying leaves.)
+    let x64 = match args.get("arch") { None => false, Some("x64") if arch() == "arm64" => true, Some(_) => return Err(Fail::Usage("--arch is x64, on an arm64 computer.".into())) };
+    if x64 { image::amd64() }
+    let folder = if x64 { top.join("x64") } else { top.clone() };
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
     let (digest, size, boot, said_kernel) = image::size(image).map_err(Fail::Failed).step()?;
@@ -684,16 +722,17 @@ fn disk(args: &Args) -> Result<()> {
     let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
     // (GitHub's kernel, its packages the disk's last layers: the one the image says its runner booted (SuperCI's copy of
     // GitHub's image says so), else the one for its Ubuntu release.)
-    let kernel = said_kernel.as_deref().and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
+    // (An x64 disk boots this computer's own kernel: the one the image says is x64.)
+    let kernel = said_kernel.as_deref().filter(|_| !x64).and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
     let kernel_digest = format!("sha256:{}", kernel.modules);
     let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _, _)| (d.as_str(), "home/runner/"))).chain([(kernel_digest.as_str(), "")]).collect();
     // (Disks of an earlier version, which no job of this one can boot, give back their room first.)
-    image::unbootable(&folder.join("disks"), &folder.join("jobs"));
+    image::unbootable(&folder.join("disks"), &top.join("jobs"));
     if !folder.join("disks").join(image::disk_name(&parts, packages, boot)).exists() {
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
         let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);
-        let (gb, free) = (need(size), free_gb(&folder).unwrap_or(u64::MAX));
+        let (gb, free) = (need(size), free_gb(&top).unwrap_or(u64::MAX));
         if free < gb + job + DISK_KEPT_GB {
             let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
             let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b, _, _)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
@@ -702,18 +741,28 @@ fn disk(args: &Args) -> Result<()> {
     }
     let kit = match args.get("kit").map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|k| !k.is_empty()) {
         Some(k) => vm::Kit::find(Some(&k)),
-        None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&folder)) }
+        None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&top)) }
     }.map_err(Fail::Failed).step()?;
     let blobs = folder.join("blobs");
     let pull = |r: &str, only: &str| { eprintln!("Pulling {r}."); image::pull(r, only, &blobs).map_err(Fail::Failed) };
     let mut images = vec![pull(image, "")?];
+    // (An x64 disk: the image's twins too, made by its CI with it and named by its digest, unpacked after its own layers:
+    // arm64 builds of its short-lived tools and compilers, run natively in their place. None made: Rosetta alone.)
+    if x64 {
+        let repo = image.rsplit_once(':').filter(|(_, t)| !t.contains('/')).map_or(image, |(r, _)| r);
+        let twins = format!("{repo}:twins-{}", images[0].digest.trim_start_matches("sha256:"));
+        match image::pull(&twins, "", &blobs) {
+            Ok(t) => { eprintln!("Pulled its twins."); images.push(t) }
+            Err(e) => eprintln!("No twins for this image ({e}): its x64 jobs run on Rosetta alone."),
+        }
+    }
     // (GitHub's CodeQL, where its image says GitHub's has it: fetched from GitHub by this computer itself.)
     if let Some(at) = images[0].codeql.clone() { images.push(image::codeql(&at, &blobs).map_err(Fail::Failed).step()?) }
     if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
     images.push(kernel::layers(&kernel, &blobs).map_err(Fail::Failed).step()?);
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
     let made = image::disk(&kit, &images, &blobs, &folder.join("disks"), packages, &kernel).map_err(Fail::Failed).step()?;
-    image::tidy(&made, &images, &blobs, &folder.join("jobs"));
+    image::tidy(&made, &images, &blobs, &top.join("jobs"));
     println!("{}", made.display());
     Ok(())
 }
@@ -813,7 +862,7 @@ const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";
 fn machine(name: Option<&str>) -> Value {
     let host = name.map_or_else(hostname, str::to_string);
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    json!({ "name": host.chars().take(64).collect::<String>(), "os": os(), "arch": ARCH, "cpus": cpus, "memory_mb": memory_mb(), "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": host.chars().take(64).collect::<String>(), "os": os(), "arch": arch(), "cpus": cpus, "memory_mb": memory_mb(), "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// The computer's host name (none when it cannot be read: the control plane then refuses to take it, saying so).
@@ -927,10 +976,14 @@ fn serve(args: &Args) -> Result<()> {
     served_at(&folder);
     println!("{}", joins(&folder).iter().map(|k| format!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane)).collect::<Vec<_>>().join("\n"));
     let (disk_said, macos_said) = (Said::default(), Said::default());
-    let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said);
+    let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said, false);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
     vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &macos_said);
     (vms.disk_said, vms.macos_said) = (disk_said, macos_said);
+    // (A Mac's x64 jobs' disk, made once the one for its own architecture is: it takes those jobs first, and the two
+    // never fetch the VM's programs at once.)
+    let x64_disk = |vms: &Vms| make_disk(args, &folder, give.job_disk_gb, &vms.x64_said, true).0;
+    let mut x64_begun = false;
     for name in vms.adopt() { println!("Job {name} runs still: taken on.") }
     old_kits(&folder);
     // (By each CI's id here: not reached, its last answer said.)
@@ -944,7 +997,7 @@ fn serve(args: &Args) -> Result<()> {
     let mut menu_task = None::<std::thread::JoinHandle<()>>;
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
-    let (mut disk_short, mut macos_short) = (None, None);
+    let (mut disk_short, mut macos_short, mut x64_short) = (None, None, None);
     // (A newer image looked for now and then: made beside the one in use, see below.)
     let (mut next_disk, mut looked, next_said) = (None::<Disk>, std::time::Instant::now(), Said::default());
     let mut round = 0usize;
@@ -956,23 +1009,26 @@ fn serve(args: &Args) -> Result<()> {
         // (An image not made for want of room: made again by itself once there is more; jobs of the other kind
         // meanwhile.)
         let free = free_gb(&folder);
-        if room_again(&vms.disk, free, &mut disk_short) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said).0 }
+        if room_again(&vms.disk, free, &mut disk_short) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said, false).0 }
         // A newer image (GitHub's, each week): made beside the one in use, taken once it is made; jobs running keep
         // the disk they began on. One that cannot be made leaves the one in use.
         if next_disk.is_none() && looked.elapsed() >= image_check() && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) {
-            next_disk = Some(make_disk(args, &folder, give.job_disk_gb, &next_said).0);
+            next_disk = Some(make_disk(args, &folder, give.job_disk_gb, &next_said, false).0);
             looked = std::time::Instant::now();
         }
         let made = next_disk.as_ref().and_then(|n| n.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
         if let Some(made) = made {
-            if made.is_ok() { vms.disk = next_disk.clone().unwrap_or_default() }
+            // (The x64 jobs' disk made again with it: a newer image's x64 build, and its twins.)
+            if made.is_ok() { vms.disk = next_disk.clone().unwrap_or_default(); if x64_begun { vms.x64 = x64_disk(&vms) } }
             next_disk = None;
         }
+        if give.x64_jobs && !x64_begun && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { vms.x64 = x64_disk(&vms); x64_begun = true }
+        if give.x64_jobs && room_again(&vms.x64, free, &mut x64_short) { vms.x64 = x64_disk(&vms) }
         if room_again(&vms.macos, free, &mut macos_short) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
         // after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {
-            let images = size_of(&folder.join("disks"));
+            let images = size_of(&folder.join("disks")) + size_of(&folder.join("x64"));
             stored = joined.iter().map(|k| (k.host.clone(), json!({ "images": images, "caches": size_of(&own(&folder, "cache", &k.host)), "layers": size_of(&own(&folder, "registry", &k.host)) }))).collect();
             measured = Some(std::time::Instant::now());
         }
@@ -1002,7 +1058,7 @@ fn serve(args: &Args) -> Result<()> {
             Some(Err(e)) => json!({ "state": "failed", "said": e }),
         };
         // (Where an image is being made, its step, for its CIs' people too.)
-        let steps: serde_json::Map<String, Value> = [("image", making(&vms.disk, &vms.disk_said)), ("macos_image", if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null })]
+        let steps: serde_json::Map<String, Value> = [("image", making(&vms.disk, &vms.disk_said)), ("macos_image", if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }), ("x64_image", if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null })]
             .into_iter().filter(|(_, m)| m["state"] == "making").map(|(k, m)| (k.to_string(), m["said"].clone())).collect();
         // Each CI in turn (another first each round, so none takes the room first always), told only of its own: its
         // jobs, its caches; its stops and clears reach only its own.
@@ -1088,7 +1144,7 @@ fn serve(args: &Args) -> Result<()> {
         let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
-            "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null } }));
+            "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }, "x64_image": if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
     };
     // (Its jobs' VMs ended with the last CI it served.)

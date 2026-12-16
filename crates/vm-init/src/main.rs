@@ -55,6 +55,7 @@ mod linux {
         mounts(true);
         console();
         if let Some(loaded) = modules(std::path::Path::new("/modules")) { say(&format!("modules: {loaded}")) }
+        if let Some(r) = rosetta() { say(&format!("rosetta: {r}")) }
         // (Both opened now: the job's root, switched to later, need not have them.)
         let (out, info) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"));
         std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
@@ -88,6 +89,37 @@ mod linux {
         // the console, as a terminal's output waits to be sent: a power off cut a last line in half, its end lost.)
         // SAFETY: plain system calls; the VM ends here.
         unsafe { (libc::tcdrain(2), libc::sync(), libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF)) };
+    }
+
+    /// What every AppArmor profile must allow Rosetta (what its file names: its own /proc files, two settings, a file
+    /// of its own in /tmp).
+    pub const ROSETTA_RULE: &str = "/run/rosetta/** mr,\n@{PROC}/sys/vm/mmap_min_addr r,\n@{PROC}/sys/kernel/randomize_va_space r,\n@{PROC}/cpuinfo r,\nowner @{PROC}/@{pid}/{auxv,cmdline,exe,maps,mem} r,\nowner @{PROC}/@{pid}/task/@{tid}/{auxv,cmdline,exe} r,\nowner @{PROC}/@{pid}/fd/* r,\nowner /tmp/rosetta.* rw,\n";
+    /// Rosetta's binfmt entry: every x64 program, its file opened now (`F`), so it runs them in the job's root too.
+    pub const ROSETTA_ENTRY: &str = r":rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/rosetta/rosetta:POCF";
+    /// The twins' entry: only x64 files the image's twins layer marked (byte 8, EI_ABIVERSION, 1), run by its handler,
+    /// which starts their arm64 builds. (Rosetta's mask has that byte 0, so it matches only those unmarked.)
+    pub const TWIN_ENTRY: &str = r":twin:M::\x7fELF\x02\x01\x01\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/.twin/handler:PF";
+    /// Whether Rosetta runs this VM's x64 programs.
+    pub static ROSETTA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Rosetta, where the computer shares it (tag `rosetta`, a Mac's x64 job): registered for x64 programs.
+    fn rosetta() -> Option<String> {
+        let mount = |what: &std::ffi::CStr, at: &std::ffi::CStr, kind: &std::ffi::CStr, flags| {
+            let _ = std::fs::create_dir_all(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(at.to_bytes()));
+            // SAFETY: mount(2) with valid strings.
+            (unsafe { libc::mount(what.as_ptr(), at.as_ptr(), kind.as_ptr(), flags, std::ptr::null()) } == 0).then_some(())
+        };
+        mount(c"rosetta", c"/rosetta", c"virtiofs", libc::MS_RDONLY)?;
+        let _ = mount(c"binfmt_misc", c"/proc/sys/fs/binfmt_misc", c"binfmt_misc", 0);
+        let said = register(ROSETTA_ENTRY);
+        ROSETTA.store(said == REGISTERED, std::sync::atomic::Ordering::Relaxed);
+        Some(said)
+    }
+
+    /// What registering a binfmt_misc entry says.
+    const REGISTERED: &str = "registered";
+    /// A binfmt_misc entry registered: what that says (`REGISTERED`, or why not).
+    pub fn register(entry: &str) -> String {
+        match std::fs::write("/proc/sys/fs/binfmt_misc/register", entry) { Ok(()) => REGISTERED.into(), Err(e) => format!("not registered: {e}") }
     }
 
     /// How a job ended, as superci-init says it (systemd's unit for it says it so too).
@@ -205,7 +237,7 @@ mod linux {
     #[test]
     fn a_layer_is_read_as_its_bytes_begin_gzipped_plain_or_a_debian_packages_files() {
         use crate::disks::opened;
-        let read = |b: Vec<u8>| opened(Box::new(std::io::Cursor::new(b))).map(|mut r| { let mut s = String::new(); r.read_to_string(&mut s).map(|_| s).unwrap_or_else(|e| format!("error: {e}")) }).unwrap_or_else(|e| format!("not opened: {e}"));
+        let read = |b: Vec<u8>| opened(Box::new(std::io::Cursor::new(b)), &Default::default()).map(|mut r| { let mut s = String::new(); r.read_to_string(&mut s).map(|_| s).unwrap_or_else(|e| format!("error: {e}")) }).unwrap_or_else(|e| format!("not opened: {e}"));
         let gz = |b: &[u8]| { let mut g = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()); g.write_all(b).unwrap(); g.finish().unwrap() };
         // (An `ar` archive's members: a header of 60 bytes each, its bytes padded to an even length.)
         let member = |name: &str, size: &str, b: &[u8]| { let mut h = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 100644).into_bytes(); h.extend_from_slice(b); if b.len() % 2 == 1 { h.push(b'\n') } h };
@@ -260,7 +292,12 @@ mod linux {
         // Full Ubuntu images link this into systemd-resolved’s runtime directory. The VM supplies its own DNS.
         let _ = std::fs::remove_file("/etc/resolv.conf");
         let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {GATEWAY}\n"));
+        // And localhost as Ubuntu's own hosts file says it (GitHub's runners have one): without it, `localhost` is asked
+        // of the computer's DNS, which may not answer it with this VM's loopback.
+        let _ = std::fs::write("/etc/hosts", HOSTS);
     }
+
+    const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n";
 
     /// lo and eth0 up, the VM's address, the default route; what was done.
     fn network() -> String {
@@ -396,6 +433,44 @@ mod disks {
             sys(unsafe { libc::chroot(c(".").as_ptr()) }, || "chroot".into())?;
             std::env::set_current_dir("/").step().map_err(|e| e.to_string())?;
             crate::linux::mounts(false);
+            // (x64 dmidecode, finding no DMI tables, reads /dev/mem at 0xF0000, which no memory backs in an
+            // arm64 VM: Apple's framework stops the VM. Without /dev/mem it says it found none.)
+            if crate::linux::ROSETTA.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = std::fs::remove_file("/dev/mem");
+                // (PHP's OPcache, in its default memory model, stops Rosetta: "futex(FUTEX_LOCK_PI_PRIVATE) failure: 35".
+                // php-fpm's workers crashed in a loop. Its shm model runs.)
+                for d in std::fs::read_dir("/etc/php").into_iter().flatten().flatten() {
+                    for sapi in ["fpm", "cli", "apache2", "cgi"] {
+                        let at = d.path().join(sapi).join("conf.d");
+                        if at.is_dir() { let _ = std::fs::write(at.join("99-rosetta.ini"), "opcache.preferred_memory_model=shm\n"); }
+                    }
+                }
+                // (Docker's network hook runs dockerd's /proc/PID/exe, which under Rosetta is Rosetta's own file: a runc
+                // first in PATH points such hooks at the process's x64 program.)
+                if Path::new("/usr/bin/runc").exists() {
+                    let _ = std::fs::create_dir_all("/usr/local/sbin");
+                    let _ = std::fs::write("/usr/local/sbin/runc", include_str!("runc-rosetta.py"));
+                    let _ = std::fs::set_permissions("/usr/local/sbin/runc", std::os::unix::fs::PermissionsExt::from_mode(0o755));
+                }
+                let rule = Path::new("/etc/apparmor.d/abstractions/base.d/rosetta");
+                if Path::new("/etc/apparmor.d/abstractions").is_dir() && !rule.exists() {
+                    let _ = std::fs::create_dir_all("/etc/apparmor.d/abstractions/base.d");
+                    let _ = std::fs::write(rule, crate::linux::ROSETTA_RULE);
+                }
+                // (Rosetta registered again from inside the root, so the path of its file (/proc/self/exe of every x64
+                // program) is one the root's AppArmor profiles can name: /run/rosetta/rosetta.)
+                if mount("rosetta", "/run/rosetta", "virtiofs", libc::MS_RDONLY, "").is_ok() {
+                    let _ = mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, "");
+                    let _ = std::fs::write("/proc/sys/fs/binfmt_misc/rosetta", "-1");
+                    let entry = crate::linux::ROSETTA_ENTRY.replace("/rosetta/rosetta", "/run/rosetta/rosetta");
+                    println!("rosetta in the root: {}", crate::linux::register(&entry));
+                }
+                // (The twins (arm64 builds of the image's short-lived tools, its twins layer). What they work out on first use (x64 cpuinfo as Rosetta shows it, what -march=native
+                // is) goes in /run/twin, for any user; their entry is matched only for files marked.)
+                let _ = std::fs::create_dir_all("/run/twin");
+                let _ = std::fs::set_permissions("/run/twin", std::os::unix::fs::PermissionsExt::from_mode(0o1777));
+                if Path::new("/.twin/handler").exists() { println!("twins: {}", crate::linux::register(crate::linux::TWIN_ENTRY)) }
+            }
             // The runner starts through runuser. Load the image's /etc/environment for that user session.
             let pam = Path::new("/etc/pam.d/runuser");
             if pam.is_file() {
@@ -437,8 +512,18 @@ mod disks {
             if !unindexed(image).is_empty() && depmod(image).is_none() && ["usr/bin/apt-get", "bin/apt-get"].iter().any(|a| image.join(a).exists()) {
                 if let Err(e) = install_packages(&["kmod"]) { println!("kmod not installed: {e}") }
             }
+            // (Rosetta reads /proc/self/exe, so the image's x64 tools need /proc in its chroot.)
+            let rosetta = Path::new("/rosetta/rosetta").exists();
+            if rosetta { let _ = mount("proc", "/image/proc", "proc", 0, ""); }
             index_modules(image)?;
+            // (Every AppArmor profile may read and map Rosetta's file, which runs each x64 program.)
+            if rosetta && image.join("etc/apparmor.d/abstractions").is_dir() {
+                let _ = std::fs::create_dir_all(image.join("etc/apparmor.d/abstractions/base.d"));
+                std::fs::write(image.join("etc/apparmor.d/abstractions/base.d/rosetta"), crate::linux::ROSETTA_RULE).step().map_err(|e| e.to_string())?;
+            }
             cache_apparmor(image);
+            // SAFETY: umount2(2) with a valid string.
+            if rosetta { unsafe { libc::umount2(c("/image/proc").as_ptr(), libc::MNT_DETACH) }; }
             Ok::<u64, String>(n)
         })();
         // (Made or not, the disk let go of: what was written is on it.)
@@ -563,7 +648,8 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
     /// A layer read from `url` (plain HTTP, through the job's network) onto `to`: its files, those under `only`
     /// when said, its whiteouts applied. How many files.
     fn unpack(url: &str, only: &str, to: &Path) -> Result<u64, String> {
-        let mut tar = tar::Archive::new(opened(Box::new(Layer::open(url)?)).map_err(|e| format!("{url}: {e}"))?);
+        let deb = std::cell::Cell::new(false);
+        let mut tar = tar::Archive::new(opened(Box::new(Layer::open(url)?), &deb).map_err(|e| format!("{url}: {e}"))?);
         tar.set_preserve_permissions(true);
         tar.set_preserve_ownerships(true);
         tar.set_unpack_xattrs(true);
@@ -584,6 +670,9 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
             if let Some(gone) = name.strip_prefix(".wh.") { remove(&parent.join(gone)); continue }
             // (A file where a folder was, or the reverse: the later layer's.)
             let at = to.join(&path);
+            // (A Debian package's folder where the image has a link to a folder, as a merged /usr's /lib: kept, its files
+            // put through it, as dpkg does. Such a package (GitHub's 24.04 kernel's) keeps /lib/modules.)
+            if deb.get() && entry.header().entry_type().is_dir() && std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink()) && at.is_dir() { continue }
             if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() != entry.header().entry_type().is_dir()) { remove(&at) }
             // (A hard link to a file of the image, made here: the target named from the image's root.)
             if entry.header().entry_type() == tar::EntryType::Link {
@@ -602,11 +691,12 @@ apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --n
 
     /// A layer's tar from its bytes, by what they begin with: gzipped (as a registry's layers are), a Debian package
     /// (an `ar` archive: its files' `data.tar`, as Ubuntu's kernel packages have it), else a plain tar.
-    pub(crate) fn opened<'a>(mut r: Box<dyn Read + 'a>) -> std::io::Result<Box<dyn Read + 'a>> {
+    /// (`deb`: noted, whether it is a Debian package.)
+    pub(crate) fn opened<'a>(mut r: Box<dyn Read + 'a>, deb: &std::cell::Cell<bool>) -> std::io::Result<Box<dyn Read + 'a>> {
         let mut head = Vec::with_capacity(8);
         (&mut r).take(8).read_to_end(&mut head).step()?;
         // (The archive's own mark read: its members follow.)
-        if head == b"!<arch>\n" { return opened(member(r, "data.tar")?) }
+        if head == b"!<arch>\n" { deb.set(true); return opened(member(r, "data.tar")?, deb) }
         let gzip = head.starts_with(&[0x1f, 0x8b]);
         let r: Box<dyn Read + 'a> = Box::new(std::io::Cursor::new(head).chain(r));
         Ok(if gzip { Box::new(flate2::read::GzDecoder::new(r)) } else { r })
@@ -724,7 +814,7 @@ mod boot {
         // A terminal on the console (the job's output is there) and first-boot questions; disks and their checks.
         "getty@tty1.service", "serial-getty@ttyS0.service", "serial-getty@hvc0.service", "console-getty.service", "systemd-firstboot.service",
         // No modules to load: the VM's kernel has what it needs built in.
-        "systemd-modules-load.service",
+        "systemd-modules-load.service", "systemd-binfmt.service", "proc-sys-fs-binfmt_misc.automount", "proc-sys-fs-binfmt_misc.mount",
         "multipathd.service", "multipathd.socket", "udisks2.service", "lvm2-monitor.service", "iscsid.service", "iscsid.socket", "open-iscsi.service",
         "ModemManager.service", "e2scrub_reap.service", "xfs_scrub_all.service", "secureboot-db.service", "grub-common.service", "grub-initrd-fallback.service",
         // Timers and upkeep a job's few minutes have no use for.
@@ -800,6 +890,11 @@ ExecStart=/run/superci/superci-init memory
         // (A measured run's values, as superci-layers gives its containers them: the units run this program too.)
         let measured: String = std::env::vars().filter(|(k, _)| k.starts_with("SUPERCOV_")).map(|(k, v)| format!("Environment=\"{k}={v}\"\n")).collect();
         write(root, "/run/systemd/system/superci-job.service", &format!("{JOB_UNIT}{measured}"))?;
+        // (Rosetta translates code as it runs, into memory both written and run: no service may be denied it.)
+        if crate::linux::ROSETTA.load(std::sync::atomic::Ordering::Relaxed) {
+            std::fs::create_dir_all(at("/run/systemd/system/service.d")).step().map_err(|e| e.to_string())?;
+            write(root, "/run/systemd/system/service.d/rosetta.conf", "[Service]\nMemoryDenyWriteExecute=no\n")?;
+        }
         std::os::unix::fs::symlink("../superci-job.service", at("/run/systemd/system/multi-user.target.wants/superci-job.service")).step().map_err(|e| format!("its unit: {e}"))?;
         // (The memory reports too: ending at once where the VM has no second console for them.)
         write(root, "/run/systemd/system/superci-memory.service", &format!("{MEMORY_UNIT}{measured}"))?;
