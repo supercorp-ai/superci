@@ -284,7 +284,12 @@ mod linux {
         // Full Ubuntu images link this into systemd-resolved’s runtime directory. The VM supplies its own DNS.
         let _ = std::fs::remove_file("/etc/resolv.conf");
         let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {GATEWAY}\n"));
+        // And localhost as Ubuntu's own hosts file says it (GitHub's runners have one): without it, `localhost` is asked
+        // of the computer's DNS, which may not answer it with this VM's loopback.
+        let _ = std::fs::write("/etc/hosts", HOSTS);
     }
+
+    const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n";
 
     /// lo and eth0 up, the VM's address, the default route; what was done.
     fn network() -> String {
