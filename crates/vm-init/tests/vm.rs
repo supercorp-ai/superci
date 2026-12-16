@@ -855,7 +855,7 @@ fn systemd_image() -> Option<Vec<u8>> {
         let dir = folder("systemd-image");
         let base = format!("{}/ubuntu:26.04", std::env::var("IMAGES").unwrap_or_else(|_| "mirror.gcr.io/library".into()));
         std::fs::write(dir.join("Dockerfile"), format!(r#"FROM {base}
-RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus udev docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
+RUN for i in 1 2 3 4 5 6; do apt-get -o Acquire::Retries=5 update && break; [ $i = 6 ] && exit 1; sleep 20; done && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends systemd systemd-sysv dbus udev docker.io sudo kmod iptables apparmor && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1001 runner && printf 'vm.max_map_count=1048576\n' > /etc/sysctl.d/99-github.conf \
  && printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "echo started > /run/hello"\n' > /etc/systemd/system/hello.service
 "#)).unwrap();
@@ -1050,7 +1050,7 @@ fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said()
     let (Some(mke2fs), Some(rosetta)) = (mke2fs(), rosetta()) else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
     let served = move || vec![("/1.tar.gz", layer(&[
-        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool),
+        ("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("sbin/", 'd', b""), ("sbin/tool", 'x', &tool),
         ("lib/", 'd', b""), ("lib/systemd/", 'd', b""), ("lib/systemd/systemd", 'x', &tool),
     ]))];
     let config = |at: SocketAddrV4| {
