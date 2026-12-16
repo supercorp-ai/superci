@@ -40,10 +40,8 @@ const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst"];
 #[cfg(target_arch = "aarch64")]
 const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst", "kernel/drivers/rtc/rtc-pl031.ko.zst"];
 /// Modules taken too where the kernel has them as modules (else built in): binfmt_misc and virtiofs, for Rosetta (a
-/// Mac's x64 jobs), a virtiofs share registered for x64 programs. Which were taken, kept beside them (`OPTIONAL_FILE`).
-#[cfg(target_arch = "x86_64")]
-const OPTIONAL: &[&str] = &[];
-#[cfg(target_arch = "aarch64")]
+/// Mac's x64 jobs), a virtiofs share registered for x64 programs (on x64, the host tests' stand-in for it). Which were
+/// taken, kept beside them (`OPTIONAL_FILE`).
 const OPTIONAL: &[&str] = &["kernel/fs/binfmt_misc.ko.zst", "kernel/fs/fuse/virtiofs.ko.zst"];
 const OPTIONAL_FILE: &str = "optional";
 

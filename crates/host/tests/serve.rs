@@ -1024,6 +1024,24 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let _ = child.wait();
 }
 
+/// A Mac with Apple silicon taking x64 jobs (this computer taken for one), its VMs a stand-in's: x64 jobs said as taken
+/// at once (a stand-in needs no disk made for them).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_mac_taking_x64_jobs_with_a_stand_ins_vms_says_so() {
+    let served = with_computers();
+    served.connect_github();
+    let folder = temp("as-mac-x64");
+    let stand_in = vm(&folder, true);
+    let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=0", "--x64-jobs=true"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_ARCH", "arm64"), ("SUPERCI_HOST_VM", &stand_in)]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    let host_of = || served.store.under("host:").first().map(|(_, h)| h.clone()).unwrap_or_default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while host_of()["room"]["x64"] != true { assert!(std::time::Instant::now() < end, "no x64 room said: {}", host_of()); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// `superci-host` with these arguments and environment, ended after `most` if it has not ended: all it said.
 fn within(args: &[&str], envs: &[(&str, &str)], most: std::time::Duration) -> String { within_of(env!("CARGO_BIN_EXE_superci-host").as_ref(), args, envs, most) }
 
@@ -1491,6 +1509,29 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let whole = changed_routes(images(), &|r: &mut Route| if r.0.contains("/blobs/") { r.2 = "accept-ranges: none\r\n".into() });
     let (_, said) = disk(&registry(whole, None, ""), &temp("whole"), &app);
     assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
+    // A Mac's x64 jobs' disk (an arm64 computer's: here this one taken for it): the image's amd64 build, in a folder of
+    // its own, and its twins over it, named by that build's digest. None made: said, Rosetta alone; so for an image
+    // named without its tag (the twins of one named so asked for by its whole name).
+    let amd64 = |mut routes: Vec<Route>| {
+        for r in routes.iter_mut().filter(|r| r.0 == "/v2/acme/app/manifests/1" || r.0 == "/v2/acme/app/manifests/latest") { r.3 = Some(String::from_utf8(r.3.clone().unwrap()).unwrap().replace(REG_ARCH, "amd64").into_bytes()) }
+        routes
+    };
+    let x64 = |routes: Vec<Route>, image: &str| {
+        let folder = temp("x64");
+        let (code, said) = ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--arch=x64", &format!("--image={image}"), "--job-disk-gb=1"],
+            &[("SUPERCI_HOST_REGISTRY", &registry(routes, None, "")), ("SUPERCI_HOST_FREE", &free), ("SUPERCI_HOST_ARCH", "arm64")]);
+        // (Its builder VM run by Rosetta, which a computer that is no Mac has not.)
+        assert!(code == Some(1) && said.contains("Rosetta runs on a Mac only") && folder.join("x64/blobs").is_dir() && !folder.join("blobs").exists(), "{said}");
+        said
+    };
+    let said = x64(amd64(images()), "reg.example/acme/app:1");
+    assert!(said.contains("No twins for this image (acme/app:twins-") && said.contains("its x64 jobs run on Rosetta alone.") && said.contains("Unpacking 4 layers in a VM."), "{said}");
+    let said = x64(amd64([images(), image_routes("acme/app", "latest", &[(b"layer one", GZIP)], true)].concat()), "reg.example:5000/acme/app");
+    assert!(said.contains("No twins for this image (acme/app:twins-") && said.contains("Unpacking 4 layers in a VM."), "{said}");
+    let build = amd64(images()).into_iter().find(|r| r.0.starts_with("/v2/acme/app/manifests/sha256:")).unwrap().0.rsplit(':').next().unwrap().to_string();
+    let twins = image_routes("acme/app", &format!("twins-{build}"), &[(b"its twins", GZIP)], false);
+    let said = x64(amd64([images(), twins].concat()), "reg.example/acme/app:1");
+    assert!(said.contains("Pulled its twins.") && said.contains("Unpacking 5 layers in a VM."), "{said}");
     // Behind a registry's token, as GitHub's and Docker Hub's are (anonymous, for public images).
     let (_, said) = disk(&registry(images(), Some("t1"), r#"Bearer realm="{url}/token",service="reg",scope="pull""#), &temp("token"), &app);
     assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
@@ -1762,18 +1803,22 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
-    // (Overlayfs; on arm the VM's clock too, PL031, and Rosetta's virtiofs where the kernel has it as a module (its
+    // (Overlayfs; on arm the VM's clock too, PL031; and Rosetta's virtiofs where the kernel has it as a module (its
     // binfmt_misc not: built in), which of those it was kept beside them.)
     let mut taken: Vec<String> = std::fs::read_dir(kernel.join("modules")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     taken.sort();
-    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["optional", "overlay.ko.zst", "rtc-pl031.ko.zst", "virtiofs.ko.zst"] } else { vec!["optional", "overlay.ko.zst"] });
-    assert_eq!(std::fs::read_to_string(kernel.join("modules/optional")).unwrap(), if cfg!(target_arch = "aarch64") { "virtiofs.ko.zst" } else { "" });
+    assert_eq!(taken, if cfg!(target_arch = "aarch64") { vec!["optional", "overlay.ko.zst", "rtc-pl031.ko.zst", "virtiofs.ko.zst"] } else { vec!["optional", "overlay.ko.zst", "virtiofs.ko.zst"] });
+    assert_eq!(std::fs::read_to_string(kernel.join("modules/optional")).unwrap(), "virtiofs.ko.zst");
     assert!(folder.join("blobs").join(sha(&arm).replace(':', "-")).is_file() && folder.join("blobs").join(sha(&m).replace(':', "-")).is_file());
     // One kept without a module taken now (as an earlier build kept it): unpacked again from the packages kept.
     std::fs::remove_file(kernel.join("modules/overlay.ko.zst")).unwrap();
     let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
     assert!(!said.contains("Getting GitHub's kernel") && said.contains("the image's disk was not made"), "{said}");
     assert_eq!(std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap(), b"overlay");
+    // (So too one kept without the list of those taken too.)
+    std::fs::remove_file(kernel.join("modules/optional")).unwrap();
+    let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/optional").is_file(), "{said}");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
     // (Its modules under /lib/modules, as 24.04's packages have them.)

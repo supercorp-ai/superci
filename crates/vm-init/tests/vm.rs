@@ -356,7 +356,7 @@ fn disk(dir: &Path, name: &str, mb: u64) -> PathBuf {
 }
 
 /// A layer as a registry has it (a gzipped tar), its entries as said: `(path, kind, what)`, kind `f` a file holding
-/// `what`, `x` one that runs, `d` a folder, `l` a hard link to `what`. Names are written as they are, `..` too (as a
+/// `what`, `x` one that runs, `d` a folder, `l` a hard link to `what`, `s` a symbolic link to `what`. Names are written as they are, `..` too (as a
 /// layer made to escape would have them).
 fn layer(entries: &[(&str, char, &[u8])]) -> Vec<u8> {
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()));
@@ -364,8 +364,8 @@ fn layer(entries: &[(&str, char, &[u8])]) -> Vec<u8> {
         let mut h = tar::Header::new_gnu();
         let gnu = h.as_gnu_mut().unwrap();
         gnu.name[..path.len()].copy_from_slice(path.as_bytes());
-        if *kind == 'l' { gnu.linkname[..what.len()].copy_from_slice(what) }
-        h.set_entry_type(match kind { 'd' => tar::EntryType::Directory, 'l' => tar::EntryType::Link, _ => tar::EntryType::Regular });
+        if matches!(kind, 'l' | 's') { gnu.linkname[..what.len()].copy_from_slice(what) }
+        h.set_entry_type(match kind { 'd' => tar::EntryType::Directory, 'l' => tar::EntryType::Link, 's' => tar::EntryType::Symlink, _ => tar::EntryType::Regular });
         h.set_mode(if matches!(kind, 'd' | 'x') { 0o755 } else { 0o644 });
         h.set_uid(0);
         h.set_gid(0);
@@ -711,7 +711,10 @@ fn kernel_modules_a_layer_puts_in_the_image_are_indexed_by_its_own_depmod() {
     let tool = std::fs::read(&mke2fs).unwrap();
     let image = move |depmod: Option<&[u8]>| {
         let mut files: Vec<(&str, char, &[u8])> = vec![("etc/", 'd', b""), ("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("etc/group", 'f', b"root:x:0:\n"), ("usr/", 'd', b""), ("usr/lib/", 'd', b""), ("usr/lib/modules/", 'd', b""),
-            ("usr/lib/modules/1.0/", 'd', b""), ("usr/lib/modules/1.0/m.ko", 'f', b"m"), ("usr/lib/modules/2.0/", 'd', b""), ("usr/lib/modules/2.0/modules.dep", 'f', b"")];
+            ("usr/lib/modules/1.0/", 'd', b""), ("usr/lib/modules/1.0/m.ko", 'f', b"m"), ("usr/lib/modules/2.0/", 'd', b""), ("usr/lib/modules/2.0/modules.dep", 'f', b""),
+            // (A link to a folder where the package has a folder, as a merged /usr's /lib: kept, its files put through it;
+            // a link to nothing there: the package's folder in its place.)
+            ("lib", 's', b"usr/lib"), ("lib/", 'd', b""), ("lib/firmware", 'f', b"f"), ("odd", 's', b"nowhere"), ("odd/", 'd', b""), ("odd/file", 'f', b"o")];
         if let Some(d) = depmod { files.extend([("usr/sbin/", 'd', &b""[..]), ("usr/sbin/depmod", 'x', d)]) }
         vec![("/1.deb", deb(&[("debian-binary", b"2.0\n".to_vec()), ("data.tar.gz", layer(&files))]))]
     };

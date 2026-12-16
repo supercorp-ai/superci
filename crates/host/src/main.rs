@@ -749,7 +749,7 @@ fn disk(args: &Args) -> Result<()> {
     // (An x64 disk: the image's twins too, made by its CI with it and named by its digest, unpacked after its own layers:
     // arm64 builds of its short-lived tools and compilers, run natively in their place. None made: Rosetta alone.)
     if x64 {
-        let repo = image.rsplit_once(':').filter(|(r, t)| !t.contains('/') && !r.is_empty()).map_or(image, |(r, _)| r);
+        let repo = image.rsplit_once(':').filter(|(_, t)| !t.contains('/')).map_or(image, |(r, _)| r);
         let twins = format!("{repo}:twins-{}", images[0].digest.trim_start_matches("sha256:"));
         match image::pull(&twins, "", &blobs) {
             Ok(t) => { eprintln!("Pulled its twins."); images.push(t) }
