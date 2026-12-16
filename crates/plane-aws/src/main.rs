@@ -240,15 +240,7 @@ impl Store for Dynamo<'_> {
     /// its newer record.
     async fn migrate(&self, budget: usize) -> io::Result<bool> {
         let old = self.old("job:").await?;
-        if old.is_empty() {
-            // (A SuperCI rolled back to writes jobs in `job` again, and says `kinds` only at its next sweep: updated
-            // again before that, those jobs are found here and read there again.)
-            let v = self.call("Query", json!({ "TableName": self.table, "KeyConditionExpression": "p = :p", "ExpressionAttributeValues": { ":p": { "S": "job" } }, "Limit": 1, "ConsistentRead": true })).await?;
-            if v["Items"].as_array().is_none_or(|i| i.is_empty()) { return Ok(true) }
-            self.put(LAYOUT, "kinds".into()).await?;
-            self.old.set(Some((false, true)));
-            return Ok(false)
-        }
+        if old.is_empty() { return Ok(true) }
         for p in old {
             let v = self.call("Query", json!({ "TableName": self.table, "KeyConditionExpression": "p = :p", "ExpressionAttributeValues": { ":p": { "S": p } }, "Limit": budget.max(1), "ConsistentRead": true })).await?;
             let items = v["Items"].as_array().cloned().unwrap_or_default();
@@ -769,20 +761,6 @@ mod tests {
         assert_eq!(block_on(store(&fake).get("job:1")).unwrap().as_deref(), Some("two"), "read as before it was moved");
         assert_eq!(block_on(store(&fake).get("job:2")).unwrap().as_deref(), Some("only in s"));
         assert!(!fake.items.borrow().keys().any(|(p, _)| p == "s" || p == "job"), "nothing left in either");
-    }
-
-    #[test]
-    fn jobs_an_earlier_version_wrote_after_the_move_are_found_at_the_next_sweep() {
-        let fake = FakeDynamo::default();
-        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds shards" } }));
-        assert!(block_on(store(&fake).migrate(5)).unwrap(), "nothing in `job`: done");
-        // (Rolled back, a job written in `job`; updated again before that version's sweep said `kinds`.)
-        fake.items.borrow_mut().insert(("job".into(), "job:7".into()), json!({ "p": { "S": "job" }, "k": { "S": "job:7" }, "v": { "S": "seven" } }));
-        assert_eq!(block_on(store(&fake).get("job:7")).unwrap(), None);
-        assert!(!block_on(store(&fake).migrate(5)).unwrap());
-        assert_eq!(block_on(store(&fake).get("job:7")).unwrap().as_deref(), Some("seven"), "read there again");
-        while !block_on(store(&fake).migrate(5)).unwrap() {}
-        assert!(fake.items.borrow().contains_key(&(part("job:7"), "job:7".to_string())));
     }
 
     /// What every store's caller does with the old layout and the new, as one scenario: each step's own error kept,

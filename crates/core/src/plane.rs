@@ -307,6 +307,9 @@ pub struct Cache {
     /// it. Each waiting job it tries again is placed against these, not against every job and day read again: with
     /// hundreds waiting that was hundreds of thousands of reads, and a sweep that ran past its time (see `sweep`).
     sweeping: RefCell<Option<Sweeping>>,
+    /// Within one request (a webhook, a command): the live jobs as first read, with each job it has written since. A
+    /// launch weighs them several times (its place, limits, quotas, spot endings): each was a read of every live job.
+    live: RefCell<Option<Vec<(String, Job)>>>,
     /// Runners' links known to be a job's (`rjob:<token>`), until when; and a count for posts of lines in one
     /// millisecond (see `ControlPlane::lines_in`).
     runner_links: RefCell<HashMap<String, u64>>,
@@ -1943,6 +1946,8 @@ impl<'a> ControlPlane<'a> {
     }
 
     pub async fn handle(&self, req: Request) -> Response {
+        // (Each request reads the live jobs afresh: see `Cache::live`.)
+        *self.cache.live.borrow_mut() = None;
         // (The status and a write of settings see one just made; the rest a read of the last ten seconds.)
         let fresh = url::Url::parse(&req.url).is_ok_and(|u| ["/status", "/settings"].contains(&u.path()));
         let answered = match self.settled(fresh).await {
@@ -1950,6 +1955,7 @@ impl<'a> ControlPlane<'a> {
             Ok(None) => self.route(req).await,
             Err(e) => Err(e),
         };
+        *self.cache.live.borrow_mut() = None;
         match answered {
             Ok(r) => r,
             Err(e) => Response::text(500, &e.chars().take(300).collect::<String>()),
@@ -4315,13 +4321,17 @@ impl<'a> ControlPlane<'a> {
 
     async fn live_jobs(&self) -> Result<Vec<(String, Job)>> {
         if let Some(s) = self.cache.sweeping.borrow().as_ref() { return Ok(s.jobs.clone()) }
+        if let Some(live) = self.cache.live.borrow().as_ref() { return Ok(live.clone()) }
         let now = self.clock.now_ms();
-        if !self.indexed().await {
-            return Ok(self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v).ok()?))).filter(|(_, j)| needs_care(j, now)).collect())
-        }
-        // (The jobs themselves, read at once: an index says only which.)
-        let keys: Vec<String> = self.store.list("live:").await?.into_iter().map(|(k, _)| format!("job:{}", &k["live:".len()..])).collect();
-        Ok(keys.iter().cloned().zip(self.store.get_many(&keys).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).collect())
+        let live: Vec<(String, Job)> = if !self.indexed().await {
+            self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v).ok()?))).filter(|(_, j)| needs_care(j, now)).collect()
+        } else {
+            // (The jobs themselves, read at once: an index says only which.)
+            let keys: Vec<String> = self.store.list("live:").await?.into_iter().map(|(k, _)| format!("job:{}", &k["live:".len()..])).collect();
+            keys.iter().cloned().zip(self.store.get_many(&keys).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).collect()
+        };
+        *self.cache.live.borrow_mut() = Some(live.clone());
+        Ok(live)
     }
 
     /// The newest `n` jobs, the newest first.
@@ -4485,6 +4495,10 @@ impl<'a> ControlPlane<'a> {
     /// after), among the recent ones from its first write, and its day's totals.
     async fn indexes(&self, key: &str, j: &Job, new: bool, add: Option<Hour>) -> Result<()> {
         let now = self.clock.now_ms();
+        // (This request weighs what it has written as it now is: see `Cache::live`.)
+        if let Some(live) = self.cache.live.borrow_mut().as_mut() {
+            match live.iter_mut().find(|(k, _)| k == key) { Some((_, kept)) => *kept = j.clone(), None => live.push((key.to_string(), j.clone())) }
+        }
         let id = key.trim_start_matches("job:");
         if needs_care(j, now) { self.store.put(&format!("live:{id}"), String::new()).await? }
         else { self.store.put_until(&format!("live:{id}"), String::new(), now + LIVE_AFTER_MS).await? }
@@ -6763,6 +6777,7 @@ impl<'a> ControlPlane<'a> {
     /// Every minute while machines are up: ends machines whose runner never got a job (10 min), orphans, and machines
     /// past the job time bound (they also power themselves off).
     pub async fn alarm(&self) -> Result<()> {
+        *self.cache.live.borrow_mut() = None;
         match self.settled(false).await? {
             Some(config) => ControlPlane { config: &config, ..*self }.alarm_settled().await,
             None => self.alarm_settled().await,
