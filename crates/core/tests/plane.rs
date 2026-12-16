@@ -889,6 +889,43 @@ fn a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_githu
     assert_eq!((starts(), again["state"].as_str(), again.get("held_by_github")), (2, Some("launched"), None), "{again}");
 }
 
+/// GitHub's `waiting` event (an environment's approval to give): the machine up for the job is ended at once, not at
+/// the next sweep, and the job waits with none until GitHub queues it; the event again, or for a job not kept here,
+/// changes nothing.
+#[test]
+fn a_job_github_says_is_waiting_has_its_machine_ended_at_once_and_gets_one_once_queued() {
+    let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
+    let clouds = With(FakeClouds::default(), github_saying(&status, &busy));
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let starts = || own.0.borrow().iter().filter(|c| c.starts_with("start")).count();
+    let stops = || own.0.borrow().iter().filter(|c| c.starts_with("stop")).count();
+    // (For a job not kept here: nothing.)
+    block_on(plane.handle(webhook("waiting", None)));
+    assert_eq!((starts(), stops(), store.0.borrow().contains_key("job:7")), (0, 0, false));
+    block_on(plane.handle(webhook("queued", None)));
+    assert_eq!((starts(), job(&store, 7)["state"].as_str()), (1, Some("launched")));
+    // Seconds later GitHub holds it for its environment: its machine ended at once, its runner taken back.
+    clock.0.set(clock.0.get() + 2_000);
+    block_on(plane.handle(webhook("waiting", None)));
+    let held = job(&store, 7);
+    assert_eq!((starts(), stops(), held["state"].as_str(), held["held_by_github"].as_bool()), (1, 1, Some("waiting"), Some(true)), "{held}");
+    assert_eq!(held["error"], HELD_BY_GITHUB);
+    // (Said again: nothing more.)
+    block_on(plane.handle(webhook("waiting", None)));
+    assert_eq!((starts(), stops()), (1, 1));
+    // Approved: GitHub queues it, and the sweep starts its machine.
+    status.set("queued");
+    block_on(plane.handle(webhook("queued", None)));
+    clock.0.set(clock.0.get() + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((starts(), job(&store, 7)["state"].as_str(), job(&store, 7).get("held_by_github")), (2, Some("launched"), None));
+}
+
 #[test]
 fn a_held_jobs_machine_given_to_another_job_while_its_runner_was_taken_back_is_left_to_it() {
     let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
@@ -10874,6 +10911,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires,
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,
         a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_github_queues_it,
+        a_job_github_says_is_waiting_has_its_machine_ended_at_once_and_gets_one_once_queued,
         a_job_github_held_is_woken_by_its_queued_event_and_one_ended_meanwhile_gets_no_machine,
         a_held_jobs_machine_given_to_another_job_while_its_runner_was_taken_back_is_left_to_it,
         a_held_jobs_machine_kept_for_another_job_while_its_runner_was_taken_back_is_not_ended,

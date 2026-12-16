@@ -3411,6 +3411,7 @@ impl<'a> ControlPlane<'a> {
             "queued" => self.launch(plane_url, &ev, app).await?,
             "in_progress" => self.started(plane_url, ev.job_id, ev.runner_name.as_deref()).await?,
             "completed" => self.completed(plane_url, &ev).await?,
+            "waiting" => self.waiting(plane_url, &ev).await?,
             _ => {}
         }
         Ok(Response::text(202, "ok"))
@@ -4625,6 +4626,55 @@ impl<'a> ControlPlane<'a> {
         self.store.put(RUNS_COUNTED, now.to_string()).await?;
         self.store.delete("runs-count-at").await?;
         Ok(true)
+    }
+
+    /// A job GitHub holds back from every runner (see `github::held`) while its machine is up with nothing begun: its
+    /// runner taken back from GitHub, its machine ended, and the job waits with none (`held_by_github`) until GitHub
+    /// queues it. Left as it is when GitHub refuses (its runner may run another job with its label) or the record
+    /// changed meanwhile: the next sweep asks again.
+    async fn release_held(&self, plane_url: &str, key: &str, mut j: Job, github: &Option<(&App, String)>) -> Result<()> {
+        // Its runner is taken back from GitHub first, which GitHub refuses while the runner runs a job
+        // (it may have taken another job with its label, the event still on its way): only then is
+        // its machine ended. Refused or not answered: kept, and asked of again at the next sweep.
+        let taken_back = match (j.runner_id, &github) {
+            (None, _) => true,
+            (Some(id), Some((app, t))) => match github::delete_runner(self.http, &app.api(), t, &Self::owner_of(app), &j.repo, id).await {
+                Ok(()) => true,
+                Err(e) => e.contains(": 404 "),
+            },
+            (Some(_), None) => false,
+        };
+        if !taken_back { return Ok(()) }
+        // The record as it stands now, not as the sweep listed it: a runner event may have given this
+        // machine to another job and started another for this one meanwhile (see `started`). That one
+        // is the job's machine then, and nothing here is ended or cleared. (With its runner taken back,
+        // GitHub hands this machine nothing more.)
+        match get_json::<Job>(self.store, &key).await? {
+            // (Nor when its job began meanwhile, or its machine is kept for another job's now: `for_job`.)
+            Some(fresh) if fresh.state == j.state && fresh.machine_id == j.machine_id && fresh.runner == j.runner
+                && fresh.for_job.is_none() && !fresh.began && !fresh.seen_in_progress => j = fresh,
+            _ => return Ok(()),
+        }
+        self.stop_machine(plane_url, &j).await;
+        j.held_by_github = true;
+        self.unplace(key, &mut j, "GitHub holds this job back from every runner (an environment's required reviewers or wait timer, say); a machine is started once GitHub queues it").await?;
+        Ok(())
+    }
+
+    /// GitHub's `waiting` event: it holds the job back from every runner (an environment's required reviewers or wait
+    /// timer). A job still waiting for room is marked so, and gets no machine until GitHub queues it; one whose machine
+    /// is up with nothing begun has it ended at once, as the sweep would (`release_held`). One whose machine is still
+    /// being made is left to the sweep.
+    async fn waiting(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
+        let key = format!("job:{}", ev.job_id);
+        let Some(mut j) = get_json::<Job>(self.store, &key).await? else { return Ok(()) };
+        if !j.provider.is_empty() || j.for_job.is_some() || j.began || j.seen_in_progress || j.held_by_github { return Ok(()) }
+        match j.state.as_str() {
+            "waiting" => { j.held_by_github = true; self.keep_unchanged(&key, &j).await?; }
+            "launched" => { let github = self.github_for(&j).await; self.release_held(plane_url, &key, j, &github).await? }
+            _ => {}
+        }
+        Ok(())
     }
 
     async fn keep(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, false).await.map(|_| ()) }
@@ -7006,31 +7056,7 @@ impl<'a> ControlPlane<'a> {
                     // failed: the sweep asks GitHub again each time, and the queued event GitHub sends once it lets the
                     // job go wakes it (see `launch`). Not counted as a machine that did not start.
                     if held_there {
-                        // Its runner is taken back from GitHub first, which GitHub refuses while the runner runs a job
-                        // (it may have taken another job with its label, the event still on its way): only then is
-                        // its machine ended. Refused or not answered: kept, and asked of again at the next sweep.
-                        let taken_back = match (j.runner_id, &github) {
-                            (None, _) => true,
-                            (Some(id), Some((app, t))) => match github::delete_runner(self.http, &app.api(), t, &Self::owner_of(app), &j.repo, id).await {
-                                Ok(()) => true,
-                                Err(e) => e.contains(": 404 "),
-                            },
-                            (Some(_), None) => false,
-                        };
-                        if !taken_back { active += 1; continue }
-                        // The record as it stands now, not as the sweep listed it: a runner event may have given this
-                        // machine to another job and started another for this one meanwhile (see `started`). That one
-                        // is the job's machine then, and nothing here is ended or cleared. (With its runner taken back,
-                        // GitHub hands this machine nothing more.)
-                        match get_json::<Job>(self.store, &key).await? {
-                            // (Nor when its job began meanwhile, or its machine is kept for another job's now: `for_job`.)
-                            Some(fresh) if fresh.state == j.state && fresh.machine_id == j.machine_id && fresh.runner == j.runner
-                                && fresh.for_job.is_none() && !fresh.began && !fresh.seen_in_progress => j = fresh,
-                            _ => { active += 1; continue }
-                        }
-                        self.stop_machine(&plane_url, &j).await;
-                        j.held_by_github = true;
-                        self.unplace(&key, &mut j, "GitHub holds this job back from every runner (an environment's required reviewers or wait timer, say); a machine is started once GitHub queues it").await?;
+                        self.release_held(&plane_url, &key, j, &github).await?;
                         active += 1;
                         continue;
                     }
