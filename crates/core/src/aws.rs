@@ -1686,9 +1686,10 @@ exit 0
 SUPERCI_HISTORY
 chmod 755 /tmp/superci-history.sh
 "#);
+        // The Linux VM starts with only PATH and HOME. Give the runner a UTF-8 default after runuser.
         script = script.replace("cd /home/runner && ", &format!("{hook}cd /home/runner && "))
             .replace("env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh ./run.sh", "./run.sh")
-            .replace("./run.sh --jitconfig", "env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-history.sh ./run.sh --jitconfig")
+            .replace("./run.sh --jitconfig", "env LANG=C.UTF-8 ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-history.sh ./run.sh --jitconfig")
             .replace("\npoweroff\n", "\nrunuser -u runner -- timeout 1 head -c 2048 /home/runner/.superci-run 2>/dev/null || :\npoweroff\n");
     }
     Ok(script)
@@ -2250,6 +2251,7 @@ mod tests {
         use crate::io::Work;
         for check in [None, Some("https://example.com/check".to_string())] {
             let vm = vm_script(&Work::GitHub { jit: "abc".into(), check: check.clone() }, 10).unwrap();
+            assert!(vm.contains("runuser -u runner -- env LANG=C.UTF-8 ACTIONS_RUNNER_HOOK_JOB_STARTED="));
             assert!(vm.contains("SuperCI run %s") && vm.contains("/tmp/superci-history.sh ./run.sh --jitconfig abc"));
             // Docker waited for in the job's started hook, then the queue's check where there is one; dockerd itself
             // started beside the runner (#108).
