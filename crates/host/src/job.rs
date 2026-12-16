@@ -57,6 +57,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
         disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],
         config: config.to_string().into_bytes(), forward, dir: dir.to_path_buf(),
         most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
+        rosetta: job["x64"] == true,
     };
     let ended = crate::vm::run(kit, boot);
     let _ = std::fs::remove_file(&own);

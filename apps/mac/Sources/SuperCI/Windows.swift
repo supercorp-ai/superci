@@ -137,8 +137,9 @@ struct SettingsView: View {
                     Text("Full, like GitHub · about 32 GB").tag(false)
                     Text("Slim, fewer tools · about 3 GB").tag(true)
                 }
+                Toggle("x64 Linux jobs too, run by Rosetta", isOn: $s.x64Jobs)
             } footer: {
-                Text("Creating the macOS image needs about 60 GB. Apple allows two VMs.").foregroundStyle(.secondary).font(.caption)
+                Text("Creating the macOS image needs about 60 GB. Apple allows two VMs. x64 jobs need the Linux image again, built for x64.").foregroundStyle(.secondary).font(.caption)
             }
             Section {
                 Picker("Caches and artifacts", selection: $s.cacheGB) {

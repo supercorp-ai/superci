@@ -17,7 +17,7 @@ env:
   # (How it is packed: a newer one copies GitHub's version again, as the packer changed what it holds.)
   SETUP: "8"
   # (How the twins are made: a newer one makes them again for each image.)
-  TWINS: "2"
+  TWINS: "3"
 jobs:
   # The twins' own programs, for arm64: the handler binfmt runs for a marked x64 file, the preload the twins run with,
   # the rustc twin. (Built on GitHub's arm64 runner, natively.)
@@ -102,6 +102,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gcc -O2 -static -s -o /tmp/twin-tools/cpuinfo-x64 .github/superci-image/twins/cpuinfo-x64.c
+          gcc -O2 -shared -fPIC -s -o /tmp/twin-tools/openat2.so .github/superci-image/twins/openat2.c -ldl
           sudo python3 .github/superci-image/twins.py /mnt/twins /tmp/twin-tools
           sudo TWINS=$TWINS python3 .github/superci-image/layer.py /mnt/twins /mnt/twins-image "${{ steps.tag.outputs.tag }}"
           sudo skopeo copy --retry-times 5 --dest-creds "x:$GH_TOKEN" "oci:/mnt/twins-image:image" "docker://$REPO:${{ steps.twins.outputs.name }}"
