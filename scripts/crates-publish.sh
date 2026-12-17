@@ -27,7 +27,7 @@ carried() {
   echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64"
   echo "crates/cli CHANGELOG.md:CHANGELOG.md"
   # (Core's build script reads the provider files: in a packed crate, from its embedded/.)
-  echo "crates/core $(for f in providers/*.json; do printf '%s:%s ' "$f" "${f##*/}"; done)"
+  echo "crates/core $(for f in providers/currencies.json providers/*/provider.json providers/*/logo.*; do printf '%s:%s ' "$f" "${f#providers/}"; done)"
 }
 carried | while read -r dir files; do
   embedded=$dir/embedded
@@ -37,7 +37,7 @@ carried | while read -r dir files; do
     rm -rf "$embedded" && mkdir -p "$embedded"
     for f in $files; do
       [ -f "${f%%:*}" ] || { echo "${f%%:*} is not built: run ./build.sh first" >&2; exit 1; }
-      cp "${f%%:*}" "$embedded/${f#*:}"
+      mkdir -p "$(dirname "$embedded/${f#*:}")" && cp "${f%%:*}" "$embedded/${f#*:}"
     done
   fi
 done

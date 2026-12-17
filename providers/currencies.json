@@ -1,0 +1,4 @@
+{
+  "$schema": "./currencies.schema.json",
+  "currencies": {}
+}

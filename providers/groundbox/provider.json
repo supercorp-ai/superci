@@ -1,0 +1,127 @@
+{
+  "$schema": "../schema.json",
+  "id": "groundbox",
+  "name": "Groundbox",
+  "type": "runner-service",
+  "website": "https://groundbox.dev",
+  "github_app": "groundbox-dev",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices-and-billing": {
+      "url": "https://groundbox.dev/docs/ci/labels",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "groundbox-2vcpu-ubuntu-2404",
+      "label": "groundbox-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "groundbox-4vcpu-ubuntu-2404",
+      "label": "groundbox-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "groundbox-8vcpu-ubuntu-2404",
+      "label": "groundbox-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "groundbox-16vcpu-ubuntu-2404",
+      "label": "groundbox-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "from": "2026-12-05"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "groundbox-2vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0035",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "groundbox-4vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.007",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "groundbox-8vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.013",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "groundbox-16vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0245",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 60,
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ]
+}

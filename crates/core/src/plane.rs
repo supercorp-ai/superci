@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::aws::{self, Credentials, Launch};
 use crate::cache;
+use crate::catalog::{Ctx, Meter, Per};
 use crate::crypto::{safe_eq, sha256_hex, verify_hub_signature, SigningKeyStore};
 use crate::github::{self, App, Owner};
 use crate::gitlab::{self, GitLab};
@@ -773,8 +774,10 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
     (j.at_ms / 3_600_000, h)
 }
 
-/// A provider's price by name at a time, in dollars (`providers/<word>.json`).
-fn rate(word: &str, name: &str, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::terms(word, at_ms).rate(name)) }
+/// A provider's price for a meter at a time, in dollars for each `per` (`providers/<word>/provider.json`).
+fn rate(word: &str, meter: Meter, c: &Ctx, per: Per, at_ms: u64) -> f64 { crate::catalog::usd_per(word, meter, c, per, at_ms) }
+/// The same, for whatever is asked.
+fn rate_all(word: &str, meter: Meter, per: Per, at_ms: u64) -> f64 { rate(word, meter, &Ctx::default(), per, at_ms) }
 
 /// Published prices, per hour, for the machines other clouds started before jobs were sized (jobs recorded without a
 /// price): a Cloudflare container of 2 vCPU, 8 GiB, 16 GB (CPU counted as fully busy, so an upper bound) and a Modal
@@ -791,18 +794,19 @@ pub fn unsized_usd_per_hour(cloud: &str, at_ms: u64) -> Option<f64> {
 /// used (counted here as always busy).
 pub fn cloudflare_usd_per_hour(size: Size, at_ms: u64) -> f64 { size.cpu as f64 * cloudflare_cpu_usd_per_hour(at_ms) + cloudflare_waiting_usd_per_hour(size, at_ms) }
 /// A Cloudflare vCPU, busy, per hour.
-pub fn cloudflare_cpu_usd_per_hour(at_ms: u64) -> f64 { rate("cloudflare", "usd_per_cpu_second", at_ms) * 3600.0 }
+pub fn cloudflare_cpu_usd_per_hour(at_ms: u64) -> f64 { rate_all("cloudflare", Meter::Cpu, Per::Hour, at_ms) }
 /// What Cloudflare bills for a container's measured usage (its usage analytics: CPU seconds used, memory and disk
 /// byte-seconds provisioned, bytes sent), at list prices: the same numbers Cloudflare's own usage page shows.
 pub fn cloudflare_measured_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64, at_ms: u64) -> f64 {
-    let r = |name| rate("cloudflare", name, at_ms);
-    cpu_secs * r("usd_per_cpu_second") + memory_byte_secs / 1_073_741_824.0 * r("usd_per_gib_second") + disk_byte_secs / 1e9 * r("usd_per_disk_gb_second") + tx_bytes / 1e9 * r("usd_per_gb_sent")
+    let r = |meter, per| rate_all("cloudflare", meter, per, at_ms);
+    cpu_secs * r(Meter::Cpu, Per::Second) + memory_byte_secs / 1_073_741_824.0 * r(Meter::MemoryGib, Per::Second) + disk_byte_secs / 1e9 * r(Meter::DiskGb, Per::Second) + tx_bytes / 1e9 * r(Meter::DataSentGb, Per::Each)
 }
 
 /// What Workers Paid includes each month: CPU seconds, memory and disk byte-seconds, bytes sent.
 fn cloudflare_included(at_ms: u64) -> [f64; 4] {
-    let r = |name| rate("cloudflare", name, at_ms);
-    [r("included_cpu_minutes") * 60.0, r("included_gib_hours") * 3600.0 * 1_073_741_824.0, r("included_disk_gb_hours") * 3600.0 * 1e9, r("included_gb_sent") * 1e9]
+    // (Each amount in seconds of its meter, or as it is for one counted once.)
+    let r = |meter| crate::catalog::named("cloudflare").included(meter, at_ms).map_or(0.0, |(per, n)| crate::catalog::usd(n) * per.ms().map_or(1.0, |ms| ms as f64 / 1000.0));
+    [r(Meter::Cpu), r(Meter::MemoryGib) * 1_073_741_824.0, r(Meter::DiskGb) * 1e9, r(Meter::DataSentGb) * 1e9]
 }
 
 /// What Cloudflare bills for a month of an account's containers, after the usage Workers Paid includes each month
@@ -819,7 +823,7 @@ pub fn cloudflare_included_usd(at_ms: u64) -> f64 { let [cpu, memory, disk, _] =
 
 /// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
 pub fn modal_credits_usd(at_ms: u64) -> f64 {
-    match crate::catalog::terms("modal", at_ms).free { crate::catalog::Free::Credit { usd, .. } => crate::catalog::usd(usd), _ => 0.0 }
+    match crate::catalog::named("modal").free(&Ctx::default(), at_ms) { crate::catalog::Free::Credit { usd } => crate::catalog::usd(usd), _ => 0.0 }
 }
 
 /// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
@@ -835,7 +839,7 @@ pub fn free_used(provider: &str, billed: Option<f64>, spent: f64, at_ms: u64) ->
 
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
 pub fn cloudflare_waiting_usd_per_hour(size: Size, at_ms: u64) -> f64 {
-    (size.ram_gb as f64 * rate("cloudflare", "usd_per_gib_second", at_ms) + size.disk_gb as f64 * rate("cloudflare", "usd_per_disk_gb_second", at_ms)) * 3600.0
+    size.ram_gb as f64 * rate_all("cloudflare", Meter::MemoryGib, Per::Hour, at_ms) + size.disk_gb as f64 * rate_all("cloudflare", Meter::DiskGb, Per::Hour, at_ms)
 }
 
 /// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
@@ -845,15 +849,20 @@ pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 /// A Modal sandbox of `cpu` vCPUs (half as many of Modal's physical cores) and `ram_gb`, per hour, at Modal's sandbox
 /// rates (held to its size, it is billed exactly that).
 pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
-    (cpu as f64 / 2.0 * rate("modal", "sandbox_usd_per_core_second", at_ms) + ram_gb as f64 * rate("modal", "sandbox_usd_per_gib_second", at_ms)) * 3600.0
+    modal_product_usd_per_hour("sandbox", cpu, ram_gb, at_ms)
 }
 /// The same as a Modal Function (preemptible), per hour, at Modal's Function rates (a third of a sandbox's).
 pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
-    (cpu as f64 / 2.0 * rate("modal", "function_usd_per_core_second", at_ms) + ram_gb as f64 * rate("modal", "function_usd_per_gib_second", at_ms)) * 3600.0
+    modal_product_usd_per_hour("functions", cpu, ram_gb, at_ms)
+}
+/// A Modal sandbox's or Function's CPUs (half as many physical cores) and memory, per hour.
+fn modal_product_usd_per_hour(product: &str, cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
+    let c = Ctx::product(product);
+    cpu as f64 / 2.0 * rate("modal", Meter::Core, &c, Per::Hour, at_ms) + ram_gb as f64 * rate("modal", Meter::MemoryGib, &c, Per::Hour, at_ms)
 }
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
-pub fn modal_gpu_usd_per_hour(gpu: Option<&str>, at_ms: u64) -> f64 { gpu.map_or(0.0, |g| rate("modal", &format!("gpu_{g}_usd_per_second"), at_ms) * 3600.0) }
+pub fn modal_gpu_usd_per_hour(gpu: Option<&str>, at_ms: u64) -> f64 { gpu.map_or(0.0, |g| rate("modal", Meter::Gpu, &Ctx::gpu(g), Per::Hour, at_ms)) }
 
 /// A container or sandbox as the dashboard names it: "4cpu-16gb", "2cpu-8gb-t4".
 fn machine_name(size: Size) -> String { format!("{}cpu-{}gb{}", size.cpu, size.ram_gb, size.gpu.map(|g| format!("-{g}")).unwrap_or_default()) }
@@ -1646,22 +1655,22 @@ pub fn job_usd(j: &Job, now_ms: u64) -> f64 {
 
 /// GitHub's price per minute for its hosted Linux runner with this many CPUs (2 and fewer: the standard runner), x64 or
 /// arm64 (each job is rounded up to whole minutes), at a time.
-pub fn github_usd_per_minute(cpu: u32, arm64: bool, at_ms: u64) -> f64 { by_cpu("github", if arm64 { "linux-arm64" } else { "linux-x64" }, cpu, at_ms) }
+pub fn github_usd_per_minute(cpu: u32, arm64: bool, at_ms: u64) -> f64 { github_sized("linux", if arm64 { "arm64" } else { "x64" }, cpu, at_ms) }
 
-/// A price from a provider's table by CPUs, in dollars.
-fn by_cpu(word: &str, table: &str, cpu: u32, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::terms(word, at_ms).by_cpu(table, cpu)) }
+/// GitHub's price a minute for its runner of an OS and arch with this many CPUs, in dollars.
+fn github_sized(os: &str, arch: &str, cpu: u32, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::named("github").sized_usd(os, arch, cpu, at_ms)) }
 
 /// GitHub's price per minute for its hosted Windows runner with this many CPUs.
-pub fn github_windows_usd_per_minute(cpu: u32, at_ms: u64) -> f64 { by_cpu("github", "windows-x64", cpu, at_ms) }
+pub fn github_windows_usd_per_minute(cpu: u32, at_ms: u64) -> f64 { github_sized("windows", "x64", cpu, at_ms) }
 
 /// GitHub's 4-CPU GPU runner's price per minute.
-pub fn github_gpu_usd_per_minute(at_ms: u64) -> f64 { rate("github", "gpu_usd_per_minute", at_ms) }
+pub fn github_gpu_usd_per_minute(at_ms: u64) -> f64 { let gh = crate::catalog::named("github"); gh.offering("gpu-linux-x64").map_or(0.0, |m| crate::catalog::usd(gh.machine_usd(m, m.cpu, at_ms))) }
 
 /// GitLab.com's price per minute for its hosted runner of this many CPUs: compute minutes by the runner's size (one
 /// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32),
 /// each $10 for 1,000 bought beyond a plan's.
 pub fn gitlab_usd_per_minute(cpu: u32, at_ms: u64) -> f64 {
-    rate("gitlab", "usd_per_compute_minute", at_ms) * by_cpu("gitlab", "compute_minutes_per_minute", cpu, at_ms)
+    crate::catalog::usd(crate::catalog::named("gitlab").by_cpu_usd(cpu, at_ms))
 }
 
 /// The periods usage is told for: a day (by the hour), a week and 30 days (by the day).
@@ -7926,19 +7935,19 @@ mod price_tests {
 
     #[test]
     fn every_size_band_of_every_price_table_holds_from_its_first_cpu_to_its_last() {
-        let (gh, gl) = (crate::catalog::terms("github", 0), crate::catalog::terms("gitlab", 0));
-        let tables: [(&[(u32, u64)], fn(u32) -> f64); 4] = [
-            (gh.tables[1].1, |c| github_usd_per_minute(c, false, 0)), (gh.tables[0].1, |c| github_usd_per_minute(c, true, 0)),
-            (gh.tables[2].1, |c| github_windows_usd_per_minute(c, 0)), (gl.tables[0].1, |c| gitlab_usd_per_minute(c, 0) / 0.01),
+        // (Each band: most CPUs, its price; the last for any more.)
+        let tables: [(&[(u32, f64)], fn(u32) -> f64); 4] = [
+            (&[(2, 0.006), (4, 0.012), (8, 0.022), (16, 0.042), (32, 0.082), (64, 0.162), (u32::MAX, 0.252)], |c| github_usd_per_minute(c, false, 0)),
+            (&[(2, 0.005), (4, 0.008), (8, 0.014), (16, 0.026), (32, 0.050), (u32::MAX, 0.098)], |c| github_usd_per_minute(c, true, 0)),
+            (&[(2, 0.010), (4, 0.022), (8, 0.042), (16, 0.082), (32, 0.162), (u32::MAX, 0.322)], |c| github_windows_usd_per_minute(c, 0)),
+            (&[(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 24.0)], |c| gitlab_usd_per_minute(c, 0) / 0.01),
         ];
-        assert_eq!([gh.tables[0].0, gh.tables[1].0, gh.tables[2].0, gl.tables[0].0], ["linux-arm64", "linux-x64", "windows-x64", "compute_minutes_per_minute"]);
         for (table, price) in tables {
             let mut first = 0;
             for (most, want) in table {
-                assert_eq!((price(first), price(*most)), (crate::catalog::usd(*want), crate::catalog::usd(*want)), "{first}..={most}");
+                assert!((price(first) - want).abs() < 1e-12 && (price(*most) - want).abs() < 1e-12, "{first}..={most}: {} {}", price(first), price(*most));
                 first = most.saturating_add(1);
             }
-            assert_eq!(table.last().map(|r| r.0), Some(u32::MAX), "the last band is for any number more");
         }
         // As GitHub and GitLab list them.
         assert_eq!((github_usd_per_minute(2, false, 0), github_usd_per_minute(33, false, 0), github_usd_per_minute(65, false, 0)), (0.006, 0.162, 0.252));

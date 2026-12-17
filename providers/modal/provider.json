@@ -1,0 +1,155 @@
+{
+  "$schema": "../schema.json",
+  "id": "modal",
+  "name": "Modal",
+  "type": "cloud",
+  "website": "https://modal.com",
+  "sources": {
+    "prices-and-billing": {
+      "url": "https://modal.com/pricing",
+      "read_on": "2026-12-01"
+    }
+  },
+  "offerings": [],
+  "prices": [
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "core",
+      "per": "second",
+      "amount": "0.00003942",
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "notes": "A physical core: two vCPUs."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "memory_gib",
+      "per": "second",
+      "amount": "0.00000667",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "product": "functions"
+      },
+      "meter": "core",
+      "per": "second",
+      "amount": "0.0000131",
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "notes": "A physical core: two vCPUs."
+    },
+    {
+      "where": {
+        "product": "functions"
+      },
+      "meter": "memory_gib",
+      "per": "second",
+      "amount": "0.00000222",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "t4"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000150",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "l4"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000206",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "a10g"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000275",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "l40s"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000553",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "a100"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000608",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "h100"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.001192",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "h200"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.001386",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "b200"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.002081",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "30",
+      "resets": "month",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    }
+  ]
+}

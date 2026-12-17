@@ -1,0 +1,106 @@
+{
+  "$schema": "../schema.json",
+  "id": "avrea",
+  "name": "Avrea",
+  "type": "runner-service",
+  "website": "https://avrea.com",
+  "github_app": "avrea-organizations",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices-and-billing": {
+      "url": "https://avrea.com/pricing",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "avrea-ubuntu-24.04-2-vcpu",
+      "label": "avrea-ubuntu-24.04-2-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-4-vcpu",
+      "label": "avrea-ubuntu-24.04-4-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-8-vcpu",
+      "label": "avrea-ubuntu-24.04-8-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-05"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-2-vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-4-vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-8-vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "12",
+      "resets": "month",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 120,
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ]
+}

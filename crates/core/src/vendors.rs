@@ -6,7 +6,7 @@
 //! Sizes are as measured from a job on each label (`nproc`, memory seen, 2026-12-03) or, for sizes not run, from the
 //! vendor's own page; the minute rules are the vendors' own (Blacksmith's checked against its usage page).
 
-use crate::catalog::{self, Provider};
+use crate::catalog::{self, Ctx, Meter, Provider, Resets};
 use crate::spec::Spec;
 pub use crate::catalog::{Cap, Free, Machine};
 
@@ -21,11 +21,11 @@ pub fn vendor(word: &str) -> Option<&'static Vendor> { VENDORS.iter().find(|v| v
 
 /// The vendor and machine a job's label is (from GitHub's `workflow_job`: to count what it used).
 pub fn of_label(label: &str) -> Option<(&'static Vendor, &'static Machine)> {
-    VENDORS.iter().find_map(|v| v.machines.iter().find(|m| m.label == label).map(|m| (v, m)))
+    VENDORS.iter().find_map(|v| v.labeled().find(|m| m.label == label || m.aliases.contains(&label)).map(|m| (v, m)))
 }
 
 /// GitHub's included minutes a month by the organization's plan (as `GET /orgs/{org}` names it), at a time.
-pub fn github_free_minutes(plan: &str, at_ms: u64) -> u32 { plan_minutes(catalog::terms("github", at_ms).free, plan) }
+pub fn github_free_minutes(plan: &str, at_ms: u64) -> u32 { plan_minutes(catalog::named("github").free(&Ctx::default(), at_ms), plan) }
 
 /// A free amount's minutes for a plan: by the plan where it goes by plan, else none.
 fn plan_minutes(free: Free, plan: &str) -> u32 {
@@ -51,23 +51,23 @@ impl Vendor {
     /// The machine of this vendor's for a machine as asked (its unset parts taken from the default already): the same
     /// system, architecture and Ubuntu (when it names one), at least the memory it names, and its CPUs, or with
     /// `bigger` the fewest above them (none named: the smallest). None: no such machine here, or it is pinned to SuperCI's own clouds.
-    pub fn machine(&self, s: &Spec, bigger: bool, at_ms: u64) -> Option<&'static Machine> {
+    pub fn machine(&'static self, s: &Spec, bigger: bool, at_ms: u64) -> Option<&'static Machine> {
         if pinned(s).is_some() { return None }
         // (Nested virtualisation, as each machine says: GitHub's x64 Linux runners have it.)
-        let nested = |m: &&Machine| !s.nested_virt || m.nested_virt;
+        let nested = |m: &&Machine| !s.nested_virt || m.nested_virt();
         // (A machine no longer offered is not chosen.)
         let offered = |m: &&Machine| m.until_ms.is_none_or(|u| u > at_ms);
         let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
         // (No CPUs named: its smallest of the kind.)
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
-        let mut found: Vec<&'static Machine> = self.machines.iter().filter(fits).filter(size).collect();
+        let mut found: Vec<&'static Machine> = self.labeled().filter(fits).filter(size).collect();
         found.sort_by_key(|m| m.cpu);
         found.first().copied()
     }
 
     /// GitHub assigns a different machine to the same Linux label in a public repo. Preserve the
     /// existing two-CPU request as well: that label already runs on the larger machine there.
-    pub fn carrier_machine(&self, spec: &Spec, public: bool, at_ms: u64) -> Option<Machine> {
+    pub fn carrier_machine(&'static self, spec: &Spec, public: bool, at_ms: u64) -> Option<Machine> {
         if self.word != "github" || !public || spec.os() != "linux" { return self.machine(spec, false, at_ms).copied() }
         if !matches!(spec.cpu, None | Some(2 | 4)) || spec.ram_gb.is_some_and(|ram| ram > 16) { return None }
         let label = self.machine(&Spec { cpu: None, ram_gb: None, ..spec.clone() }, false, at_ms)?;
@@ -77,37 +77,38 @@ impl Vendor {
 
     /// Its free amount in a few words ("3000 minutes a month", "a 30-day trial"), at a time.
     pub fn free_words(&'static self, at_ms: u64) -> String {
-        match self.at(at_ms).free {
-            Free::None => "none".into(),
-            Free::Monthly(n) => format!("{n} minutes a month"),
+        let monthly = self.free_row(&Ctx::default(), at_ms).is_some_and(|r| r.resets != Resets::Never);
+        match self.free(&Ctx::default(), at_ms) {
+            Free::None | Free::Included(_) => "none".into(),
+            Free::Minutes(n) => format!("{n} minutes a month"),
             Free::Plan(_) => "the plan's included minutes".into(),
             Free::Trial { minutes: 0, days } => format!("a {days}-day trial"),
             Free::Trial { minutes, days } => format!("{minutes} minutes over a {days}-day trial"),
-            Free::Credit { usd, monthly: true } => format!("${} a month", catalog::usd(usd)),
-            Free::Credit { usd, .. } => format!("${} once", catalog::usd(usd)),
+            Free::Credit { usd } if monthly => format!("${} a month", catalog::usd(usd)),
+            Free::Credit { usd } => format!("${} once", catalog::usd(usd)),
         }
     }
 
     /// The vendor's free minutes a job of `ms` that ended at a time used: its time as the vendor bills it, in minutes,
     /// times the machine's factor.
-    pub fn minutes(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { self.at(at_ms).billing.billable_ms(ms) as f64 / 60_000.0 * m.factor }
+    pub fn minutes(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { self.billing(Meter::Machine, &Ctx::machine(m), at_ms).billable_ms(ms) as f64 / 60_000.0 * m.units_per_minute(m.cpu) }
 
     /// What a job of `ms` on a machine that ended at a time cost at the vendor's price, as it bills it, in dollars.
-    pub fn usd(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { let t = self.at(at_ms); catalog::usd(t.billing.billed(t.price(m.label), ms)) }
+    pub fn usd(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { catalog::usd(self.billing(Meter::Machine, &Ctx::machine(m), at_ms).billed(self.machine_usd(m, m.cpu, at_ms), ms)) }
 
     /// A machine's price a minute at a time, in dollars.
-    pub fn usd_min(&'static self, m: &Machine, at_ms: u64) -> f64 { catalog::usd(self.at(at_ms).price(m.label)) }
+    pub fn usd_min(&'static self, m: &Machine, at_ms: u64) -> f64 { catalog::usd(self.machine_usd(m, m.cpu, at_ms)) }
 }
 
 /// A vendor's free minutes left this month, by its rule: `used` as counted (its free amount's own unit), `plan` the
 /// organization's (GitHub's amount follows it). None: not counted by minutes (a trial by days, credit in dollars):
 /// such a vendor stops by itself, and is moved past when its jobs wait.
 pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Option<f64> {
-    match v.at(at_ms).free {
-        Free::Monthly(n) => Some(n as f64 - used),
+    match v.free(&Ctx::default(), at_ms) {
+        Free::Minutes(n) => Some(n as f64 - used),
         f @ Free::Plan(_) => Some(plan_minutes(f, plan) as f64 - used),
         Free::Trial { minutes, .. } if minutes > 0 => Some(minutes as f64 - used),
-        Free::None | Free::Trial { .. } | Free::Credit { .. } => None,
+        Free::None | Free::Trial { .. } | Free::Credit { .. } | Free::Included(_) => None,
     }
 }
 
@@ -115,10 +116,10 @@ pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Op
 /// their price (`usd`, each job's whole minutes times its machine's price): minutes past a free count at their
 /// average price; past a credit, what it did not cover; a trial's, all of it (its end is the vendor's to know).
 pub fn past_free_usd(v: &'static Vendor, plan: &str, used: f64, usd: f64, at_ms: u64) -> f64 {
-    match (minutes_left(v, plan, used, at_ms), v.at(at_ms).free) {
+    match (minutes_left(v, plan, used, at_ms), v.free(&Ctx::default(), at_ms)) {
         // (Past a free count, it used more than none: its average price is there to take.)
         (Some(left), _) => if left >= 0.0 { 0.0 } else { usd * (-left / used) },
-        (None, Free::Credit { usd: credit, .. }) => (usd - catalog::usd(credit)).max(0.0),
+        (None, Free::Credit { usd: credit }) => (usd - catalog::usd(credit)).max(0.0),
         (None, _) => usd,
     }
 }
@@ -323,20 +324,21 @@ mod tests {
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
         assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea"]);
         for v in VENDORS {
-            assert!(!v.machines.is_empty() && v.longest_min > 0, "{}", v.word);
+            assert!(v.labeled().count() > 0 && v.longest_min(T) > 0, "{}", v.word);
             // Every label is one vendor's, and each machine is said in a way `machine` can match.
-            for m in v.machines {
+            for m in v.labeled() {
                 assert_eq!(of_label(m.label).map(|(w, _)| w.word), Some(v.word));
-                assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.at(T).price(m.label) > 0);
+                assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, T) > 0.0);
                 assert_eq!(m.os == "linux", !m.ubuntu.is_empty(), "{}", m.label);
             }
             assert_eq!(v.app.is_none(), v.word == "github");
         }
         // Only Avrea refuses carried jobs; only GitHub's free amount depends on the plan.
         assert_eq!(VENDORS.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
-        assert_eq!(VENDORS.iter().filter(|v| matches!(v.at(T).free, Free::Plan(_))).count(), 1);
-        assert_eq!((plan_minutes(Free::None, "free"), plan_minutes(vendor("github").unwrap().at(T).free, "team")), (0, 3000));
-        assert!(matches!(vendor("monkci").unwrap().at(T).free, Free::Trial { minutes: 5000, days: 14 }) && vendor("avrea").unwrap().at(T).free == Free::Credit { usd: 12_000_000_000, monthly: true });
+        let free = |v: &'static Vendor| v.free(&Ctx::default(), T);
+        assert_eq!(VENDORS.iter().filter(|v| matches!(free(v), Free::Plan(_))).count(), 1);
+        assert_eq!((plan_minutes(Free::None, "free"), plan_minutes(free(vendor("github").unwrap()), "team"), github_free_minutes("pro", T)), (0, 3000, 3000));
+        assert!(matches!(free(vendor("monkci").unwrap()), Free::Trial { minutes: 5000, days: 14 }) && free(vendor("avrea").unwrap()) == Free::Credit { usd: 12_000_000_000 });
         assert_eq!(VENDORS.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
         assert_eq!(VENDORS.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included minutes", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }

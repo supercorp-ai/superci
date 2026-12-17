@@ -740,8 +740,9 @@ fn github_cost(j: &serde_json::Value) -> Option<f64> {
     let (start, end) = (j["started_ms"].as_u64()?, j["ended_ms"].as_u64()?);
     let cpu = j["cpu"].as_u64().unwrap_or(2) as u32;
     let arm64 = j["label"].as_str().is_some_and(|l| l.split('-').any(|p| p == "arm64"));
-    let gh = superci_core::catalog::terms("github", start);
-    Some(superci_core::catalog::usd(gh.billing.billed(gh.by_cpu(if arm64 { "linux-arm64" } else { "linux-x64" }, cpu), end.saturating_sub(start).max(1))))
+    let gh = superci_core::catalog::named("github");
+    let billing = gh.billing(superci_core::catalog::Meter::Machine, &Default::default(), start);
+    Some(superci_core::catalog::usd(billing.billed(gh.sized_usd("linux", if arm64 { "arm64" } else { "x64" }, cpu, start), end.saturating_sub(start).max(1))))
 }
 
 /// Each account's bill a computer read, by the word this control plane has for it. Cloudflare's accounts with no record
@@ -7397,9 +7398,9 @@ fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -
 
 /// A vendor's machines in a few words: its CPUs, from the smallest to the largest, and its systems.
 fn vendor_machines(x: &'static superci_core::vendors::Vendor) -> String {
-    let (lo, hi) = (x.machines.iter().map(|m| m.cpu).min().unwrap_or(0), x.machines.iter().map(|m| m.cpu).max().unwrap_or(0));
+    let (lo, hi) = (x.labeled().map(|m| m.cpu).min().unwrap_or(0), x.labeled().map(|m| m.cpu).max().unwrap_or(0));
     // (Linux on x64 always; Arm, Windows and macOS where it has them.)
-    let has = |os: &str, arch: Option<&str>| x.machines.iter().any(|m| m.os == os && arch.is_none_or(|a| m.arch == a));
+    let has = |os: &str, arch: Option<&str>| x.labeled().any(|m| m.os == os && arch.is_none_or(|a| m.arch == a));
     let kinds: Vec<&str> = [("Linux", true), ("Arm", has("linux", Some("arm64"))), ("Windows", has("windows", None)), ("macOS", has("macos", None))].into_iter().filter(|k| k.1).map(|k| k.0).collect();
     format!("{} CPU · {}", if lo == hi { lo.to_string() } else { format!("{lo}–{hi}") }, kinds.join(", "))
 }
@@ -7455,7 +7456,7 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     }).collect();
     let past = vendor_past_usd(v, x.word);
     // Its machines, a row each: its label, size, system and price a minute past the free amount.
-    let machine_rows: String = x.machines.iter().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td><td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch, x.usd_min(m, now_ms()))).collect();
+    let machine_rows: String = x.labeled().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td><td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch, x.usd_min(m, now_ms()))).collect();
     let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th><th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)));
     let facts = format!(r#"<div class="qsecs">{}{orgs}{}{}{}</div>"#,
         folded_fact("Free amount", &esc(&vendor_free(x)), "", ""),
@@ -7478,14 +7479,15 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
 /// What a runner service gives for free, as a row says it.
 fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
     use superci_core::vendors::Free;
-    match x.at(now_ms()).free {
-        Free::None => "Nothing free".into(),
-        Free::Monthly(n) => format!("{} free minutes a month", thousands(n as f64)),
+    let monthly = x.free_row(&Default::default(), now_ms()).is_some_and(|r| r.resets != superci_core::catalog::Resets::Never);
+    match x.free(&Default::default(), now_ms()) {
+        Free::None | Free::Included(_) => "Nothing free".into(),
+        Free::Minutes(n) => format!("{} free minutes a month", thousands(n as f64)),
         Free::Plan(_) => "Your plan's included minutes".into(),
         Free::Trial { minutes: 0, days } => format!("A {days}-day free trial"),
         Free::Trial { minutes, days } => format!("{} free minutes over a {days}-day trial", thousands(minutes as f64)),
-        Free::Credit { usd, monthly: true } => format!("${} of free credit a month", superci_core::catalog::usd(usd)),
-        Free::Credit { usd, .. } => format!("${} of free credit, once", superci_core::catalog::usd(usd)),
+        Free::Credit { usd } if monthly => format!("${} of free credit a month", superci_core::catalog::usd(usd)),
+        Free::Credit { usd } => format!("${} of free credit, once", superci_core::catalog::usd(usd)),
     }
 }
 
@@ -7499,7 +7501,7 @@ fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
     let several = each.len() > 1;
     // (Its free amount said once, the counts against it: "2,998 of 3,000 free minutes left this month".)
     let x0 = superci_core::vendors::vendor(word).unwrap_or(&superci_core::vendors::VENDORS[0]);
-    let of = match x0.at(now_ms()).free { superci_core::vendors::Free::Monthly(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
+    let of = match x0.free(&Default::default(), now_ms()) { superci_core::vendors::Free::Minutes(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
     // (A trial or credit it stops by itself at: no count of SuperCI's, its own end said.)
     let left = |x: &serde_json::Value| x["left"].as_f64().map(|l| format!("{}{of} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x0).to_lowercase()));
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();

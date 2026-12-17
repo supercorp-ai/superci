@@ -1,0 +1,85 @@
+{
+  "$schema": "../schema.json",
+  "id": "cloudflare",
+  "name": "Cloudflare",
+  "type": "cloud",
+  "website": "https://www.cloudflare.com",
+  "sources": {
+    "prices-and-billing": {
+      "url": "https://developers.cloudflare.com/containers/pricing/",
+      "read_on": "2026-10-12"
+    }
+  },
+  "offerings": [],
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.00002",
+      "from": "2026-10-12",
+      "source": "prices-and-billing",
+      "notes": "Active CPU time."
+    },
+    {
+      "meter": "memory_gib",
+      "per": "second",
+      "amount": "0.0000025",
+      "from": "2026-10-12",
+      "source": "prices-and-billing"
+    },
+    {
+      "meter": "disk_gb",
+      "per": "second",
+      "amount": "0.00000007",
+      "from": "2026-10-12",
+      "source": "prices-and-billing"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.025",
+      "from": "2026-10-12",
+      "source": "prices-and-billing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 0.01,
+      "basis": "stated",
+      "from": "2026-10-12",
+      "source": "prices-and-billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "notes": "Workers Paid includes these each month, for all of an account's containers.",
+      "from": "2026-10-12",
+      "source": "prices-and-billing"
+    }
+  ]
+}

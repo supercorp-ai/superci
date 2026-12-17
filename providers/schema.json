@@ -2,109 +2,185 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://superci.dev/providers/schema.json",
   "title": "A SuperCI provider",
-  "description": "One provider SuperCI can route jobs to: its machines, and its prices, billing rules and free amounts over time. Terms are a history: entries are only added.",
+  "description": "providers/<id>/provider.json: one provider SuperCI can send jobs to. Everything that can change is dated rows, each written once; a mistake is fixed in place (git keeps what was there).",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "word",
+    "id",
     "name",
-    "kind",
-    "terms"
+    "type",
+    "website",
+    "sources",
+    "billing"
   ],
   "properties": {
     "$schema": {
       "type": "string"
     },
-    "word": {
-      "type": "string",
-      "pattern": "^[a-z0-9-]+$",
-      "description": "SuperCI's word for it; the file is named <word>.json."
+    "id": {
+      "$ref": "#/$defs/id",
+      "description": "SuperCI's word for it; its folder is named by it."
     },
     "name": {
       "type": "string"
     },
-    "kind": {
+    "type": {
       "enum": [
         "runner-service",
         "cloud",
         "code-host"
       ],
-      "description": "runner-service: reached by a GitHub label; cloud: SuperCI starts machines there; code-host: its own runners, for comparison."
+      "description": "runner-service: jobs reach it by its label (GitHub Actions); cloud: SuperCI starts its machines there; code-host: the CI's own runners."
+    },
+    "website": {
+      "type": "string",
+      "pattern": "^https://"
     },
     "notes": {
       "type": "string"
     },
-    "app": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "slug",
-        "owner"
-      ],
-      "properties": {
-        "slug": {
-          "type": "string"
-        },
-        "owner": {
-          "type": "string"
-        }
-      },
-      "description": "Its GitHub App, as its own page names it."
+    "github_app": {
+      "$ref": "#/$defs/id",
+      "description": "Its GitHub App's slug, as in github.com/apps/<slug>. SuperCI checks it is installed and links it. A runner service has one (GitHub's own runners aside)."
     },
-    "carrier": {
+    "runs_from_a_computer": {
       "type": "boolean",
       "description": "A job of a run from a computer can be carried there."
     },
-    "longest_job_minutes": {
-      "type": "integer",
-      "minimum": 1
-    },
-    "cap": {
+    "spend_cap": {
       "enum": [
-        "stops-itself",
-        "budget",
-        "counted"
+        "provider-stops",
+        "provider-budget",
+        "superci-counts"
       ],
-      "description": "What keeps use past the free amount from costing: the provider stops, a budget set there, or SuperCI counting."
+      "description": "What keeps use past the free amount from costing: the provider stops by itself, a budget set at the provider, or SuperCI counting."
     },
-    "machines": {
+    "regions": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/machine"
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string",
+            "description": "ISO 3166 code."
+          }
+        }
       }
     },
-    "terms": {
+    "sources": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Where rows were read, by an id each row names.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url",
+          "read_on"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "read_on": {
+            "$ref": "#/$defs/day"
+          },
+          "quote": {
+            "type": "string",
+            "description": "What the page said, briefly."
+          }
+        }
+      }
+    },
+    "offerings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/offering"
+      }
+    },
+    "prices": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/price"
+      }
+    },
+    "billing": {
       "type": "array",
       "minItems": 1,
       "items": {
-        "$ref": "#/$defs/terms"
+        "$ref": "#/$defs/billing"
+      },
+      "description": "At least one row for all meters, with no where."
+    },
+    "free": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/free"
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/limits"
       }
     }
   },
   "$defs": {
-    "decimal": {
+    "id": {
       "type": "string",
-      "pattern": "^[0-9]+(\\.[0-9]{1,9})?$",
-      "description": "An exact decimal: US dollars, or a count."
+      "pattern": "^[a-z0-9.-]+$"
     },
     "day": {
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
     },
-    "machine": {
+    "decimal": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]{1,9})?$",
+      "description": "An exact decimal (at most nine places)."
+    },
+    "meter": {
+      "enum": [
+        "machine",
+        "unit",
+        "cpu",
+        "core",
+        "memory_gb",
+        "memory_gib",
+        "disk_gb",
+        "gpu",
+        "ipv4",
+        "data_sent_gb"
+      ],
+      "description": "machine: a machine's time; unit: the provider's own unit (each offering's units_per_minute); cpu: a vCPU; core: a physical core (two vCPUs); memory_gb, memory_gib, disk_gb, gpu, ipv4: over time; data_sent_gb: each GB."
+    },
+    "per": {
+      "enum": [
+        "each",
+        "second",
+        "minute",
+        "hour",
+        "month"
+      ]
+    },
+    "where": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "label",
-        "os",
-        "arch",
-        "cpu",
-        "ram_gb",
-        "free_units_per_minute",
-        "from"
-      ],
+      "description": "What a row is for. All it names must hold; a row naming an offering wins over one naming its OS or size, and any row naming more over one naming less.",
       "properties": {
-        "label": {
+        "offering": {
           "type": "string"
         },
         "os": {
@@ -124,9 +200,71 @@
           "type": "integer",
           "minimum": 1
         },
-        "ram_gb": {
-          "type": "integer",
-          "minimum": 1
+        "region": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "string"
+        },
+        "repos": {
+          "enum": [
+            "public",
+            "private"
+          ]
+        },
+        "gpu": {
+          "type": "string"
+        },
+        "product": {
+          "type": "string"
+        },
+        "accounts_from": {
+          "$ref": "#/$defs/day",
+          "description": "Accounts made on or after this day."
+        },
+        "accounts_before": {
+          "$ref": "#/$defs/day",
+          "description": "Accounts made before this day."
+        }
+      }
+    },
+    "offering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "os",
+        "arch",
+        "cpu",
+        "from"
+      ],
+      "description": "A machine it offers: one size by its label (with ram_gb), or sizes to choose from (with ram_gb_per_cpu, and a label with {cpu} and {ram_gb} in it, or none where their owners name them).",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Labels it was also known by."
+        },
+        "os": {
+          "enum": [
+            "linux",
+            "windows",
+            "macos"
+          ]
+        },
+        "arch": {
+          "enum": [
+            "x64",
+            "arm64"
+          ]
         },
         "image": {
           "enum": [
@@ -134,17 +272,143 @@
             "ubuntu24",
             "ubuntu26"
           ],
-          "description": "Its Ubuntu; Linux only."
+          "description": "GitHub's runner image it runs, by its Ubuntu (a runner service's Linux machines)."
         },
-        "free_units_per_minute": {
-          "type": "number",
-          "minimum": 0,
-          "description": "How much of the free amount a minute of it uses."
+        "cpu": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "choices"
+              ],
+              "properties": {
+                "choices": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "minItems": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "min",
+                "max",
+                "step"
+              ],
+              "properties": {
+                "min": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "max": {
+                  "type": "integer"
+                },
+                "step": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          ]
         },
-        "nested_virt": {
-          "type": "boolean"
+        "ram_gb": {
+          "type": "integer",
+          "minimum": 1
         },
-        "public": {
+        "ram_gb_per_cpu": {
+          "oneOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "min",
+                "max"
+              ],
+              "properties": {
+                "min": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "max": {
+                  "type": "number"
+                }
+              }
+            }
+          ]
+        },
+        "disk_gb": {
+          "type": "integer"
+        },
+        "gpu": {
+          "type": "string"
+        },
+        "units_per_minute": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "per_cpu"
+              ],
+              "properties": {
+                "per_cpu": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          ],
+          "description": "How many of the provider's units (free minutes, compute minutes) a minute of it uses; 1 when not said."
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "nested_virt": {
+              "type": "boolean"
+            },
+            "docker": {
+              "type": "boolean"
+            },
+            "sudo": {
+              "type": "boolean"
+            },
+            "ipv6": {
+              "type": "boolean"
+            },
+            "fixed_outbound_address": {
+              "type": "boolean"
+            },
+            "macos": {
+              "type": "string"
+            },
+            "xcode": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "in_public_repos": {
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -159,208 +423,278 @@
               "type": "integer"
             }
           },
-          "description": "The machine the same label is in a public repository, when another."
+          "description": "The machine the same label is in a public repository, when bigger."
+        },
+        "source": {
+          "type": "string"
         },
         "from": {
           "$ref": "#/$defs/day"
         },
         "until": {
           "$ref": "#/$defs/day",
-          "description": "When it was no longer offered."
+          "description": "The day it was no longer offered."
         },
         "notes": {
           "type": "string"
         }
       }
     },
-    "terms": {
+    "price": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "read_on",
-        "sources"
+        "meter",
+        "per",
+        "from",
+        "source"
       ],
-      "description": "What changed from a day on; the rest carries over from earlier entries. The first says billing and free, and prices every machine.",
+      "description": "A price, in its currency for each per of its meter.",
       "properties": {
-        "effective_from": {
+        "meter": {
+          "$ref": "#/$defs/meter"
+        },
+        "per": {
+          "$ref": "#/$defs/per"
+        },
+        "amount": {
+          "$ref": "#/$defs/decimal"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$",
+          "description": "USD unless it says; another needs its rates in currencies.json."
+        },
+        "live": {
+          "type": "string",
+          "description": "Instead of an amount: read from the provider when needed."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "from": {
           "$ref": "#/$defs/day",
-          "description": "When the provider says it took effect; without it, read_on."
+          "description": "The day it holds from."
         },
-        "read_on": {
-          "$ref": "#/$defs/day"
+        "until": {
+          "$ref": "#/$defs/day",
+          "description": "The day it no longer holds (a later row may take over instead)."
         },
-        "sources": {
+        "source": {
+          "type": "string",
+          "description": "One of the file's sources, by its id."
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "billing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "increment_seconds",
+        "basis",
+        "from",
+        "source"
+      ],
+      "description": "How time is rounded before it is billed: up to whole increments, at least the minimum, the first grace_seconds past an increment not counted.",
+      "properties": {
+        "meter": {
+          "$ref": "#/$defs/meter"
+        },
+        "increment_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "minimum_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "grace_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "scope": {
+          "enum": [
+            "job",
+            "machine"
+          ]
+        },
+        "boot_billed": {
+          "type": "boolean"
+        },
+        "waiting_billed": {
+          "type": "boolean"
+        },
+        "cancelled_billed": {
+          "type": "boolean"
+        },
+        "basis": {
+          "enum": [
+            "stated",
+            "assumed",
+            "measured"
+          ],
+          "description": "stated: the provider says so; assumed: whole minutes, where it does not; measured: a bill showed it."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "from": {
+          "$ref": "#/$defs/day",
+          "description": "The day it holds from."
+        },
+        "until": {
+          "$ref": "#/$defs/day",
+          "description": "The day it no longer holds (a later row may take over instead)."
+        },
+        "source": {
+          "type": "string",
+          "description": "One of the file's sources, by its id."
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "free": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "from",
+        "source"
+      ],
+      "description": "A free amount.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "none",
+            "minutes",
+            "plan_minutes",
+            "credit",
+            "trial",
+            "included"
+          ]
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minutes_by_plan": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "credit_usd": {
+          "$ref": "#/$defs/decimal"
+        },
+        "trial_days": {
+          "type": "integer"
+        },
+        "included": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "what",
-              "url"
+              "meter",
+              "per",
+              "amount"
             ],
             "properties": {
-              "what": {
-                "type": "string"
+              "meter": {
+                "$ref": "#/$defs/meter"
               },
-              "url": {
-                "type": "string",
-                "pattern": "^https://"
+              "per": {
+                "$ref": "#/$defs/per"
+              },
+              "amount": {
+                "$ref": "#/$defs/decimal"
               }
             }
           }
+        },
+        "resets": {
+          "enum": [
+            "month",
+            "billing-cycle",
+            "never"
+          ]
+        },
+        "per": {
+          "enum": [
+            "organization",
+            "account"
+          ]
+        },
+        "offerings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The offerings it is for; none named: all."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "from": {
+          "$ref": "#/$defs/day",
+          "description": "The day it holds from."
+        },
+        "until": {
+          "$ref": "#/$defs/day",
+          "description": "The day it no longer holds (a later row may take over instead)."
+        },
+        "source": {
+          "type": "string",
+          "description": "One of the file's sources, by its id."
         },
         "notes": {
           "type": "string"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "source"
+      ],
+      "description": "Limits on jobs.",
+      "properties": {
+        "longest_job_minutes": {
+          "type": "integer",
+          "minimum": 1
         },
-        "billing": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "increment_ms",
-            "minimum_ms",
-            "grace_ms",
-            "stated"
-          ],
-          "properties": {
-            "increment_ms": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "minimum_ms": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "grace_ms": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "stated": {
-              "type": "boolean",
-              "description": "The provider's own page says so."
-            }
-          }
+        "concurrent_jobs": {
+          "type": "integer",
+          "minimum": 1
         },
-        "free": {
-          "oneOf": [
-            {
-              "const": "none"
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "monthly_minutes"
-              ],
-              "properties": {
-                "monthly_minutes": {
-                  "type": "integer",
-                  "minimum": 0
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "minutes_by_plan"
-              ],
-              "properties": {
-                "minutes_by_plan": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "integer"
-                  }
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "trial"
-              ],
-              "properties": {
-                "trial": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "days",
-                    "minutes"
-                  ],
-                  "properties": {
-                    "days": {
-                      "type": "integer"
-                    },
-                    "minutes": {
-                      "type": "integer"
-                    }
-                  }
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "credit"
-              ],
-              "properties": {
-                "credit": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "usd",
-                    "monthly"
-                  ],
-                  "properties": {
-                    "usd": {
-                      "$ref": "#/$defs/decimal"
-                    },
-                    "monthly": {
-                      "type": "boolean"
-                    }
-                  }
-                }
-              }
-            }
-          ]
+        "concurrent_cpus": {
+          "type": "integer",
+          "minimum": 1
         },
-        "prices": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/decimal"
-          },
-          "description": "Each machine's price a minute, by label."
+        "where": {
+          "$ref": "#/$defs/where"
         },
-        "rates": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/decimal"
-          }
+        "from": {
+          "$ref": "#/$defs/day",
+          "description": "The day it holds from."
         },
-        "tables": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": {
-              "type": "array",
-              "prefixItems": [
-                {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
-                },
-                {
-                  "$ref": "#/$defs/decimal"
-                }
-              ],
-              "minItems": 2,
-              "maxItems": 2
-            }
-          },
-          "description": "Prices by CPUs: rows of [most CPUs, amount], fewest first; the last [null, amount] for any more."
+        "until": {
+          "$ref": "#/$defs/day",
+          "description": "The day it no longer holds (a later row may take over instead)."
+        },
+        "source": {
+          "type": "string",
+          "description": "One of the file's sources, by its id."
+        },
+        "notes": {
+          "type": "string"
         }
       }
     }

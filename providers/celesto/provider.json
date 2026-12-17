@@ -1,0 +1,105 @@
+{
+  "$schema": "../schema.json",
+  "id": "celesto",
+  "name": "Celesto",
+  "type": "runner-service",
+  "website": "https://celesto.ai",
+  "github_app": "celesto-ci",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices": {
+      "url": "https://celesto.ai/ci",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "celesto-micro",
+      "label": "celesto-micro",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 2,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "celesto-small",
+      "label": "celesto-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 4,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "celesto-standard",
+      "label": "celesto-standard",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-05"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "celesto-micro"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00025",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-small"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.000333",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-standard"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0005",
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "resets": "never",
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ]
+}

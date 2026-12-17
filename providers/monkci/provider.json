@@ -1,0 +1,87 @@
+{
+  "$schema": "../schema.json",
+  "id": "monkci",
+  "name": "Monk CI",
+  "type": "runner-service",
+  "website": "https://monkci.com",
+  "github_app": "monk-ci-runners",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices": {
+      "url": "https://monkci.com/pricing",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "monkci-ubuntu-24.04-2",
+      "label": "monkci-ubuntu-24.04-2",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-8",
+      "label": "monkci-ubuntu-24.04-8",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-05"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "monkci-ubuntu-24.04-2"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "monkci-ubuntu-24.04-8"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 14,
+      "minutes": 5000,
+      "resets": "never",
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ]
+}

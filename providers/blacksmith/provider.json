@@ -1,0 +1,237 @@
+{
+  "$schema": "../schema.json",
+  "id": "blacksmith",
+  "name": "Blacksmith",
+  "type": "runner-service",
+  "website": "https://www.blacksmith.sh",
+  "github_app": "blacksmith-sh",
+  "runs_from_a_computer": true,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "prices": {
+      "url": "https://www.blacksmith.sh/pricing",
+      "read_on": "2026-12-05"
+    },
+    "free-minutes": {
+      "url": "https://docs.blacksmith.sh/blacksmith-runners/overview",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "blacksmith-2vcpu-ubuntu-2404",
+      "label": "blacksmith-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-4vcpu-ubuntu-2404",
+      "label": "blacksmith-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-8vcpu-ubuntu-2404",
+      "label": "blacksmith-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-16vcpu-ubuntu-2404",
+      "label": "blacksmith-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-32vcpu-ubuntu-2404",
+      "label": "blacksmith-32vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-2vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-2vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 6,
+      "units_per_minute": 0.625,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-4vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-4vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 12,
+      "units_per_minute": 1.25,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-8vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-8vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 24,
+      "units_per_minute": 2.5,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "blacksmith-16vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-16vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 48,
+      "units_per_minute": 5.0,
+      "from": "2026-12-05"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "blacksmith-2vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-4vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-8vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-16vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-32vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-2vcpu-ubuntu-2404-arm"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-4vcpu-ubuntu-2404-arm"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-8vcpu-ubuntu-2404-arm"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "blacksmith-16vcpu-ubuntu-2404-arm"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.02",
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "from": "2026-12-05",
+      "source": "free-minutes"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ]
+}

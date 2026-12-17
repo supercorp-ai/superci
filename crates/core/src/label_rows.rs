@@ -513,10 +513,10 @@ impl<'a> ControlPlane<'a> {
             let each = in_turn(rows.map(|v| async {
                 let u = self.vendor_usage(&owner, v).await.unwrap_or_default();
                 let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used, self.clock.now_ms());
-                let installed = match v.app { None => Some(true), Some((slug, _)) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
+                let installed = match v.app { None => Some(true), Some(slug) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
                 serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
                     "usd": u.usd, "past_usd": vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd, self.clock.now_ms()),
-                    "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words(self.clock.now_ms()) })
+                    "app": v.app.map(|slug| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words(self.clock.now_ms()) })
             })).await;
             owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "vendors": each, "month": month_of(self.clock.now_ms()) }));
         }

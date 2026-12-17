@@ -1,0 +1,100 @@
+{
+  "$schema": "../schema.json",
+  "id": "gitlab",
+  "name": "GitLab.com",
+  "type": "code-host",
+  "website": "https://about.gitlab.com",
+  "sources": {
+    "compute-minutes": {
+      "url": "https://docs.gitlab.com/ci/pipelines/compute_minutes/",
+      "read_on": "2026-10-12"
+    }
+  },
+  "offerings": [
+    {
+      "id": "saas-linux-small-amd64",
+      "label": "saas-linux-small-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "units_per_minute": 1.0,
+      "source": "compute-minutes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-medium-amd64",
+      "label": "saas-linux-medium-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "source": "compute-minutes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-large-amd64",
+      "label": "saas-linux-large-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 3.0,
+      "source": "compute-minutes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-xlarge-amd64",
+      "label": "saas-linux-xlarge-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 6.0,
+      "source": "compute-minutes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-2xlarge-amd64",
+      "label": "saas-linux-2xlarge-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 12.0,
+      "source": "compute-minutes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "beyond-32-cpu",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 64,
+      "ram_gb": 256,
+      "units_per_minute": 24.0,
+      "source": "compute-minutes",
+      "from": "2026-01-01",
+      "notes": "Not a GitLab machine: what SuperCI counts for a job of more than 32 CPUs, twice the 32-CPU one."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.01",
+      "from": "2026-10-12",
+      "source": "compute-minutes",
+      "notes": "A compute minute; each machine uses its units_per_minute of them a minute."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-10-12",
+      "source": "compute-minutes",
+      "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ]
+}

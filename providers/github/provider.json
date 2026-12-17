@@ -1,0 +1,472 @@
+{
+  "$schema": "../schema.json",
+  "id": "github",
+  "name": "GitHub",
+  "type": "runner-service",
+  "website": "https://github.com/features/actions",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-budget",
+  "sources": {
+    "prices-and-billing": {
+      "url": "https://docs.github.com/en/billing/reference/actions-runner-pricing",
+      "read_on": "2026-12-05"
+    },
+    "sizes": {
+      "url": "https://docs.github.com/en/actions/reference/runners/github-hosted-runners",
+      "read_on": "2026-12-05"
+    },
+    "larger-runners": {
+      "url": "https://docs.github.com/en/actions/reference/runners/larger-runners",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "ubuntu-26.04",
+      "label": "ubuntu-26.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "capabilities": {
+        "nested_virt": true
+      },
+      "in_public_repos": {
+        "cpu": 4,
+        "ram_gb": 16
+      },
+      "source": "sizes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "ubuntu-24.04",
+      "label": "ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "capabilities": {
+        "nested_virt": true
+      },
+      "in_public_repos": {
+        "cpu": 4,
+        "ram_gb": 16
+      },
+      "source": "sizes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "ubuntu-24.04-arm",
+      "label": "ubuntu-24.04-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "in_public_repos": {
+        "cpu": 4,
+        "ram_gb": 16
+      },
+      "source": "sizes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "ubuntu-26.04-arm",
+      "label": "ubuntu-26.04-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "in_public_repos": {
+        "cpu": 4,
+        "ram_gb": 16
+      },
+      "source": "sizes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "windows-2025",
+      "label": "windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 7,
+      "units_per_minute": 2.0,
+      "source": "sizes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "macos-15",
+      "label": "macos-15",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 3,
+      "ram_gb": 7,
+      "units_per_minute": 10.0,
+      "source": "sizes",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "larger-linux-x64",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32,
+          64,
+          96
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "larger-runners",
+      "from": "2026-01-01",
+      "notes": "Larger runners: named by their owners, billed from the first minute (no free minutes)."
+    },
+    {
+      "id": "larger-linux-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "larger-runners",
+      "from": "2026-01-01",
+      "notes": "Larger runners: named by their owners, billed from the first minute (no free minutes)."
+    },
+    {
+      "id": "larger-windows-x64",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "larger-runners",
+      "from": "2026-01-01",
+      "notes": "Larger runners: named by their owners, billed from the first minute (no free minutes)."
+    },
+    {
+      "id": "gpu-linux-x64",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 28,
+      "gpu": "t4",
+      "source": "larger-runners",
+      "from": "2026-01-01",
+      "notes": "The GPU larger runner: named by its owner."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.022",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.042",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.082",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.162",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 96
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.252",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.014",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.026",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.050",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.098",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.010",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.022",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.042",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.082",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.162",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.322",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "gpu-linux-x64"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.052",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "macos-15"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.062",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "stated",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "free": 2000,
+        "pro": 3000,
+        "team": 3000,
+        "enterprise": 50000
+      },
+      "resets": "month",
+      "offerings": [
+        "ubuntu-26.04",
+        "ubuntu-24.04",
+        "ubuntu-24.04-arm",
+        "ubuntu-26.04-arm",
+        "windows-2025",
+        "macos-15"
+      ],
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    }
+  ]
+}

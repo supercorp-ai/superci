@@ -3,7 +3,7 @@
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
 ## Unreleased
-- Each provider's prices, free amounts and billing rules are in one file of its own in the repository (`providers/`), with where each was read and from when it holds. SuperCI is built with them. A price change is a new dated entry, so a job is always counted at the prices of its day.
+- Each provider SuperCI sends jobs to has a folder in the repository (`providers/<id>/`): what it offers (one size by its label, or sizes to choose from), its prices by what they count (a machine's minutes, CPUs, memory, disk, GPUs, data sent), its billing rule, free amount and limits, each dated and with where it was read, and its logo. SuperCI is built with them. A price change is a new dated row, so a job is counted at the prices of its day; a price may hold for a region, plan, public or private repositories, or accounts made before a day.
 - A runner service's minutes and cost are counted as it bills them. Groundbox and Avrea bill by the second, and Namespace by the minute with 15 seconds past each minute free; a job of 70 seconds was counted as 2 minutes on each, where Groundbox and Avrea bill 70 seconds and Namespace 1 minute. Others say nothing of it, and are still counted in whole minutes.
 
 ## 0.25.3 — 2026-12-17

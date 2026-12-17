@@ -1447,7 +1447,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             to_set(&mut d)?;
             apply!(d, args, format!("add {} to the order of the control plane in use", v.name), "/routing", &[field("action", "vendor_add"), field("cloud", v.word)]);
-            let app = v.app.map(|(slug, _)| format!(" Its GitHub App must be installed for your repositories: github.com/apps/{slug}.")).unwrap_or_default();
+            let app = v.app.map(|slug| format!(" Its GitHub App must be installed for your repositories: github.com/apps/{slug}.")).unwrap_or_default();
             Ok(Done { said: vec![format!("{} is in the order now, after the runners there.{app} A job reaches it through the workflow's route job: a job `superci:` with `uses: {}` and `with: {{ jobs: … }}`, a line per job with its label (`build: superci`), and each job's `runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}`. Runs from a computer reach it through the repository's carrier (`superci repositories update`).", v.name, superci_core::route::USES)], data: json!({ "ok": true, "runner": v.word }) })
         }
         ("runners", "delete") if superci_core::vendors::vendor(w(2)).is_some() => {

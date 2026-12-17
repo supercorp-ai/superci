@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{b64, hex, hmac_sha256, sha256_hex};
+use crate::catalog::{Meter, Per};
 use crate::io::{Clock, Http, Request, Result};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -375,10 +376,13 @@ pub fn amz_iso(ms: u64) -> String {
 
 /// An on-demand machine's price per hour, estimated from its size (fitted to us-east-1 list prices of the c7a, m7a and
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
-pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 { cpu as f64 * aws_rate("on_demand_usd_per_cpu_hour", at_ms) + ram_gb as f64 * aws_rate("on_demand_usd_per_gb_hour", at_ms) }
+pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 { cpu as f64 * aws_rate(Meter::Cpu, None, Per::Hour, at_ms) + ram_gb as f64 * aws_rate(Meter::MemoryGb, None, Per::Hour, at_ms) }
 
-/// An AWS price by name at a time, in dollars (`providers/aws.json`).
-pub fn aws_rate(name: &str, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::terms("aws", at_ms).rate(name)) }
+/// An AWS price for a meter (in a region, when it has one of its own) in dollars for each `per`, at a time
+/// (`providers/aws/provider.json`).
+pub fn aws_rate(meter: Meter, region: Option<&str>, per: Per, at_ms: u64) -> f64 {
+    crate::catalog::usd_per("aws", meter, &crate::catalog::Ctx { region, ..Default::default() }, per, at_ms)
+}
 
 /// A one-time machine (spot or on-demand): the first instance type with capacity (or that the region has); it terminates
 /// itself when it powers off.
@@ -1040,7 +1044,7 @@ fn first_price(products: &[serde_json::Value]) -> Option<f64> {
 /// A gp3 volume's price per GB-month by region, as published (used when the Price List cannot be read).
 pub fn disk_gb_month(region: &str, at_ms: u64) -> f64 {
     // (A region not listed: the most a listed one costs.)
-    Some(aws_rate(&format!("gp3_usd_per_gb_month_{region}"), at_ms)).filter(|r| *r > 0.0).unwrap_or_else(|| aws_rate("gp3_usd_per_gb_month", at_ms))
+    aws_rate(Meter::DiskGb, Some(region), Per::Month, at_ms)
 }
 
 /// Bytes a machine sent between two times (CloudWatch's NetworkOut, summed over five-minute periods): at most what
@@ -1054,10 +1058,10 @@ pub async fn bytes_sent(http: &dyn Http, region: &str, creds: &Credentials, inst
 }
 
 /// Data sent from AWS to the internet, per GB (the first 10 TB a month, after the account's free 100 GB).
-pub fn data_out_usd_per_gb(at_ms: u64) -> f64 { aws_rate("usd_per_gb_sent", at_ms) }
+pub fn data_out_usd_per_gb(at_ms: u64) -> f64 { aws_rate(Meter::DataSentGb, None, Per::Each, at_ms) }
 
 /// A public IPv4 address, per hour (every machine in a default VPC gets one).
-pub fn public_ipv4_usd_per_hour(at_ms: u64) -> f64 { aws_rate("usd_per_public_ipv4_hour", at_ms) }
+pub fn public_ipv4_usd_per_hour(at_ms: u64) -> f64 { aws_rate(Meter::Ipv4, None, Per::Hour, at_ms) }
 
 /// What a machine pays per hour besides itself: its disk (gp3, `gb_month` per GB-month), the disk's speed above
 /// what AWS includes, and its public address (none in a private subnet). AWS prices a MiB a second for a month at

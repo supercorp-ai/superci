@@ -1,0 +1,87 @@
+{
+  "$schema": "../schema.json",
+  "id": "namespace",
+  "name": "Namespace",
+  "type": "runner-service",
+  "website": "https://namespace.so",
+  "github_app": "namespace-managed-runners",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices-and-billing": {
+      "url": "https://namespace.so/pricing",
+      "read_on": "2026-12-05"
+    }
+  },
+  "offerings": [
+    {
+      "id": "namespace-profile-default",
+      "label": "namespace-profile-default",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-05"
+    },
+    {
+      "id": "namespace-profile-default-arm64",
+      "label": "namespace-profile-default-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-05"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "namespace-profile-default"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "namespace-profile-default-arm64"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "minimum_seconds": 60.0,
+      "grace_seconds": 15.0,
+      "basis": "stated",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 30,
+      "minutes": 0,
+      "resets": "never",
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    }
+  ]
+}

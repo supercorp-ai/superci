@@ -1,0 +1,282 @@
+{
+  "$schema": "../schema.json",
+  "id": "aws",
+  "name": "AWS",
+  "type": "cloud",
+  "website": "https://aws.amazon.com",
+  "notes": "Spot prices are read from AWS when a machine is started, and disk prices from its Price List when it can be read (gp3_* when not); on-demand is estimated from size.",
+  "regions": [
+    {
+      "id": "us-east-1",
+      "name": "US East (N. Virginia)",
+      "country": "US"
+    },
+    {
+      "id": "us-east-2",
+      "name": "US East (Ohio)",
+      "country": "US"
+    },
+    {
+      "id": "us-west-1",
+      "name": "US West (N. California)",
+      "country": "US"
+    },
+    {
+      "id": "us-west-2",
+      "name": "US West (Oregon)",
+      "country": "US"
+    },
+    {
+      "id": "eu-west-1",
+      "name": "Europe (Ireland)",
+      "country": "IE"
+    },
+    {
+      "id": "eu-west-2",
+      "name": "Europe (London)",
+      "country": "GB"
+    },
+    {
+      "id": "eu-central-1",
+      "name": "Europe (Frankfurt)",
+      "country": "DE"
+    },
+    {
+      "id": "eu-north-1",
+      "name": "Europe (Stockholm)",
+      "country": "SE"
+    },
+    {
+      "id": "ap-northeast-1",
+      "name": "Asia Pacific (Tokyo)",
+      "country": "JP"
+    },
+    {
+      "id": "ap-southeast-1",
+      "name": "Asia Pacific (Singapore)",
+      "country": "SG"
+    },
+    {
+      "id": "ap-southeast-2",
+      "name": "Asia Pacific (Sydney)",
+      "country": "AU"
+    },
+    {
+      "id": "ap-south-1",
+      "name": "Asia Pacific (Mumbai)",
+      "country": "IN"
+    },
+    {
+      "id": "ca-central-1",
+      "name": "Canada (Central)",
+      "country": "CA"
+    }
+  ],
+  "sources": {
+    "on-demand-prices-and-billing": {
+      "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "read_on": "2026-10-12"
+    },
+    "disk": {
+      "url": "https://aws.amazon.com/ebs/pricing/",
+      "read_on": "2026-10-12"
+    },
+    "public-ipv4-addresses-and-data-sent": {
+      "url": "https://aws.amazon.com/vpc/pricing/",
+      "read_on": "2026-10-12"
+    }
+  },
+  "offerings": [],
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.0423",
+      "from": "2026-10-12",
+      "source": "on-demand-prices-and-billing",
+      "notes": "An estimate for on-demand machines when AWS cannot be asked; SuperCI reads its prices, and spot prices, from AWS."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.0045",
+      "from": "2026-10-12",
+      "source": "on-demand-prices-and-billing",
+      "notes": "As the CPU row."
+    },
+    {
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0.005",
+      "from": "2026-10-12",
+      "source": "public-ipv4-addresses-and-data-sent"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.09",
+      "from": "2026-10-12",
+      "source": "public-ipv4-addresses-and-data-sent"
+    },
+    {
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3, where a region has no row of its own."
+    },
+    {
+      "where": {
+        "region": "us-east-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-east-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-west-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-west-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.088",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-central-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0952",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-west-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-northeast-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-southeast-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-southeast-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ca-central-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.088",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-west-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0928",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-north-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0836",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-south-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0912",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 60.0,
+      "basis": "stated",
+      "from": "2026-10-12",
+      "source": "on-demand-prices-and-billing"
+    }
+  ]
+}

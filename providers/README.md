@@ -1,31 +1,45 @@
 # Providers
 
-One file per provider SuperCI can route jobs to: its machines, and its prices, billing rules and free amounts over
-time, with where each was read. They are SuperCI's one source for them: Core's build script checks each file and
-builds it into the program as tables (nothing is read at run time), and superci.dev and the benchmarks read the same
-files. [`schema.json`](schema.json) says what each may hold; editors check against it.
+Every provider SuperCI can send jobs to has a folder here: `providers/<id>/provider.json`, and its logo
+(`logo.svg` or `logo.png`) beside it. These files are SuperCI's one source for what each provider offers, its
+prices, billing rules, free amounts and limits, and where each was read. Core's build script checks them and builds
+them into the program as tables, so nothing is parsed while it runs. [`schema.json`](schema.json) says what a file
+may hold; editors check against it.
 
-- `kind`: `runner-service` (reached by a GitHub label: Blacksmith, Namespace…), `cloud` (SuperCI starts machines
-  there: AWS, Cloudflare, Modal) or `code-host` (the CI's own runners, for comparison: GitHub, GitLab).
-- Money is a decimal string in US dollars, as the provider writes it; it is kept exactly (to 9 decimal places).
-- `machines`: each label a runner service takes, its size, and how much of the free amount a minute of it uses
-  (`free_units_per_minute`). A machine no longer offered gets an `until` day; it is never taken out.
-- `terms` is a history. Each entry says what changed from a day on (`effective_from`, else `read_on`) and the rest
-  carries over from earlier ones; the first says `billing` and `free` and prices every machine. A job is counted at
-  the terms of its day.
-- `billing`: how a job's time is rounded before it is billed: up to whole `increment_ms`, at least `minimum_ms`, the
-  first `grace_ms` past an increment not counted. `stated: false`: the provider's pages do not say, so whole minutes
-  are assumed.
-- `sources`: where it was read, and on what day.
+## The shape
 
-## Changing a provider
+- `type`: `runner-service` (jobs reach it by its label: Blacksmith, Namespace…), `cloud` (SuperCI starts machines
+  there: AWS, Cloudflare, Modal) or `code-host` (the CI's own runners: GitHub, GitLab).
+- `sources`: where things were read, each with an id, its address and the day. Every row names one.
+- `offerings`: the machines it offers. One size has a label and `ram_gb`. Sizes to choose from have `cpu` as
+  choices or a range, `ram_gb_per_cpu`, and a label with `{cpu}` and `{ram_gb}` in it (or none, where their owners
+  name them, as GitHub's larger runners). `units_per_minute` says how much of the provider's own unit (free minutes,
+  GitLab's compute minutes) a minute uses. `capabilities` are facts the provider states: nested virtualization,
+  Docker, sudo, IPv6, a fixed outbound address, macOS and Xcode versions.
+- `prices`, `billing`, `free`, `limits`: dated rows. Each holds from its `from` day until its `until`, or until a
+  later row takes over. A row's `where` says what it is for: an offering, an OS, arch or size, a region, a plan,
+  public or private repositories, a GPU, a product, accounts made before or after a day. The row naming the most of
+  what is asked wins; a row naming an offering wins over one naming its size.
+- A price is for a `meter` (`machine`, `unit`, `cpu`, `core`, `memory_gb`, `memory_gib`, `disk_gb`, `gpu`,
+  `ipv4`, `data_sent_gb`) and a `per` (`each`, `second`, `minute`, `hour`, `month`). It is an exact decimal in US
+  dollars, or in another `currency` with its rates in [`currencies.json`](currencies.json), or `live`: read from
+  the provider when needed.
+- `billing`: how time is rounded: up to whole `increment_seconds`, at least `minimum_seconds`, the first
+  `grace_seconds` past an increment not counted; whether the provider says so (`stated`), it is `assumed` (whole
+  minutes, the most any bills) or a bill showed it (`measured`).
+- `free`: none, minutes, minutes by plan, credit, a trial, or usage `included` each month; how it resets, whose it
+  is, and the offerings it is for.
 
-Add a terms entry: never edit or remove one. A pull request that changes an entry or a machine, or removes a
-file, fails its build (the check compares with main's files). A mistake in an entry is put right by a new entry
-whose `notes` say so. Then run
+Each value is written once. A price change is a new row with its day; a mistake is put right in place, and git keeps
+what was there. Each SuperCI release carries the files as they were when it was built.
+
+## Changing a provider, or adding one
+
+Change or add the folder, then run
 
 ```sh
-cargo test -p superci-core --lib catalog
+cargo test -p superci-core --lib catalog providers_file
 ```
 
-A new provider is a new file; providers that run GitHub's runner image and take a label are welcome.
+A provider that runs GitHub's runner image and takes jobs by a label is welcome: a folder with its offerings,
+prices, billing rule, free amount, longest job, GitHub App and logo, each with its source.
