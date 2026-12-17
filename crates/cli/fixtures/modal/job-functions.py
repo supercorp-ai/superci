@@ -217,7 +217,7 @@ assert checked[:2] == ["bash", "-c"] and checked[4:] == ["J", "Q0hFQ0s="]
 assert "export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh || exit 1" in checked[2]
 failing = ns["runner_command"]("J", "V0hZ", "Q0hFQ0s=")
 assert "superci-fail.sh" in failing[2] and "superci-check.sh" not in failing[2], failing
-assert ns["runner_command"]("J")[2].endswith('exec /home/runner/run.sh --jitconfig "$1"')
+assert ns["runner_command"]("J")[2].endswith('export LANG="${LANG:-C.UTF-8}"\nexec /home/runner/run.sh --jitconfig "$1"')
 # A Function not deployed: the job is told how to deploy it.
 said = asyncio.run(started(NotFoundError("Function not found")))
 assert said["error"].startswith("Modal refused: no Function run in the app superci-functions-abc") and "`superci runners create modal`" in said["error"] and said.get("status", 400) == 400, said
