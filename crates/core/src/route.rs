@@ -203,11 +203,10 @@ async fn send_complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: 
     Ok(())
 }
 
-/// Closes the session (the runner, just-in-time, is gone with its one job).
-pub async fn end_session(http: &dyn Http, broker: &str, token: &str, session: &str) -> Result<()> {
-    let r = send_json(http, "DELETE", &format!("{}?sessionId={session}", join(broker, "session")), token, None).await?;
-    if r.status / 100 != 2 { return Err(format!("{} {}", r.status, said(&r))) }
-    Ok(())
+/// Closes the session (the runner, just-in-time, is gone with its one job). Whatever GitHub answers, the job was
+/// ended: a session left open closes itself.
+pub async fn end_session(http: &dyn Http, broker: &str, token: &str, session: &str) {
+    let _ = send_json(http, "DELETE", &format!("{}?sessionId={session}", join(broker, "session")), token, None).await;
 }
 
 /// The runner's latest release (its tag without the `v`), from GitHub's public API.
@@ -254,6 +253,8 @@ mod tests {
         assert_eq!(join("https://run.example/abc/", "acquirejob"), "https://run.example/abc/acquirejob");
         assert_eq!(join("https://run.example/abc", "acquirejob"), "https://run.example/acquirejob");
         assert_eq!(join("https://run.example", "x"), "https://run.example/x");
+        // (A short address: its path found after its host, not further on.)
+        assert_eq!(join("https://a.io/x", "y"), "https://a.io/y");
     }
 
     #[test]

@@ -261,7 +261,7 @@ impl<'a> ControlPlane<'a> {
             r.note = fails.or(r.note.take());
             Ok(())
         }.await;
-        let _ = route::end_session(self.http, &broker, &token, &session).await;
+        route::end_session(self.http, &broker, &token, &session).await;
         done
     }
 

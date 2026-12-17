@@ -10737,6 +10737,13 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     let r = route(1);
     assert_eq!((r["state"].as_str(), &r["routes"]), (Some("routed"), &serde_json::json!([{ "job": "build", "asked": "superci/cpu=4", "routed": "blacksmith-4vcpu-ubuntu-2404", "place": "blacksmith" }])), "{r}");
     assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("route-live:1") && deletes() == 1 && store.3.borrow().contains_key("route:1"), "kept a week, no longer live");
+    // (Its token asked for as the runner asks, a form; the broker asked as the runner asks, its session and version
+    // said, online for a message and busy once it has one.)
+    let sent = |what: &str| clouds.0.calls.borrow().iter().find(|c| c.1.contains(what)).map(|c| (c.1.clone(), c.2.clone())).unwrap();
+    assert!(sent("/oauth2/token").1.starts_with("grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion=ey"), "{:?}", sent("/oauth2/token"));
+    for (what, status) in [("/message?", "Online"), ("/acknowledge?", "Busy")] {
+        assert!(sent(what).0.ends_with(&format!("&status={status}&runnerVersion=2.339.0&os=Linux&architecture=X64&disableUpdate=true")) && sent(what).0.contains("?sessionId="), "{:?}", sent(what));
+    }
     // (GitHub telling of it again, or of its end: nothing more.)
     run(&config, labelled("queued", 1, "acme/app", None, "superci/route"));
     run(&config, labelled("completed", 1, "acme/app", Some("x"), "superci/route"));
@@ -10764,7 +10771,7 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     let job_of = |v: serde_json::Value| text(200, &serde_json::json!({ "messageType": "RunnerJobRequest", "body": v.to_string() }).to_string());
     let broken: Vec<(&str, &str, Response, &str)> = vec![
         ("POST", "/generate-jitconfig", text(201, &serde_json::json!({ "encoded_jit_config": "!", "runner": { "id": 77 } }).to_string()), "runner configuration"),
-        ("POST", "/oauth2/token", text(401, "no"), "gave the route job's runner no token: 401"),
+        ("POST", "/oauth2/token", text(401, "no"), "gave the route job's runner no token: 401 no"),
         ("POST", "/oauth2/token", text(200, "x"), "runner token:"),
         ("POST", "/oauth2/token", text(200, "{}"), "runner token: none"),
         ("POST", "/session", text(500, "down"), "opened no session for the route job: 500"),
@@ -10827,6 +10834,8 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
         *once.borrow_mut() = answers;
         queue_run(&config, id, "acme/app", "build: superci");
         assert_eq!(route(id)["state"], "routed", "{id}: {}", route(id));
+        // (A refused acknowledgement said on the route, with GitHub's answer.)
+        assert_eq!(route(id)["note"].as_str() == Some("acknowledge: 500 no"), id == 80, "{id}: {}", route(id));
     }
     *once.borrow_mut() = vec![("POST", "/completejob", text(400, "no annotations"))];
     queue_run(&config, 85, "acme/app", "build: superci/cpu=999");
