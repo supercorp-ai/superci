@@ -59,8 +59,9 @@ env:
   PARTS: "56"
   # Keep the fan-out fixed. The last part can run on a computer or a hosted ARM64 runner.
   ARM_PARTS: "1"
-  # The x64 parts that hold the VM tests, on GitHub's own x64 runners (they need KVM, which a Mac's emulated x64 has
-  # not). The rest of the parts go where Supercorp CI's order puts them: the Mac while it has room, else GitHub's.
+  # The x64 parts that hold the VM tests: they start VMs, so the route job asks for nested-virt=true (KVM, which a
+  # Mac's emulated x64 has not; GitHub's x64 runners have it). Every part goes where Supercorp CI's order puts it: the
+  # Mac while it has room and can run it, else GitHub's.
   VM_PARTS: "8"
 
 jobs:
@@ -134,6 +135,7 @@ jobs:
     outputs:
       shards: ${{ steps.deal.outputs.shards }}
       arm-shards: ${{ steps.deal.outputs.arm }}
+      x64-shards: ${{ steps.deal.outputs.x64 }}
       parts: ${{ steps.deal-all.outputs.parts }}
       programs: ${{ steps.key.outputs.programs }}
     steps:
@@ -192,6 +194,7 @@ jobs:
           shards=$(python3 .github/test-times.py e2e .github/test-times.json tests.txt browser.txt)
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
           echo "arm=$(echo "$shards" | jq '[.[] | select(.arch == "arm64")] | length')" >> "$GITHUB_OUTPUT"
+          echo "x64=$(echo "$shards" | jq '[.[] | select(.arch == "x64")] | length')" >> "$GITHUB_OUTPUT"
 
       # (Every test of every crate by its name, the sweeps apart: each part runs the compatible test programs,
       # so that every part measures the same code; dealt as the end-to-end suites are.)
@@ -227,11 +230,11 @@ jobs:
           x64 = len(parts) - int(os.environ["ARM_PARTS"])
           vm = int(os.environ["VM_PARTS"])
           # (The route job's counts are written out in it: kept as these.)
-          assert (x64 - vm, len(parts) - x64) == (47, 1), "the route job's counts (job superci) are not PARTS − ARM_PARTS − VM_PARTS and ARM_PARTS"
-          # (`place`: vm, on GitHub's x64 runners; x64 or arm64, as the route job places it, `leg` its index there.)
+          assert (vm, x64 - vm, len(parts) - x64) == (8, 47, 1), "the route job's counts (job superci) are not VM_PARTS, PARTS − ARM_PARTS − VM_PARTS and ARM_PARTS"
+          # (`place`: vm, x64 or arm64, the route job's line that places it; `leg` its index there.)
           matrix = [dict(part=i, arch="x64" if i <= x64 else "arm64",
                          place="vm" if i <= vm else "x64" if i <= x64 else "arm64",
-                         leg=i - 1 - vm if vm < i <= x64 else i - 1 - x64 if i > x64 else 0,
+                         leg=i - 1 if i <= vm else i - 1 - vm if i <= x64 else i - 1 - x64,
                          slice=f"{i}/{x64}" if i <= x64 else "", save=i in (1, x64 + 1))
                     for i in range(1, len(parts) + 1)]
           print("parts=" + json.dumps(matrix))
@@ -248,8 +251,8 @@ jobs:
     needs: [prepare, superci]
     if: (inputs.tests || 'all') != 'all'
     name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
-    # (The browser shards on GitHub's x64 runners, named directly: Chrome and KVM; the rest where the route job placed them.)
-    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || fromJSON(needs.superci.outputs.runs-on).shard[matrix.leg] }}
+    # (Where the route job placed them: the browser shards on machines with KVM, the rest on arm64.)
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on)[matrix.arch == 'x64' && 'browser' || 'shard'][matrix.leg] }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -301,9 +304,10 @@ jobs:
           path: .supercov/runs
           include-hidden-files: true
 
-  # Where the parts run (all but the VM tests' own): placed once the programs are built, the Mac while it has room,
-  # else GitHub's own runners. Counts: PARTS − ARM_PARTS − VM_PARTS x64 legs, ARM_PARTS arm64 legs (literal here:
-  # a reusable workflow's inputs cannot read env). Run by hand for some suites: their arm64 shards instead.
+  # Where the parts run: placed once the programs are built, the Mac while it has room and can run them, else GitHub's
+  # own runners. Counts: VM_PARTS legs that start VMs (nested-virt=true), PARTS − ARM_PARTS − VM_PARTS x64 legs,
+  # ARM_PARTS arm64 legs (literal here: a reusable workflow's inputs cannot read env). Run by hand for some suites:
+  # their browser shards (nested-virt=true) and arm64 shards instead.
   superci:
     needs: prepare
     uses: ./.github/workflows/route.yml
@@ -311,6 +315,7 @@ jobs:
       jobs: |
         ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4, count: 47 }' || (needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
         ${{ (inputs.tests || 'all') == 'all' && 'arm64: { runs-on: superci/arch=arm64/image=ubuntu26/cpu=4, count: 1 }' || '' }}
+        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/nested-virt=true, count: 8 }' || (needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
 
   # Only the x64 parts split the fault sweeps. One sweep changes a Docker machine's layer
   # store. Each fault must still run once even when some parts have no VM kit or Chrome.
@@ -318,8 +323,8 @@ jobs:
     needs: [prepare, superci]
     if: (inputs.tests || 'all') == 'all'
     name: all (${{ matrix.part }}, ${{ matrix.arch }})
-    # (The VM tests' parts on GitHub's x64 runners, named directly; the rest where the route job placed them.)
-    runs-on: ${{ matrix.place == 'vm' && 'ubuntu-26.04' || fromJSON(needs.superci.outputs.runs-on)[matrix.place][matrix.leg] }}
+    # (Where the route job placed them, the VM tests' parts by nested-virt=true.)
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on)[matrix.place][matrix.leg] }}
     timeout-minutes: 60
     # (actions: read, for the parts' list this run made.)
     permissions: { contents: read, actions: read }
