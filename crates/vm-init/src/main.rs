@@ -502,11 +502,12 @@ mod disks {
             // (Kernel modules to index and no depmod to index them, nor modprobe to load them: Ubuntu's kmod, where the
             // image has apt, as GitHub's runner has it.)
             let image = Path::new("/image");
-            if !packages.is_empty() { install_packages(&packages)? }
+            if !packages.is_empty() { install_packages(&packages, 600)? }
             // (Wanted, not needed: one apt cannot get, as when Ubuntu's archive does not answer, leaves the modules
             // unindexed, the disk made all the same.)
             if !unindexed(image).is_empty() && depmod(image).is_none() && ["usr/bin/apt-get", "bin/apt-get"].iter().any(|a| image.join(a).exists()) {
-                if let Err(e) = install_packages(&["kmod"]) { println!("kmod not installed: {e}") }
+                println!("kmod: from Ubuntu's archive");
+                if let Err(e) = install_packages(&["kmod"], 120) { println!("kmod not installed: {e}") }
             }
             // (Rosetta reads /proc/self/exe, so the image's x64 tools need /proc in its chroot.)
             let rosetta = Path::new("/rosetta/rosetta").exists();
@@ -534,8 +535,10 @@ mod disks {
         if p.components().all(|c| matches!(c, Component::Normal(_))) { Ok(p) } else { Err(format!("{path}: not inside the image")) }
     }
 
-    /// Installs the packages while the image is writable, using its own distribution's signed apt indexes.
-    fn install_packages(packages: &[&str]) -> Result<(), String> {
+    /// Installs the packages while the image is writable, using its own distribution's signed apt indexes, within
+    /// `most` seconds: an archive that answers slowly or not at all ends it (each apt stopped, then made to), not the
+    /// disk's making.
+    fn install_packages(packages: &[&str], most: u32) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         mount("/dev", "/image/dev", "", libc::MS_BIND, "")?;
         let mut apt = std::process::Command::new("/bin/sh");
@@ -548,9 +551,13 @@ trap 'rm -f /etc/resolv.conf; if [ -e "$state/resolv.conf" ] || [ -L "$state/res
 printf 'nameserver 10.0.2.2\n' > /etc/resolv.conf
 chmod 755 "$state"
 mkdir "$state/lists"
-apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
-apt-get -o Dir::State::lists="$state/lists" -o Acquire::Retries=3 install -y --no-install-recommends "$@"
-"#, "apt"]).args(packages).env_clear()
+most=$1; shift
+end=$(( $(date +%s) + most ))
+left() { l=$(( end - $(date +%s) )); [ "$l" -gt 0 ] || { echo "apt: past $most s" >&2; exit 124; }; echo "$l"; }
+o="-o Dir::State::lists=$state/lists -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+l=$(left); timeout -k 5 "$l" apt-get $o -o APT::Update::Error-Mode=any update -qq
+l=$(left); timeout -k 5 "$l" apt-get $o install -y --no-install-recommends "$@"
+"#, "apt", &most.to_string()]).args(packages).env_clear()
             .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
             .env("DEBIAN_FRONTEND", "noninteractive");
         // SAFETY: in the child before exec, these use the literal paths with chroot(2) and chdir(2).
