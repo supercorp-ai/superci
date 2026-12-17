@@ -61,7 +61,7 @@ def e2e(times_path, tests_path, browser_path):
     for group, count, arch in [(browser, chrome, "x64"), (portable, slots - chrome, "arm64")]:
         parts, _ = spread(group, cost, count)
         for i, part in enumerate(parts):
-            shards.append(dict(shard=len(shards) + 1, arch=arch, tests=" ".join(part), save=i == 0))
+            shards.append(dict(shard=len(shards) + 1, arch=arch, leg=i, tests=" ".join(part), save=i == 0))
     print(f"{len(browser)} browser names on {chrome} x64 shards, {len(portable)} other names on {slots - chrome} arm64 shards", file=sys.stderr)
     json.dump(shards, sys.stdout)
 
