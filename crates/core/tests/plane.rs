@@ -926,6 +926,118 @@ fn a_job_github_says_is_waiting_has_its_machine_ended_at_once_and_gets_one_once_
     assert_eq!((starts(), job(&store, 7)["state"].as_str(), job(&store, 7).get("held_by_github")), (2, Some("launched"), None));
 }
 
+/// Job 7's kept record changed as `change` says, as another request would.
+fn changed(store: &Mem, change: impl FnOnce(&mut serde_json::Value)) {
+    let mut kept = store.0.borrow_mut();
+    // (None kept, as when a fault the sweep makes stopped its write: nothing.)
+    let Some(mut seven) = kept.get("job:7").and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok()) else { return };
+    change(&mut seven);
+    seven["rev"] = (seven["rev"].as_u64().unwrap_or(0) + 1).into();
+    kept.insert("job:7".into(), seven.to_string());
+}
+
+/// GitHub's `waiting` note leaves alone a job it cannot hold: a runner service's, one whose machine was kept for
+/// another job, one begun, one whose machine is still being made; and an action of no meaning here changes nothing.
+/// One whose runner never registered is held at once; one whose App is gone is left to the sweep.
+#[test]
+fn a_waiting_note_holds_only_a_job_whose_machine_waits_for_it() {
+    let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
+    let clouds = With(FakeClouds::default(), github_saying(&status, &busy));
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let stops = || own.0.borrow().iter().filter(|c| c.starts_with("stop")).count();
+    block_on(plane.handle(webhook("queued", None)));
+    let launched = store.0.borrow()["job:7"].clone();
+    let unchanged = |what: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        store.0.borrow_mut().insert("job:7".into(), launched.clone());
+        changed(&store, |j| change(j));
+        let before = store.0.borrow()["job:7"].clone();
+        block_on(plane.handle(webhook("waiting", None)));
+        assert_eq!((stops(), store.0.borrow()["job:7"].clone()), (0, before), "{what}");
+    };
+    unchanged("a runner service's", &|j| j["provider"] = "blacksmith".into());
+    unchanged("kept for another job", &|j| j["for_job"] = 8.into());
+    unchanged("begun", &|j| j["began"] = true.into());
+    unchanged("seen in progress", &|j| j["seen_in_progress"] = true.into());
+    unchanged("its machine still being made", &|j| j["state"] = "launching".into());
+    unchanged("an App no longer here", &|j| j["app_id"] = 999.into());
+    // (An action of no meaning here: nothing.)
+    store.0.borrow_mut().insert("job:7".into(), launched.clone());
+    block_on(plane.handle(webhook("requested", None)));
+    assert_eq!((stops(), store.0.borrow()["job:7"].clone()), (0, launched.clone()));
+    // Its runner never registered: nothing to take back from GitHub, its machine ended and the job held.
+    changed(&store, |j| { j.as_object_mut().unwrap().remove("runner_id"); });
+    block_on(plane.handle(webhook("waiting", None)));
+    assert_eq!((stops(), job(&store, 7)["held_by_github"].as_bool()), (1, Some(true)));
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE"), "no runner to take back");
+    // Held a day: failed, said as GitHub's hold, not as room.
+    clock.0.set(clock.0.get() + 25 * 3_600_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 7)["error"].as_str()), (Some("failed"), Some("waited a day for GitHub to queue it")));
+}
+
+/// A held job's record changed in any way while GitHub took its runner back (its machine, its runner, begun, seen
+/// running): what stands is kept, and nothing is stopped.
+#[test]
+fn a_held_jobs_record_changed_while_its_runner_was_taken_back_is_left_as_it_stands() {
+    for change in ["machine", "runner", "began", "seen"] {
+        let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
+        let store = Mem::default();
+        let said = github_saying(&status, &busy);
+        let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+            if r.method == "DELETE" && r.url.ends_with("/actions/runners/5") {
+                changed(&store, |j| match change {
+                    "machine" => j["machine_id"] = "another".into(),
+                    "runner" => j["runner"] = "another".into(),
+                    "began" => j["began"] = true.into(),
+                    _ => j["seen_in_progress"] = true.into(),
+                });
+            }
+            said(r, body)
+        });
+        let (wakes, cache, own) = (Wakes::default(), Cache::default(), OwnContainers::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+        block_on(plane.handle(webhook("queued", None)));
+        block_on(plane.handle(webhook("waiting", None)));
+        let seven = job(&store, 7);
+        assert_eq!((seven["state"].as_str(), seven.get("held_by_github")), (Some("launched"), None), "{change}: {seven}");
+        assert_eq!(own.0.borrow().iter().filter(|c| c.starts_with("stop")).count(), 0, "{change}");
+    }
+}
+
+/// A machine kept for another job's (`for_job`) whose own job GitHub holds: not held over that, as the job it runs
+/// for is another's.
+#[test]
+fn a_machine_kept_for_another_job_is_not_held_for_its_own() {
+    let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
+    let said = github_saying(&status, &busy);
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if r.method == "GET" && r.url == "https://api.github.com/repos/acme/app/actions/jobs/8" {
+            return Some(Response::new(200, "application/json", serde_json::json!({ "id": 8, "status": "waiting", "runner_name": null }).to_string()))
+        }
+        said(r, body)
+    });
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    block_on(plane.handle(webhook("queued", None)));
+    changed(&store, |j| j["for_job"] = 8.into());
+    clock.0.set(clock.0.get() + 61_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(job(&store, 7).get("held_by_github"), None, "{}", job(&store, 7));
+}
+
 #[test]
 fn a_held_jobs_machine_given_to_another_job_while_its_runner_was_taken_back_is_left_to_it() {
     let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
@@ -10935,6 +11047,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,
         a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_github_queues_it,
         a_job_github_says_is_waiting_has_its_machine_ended_at_once_and_gets_one_once_queued,
+        a_waiting_note_holds_only_a_job_whose_machine_waits_for_it,
+        a_held_jobs_record_changed_while_its_runner_was_taken_back_is_left_as_it_stands,
+        a_machine_kept_for_another_job_is_not_held_for_its_own,
         a_job_github_held_is_woken_by_its_queued_event_and_one_ended_meanwhile_gets_no_machine,
         a_held_jobs_machine_given_to_another_job_while_its_runner_was_taken_back_is_left_to_it,
         a_held_jobs_machine_kept_for_another_job_while_its_runner_was_taken_back_is_not_ended,
@@ -11133,6 +11248,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         runs_pages_keep_runs_begun_together_and_say_more_only_when_there_is_more,
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
+        a_jobs_event_reads_the_live_jobs_once,
         every_job_that_ends_leaves_a_record_of_where_its_time_went
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
