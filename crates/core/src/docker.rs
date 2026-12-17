@@ -151,8 +151,12 @@ const FULL_IMAGE: &str = r#"full_image() {
 /// job-started hook (`SUPERCI_CHECK`, base64 of `aws::check_hook`'s script) that asks whether the job may use it.
 pub fn start() -> String {
     // The full image bind-mounts this directory at /opt/actions-runner.
-    format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=\"Cloudflare, ${{SUPERCI_SIZE:-4 CPU, 12 GB}}\"\n{})\nunset SUPERCI_SIZE\n{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
+    format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=\"Cloudflare, ${{SUPERCI_SIZE:-4 CPU, 12 GB}}\"\n{})\nunset SUPERCI_SIZE\n{KVM}{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
 }
+
+/// A container's `/dev/kvm` is root's alone; GitHub's runner opens it to every user (its udev rule, mode 0666), so a
+/// job's VMs (an Android emulator, Firecracker) start as the runner user. Where there is none, nothing.
+const KVM: &str = "[ ! -c /dev/kvm ] || sudo chmod 666 /dev/kvm >/dev/null 2>&1 || :\n";
 
 const PLAIN: &str = r#"if [ -n "$SUPERCI_FAIL" ]; then printf '#!/bin/bash\necho %s | base64 -d\nexit 1\n' "$SUPERCI_FAIL" > /tmp/superci-fail.sh && chmod 755 /tmp/superci-fail.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh
 elif [ -n "$SUPERCI_CHECK" ]; then echo "$SUPERCI_CHECK" | base64 -d > /tmp/superci-check.sh && chmod 755 /tmp/superci-check.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-check.sh || exit 1; fi
@@ -183,6 +187,15 @@ mod tests {
             .env("SUPERCI_RUNNER_DIR", &dir).status().unwrap().success());
         let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(info[0]["detail"], "Cloudflare, 4 CPU, 12 GB\nCPU: x86_64");
+        std::fs::remove_file(&path).unwrap();
+        // A Linux machine without /dev/kvm says so, and one that says it has no Docker says that too.
+        let bare = format!("awk() {{ echo Xeon; }}\nsysctl() {{ echo Xeon; }}\nuname() {{ echo Linux; }}\n[ ! -c /dev/kvm ] || exit 3\ndocker='none in Modal'\n{setup}");
+        let status = std::process::Command::new("bash").args(["-ec", &bare]).env("SUPERCI_RUNNER_DIR", &dir).status().unwrap();
+        if status.code() != Some(3) {
+            assert!(status.success());
+            let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(info[0]["detail"], "Cloudflare, 4 CPU, 12 GB\nCPU: Xeon\nNested virtualization: none here (the label nested-virt=true asks for a machine with it)\nDocker: none in Modal");
+        }
         std::fs::write(&path, "existing").unwrap();
         assert!(run().success());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "existing");

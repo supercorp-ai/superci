@@ -330,6 +330,13 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
     let fork = "${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || ";
     for line in [format!("    runs-on: {fork}'superci/cpu=8' }}}} # fast"), format!("    runs-on: {fork}'superci/gpu=any' }}}}"), format!("    runs-on: {fork}'superci' }}}}"), format!("    runs-on: {fork}'superci/cpu=4' }}}}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
+    // A job that starts VMs: routed like any other, and said with the label that sends it where its jobs can.
+    std::fs::write(dir.join(".github/workflows/android.yml"), "on: push\njobs:\n  emulator:\n    runs-on: superci\n    steps:\n      - uses: reactivecircus/android-emulator-runner@v2\n").unwrap();
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
+    assert!(said.contains(".github/workflows/android.yml  emulator  not routed: `superci workflows update` routes it as superci; it starts VMs (/dev/kvm): runs-on superci/nested-virt=true sends it to a machine whose jobs can"), "{said}");
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).into_owned();
+    assert!(said.contains("Rewrote .github/workflows/android.yml.") && said.contains(".github/workflows/android.yml  emulator: it starts VMs (/dev/kvm): runs-on superci/nested-virt=true sends it to a machine whose jobs can."), "{said}");
+    std::fs::remove_file(dir.join(".github/workflows/android.yml")).unwrap();
     // Again: nothing left to route, and each said routed.
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains("routed (superci/cpu=8; a fork's pull request on ubuntu-latest)"));
