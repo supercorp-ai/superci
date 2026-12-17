@@ -26,6 +26,8 @@ carried() {
   echo "crates/programs-cache target/x86_64-unknown-linux-musl/release/superci-cache:cache-x86_64 target/aarch64-unknown-linux-musl/release/superci-cache:cache-aarch64 target/x86_64-pc-windows-gnu/release/superci-cache.exe:cache-windows.exe"
   echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64"
   echo "crates/cli CHANGELOG.md:CHANGELOG.md"
+  # (Core's build script reads the provider files: in a packed crate, from its embedded/.)
+  echo "crates/core $(for f in providers/*.json; do printf '%s:%s ' "$f" "${f##*/}"; done)"
 }
 carried | while read -r dir files; do
   embedded=$dir/embedded

@@ -24,9 +24,9 @@ pub const AUDIENCE: &str = "superci";
 /// How long a job's machine lives in a cloud, in minutes: the longest a job may run as set (six hours unless set),
 /// never more than that cloud lets a machine live.
 /// The layer store's own disk of a machine that has one, an hour (its size, and its speed above what AWS includes).
-pub fn store_disk_usd_per_hour(gb_month: f64, layers: bool) -> f64 {
+pub fn store_disk_usd_per_hour(gb_month: f64, layers: bool, at_ms: u64) -> f64 {
     if !layers { return 0.0 }
-    aws::extras_usd_per_hour(gb_month, cache::STORE_DISK.0, cache::STORE_DISK.1, DISK_IOPS_INCLUDED, false)
+    aws::extras_usd_per_hour(gb_month, cache::STORE_DISK.0, cache::STORE_DISK.1, DISK_IOPS_INCLUDED, false, at_ms)
 }
 
 /// How long a machine that keeps its job's images after the job may take before it is ended all the same (it gives
@@ -773,69 +773,87 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
     (j.at_ms / 3_600_000, h)
 }
 
+/// A provider's price by name at a time, in dollars (`providers/<word>.json`).
+fn rate(word: &str, name: &str, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::terms(word, at_ms).rate(name)) }
+
 /// Published prices, per hour, for the machines other clouds started before jobs were sized (jobs recorded without a
 /// price): a Cloudflare container of 2 vCPU, 8 GiB, 16 GB (CPU counted as fully busy, so an upper bound) and a Modal
 /// sandbox of 2 CPU cores and 8 GiB (sandbox rates).
-pub const CLOUDFLARE_CONTAINER_USD_PER_HOUR: f64 = (2.0 * CF_CPU + 8.0 * CF_GIB + 16.0 * CF_DISK) * 3600.0;
-pub const MODAL_SANDBOX_USD_PER_HOUR: f64 = (2.0 * catalog::MODAL_SANDBOX_USD_PER_CORE_SECOND + 8.0 * catalog::MODAL_SANDBOX_USD_PER_GIB_SECOND) * 3600.0;
-
-// (Cloudflare's prices a second, from the catalog.)
-use crate::catalog::{self, CLOUDFLARE_USD_PER_CPU_SECOND as CF_CPU, CLOUDFLARE_USD_PER_GIB_SECOND as CF_GIB, CLOUDFLARE_USD_PER_DISK_GB_SECOND as CF_DISK, CLOUDFLARE_INCLUDED as CF_INCLUDED};
-pub use crate::catalog::{MODAL_CREDITS_USD, MODAL_GPU_USD_PER_SECOND, GITHUB_X64_USD_PER_MINUTE, GITHUB_ARM64_USD_PER_MINUTE, GITHUB_WINDOWS_USD_PER_MINUTE, GITLAB_MINUTES_PER_MINUTE};
+pub fn unsized_usd_per_hour(cloud: &str, at_ms: u64) -> Option<f64> {
+    match cloud {
+        "cloudflare" => Some(cloudflare_usd_per_hour(Size { cpu: 2, ram_gb: 8, disk_gb: 16, gpu: None }, at_ms)),
+        "modal" => Some(modal_usd_per_hour(4, 8, at_ms)),
+        _ => None,
+    }
+}
 
 /// A Cloudflare container of this size, per hour, at most: memory and disk are billed as provisioned, CPU only while
 /// used (counted here as always busy).
-pub fn cloudflare_usd_per_hour(size: Size) -> f64 { (size.cpu as f64 * CF_CPU + size.ram_gb as f64 * CF_GIB + size.disk_gb as f64 * CF_DISK) * 3600.0 }
+pub fn cloudflare_usd_per_hour(size: Size, at_ms: u64) -> f64 { size.cpu as f64 * cloudflare_cpu_usd_per_hour(at_ms) + cloudflare_waiting_usd_per_hour(size, at_ms) }
+/// A Cloudflare vCPU, busy, per hour.
+pub fn cloudflare_cpu_usd_per_hour(at_ms: u64) -> f64 { rate("cloudflare", "usd_per_cpu_second", at_ms) * 3600.0 }
 /// What Cloudflare bills for a container's measured usage (its usage analytics: CPU seconds used, memory and disk
 /// byte-seconds provisioned, bytes sent), at list prices: the same numbers Cloudflare's own usage page shows.
-pub fn cloudflare_measured_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64) -> f64 {
-    cpu_secs * CF_CPU + memory_byte_secs / 1_073_741_824.0 * CF_GIB + disk_byte_secs / 1e9 * CF_DISK + tx_bytes / 1e9 * catalog::CLOUDFLARE_USD_PER_GB_SENT
+pub fn cloudflare_measured_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64, at_ms: u64) -> f64 {
+    let r = |name| rate("cloudflare", name, at_ms);
+    cpu_secs * r("usd_per_cpu_second") + memory_byte_secs / 1_073_741_824.0 * r("usd_per_gib_second") + disk_byte_secs / 1e9 * r("usd_per_disk_gb_second") + tx_bytes / 1e9 * r("usd_per_gb_sent")
+}
+
+/// What Workers Paid includes each month: CPU seconds, memory and disk byte-seconds, bytes sent.
+fn cloudflare_included(at_ms: u64) -> [f64; 4] {
+    let r = |name| rate("cloudflare", name, at_ms);
+    [r("included_cpu_minutes") * 60.0, r("included_gib_hours") * 3600.0 * 1_073_741_824.0, r("included_disk_gb_hours") * 3600.0 * 1e9, r("included_gb_sent") * 1e9]
 }
 
 /// What Cloudflare bills for a month of an account's containers, after the usage Workers Paid includes each month
 /// (25 GiB-hours of memory, 375 vCPU-minutes, 200 GB-hours of disk, 1 TB sent from North America and Europe).
-pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64) -> f64 {
+pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64, at_ms: u64) -> f64 {
     let over = |used: f64, included: f64| (used - included).max(0.0);
-    cloudflare_measured_usd(over(cpu_secs, CF_INCLUDED.cpu_minutes * 60.0), over(memory_byte_secs, CF_INCLUDED.gib_hours * 3600.0 * 1_073_741_824.0), over(disk_byte_secs, CF_INCLUDED.disk_gb_hours * 3600.0 * 1e9), over(tx_bytes, CF_INCLUDED.gb_sent * 1e9))
+    let [cpu, memory, disk, sent] = cloudflare_included(at_ms);
+    cloudflare_measured_usd(over(cpu_secs, cpu), over(memory_byte_secs, memory), over(disk_byte_secs, disk), over(tx_bytes, sent), at_ms)
 }
 
 /// What Workers Paid includes each month, at list prices: the free usage of a Cloudflare account (see
 /// `cloudflare_billed_usd`), when no bill of it was read.
-pub fn cloudflare_included_usd() -> f64 { cloudflare_measured_usd(CF_INCLUDED.cpu_minutes * 60.0, CF_INCLUDED.gib_hours * 3600.0 * 1_073_741_824.0, CF_INCLUDED.disk_gb_hours * 3600.0 * 1e9, 0.0) }
+pub fn cloudflare_included_usd(at_ms: u64) -> f64 { let [cpu, memory, disk, _] = cloudflare_included(at_ms); cloudflare_measured_usd(cpu, memory, disk, 0.0, at_ms) }
 
-// (Modal's monthly credits on its Starter plan, `MODAL_CREDITS_USD`: a Modal workspace's free usage when no bill of it was read.)
+/// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
+pub fn modal_credits_usd(at_ms: u64) -> f64 {
+    match crate::catalog::terms("modal", at_ms).free { crate::catalog::Free::Credit { usd, .. } => crate::catalog::usd(usd), _ => 0.0 }
+}
 
 /// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
 /// (`billed`); else SuperCI's own spend there (`spent`) against what the cloud gives. AWS gives nothing for this.
-pub fn free_used(provider: &str, billed: Option<f64>, spent: f64) -> bool {
+pub fn free_used(provider: &str, billed: Option<f64>, spent: f64, at_ms: u64) -> bool {
     match (billed, provider) {
         (Some(billed), _) => billed > 0.0,
-        (None, "cloudflare") => spent >= cloudflare_included_usd(),
-        (None, "modal") => spent >= MODAL_CREDITS_USD,
+        (None, "cloudflare") => spent >= cloudflare_included_usd(at_ms),
+        (None, "modal") => spent >= modal_credits_usd(at_ms),
         (None, _) => true,
     }
 }
 
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
-pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * CF_GIB + size.disk_gb as f64 * CF_DISK) * 3600.0 }
+pub fn cloudflare_waiting_usd_per_hour(size: Size, at_ms: u64) -> f64 {
+    (size.ram_gb as f64 * rate("cloudflare", "usd_per_gib_second", at_ms) + size.disk_gb as f64 * rate("cloudflare", "usd_per_disk_gb_second", at_ms)) * 3600.0
+}
 
 /// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
 /// so this one is SuperCI's).
 pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 
-/// A Modal sandbox of this size, per hour (sandbox rates).
 /// A Modal sandbox of `cpu` vCPUs (half as many of Modal's physical cores) and `ram_gb`, per hour, at Modal's sandbox
-/// rates: $0.00003942 a core-second, $0.00000667 a GiB-second (held to its size, it is billed exactly that).
-pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * catalog::MODAL_SANDBOX_USD_PER_CORE_SECOND + ram_gb as f64 * catalog::MODAL_SANDBOX_USD_PER_GIB_SECOND) * 3600.0 }
-/// The same as a Modal Function (preemptible), per hour, at Modal's Function rates: $0.0000131 a core-second, $0.00000222
-/// a GiB-second (a third of a sandbox's).
-pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * catalog::MODAL_FUNCTION_USD_PER_CORE_SECOND + ram_gb as f64 * catalog::MODAL_FUNCTION_USD_PER_GIB_SECOND) * 3600.0 }
-
+/// rates (held to its size, it is billed exactly that).
+pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
+    (cpu as f64 / 2.0 * rate("modal", "sandbox_usd_per_core_second", at_ms) + ram_gb as f64 * rate("modal", "sandbox_usd_per_gib_second", at_ms)) * 3600.0
+}
+/// The same as a Modal Function (preemptible), per hour, at Modal's Function rates (a third of a sandbox's).
+pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
+    (cpu as f64 / 2.0 * rate("modal", "function_usd_per_core_second", at_ms) + ram_gb as f64 * rate("modal", "function_usd_per_gib_second", at_ms)) * 3600.0
+}
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
-pub fn modal_gpu_usd_per_hour(gpu: Option<&str>) -> f64 {
-    MODAL_GPU_USD_PER_SECOND.iter().find(|(g, _)| gpu == Some(*g)).map_or(0.0, |(_, per_second)| per_second * 3600.0)
-}
+pub fn modal_gpu_usd_per_hour(gpu: Option<&str>, at_ms: u64) -> f64 { gpu.map_or(0.0, |g| rate("modal", &format!("gpu_{g}_usd_per_second"), at_ms) * 3600.0) }
 
 /// A container or sandbox as the dashboard names it: "4cpu-16gb", "2cpu-8gb-t4".
 fn machine_name(size: Size) -> String { format!("{}cpu-{}gb{}", size.cpu, size.ram_gb, size.gpu.map(|g| format!("-{g}")).unwrap_or_default()) }
@@ -1627,21 +1645,23 @@ pub fn job_usd(j: &Job, now_ms: u64) -> f64 {
 }
 
 /// GitHub's price per minute for its hosted Linux runner with this many CPUs (2 and fewer: the standard runner), x64 or
-/// arm64 (GitHub's prices from January 2026; each job is rounded up to whole minutes).
-pub fn github_usd_per_minute(cpu: u32, arm64: bool) -> f64 { by_cpu(if arm64 { &GITHUB_ARM64_USD_PER_MINUTE } else { &GITHUB_X64_USD_PER_MINUTE }, cpu) }
+/// arm64 (each job is rounded up to whole minutes), at a time.
+pub fn github_usd_per_minute(cpu: u32, arm64: bool, at_ms: u64) -> f64 { by_cpu("github", if arm64 { "linux-arm64" } else { "linux-x64" }, cpu, at_ms) }
 
-/// A price by CPUs, from a table of (most CPUs, price) by size; its last row is for any number more.
-fn by_cpu(table: &[(u32, f64)], cpu: u32) -> f64 { table[table.partition_point(|(most, _)| *most < cpu)].1 }
-
+/// A price from a provider's table by CPUs, in dollars.
+fn by_cpu(word: &str, table: &str, cpu: u32, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::terms(word, at_ms).by_cpu(table, cpu)) }
 
 /// GitHub's price per minute for its hosted Windows runner with this many CPUs.
-pub fn github_windows_usd_per_minute(cpu: u32) -> f64 { by_cpu(&GITHUB_WINDOWS_USD_PER_MINUTE, cpu) }
+pub fn github_windows_usd_per_minute(cpu: u32, at_ms: u64) -> f64 { by_cpu("github", "windows-x64", cpu, at_ms) }
+
+/// GitHub's 4-CPU GPU runner's price per minute.
+pub fn github_gpu_usd_per_minute(at_ms: u64) -> f64 { rate("github", "gpu_usd_per_minute", at_ms) }
 
 /// GitLab.com's price per minute for its hosted runner of this many CPUs: compute minutes by the runner's size (one
 /// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32),
 /// each $10 for 1,000 bought beyond a plan's.
-pub fn gitlab_usd_per_minute(cpu: u32) -> f64 {
-    catalog::GITLAB_USD_PER_COMPUTE_MINUTE * by_cpu(&GITLAB_MINUTES_PER_MINUTE, cpu)
+pub fn gitlab_usd_per_minute(cpu: u32, at_ms: u64) -> f64 {
+    rate("gitlab", "usd_per_compute_minute", at_ms) * by_cpu("gitlab", "compute_minutes_per_minute", cpu, at_ms)
 }
 
 /// The periods usage is told for: a day (by the hour), a week and 30 days (by the day).
@@ -1679,8 +1699,8 @@ pub fn usage_of(hours: &std::collections::BTreeMap<u64, Hour>, now: u64, step_ms
 /// What a cloud's containers can be (Cloudflare's, or Modal's sandboxes): started by this control plane itself, or
 /// by a launcher.
 /// A Modal machine of this size, per hour: as a Function (`MODAL_FUNCTIONS`) or a sandbox, with its GPU.
-fn modal_price(size: Size, function: bool) -> f64 {
-    (if function { modal_function_usd_per_hour(size.cpu, size.ram_gb) } else { modal_usd_per_hour(size.cpu, size.ram_gb) }) + modal_gpu_usd_per_hour(size.gpu)
+fn modal_price(size: Size, function: bool, at_ms: u64) -> f64 {
+    (if function { modal_function_usd_per_hour(size.cpu, size.ram_gb, at_ms) } else { modal_usd_per_hour(size.cpu, size.ram_gb, at_ms) }) + modal_gpu_usd_per_hour(size.gpu, at_ms)
 }
 
 /// What a job's runner that was lost is said as, by its cloud: AWS took its spot machine back, or Modal preempted its
@@ -3076,11 +3096,11 @@ impl<'a> ControlPlane<'a> {
     /// (Linux x64 or arm64, Windows; with a GPU, GitHub's 4-core GPU runner).
     fn host_price(&self, j: &Job) -> f64 {
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
-        let cpu = j.cpu.or(spec.cpu).unwrap_or(2);
-        if j.on_gitlab() { return gitlab_usd_per_minute(cpu) }
-        if spec.gpu.is_some() { return catalog::GITHUB_GPU_USD_PER_MINUTE }
-        if spec.os() == "windows" { return github_windows_usd_per_minute(cpu) }
-        github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"))
+        let (cpu, at) = (j.cpu.or(spec.cpu).unwrap_or(2), j.started_ms.unwrap_or(j.at_ms));
+        if j.on_gitlab() { return gitlab_usd_per_minute(cpu, at) }
+        if spec.gpu.is_some() { return github_gpu_usd_per_minute(at) }
+        if spec.os() == "windows" { return github_windows_usd_per_minute(cpu, at) }
+        github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"), at)
     }
 
     /// What the App asks GitHub for (asked again after ten minutes).
@@ -4017,7 +4037,7 @@ impl<'a> ControlPlane<'a> {
                     never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a route job (`uses: {}`), and this one names {} itself", v.name, crate::route::USES, self.config.name()) });
                     continue
                 };
-                let Some(m) = v.carrier_machine(spec, public).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
+                let Some(m) = v.carrier_machine(spec, public, self.clock.now_ms()).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
@@ -4092,10 +4112,10 @@ impl<'a> ControlPlane<'a> {
             // for the day (the CI's, its account's, its queue's): one start never crosses one. (AWS's: as on-demand, the
             // most it is; its GPUs at Modal's list prices, near AWS's.)
             let usd_per_hour = match self.config.records.provider_of(cloud) {
-                "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb) + modal_gpu_usd_per_hour(size.gpu),
-                "cloudflare" => cloudflare_usd_per_hour(size),
+                "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb, self.clock.now_ms()) + modal_gpu_usd_per_hour(size.gpu, self.clock.now_ms()),
+                "cloudflare" => cloudflare_usd_per_hour(size, self.clock.now_ms()),
                 crate::hosts::PROVIDER => 0.0,
-                _ => modal_price(size, self.config.records.modal_function(cloud)),
+                _ => modal_price(size, self.config.records.modal_function(cloud), self.clock.now_ms()),
             };
             let minutes = self.machine_minutes(cloud, &queue.name);
             let most = usd_per_hour * minutes as f64 / 60.0;
@@ -4185,9 +4205,9 @@ impl<'a> ControlPlane<'a> {
         };
         let disk = aws::disk_price(self.http, &creds, &region, now).await;
         self.note_permission(a.account(), "Prices", &disk).await;
-        let gb_month = disk.unwrap_or_else(|_| aws::disk_gb_month(&region));
+        let gb_month = disk.unwrap_or_else(|_| aws::disk_gb_month(&region, self.clock.now_ms()));
         if let Ok(machine) = machine {
-            j.cost_usd = Some(j.earlier_usd + machine + (aws::extras_usd_per_hour(gb_month, j.disk_gb.unwrap_or(60), j.disk_mibs.unwrap_or(DISK_MIBS_INCLUDED), j.disk_iops.unwrap_or(DISK_IOPS_INCLUDED), !j.private) + store_disk_usd_per_hour(gb_month, j.layers && !(j.ramdisk || j.local_disk))) * hours);
+            j.cost_usd = Some(j.earlier_usd + machine + (aws::extras_usd_per_hour(gb_month, j.disk_gb.unwrap_or(60), j.disk_mibs.unwrap_or(DISK_MIBS_INCLUDED), j.disk_iops.unwrap_or(DISK_IOPS_INCLUDED), !j.private, self.clock.now_ms()) + store_disk_usd_per_hour(gb_month, j.layers && !(j.ramdisk || j.local_disk), self.clock.now_ms())) * hours);
             j.cost_from = Some("prices".into());
         }
     }
@@ -4221,7 +4241,7 @@ impl<'a> ControlPlane<'a> {
         for (key, _) in &noted { let _ = self.store.delete(key).await; }
         j.sent_gb = Some(bytes / 1e9);
         j.sent_own_gb = Some(own / 1e9).filter(|gb| *gb > 0.0);
-        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + (bytes - own) / 1e9 * aws::DATA_OUT_USD_PER_GB);
+        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + (bytes - own) / 1e9 * aws::data_out_usd_per_gb(j.ended_ms.unwrap_or(j.at_ms)));
         true
     }
 
@@ -4433,7 +4453,7 @@ impl<'a> ControlPlane<'a> {
     async fn past_free(&self, account: &str, spend: &std::collections::HashMap<String, f64>) -> Result<bool> {
         let bills: serde_json::Map<String, serde_json::Value> = get_json(self.store, BILLS).await?.unwrap_or_default();
         let billed = bills.get(account).filter(|b| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(self.clock.now_ms()))).map(|b| b["billed"].as_f64().unwrap_or(0.0));
-        Ok(free_used(self.config.records.provider_of(account), billed, self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account)))
+        Ok(free_used(self.config.records.provider_of(account), billed, self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account), self.clock.now_ms()))
     }
 
     /// What machines cost this month and today, by place (see `place_of`).
@@ -5190,7 +5210,7 @@ impl<'a> ControlPlane<'a> {
                         let price = if on_demand { let p = aws::on_demand_price(self.http, &creds, &region, &machine.kind, spec.os(), now).await; self.note_permission(a.account(), "Prices", &p).await; p.ok() }
                             else { aws::spot_price(self.http, &region, Some(&machine.zone), &creds, &machine.kind, spec.os(), now).await.ok() };
                         let cpu = job.cpu.unwrap_or(4);
-                        job.usd_per_hour = Some(price.unwrap_or_else(|| aws::on_demand_usd_per_hour(cpu, spec.ram_gb.unwrap_or(cpu * 4))) + aws::extras_usd_per_hour(aws::disk_gb_month(&region), disk_gb, disk_mibs, disk_iops, !private) + store_disk_usd_per_hour(aws::disk_gb_month(&region), job.layers && spec.scratch.is_none()));
+                        job.usd_per_hour = Some(price.unwrap_or_else(|| aws::on_demand_usd_per_hour(cpu, spec.ram_gb.unwrap_or(cpu * 4), now)) + aws::extras_usd_per_hour(aws::disk_gb_month(&region, now), disk_gb, disk_mibs, disk_iops, !private, now) + store_disk_usd_per_hour(aws::disk_gb_month(&region, now), job.layers && spec.scratch.is_none(), now));
                         job.region = Some(region);
                         job.zone = Some(machine.zone).filter(|z| !z.is_empty());
                         job.disk_gb = Some(disk_gb);
@@ -5205,8 +5225,8 @@ impl<'a> ControlPlane<'a> {
                         // (Sized for the job where it was placed.)
                         job.cpu = Some(size.cpu);
                         let function = self.config.records.modal_function(&place);
-                        job.usd_per_hour = Some(if self.config.own_cloud == "modal" { modal_price(size, function) } else { cloudflare_usd_per_hour(size) });
-                        if self.config.own_cloud == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size)) }
+                        job.usd_per_hour = Some(if self.config.own_cloud == "modal" { modal_price(size, function, now) } else { cloudflare_usd_per_hour(size, now) });
+                        if self.config.own_cloud == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
                         let containers = self.containers.ok_or("no containers here")?;
                         let minutes = self.machine_minutes(&self.config.own_cloud, &job.queue);
                         job.notice = function.then(|| crate::crypto::random_token(18));
@@ -5225,8 +5245,8 @@ impl<'a> ControlPlane<'a> {
                         // Woken first, whatever it answers.
                         if provider == "modal" { let _ = self.http.send(Request::new("GET", &format!("{}/health", a.url))).await; }
                                                 let function = self.config.records.modal_function(&place);
-                        job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size) } else { modal_price(size, function) });
-                        if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size)) }
+                        job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_price(size, function, now) });
+                        if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
                         let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
                         // As a Function: with the link it says a preemption with.
                         job.notice = function.then(|| crate::crypto::random_token(18));
@@ -7906,22 +7926,25 @@ mod price_tests {
 
     #[test]
     fn every_size_band_of_every_price_table_holds_from_its_first_cpu_to_its_last() {
-        let tables: [(&[(u32, f64)], fn(u32) -> f64); 4] = [
-            (&GITHUB_X64_USD_PER_MINUTE, |c| github_usd_per_minute(c, false)), (&GITHUB_ARM64_USD_PER_MINUTE, |c| github_usd_per_minute(c, true)),
-            (&GITHUB_WINDOWS_USD_PER_MINUTE, github_windows_usd_per_minute), (&GITLAB_MINUTES_PER_MINUTE, |c| gitlab_usd_per_minute(c) / 0.01),
+        let (gh, gl) = (crate::catalog::terms("github", 0), crate::catalog::terms("gitlab", 0));
+        let tables: [(&[(u32, u64)], fn(u32) -> f64); 4] = [
+            (gh.tables[1].1, |c| github_usd_per_minute(c, false, 0)), (gh.tables[0].1, |c| github_usd_per_minute(c, true, 0)),
+            (gh.tables[2].1, |c| github_windows_usd_per_minute(c, 0)), (gl.tables[0].1, |c| gitlab_usd_per_minute(c, 0) / 0.01),
         ];
+        assert_eq!([gh.tables[0].0, gh.tables[1].0, gh.tables[2].0, gl.tables[0].0], ["linux-arm64", "linux-x64", "windows-x64", "compute_minutes_per_minute"]);
         for (table, price) in tables {
             let mut first = 0;
             for (most, want) in table {
-                assert_eq!((price(first), price(*most)), (*want, *want), "{first}..={most}");
+                assert_eq!((price(first), price(*most)), (crate::catalog::usd(*want), crate::catalog::usd(*want)), "{first}..={most}");
                 first = most.saturating_add(1);
             }
             assert_eq!(table.last().map(|r| r.0), Some(u32::MAX), "the last band is for any number more");
         }
         // As GitHub and GitLab list them.
-        assert_eq!((github_usd_per_minute(2, false), github_usd_per_minute(33, false), github_usd_per_minute(65, false)), (0.006, 0.162, 0.252));
-        assert_eq!((github_usd_per_minute(3, true), github_usd_per_minute(33, true), github_windows_usd_per_minute(64)), (0.008, 0.098, 0.322));
-        assert_eq!((gitlab_usd_per_minute(0), gitlab_usd_per_minute(16), gitlab_usd_per_minute(96)), (0.01, 0.06, 0.24));
+        assert_eq!((github_usd_per_minute(2, false, 0), github_usd_per_minute(33, false, 0), github_usd_per_minute(65, false, 0)), (0.006, 0.162, 0.252));
+        assert_eq!((github_usd_per_minute(3, true, 0), github_usd_per_minute(33, true, 0), github_windows_usd_per_minute(64, 0)), (0.008, 0.098, 0.322));
+        assert_eq!((gitlab_usd_per_minute(0, 0), gitlab_usd_per_minute(16, 0), gitlab_usd_per_minute(96, 0)), (0.01, 0.06, 0.24));
+        assert_eq!(github_gpu_usd_per_minute(0), 0.052);
     }
 
     #[test]
@@ -8085,9 +8108,8 @@ mod price_tests {
 
     #[test]
     fn every_gpu_a_job_may_ask_for_has_its_modal_price_and_anything_else_costs_nothing() {
-        assert_eq!(MODAL_GPU_USD_PER_SECOND.map(|(g, _)| g), crate::spec::GPUS);
-        for (gpu, per_second) in MODAL_GPU_USD_PER_SECOND { assert_eq!(modal_gpu_usd_per_hour(Some(gpu)), per_second * 3600.0, "{gpu}") }
-        assert_eq!((modal_gpu_usd_per_hour(Some("a10g")), modal_gpu_usd_per_hour(None), modal_gpu_usd_per_hour(Some("v100"))), (0.000275 * 3600.0, 0.0, 0.0));
+        for gpu in crate::spec::GPUS { assert!(modal_gpu_usd_per_hour(Some(gpu), 0) > 0.0, "{gpu}") }
+        assert_eq!((modal_gpu_usd_per_hour(Some("a10g"), 0), modal_gpu_usd_per_hour(None, 0), modal_gpu_usd_per_hour(Some("v100"), 0)), (0.000275 * 3600.0, 0.0, 0.0));
     }
 }
 

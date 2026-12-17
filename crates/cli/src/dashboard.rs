@@ -740,7 +740,8 @@ fn github_cost(j: &serde_json::Value) -> Option<f64> {
     let (start, end) = (j["started_ms"].as_u64()?, j["ended_ms"].as_u64()?);
     let cpu = j["cpu"].as_u64().unwrap_or(2) as u32;
     let arm64 = j["label"].as_str().is_some_and(|l| l.split('-').any(|p| p == "arm64"));
-    Some((end.saturating_sub(start) as f64 / 60_000.0).ceil().max(1.0) * superci_core::plane::github_usd_per_minute(cpu, arm64))
+    let gh = superci_core::catalog::terms("github", start);
+    Some(superci_core::catalog::usd(gh.billing.billed(gh.by_cpu(if arm64 { "linux-arm64" } else { "linux-x64" }, cpu), end.saturating_sub(start).max(1))))
 }
 
 /// Each account's bill a computer read, by the word this control plane has for it. Cloudflare's accounts with no record
@@ -7395,7 +7396,7 @@ fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -
 }
 
 /// A vendor's machines in a few words: its CPUs, from the smallest to the largest, and its systems.
-fn vendor_machines(x: &superci_core::vendors::Vendor) -> String {
+fn vendor_machines(x: &'static superci_core::vendors::Vendor) -> String {
     let (lo, hi) = (x.machines.iter().map(|m| m.cpu).min().unwrap_or(0), x.machines.iter().map(|m| m.cpu).max().unwrap_or(0));
     // (Linux on x64 always; Arm, Windows and macOS where it has them.)
     let has = |os: &str, arch: Option<&str>| x.machines.iter().any(|m| m.os == os && arch.is_none_or(|a| m.arch == a));
@@ -7404,14 +7405,14 @@ fn vendor_machines(x: &superci_core::vendors::Vendor) -> String {
 }
 
 /// A runner service in the list of providers to connect: whose machines, how, what they are, its free amount last.
-fn service_what(x: &superci_core::vendors::Vendor) -> String {
+fn service_what(x: &'static superci_core::vendors::Vendor) -> String {
     let how = if x.app.is_some() { "Through its GitHub App" } else { "GitHub's own machines" };
     format!("{how} · {} · {}", vendor_machines(x), vendor_free(x).to_lowercase())
 }
 
 /// A connected runner service on Providers: its line, whether its App is in each organization (its install link
 /// where not), the queues it is in, and removing it.
-fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
+fn service_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> String {
     // (Its line: how it is reached, and its minutes this month as its row in Routing counts them.)
     let how = if x.app.is_some() { "Through its GitHub App" } else { "GitHub's own machines" };
     let (line, state) = vendor_state(v, x.word, how.to_string());
@@ -7431,7 +7432,7 @@ fn service_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
 /// A runner service's own page, as a cloud's is: its runner (the queues it is in, its menu), what there is to know of
 /// it (its free amount, each organization's minutes and App, what it cost past its free amount, its machines and
 /// their prices), its spend, and removing it, last.
-fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &superci_core::plane::Pool, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>, repos: Option<&[String]>) -> String {
+fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usize, p: &superci_core::plane::Pool, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>, repos: Option<&[String]>) -> String {
     let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
     let order = v.order();
     let p = p.clone();
@@ -7454,11 +7455,11 @@ fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &
     }).collect();
     let past = vendor_past_usd(v, x.word);
     // Its machines, a row each: its label, size, system and price a minute past the free amount.
-    let machine_rows: String = x.machines.iter().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td><td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch, m.usd_min)).collect();
+    let machine_rows: String = x.machines.iter().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td><td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch, x.usd_min(m, now_ms()))).collect();
     let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th><th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)));
     let facts = format!(r#"<div class="qsecs">{}{orgs}{}{}{}</div>"#,
         folded_fact("Free amount", &esc(&vendor_free(x)), "", ""),
-        folded_fact("Past its free amount", &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' whole minutes times each machine's price, as its pricing page says it.", ""),
+        folded_fact("Past its free amount", &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' time as it bills it, times each machine's price, as its pricing page says them.", ""),
         machines,
         folded_fact("Runs from a computer", if x.carrier { "Through a repository's carrier" } else { "Passed over: it takes no carried jobs" }, "", ""));
     // Its spend, a line opened in place; removing it, last.
@@ -7475,15 +7476,16 @@ fn service_page(v: &PlaneView, x: &superci_core::vendors::Vendor, i: usize, p: &
 }
 
 /// What a runner service gives for free, as a row says it.
-fn vendor_free(x: &superci_core::vendors::Vendor) -> String {
+fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
     use superci_core::vendors::Free;
-    match x.free {
+    match x.at(now_ms()).free {
+        Free::None => "Nothing free".into(),
         Free::Monthly(n) => format!("{} free minutes a month", thousands(n as f64)),
-        Free::Plan => "Your plan's included minutes".into(),
+        Free::Plan(_) => "Your plan's included minutes".into(),
         Free::Trial { minutes: 0, days } => format!("A {days}-day free trial"),
         Free::Trial { minutes, days } => format!("{} free minutes over a {days}-day trial", thousands(minutes as f64)),
-        Free::Credit { usd, monthly: true } => format!("${usd} of free credit a month"),
-        Free::Credit { usd, .. } => format!("${usd} of free credit, once"),
+        Free::Credit { usd, monthly: true } => format!("${} of free credit a month", superci_core::catalog::usd(usd)),
+        Free::Credit { usd, .. } => format!("${} of free credit, once", superci_core::catalog::usd(usd)),
     }
 }
 
@@ -7497,7 +7499,7 @@ fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
     let several = each.len() > 1;
     // (Its free amount said once, the counts against it: "2,998 of 3,000 free minutes left this month".)
     let x0 = superci_core::vendors::vendor(word).unwrap_or(&superci_core::vendors::VENDORS[0]);
-    let of = match x0.free { superci_core::vendors::Free::Monthly(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
+    let of = match x0.at(now_ms()).free { superci_core::vendors::Free::Monthly(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
     // (A trial or credit it stops by itself at: no count of SuperCI's, its own end said.)
     let left = |x: &serde_json::Value| x["left"].as_f64().map(|l| format!("{}{of} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x0).to_lowercase()));
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();
@@ -7543,12 +7545,12 @@ fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'
 }
 
 /// How many of the newest jobs passed a runner service over as they name SuperCI's label without a route job.
-fn passed_for_route(v: &PlaneView, x: &superci_core::vendors::Vendor) -> usize {
+fn passed_for_route(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> usize {
     v.jobs().iter().filter(|j| j["route_note"].as_str().is_some_and(|n| n.split(" passed over:").next().is_some_and(|names| names.split(" and ").any(|w| w == x.name)))).count()
 }
 
 /// On a runner service's page: how a job reaches it, the workflow's route (`.github/workflows/route.yml`).
-fn route_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
+fn route_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> String {
     let label = esc(&v.label());
     let passed = passed_for_route(v, x);
     let warn = if passed == 0 { String::new() } else { format!(r#"<p class="note">{} {} {} passed {} over: {} SuperCI's label without a route job.</p>"#, pill("open", "No route job"), passed, if passed == 1 { "recent job" } else { "recent jobs" }, esc(x.name), if passed == 1 { "it names" } else { "they name" }) };
@@ -7573,7 +7575,7 @@ fn route_card(v: &PlaneView, x: &superci_core::vendors::Vendor) -> String {
 /// public and private), each with SuperCI's carrier or a button to GitHub's page that commits it there, filled in; one
 /// with the carrier that the App no longer sees too. With no list (an older control plane, or GitHub not answering):
 /// a repository named instead.
-fn carriers_card(v: &PlaneView, x: &superci_core::vendors::Vendor, repos: Option<&[String]>) -> String {
+fn carriers_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor, repos: Option<&[String]>) -> String {
     let carriers = v.routing().carriers;
     let form = |repo: &str, action: &str, label: &str, extra: &str| format!(r#"<form method="post" action="/routing"{}><input type="hidden" name="action" value="{action}"><input type="hidden" name="back" value="{}"><input type="hidden" name="repo" value="{}">{extra}<button class="button secondary sm">{label}</button></form>"#, if extra.is_empty() { "" } else { r#" target="_blank""# }, x.word, esc(repo));
     let mut all: Vec<String> = repos.unwrap_or_default().to_vec();

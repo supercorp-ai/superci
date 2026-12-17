@@ -375,7 +375,10 @@ pub fn amz_iso(ms: u64) -> String {
 
 /// An on-demand machine's price per hour, estimated from its size (fitted to us-east-1 list prices of the c7a, m7a and
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
-pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { cpu as f64 * crate::catalog::AWS_ON_DEMAND_USD_PER_CPU_HOUR + ram_gb as f64 * crate::catalog::AWS_ON_DEMAND_USD_PER_GB_HOUR }
+pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 { cpu as f64 * aws_rate("on_demand_usd_per_cpu_hour", at_ms) + ram_gb as f64 * aws_rate("on_demand_usd_per_gb_hour", at_ms) }
+
+/// An AWS price by name at a time, in dollars (`providers/aws.json`).
+pub fn aws_rate(name: &str, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::terms("aws", at_ms).rate(name)) }
 
 /// A one-time machine (spot or on-demand): the first instance type with capacity (or that the region has); it terminates
 /// itself when it powers off.
@@ -420,7 +423,7 @@ pub async fn run_instance(http: &dyn Http, creds: &Credentials, l: &Launch<'_>, 
         pools.sort_by_key(|(t, p)| { let z = zone_of(p); l.avoid.iter().any(|(at, az)| at == *t && *az == z) });
         // Never more than the cheapest of these types costs on-demand: spot is for paying less, and a job is better
         // off on an on-demand machine than on a spot one priced over it.
-        let cap = l.types.iter().filter_map(|t| on_demand_estimate(t)).fold(f64::MAX, f64::min);
+        let cap = l.types.iter().filter_map(|t| on_demand_estimate(t, now_ms)).fold(f64::MAX, f64::min);
         let over = |t: &String, p: &(Option<&(String, String)>, Option<String>)| prices.get(&(t.clone(), zone_of(p))).is_some_and(|usd| *usd > cap);
         for (t, p) in &pools { if over(t, p) && !told.priced_out.contains(*t) { told.priced_out.push((*t).clone()) } }
         let before = pools.len();
@@ -519,10 +522,10 @@ pub const BAND: f64 = 1.25;
 
 /// What a machine type costs on-demand, about (by its CPUs and its family's memory for each; see
 /// `on_demand_usd_per_hour`). None: a family not known here.
-pub fn on_demand_estimate(kind: &str) -> Option<f64> {
+pub fn on_demand_estimate(kind: &str, at_ms: u64) -> Option<f64> {
     let per_cpu = crate::spec::FAMILIES.iter().find(|(f, _)| *f == kind.split('.').next().unwrap_or_default())?.1;
     let cpu = cpus(kind);
-    (cpu != 0).then(|| on_demand_usd_per_hour(cpu, cpu * per_cpu))
+    (cpu != 0).then(|| on_demand_usd_per_hour(cpu, cpu * per_cpu, at_ms))
 }
 
 /// With so many spot pools left after the first has no machine, they are asked in one request (see `fleet`).
@@ -1035,11 +1038,9 @@ fn first_price(products: &[serde_json::Value]) -> Option<f64> {
 }
 
 /// A gp3 volume's price per GB-month by region, as published (used when the Price List cannot be read).
-pub fn disk_gb_month(region: &str) -> f64 {
-    match region {
-        "us-east-1" | "us-east-2" | "us-west-2" => 0.08, "eu-west-1" => 0.088, "eu-central-1" => 0.0952, "us-west-1" | "ap-northeast-1" | "ap-southeast-1" | "ap-southeast-2" => 0.096,
-        "ca-central-1" => 0.088, "eu-west-2" => 0.0928, "eu-north-1" => 0.0836, "ap-south-1" => 0.0912, _ => 0.096,
-    }
+pub fn disk_gb_month(region: &str, at_ms: u64) -> f64 {
+    // (A region not listed: the most a listed one costs.)
+    Some(aws_rate(&format!("gp3_usd_per_gb_month_{region}"), at_ms)).filter(|r| *r > 0.0).unwrap_or_else(|| aws_rate("gp3_usd_per_gb_month", at_ms))
 }
 
 /// Bytes a machine sent between two times (CloudWatch's NetworkOut, summed over five-minute periods): at most what
@@ -1053,17 +1054,17 @@ pub async fn bytes_sent(http: &dyn Http, region: &str, creds: &Credentials, inst
 }
 
 /// Data sent from AWS to the internet, per GB (the first 10 TB a month, after the account's free 100 GB).
-pub const DATA_OUT_USD_PER_GB: f64 = crate::catalog::AWS_DATA_OUT_USD_PER_GB;
+pub fn data_out_usd_per_gb(at_ms: u64) -> f64 { aws_rate("usd_per_gb_sent", at_ms) }
 
 /// A public IPv4 address, per hour (every machine in a default VPC gets one).
-pub const PUBLIC_IPV4_USD_PER_HOUR: f64 = crate::catalog::AWS_PUBLIC_IPV4_USD_PER_HOUR;
+pub fn public_ipv4_usd_per_hour(at_ms: u64) -> f64 { aws_rate("usd_per_public_ipv4_hour", at_ms) }
 
 /// What a machine pays per hour besides itself: its disk (gp3, `gb_month` per GB-month), the disk's speed above
 /// what AWS includes, and its public address (none in a private subnet). AWS prices a MiB a second for a month at
 /// half a GB's price and an IOPS at a sixteenth, in every region ($0.040 and $0.005 where a GB is $0.08).
-pub fn extras_usd_per_hour(gb_month: f64, disk_gb: u32, disk_mibs: u32, disk_iops: u32, public_address: bool) -> f64 {
+pub fn extras_usd_per_hour(gb_month: f64, disk_gb: u32, disk_mibs: u32, disk_iops: u32, public_address: bool, at_ms: u64) -> f64 {
     let (mibs, iops) = (disk_mibs.saturating_sub(crate::spec::DISK_MIBS_INCLUDED) as f64, disk_iops.saturating_sub(crate::spec::DISK_IOPS_INCLUDED) as f64);
-    (disk_gb as f64 + mibs / 2.0 + iops / 16.0) * gb_month / 730.0 + if public_address { PUBLIC_IPV4_USD_PER_HOUR } else { 0.0 }
+    (disk_gb as f64 + mibs / 2.0 + iops / 16.0) * gb_month / 730.0 + if public_address { public_ipv4_usd_per_hour(at_ms) } else { 0.0 }
 }
 
 /// Whether a launch failed for want of room in the region (spot capacity, or the account's quota there), so the next
@@ -2099,7 +2100,7 @@ mod tests {
         assert!(with_hello(gl.clone(), "https://plane.example/hello?gl=g-1&t=tokentokentokentoken").unwrap().contains("&ready=$superci_t2"));
         // The disk's speed above what AWS includes is in the price of the hour: 1,000 MiB a second and 4,000 IOPS on
         // 60 GB, where a GB is $0.08 a month, add $0.055.
-        let (plain, fast) = (extras_usd_per_hour(0.08, 60, 125, 3000, false), extras_usd_per_hour(0.08, 60, 1000, 4000, false));
+        let (plain, fast) = (extras_usd_per_hour(0.08, 60, 125, 3000, false, 0), extras_usd_per_hour(0.08, 60, 1000, 4000, false, 0));
         assert!((plain - 60.0 * 0.08 / 730.0).abs() < 1e-9 && (fast - plain - 0.0548).abs() < 0.0002, "{plain} {fast}");
     }
 

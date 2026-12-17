@@ -315,7 +315,7 @@ impl<'a> ControlPlane<'a> {
             None => return Base::Fails(format!("{asked} is not this control plane's label")),
         };
         if let Some(why) = outside {
-            let own = crate::vendors::vendor("github").and_then(|v| v.carrier_machine(&spec, true)).map_or("ubuntu-latest".to_string(), |m| m.label.to_string());
+            let own = crate::vendors::vendor("github").and_then(|v| v.carrier_machine(&spec, true, self.clock.now_ms())).map_or("ubuntu-latest".to_string(), |m| m.label.to_string());
             return Base::Given(own, Some("github".into()), Some(format!("{why}: GitHub's own runner")));
         }
         let same = |note: String| Base::Given(asked.to_string(), None, Some(note));

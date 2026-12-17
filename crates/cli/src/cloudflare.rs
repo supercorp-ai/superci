@@ -158,7 +158,7 @@ impl Cloudflare {
         let mut costs = HashMap::new();
         for g in data["viewer"]["accounts"][0]["g"].as_array().into_iter().flatten() {
             let n = |k: &str| g["sum"][k].as_f64().unwrap_or(0.0);
-            let usd = superci_core::plane::cloudflare_measured_usd(n("cpuTimeSec"), n("allocatedMemory"), n("allocatedDisk"), n("txBytes"));
+            let usd = superci_core::plane::cloudflare_measured_usd(n("cpuTimeSec"), n("allocatedMemory"), n("allocatedDisk"), n("txBytes"), to_ms);
             let e = costs.entry(g["dimensions"]["instanceId"].as_str().unwrap_or_default().to_string()).or_insert((0.0, 0.0));
             e.0 += usd;
             e.1 += n("allocatedMemory") / 1_073_741_824.0;
@@ -174,8 +174,8 @@ impl Cloudflare {
         let data = self.graphql(q, json!({ "a": account, "since": iso(superci_core::plane::month_start_ms(now_ms)), "until": iso(now_ms) }))?;
         let sum = &data["viewer"]["accounts"][0]["g"][0]["sum"];
         let n = |k: &str| sum[k].as_f64().unwrap_or(0.0);
-        Ok((superci_core::plane::cloudflare_measured_usd(n("cpuTimeSec"), n("allocatedMemory"), n("allocatedDisk"), n("txBytes")),
-            superci_core::plane::cloudflare_billed_usd(n("cpuTimeSec"), n("allocatedMemory"), n("allocatedDisk"), n("txBytes"))))
+        Ok((superci_core::plane::cloudflare_measured_usd(n("cpuTimeSec"), n("allocatedMemory"), n("allocatedDisk"), n("txBytes"), now_ms),
+            superci_core::plane::cloudflare_billed_usd(n("cpuTimeSec"), n("allocatedMemory"), n("allocatedDisk"), n("txBytes"), now_ms)))
     }
 
     fn json(&self, method: &str, path: &str, body: Value) -> Result<Value> {
@@ -803,7 +803,7 @@ mod answers {
         });
         with(&at, || {
             let totals = Cloudflare::new("t").container_costs("a1", &["a".into(), "b".into()], 0, 1).unwrap();
-            let usd = superci_core::plane::cloudflare_measured_usd(45.0, 1.0e12, 2.0e12, 1.0e8);
+            let usd = superci_core::plane::cloudflare_measured_usd(45.0, 1.0e12, 2.0e12, 1.0e8, 1);
             assert_eq!(totals["a"], (2.0 * usd, 2.0e12 / 1_073_741_824.0));
             assert_eq!(totals["b"], (usd, 1.0e12 / 1_073_741_824.0));
         });

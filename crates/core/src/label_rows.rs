@@ -251,15 +251,15 @@ impl<'a> ControlPlane<'a> {
         let live = format!("{VENDOR_LIVE}{owner}:{}:{id}", v.word);
         let at = |k: &str| job[k].as_str().and_then(crate::aws::parse_iso_ms);
         let _ = match payload["action"].as_str().unwrap_or_default() {
-            "queued" => self.store.put_until(&live, crate::io::json(&Live { queued_ms: now, started_ms: None, factor: m.factor, usd_min: m.usd_min }), now + LIVE_KEPT_MS).await,
-            "in_progress" => self.store.put_until(&live, crate::io::json(&Live { queued_ms: at("created_at").unwrap_or(now), started_ms: Some(at("started_at").unwrap_or(now)), factor: m.factor, usd_min: m.usd_min }), now + LIVE_KEPT_MS).await,
+            "queued" => self.store.put_until(&live, crate::io::json(&Live { queued_ms: now, started_ms: None, factor: m.factor, usd_min: v.usd_min(m, now) }), now + LIVE_KEPT_MS).await,
+            "in_progress" => self.store.put_until(&live, crate::io::json(&Live { queued_ms: at("created_at").unwrap_or(now), started_ms: Some(at("started_at").unwrap_or(now)), factor: m.factor, usd_min: v.usd_min(m, now) }), now + LIVE_KEPT_MS).await,
             "completed" => {
                 let _ = self.store.delete(&live).await;
                 let (start, end) = (at("started_at").unwrap_or(now), at("completed_at").unwrap_or(now));
-                let minutes = v.minutes(m, end.saturating_sub(start) / 1000);
+                let minutes = v.minutes(m, end.saturating_sub(start), end);
                 if minutes > 0.0 {
                     let _ = put_json(self.store, &format!("{VENDOR_USED}{owner}:{}:{}:{id}", v.word, month_of(end)), &minutes).await;
-                    let _ = put_json(self.store, &format!("{VENDOR_USD}{owner}:{}:{}:{id}", v.word, month_of(end)), &((end.saturating_sub(start) / 1000).div_ceil(60) as f64 * m.usd_min)).await;
+                    let _ = put_json(self.store, &format!("{VENDOR_USD}{owner}:{}:{}:{id}", v.word, month_of(end)), &v.usd(m, end.saturating_sub(start), end)).await;
                 }
                 Ok(())
             }
@@ -269,7 +269,7 @@ impl<'a> ControlPlane<'a> {
 
     /// A vendor's use this month for an owner: its jobs counted here, GitHub's own as its billing said when that is
     /// more (jobs from before label rows, ones not told of), and what its jobs now could still use.
-    pub(super) async fn vendor_usage(&self, owner: &str, v: &Vendor) -> Result<Usage> {
+    pub(super) async fn vendor_usage(&self, owner: &str, v: &'static Vendor) -> Result<Usage> {
         let now = self.clock.now_ms();
         let month = month_of(now);
         let owner = owner.to_ascii_lowercase();
@@ -287,23 +287,23 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// What the CI's jobs on a vendor cost past its free amount this month, every organization's together.
-    pub(super) async fn vendor_past_free(&self, v: &Vendor) -> Result<f64> {
+    pub(super) async fn vendor_past_free(&self, v: &'static Vendor) -> Result<f64> {
         in_turn(self.config.apps().map(|app| async move {
             let owner = app.owner.to_ascii_lowercase();
             let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?;
             let u = self.vendor_usage(&owner, v).await?;
-            Ok(vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd))
+            Ok(vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd, self.clock.now_ms()))
         })).await.into_iter().sum()
     }
 
     /// Whether a vendor may be given jobs now for an owner (see `vendors::room`), by its row's spend: free only (as
     /// a runner service's is unless set), or up to its monthly budget past the free amount, or no limit.
-    pub(super) async fn has_room(&self, owner: &str, plan: &str, v: &Vendor) -> Result<bool> {
+    pub(super) async fn has_room(&self, owner: &str, plan: &str, v: &'static Vendor) -> Result<bool> {
         let u = self.vendor_usage(owner, v).await?;
         // (Unset: a runner service is free only.)
         let (free_only, budget) = self.config.routing.pool(v.word).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
         // (What the CI spent past the free amount is read only when that is what decides.)
-        Ok(match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget) {
+        Ok(match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, self.clock.now_ms()) {
             vendors::Room::Decided(d) => d,
             vendors::Room::Budget(b) => self.vendor_past_free(v).await? + u.running_usd < b,
         })
@@ -311,14 +311,14 @@ impl<'a> ControlPlane<'a> {
 
     /// How many of a repository's owner's jobs a vendor has queued or running, as GitHub told of them: for its row's
     /// jobs at once when route jobs send it jobs (no job of SuperCI's own is kept for those).
-    pub(super) async fn vendor_running(&self, repo: &str, v: &Vendor) -> Result<u32> {
+    pub(super) async fn vendor_running(&self, repo: &str, v: &'static Vendor) -> Result<u32> {
         let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
         Ok(self.store.list(&format!("{VENDOR_LIVE}{owner}:{}:", v.word)).await?.len() as u32)
     }
 
     /// Whether a runner service may be given one of a repository's jobs now (see `has_room`), by its owner's plan as
     /// GitHub last said it (none read: Free's).
-    pub(super) async fn vendor_has_room(&self, repo: &str, v: &Vendor) -> Result<bool> {
+    pub(super) async fn vendor_has_room(&self, repo: &str, v: &'static Vendor) -> Result<bool> {
         let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
         self.has_room(&owner, &plan, v).await
@@ -344,7 +344,7 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::json(&serde_json::json!({ "branch": branch })))
     }
 
-    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, v: &Vendor, m: &Machine) -> Result<()> {
+    pub(super) async fn carry(&self, plane_url: &str, job: &mut Job, jit: &str, v: &'static Vendor, m: &Machine) -> Result<()> {
         let (app, gh) = self.app_for(&job.repo).await?;
         let now = self.clock.now_ms();
         // (A run from a computer's job alone: a CI job reaches a runner service through a route job.) Its branch, as the
@@ -381,8 +381,8 @@ impl<'a> ControlPlane<'a> {
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?;
         let u = self.vendor_usage(&owner, v).await?;
         let public = repository.as_ref().is_ok_and(|r| r["private"] == false);
-        let free = (v.word == "github" && public) || vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used + u.running).is_some_and(|left| left > 0.0);
-        job.usd_per_hour = Some(if free { 0.0 } else { m.usd_min * 60.0 });
+        let free = (v.word == "github" && public) || vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used + u.running, self.clock.now_ms()).is_some_and(|left| left > 0.0);
+        job.usd_per_hour = Some(if free { 0.0 } else { v.usd_min(m, self.clock.now_ms()) * 60.0 });
         Ok(())
     }
 
@@ -460,7 +460,7 @@ impl<'a> ControlPlane<'a> {
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
         let plan = plan.as_deref().unwrap_or("free");
         let used = self.vendor_usage(owner, v).await.map(|u| u.used).unwrap_or_default();
-        let (all, left) = (vendors::minutes_left(v, plan, 0.0), vendors::minutes_left(v, plan, used));
+        let (all, left) = (vendors::minutes_left(v, plan, 0.0, self.clock.now_ms()), vendors::minutes_left(v, plan, used, self.clock.now_ms()));
         all.zip(left).is_some_and(|(all, left)| left < all / 5.0)
     }
 
@@ -512,11 +512,11 @@ impl<'a> ControlPlane<'a> {
             let rows = vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)));
             let each = in_turn(rows.map(|v| async {
                 let u = self.vendor_usage(&owner, v).await.unwrap_or_default();
-                let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used);
+                let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used, self.clock.now_ms());
                 let installed = match v.app { None => Some(true), Some((slug, _)) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
                 serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
-                    "usd": u.usd, "past_usd": vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd),
-                    "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words() })
+                    "usd": u.usd, "past_usd": vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd, self.clock.now_ms()),
+                    "app": v.app.map(|(slug, _)| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words(self.clock.now_ms()) })
             })).await;
             owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "vendors": each, "month": month_of(self.clock.now_ms()) }));
         }

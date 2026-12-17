@@ -75,12 +75,12 @@ pub fn job_cost(j: &Value, now_ms: u64) -> Option<f64> {
     let mut job: crate::plane::Job = serde_json::from_value(j.clone()).ok()?;
     // Jobs recorded before prices were: the price of the machines started then.
     if job.usd_per_hour.is_none() {
-        job.usd_per_hour = match job.cloud.as_str() { "cloudflare" => Some(crate::plane::CLOUDFLARE_CONTAINER_USD_PER_HOUR), "modal" => Some(crate::plane::MODAL_SANDBOX_USD_PER_HOUR), _ => None };
+        job.usd_per_hour = crate::plane::unsized_usd_per_hour(&job.cloud, job.at_ms);
         job.started_ms = job.started_ms.or(Some(job.at_ms));
     }
     // A Cloudflare container while its runner waits: memory and disk only (CPU is billed as used).
     if job.cloud == "cloudflare" && job.waiting_usd_per_hour.is_none() {
-        job.waiting_usd_per_hour = job.usd_per_hour.map(|p| (p - job.cpu.unwrap_or(4) as f64 * crate::catalog::CLOUDFLARE_USD_PER_CPU_SECOND * 3600.0).max(0.0));
+        job.waiting_usd_per_hour = job.usd_per_hour.map(|p| (p - job.cpu.unwrap_or(4) as f64 * crate::plane::cloudflare_cpu_usd_per_hour(job.at_ms)).max(0.0));
     }
     job.usd_per_hour?;
     Some(crate::plane::job_usd(&job, now_ms))

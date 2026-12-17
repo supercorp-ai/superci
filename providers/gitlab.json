@@ -1,0 +1,55 @@
+{
+  "$schema": "./schema.json",
+  "word": "gitlab",
+  "name": "GitLab.com",
+  "kind": "code-host",
+  "terms": [
+    {
+      "read_on": "2026-10-12",
+      "sources": [
+        {
+          "what": "compute minutes",
+          "url": "https://docs.gitlab.com/ci/pipelines/compute_minutes/"
+        }
+      ],
+      "billing": {
+        "increment_ms": 60000,
+        "minimum_ms": 0,
+        "grace_ms": 0,
+        "stated": false
+      },
+      "free": "none",
+      "rates": {
+        "usd_per_compute_minute": "0.01"
+      },
+      "tables": {
+        "compute_minutes_per_minute": [
+          [
+            2,
+            "1"
+          ],
+          [
+            4,
+            "2"
+          ],
+          [
+            8,
+            "3"
+          ],
+          [
+            16,
+            "6"
+          ],
+          [
+            32,
+            "12"
+          ],
+          [
+            null,
+            "24"
+          ]
+        ]
+      }
+    }
+  ]
+}

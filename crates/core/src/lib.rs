@@ -5,6 +5,7 @@
 pub mod aws;
 pub mod cache;
 pub mod catalog;
+pub mod providers_file;
 pub mod crypto;
 pub mod docker;
 pub mod github;

@@ -386,7 +386,7 @@ fn aws_connects_once_from_the_stack_then_jobs_run_on_spot_machines() {
     let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:7"]).unwrap();
     assert_eq!(job["state"], "done");
     let price = job["usd_per_hour"].as_f64().unwrap();
-    let extras = superci_core::aws::extras_usd_per_hour(0.08, 60, 125, 3000, true);
+    let extras = superci_core::aws::extras_usd_per_hour(0.08, 60, 125, 3000, true, 0);
     assert!((price - (0.065 + extras)).abs() < 1e-9, "its zone's spot price at launch, plus its disk and address: {price}");
     // Settled when it ended, at the prices AWS bills: a minute at least.
     let cost = job["cost_usd"].as_f64().unwrap();
@@ -1881,7 +1881,7 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     let launch = clouds.calls.borrow().iter().find(|c| c.1 == "https://runners.acme.workers.dev/launch").cloned().expect("agent launch");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap()["gpu"], "T4", "any GPU: the least costly");
     let price = job(&store, 1)["usd_per_hour"].as_f64().unwrap();
-    assert!((price - superci_core::plane::modal_usd_per_hour(2, 8) - 0.54).abs() < 1e-6, "{price}");
+    assert!((price - superci_core::plane::modal_usd_per_hour(2, 8, 0) - 0.54).abs() < 1e-6, "{price}");
 }
 
 #[test]
@@ -2257,9 +2257,9 @@ fn a_runner_or_account_kept_free_only_takes_jobs_while_its_clouds_free_usage_las
     config.routing.account_free.clear();
     assert_eq!(place(&config, 64)["state"], "launched");
     // What each cloud gives: Cloudflare what Workers Paid includes, Modal its credits, AWS nothing; a bill read, its word.
-    use superci_core::plane::{cloudflare_included_usd, free_used, MODAL_CREDITS_USD};
-    assert!((0.7..0.75).contains(&cloudflare_included_usd()));
-    assert_eq!([free_used("cloudflare", None, 0.5), free_used("cloudflare", None, 0.8), free_used("modal", None, 29.0), free_used("modal", None, MODAL_CREDITS_USD), free_used("aws", None, 0.0), free_used("aws", Some(0.0), 9.0), free_used("modal", Some(0.01), 0.0)],
+    use superci_core::plane::{cloudflare_included_usd, free_used, modal_credits_usd};
+    assert!((0.7..0.75).contains(&cloudflare_included_usd(0)));
+    assert_eq!([free_used("cloudflare", None, 0.5, 0), free_used("cloudflare", None, 0.8, 0), free_used("modal", None, 29.0, 0), free_used("modal", None, modal_credits_usd(0), 0), free_used("aws", None, 0.0, 0), free_used("aws", Some(0.0), 9.0, 0), free_used("modal", Some(0.01), 0.0, 0)],
         [false, true, false, true, true, false, true]);
     // An account all of whose runners are free only (AWS's spot and on-demand machines; AWS gives nothing for this):
     // said once, for the account.
@@ -2889,7 +2889,7 @@ fn a_preempted_modal_function_is_run_again_once_further_down_the_order_and_count
     assert_eq!(own.0.borrow().first().cloned(), Some(format!("function {runner} JITCONFIG+/= 8cpu 16gb github {PLANE_URL}/interrupted?runner={runner}&t={token}")));
     let j = job(&store, 7);
     assert_eq!((j["machine_id"].as_str(), j["machine_type"].as_str()), (Some(format!("fc-{runner}").as_str()), Some("8cpu-16gb-function")));
-    assert!((j["usd_per_hour"].as_f64().unwrap() - modal_function_usd_per_hour(8, 16)).abs() < 1e-9 && modal_function_usd_per_hour(8, 16) * 2.9 < modal_usd_per_hour(8, 16), "{j}");
+    assert!((j["usd_per_hour"].as_f64().unwrap() - modal_function_usd_per_hour(8, 16, 0)).abs() < 1e-9 && modal_function_usd_per_hour(8, 16, 0) * 2.9 < modal_usd_per_hour(8, 16, 0), "{j}");
     // An image of the control plane's own: its Function, by its address and Secret.
     run(labelled("queued", 6, "acme/app", None, "superci/image=rust-ci"));
     assert!(own.0.borrow().last().unwrap().contains(" ghcr.io/acme/ci:1|ghcr-read "), "{:?}", own.0.borrow());
@@ -2925,7 +2925,7 @@ fn a_preempted_modal_function_is_run_again_once_further_down_the_order_and_count
     assert_eq!(own.0.borrow().iter().filter(|c| c.starts_with(&format!("start superci-{PLANE_ID}-8 "))).count(), 1, "{:?}", own.0.borrow());
     let j = job(&store, 8);
     assert_eq!((j.get("notice"), j["machine_type"].as_str(), j["after_reclaim"].as_bool()), (None, Some("8cpu-16gb"), Some(true)));
-    assert!((j["usd_per_hour"].as_f64().unwrap() - modal_usd_per_hour(8, 16)).abs() < 1e-9);
+    assert!((j["usd_per_hour"].as_f64().unwrap() - modal_usd_per_hour(8, 16, 0)).abs() < 1e-9);
     run(labelled("queued", 9, "acme/app", None, "superci/cpu=8/ram=16"));
     assert!(own.0.borrow().last().unwrap().starts_with(&format!("function superci-{PLANE_ID}-9 ")));
     // Stopped by its call's id.
@@ -3306,7 +3306,7 @@ fn a_network_of_the_accounts_own_takes_the_machines_and_nothing_else_does_when_i
     let j = job(&store, 7);
     assert_eq!((j["state"].as_str(), j["private"].as_bool()), (Some("launched"), Some(true)));
     // No public address in its price: the spot price in its zone and its disk only.
-    assert!((j["usd_per_hour"].as_f64().unwrap() - (0.065 + superci_core::aws::extras_usd_per_hour(0.096, 60, 125, 3000, false))).abs() < 0.02 && superci_core::aws::extras_usd_per_hour(0.08, 60, 125, 3000, true) - superci_core::aws::extras_usd_per_hour(0.08, 60, 125, 3000, false) == 0.005);
+    assert!((j["usd_per_hour"].as_f64().unwrap() - (0.065 + superci_core::aws::extras_usd_per_hour(0.096, 60, 125, 3000, false, 0))).abs() < 0.02 && superci_core::aws::extras_usd_per_hour(0.08, 60, 125, 3000, true, 0) - superci_core::aws::extras_usd_per_hour(0.08, 60, 125, 3000, false, 0) == 0.005);
 
     // The setting changed in the dashboard: used by the next job at once (what was looked up before is not kept for it).
     let before = config.aws_networks.insert("us-east-1".into(), superci_core::aws::GivenNetwork { subnets: vec!["subnet-0aaaaaaaa".into()], security_groups: vec!["sg-0cccccccc".into()], private: false }).unwrap();
@@ -6891,7 +6891,7 @@ fn ubuntu_26_machines_keep_their_jobs_images_and_a_repository_that_used_some_has
     assert!(script.contains("/layers|bash"));
     assert_eq!((field(&launch, "BlockDeviceMapping.2.DeviceName"), field(&launch, "BlockDeviceMapping.2.Ebs.VolumeSize"), field(&launch, "BlockDeviceMapping.2.Ebs.Throughput")), ("/dev/sdf".to_string(), "20".to_string(), "500".to_string()));
     assert_eq!(job(&store, 3)["layers"], true);
-    let store_disk = superci_core::plane::store_disk_usd_per_hour(superci_core::aws::disk_gb_month("us-east-1"), true);
+    let store_disk = superci_core::plane::store_disk_usd_per_hour(superci_core::aws::disk_gb_month("us-east-1", 0), true, 0);
     assert!(store_disk > 0.01 && store_disk < 0.03, "{store_disk}");
     // Its link: the script, the program, the index with links to its files (and again for some).
     let link = link_of(&script);
@@ -7641,7 +7641,7 @@ fn what_a_machine_sent_to_the_internet_is_added_to_its_jobs_cost_once_cloudwatch
         block_on(plane.alarm()).unwrap();
         let j = job(&store, 7);
         assert_eq!(j["sent_gb"].as_f64(), said, "{j}");
-        assert!((j["cost_usd"].as_f64().unwrap() - (before + charged * superci_core::aws::DATA_OUT_USD_PER_GB)).abs() < 1e-9, "{j}");
+        assert!((j["cost_usd"].as_f64().unwrap() - (before + charged * superci_core::aws::data_out_usd_per_gb(0))).abs() < 1e-9, "{j}");
         // (How much of it was its own is on its record, and the notes are gone with the cost settled.)
         assert_eq!(j["sent_own_gb"].as_f64().map(|gb| (gb * 10.0).round() / 10.0), (!own.is_empty()).then_some(2.0 - charged), "{j}");
         assert!(!store.0.borrow().keys().any(|k| k.starts_with("sent-own:")));
@@ -7881,7 +7881,7 @@ fn the_pools_asked_together_first_are_those_near_the_best_price_for_a_job_and_no
     let network = six_zones();
     let tags = vec![("superci-plane".to_string(), PLANE_ID.to_string()), ("superci-job".to_string(), "7".to_string())];
     // A pool exactly at the on-demand ceiling is eligible. Only prices above it are excluded.
-    let ceiling = superci_core::aws::on_demand_estimate("c8a.16xlarge").unwrap();
+    let ceiling = superci_core::aws::on_demand_estimate("c8a.16xlarge", 0).unwrap();
     let prices = [("m7a.16xlarge", "us-east-1a", 0.73), ("m7a.16xlarge", "us-east-1b", 0.80), ("c8a.16xlarge", "us-east-1a", 0.97), ("c8a.16xlarge", "us-east-1b", 1.00),
         ("m8a.16xlarge", "us-east-1a", 1.13), ("r8a.16xlarge", "us-east-1a", 2.83), ("r8a.16xlarge", "us-east-1b", ceiling), ("r7a.16xlarge", "us-east-1a", 3.50)];
     let none: &'static str = Box::leak(include_str!("fixtures/aws/fleet/none.xml").to_string().into_boxed_str());
@@ -11847,7 +11847,7 @@ fn a_jobs_cost_is_counted_by_its_queue_in_a_record_beside_its_days() {
     let end = (n + 1) * 86_400_000 + 400 * 86_400_000;
     assert_eq!((p.mem.3.borrow().get(&day).copied(), p.mem.3.borrow().get(&superci_core::plane::day_key(n)).copied()), (Some(end), Some(end)));
     let host: f64 = days["hours"].as_array().unwrap().iter().filter_map(|h| h["host_usd"].as_f64()).sum();
-    assert!((host - superci_core::plane::github_usd_per_minute(j["cpu"].as_u64().unwrap() as u32, false) * 60.0).abs() < 1e-9, "{days}");
+    assert!((host - superci_core::plane::github_usd_per_minute(j["cpu"].as_u64().unwrap() as u32, false, 0) * 60.0).abs() < 1e-9, "{days}");
     p.later(11_000);
     let s = p.status();
     assert!((s["queue_spend"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6 && (s["queue_spend_today"]["release"].as_f64().unwrap_or_default() - cost).abs() < 1e-6, "{}", s["queue_spend"]);
@@ -11873,19 +11873,19 @@ fn the_daily_guard_prices_each_provider_and_takes_a_start_that_fits_exactly() {
     (cf.routing.order, cf.routing.daily_usd) = (vec![Pool::of("cloudflare")], Some(0.01));
     let size = Capacity::cloudflare().fit(&Spec::default()).unwrap();
     let e = queued(&cf, &Mem::default(), 1, "superci")["error"].as_str().unwrap_or_default().to_string();
-    let per = superci_core::plane::cloudflare_usd_per_hour(size);
+    let per = superci_core::plane::cloudflare_usd_per_hour(size, 0);
     assert!(e.contains(&format!("Cloudflare's machine (${per:.2} an hour) could cost ${:.2} over", per * 6.0)), "{e}");
     // AWS's with a GPU.
     let mut aws = base();
     (aws.aws_own, aws.aws_own_creds) = own_aws();
     (aws.routing.order, aws.routing.daily_usd) = (vec![Pool::of("aws")], Some(0.01));
     let gpu = Capacity::aws().fit(&Spec { gpu: Some("t4".into()), ..Default::default() }).unwrap();
-    let per = superci_core::aws::on_demand_usd_per_hour(gpu.cpu, gpu.ram_gb) + superci_core::plane::modal_gpu_usd_per_hour(Some("t4"));
+    let per = superci_core::aws::on_demand_usd_per_hour(gpu.cpu, gpu.ram_gb, 0) + superci_core::plane::modal_gpu_usd_per_hour(Some("t4"), 0);
     let e = queued(&aws, &Mem::default(), 2, "superci/gpu=t4")["error"].as_str().unwrap_or_default().to_string();
     assert!(e.contains(&format!("AWS's machine (${per:.2} an hour)")), "{e}");
     // To the cent: an hour's longest job whose most is what is left of the day, started.
     let plain = Capacity::aws().fit(&Spec::default()).unwrap();
-    let most = superci_core::aws::on_demand_usd_per_hour(plain.cpu, plain.ram_gb) * 60.0 / 60.0;
+    let most = superci_core::aws::on_demand_usd_per_hour(plain.cpu, plain.ram_gb, 0) * 60.0 / 60.0;
     (aws.routing.daily_usd, aws.routing.max_minutes) = (Some(most), Some(60));
     assert_eq!(queued(&aws, &Mem::default(), 3, "superci")["state"], "launched");
     // No spot machine asked for: AWS's on-demand ones (connected, not in the order) right after its spot ones, before

@@ -139,6 +139,7 @@ jobs:
           name: embedded
           path: |
             crates/cli/embedded/
+            crates/core/embedded/
             crates/programs-*/embedded/
           if-no-files-found: error
           retention-days: 7

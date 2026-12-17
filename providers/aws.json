@@ -1,0 +1,53 @@
+{
+  "$schema": "./schema.json",
+  "word": "aws",
+  "name": "AWS",
+  "kind": "cloud",
+  "notes": "Spot prices are read from AWS when a machine is started, and disk prices from its Price List when it can be read (gp3_* when not); on-demand is estimated from size.",
+  "terms": [
+    {
+      "read_on": "2026-10-12",
+      "sources": [
+        {
+          "what": "on-demand prices and billing",
+          "url": "https://aws.amazon.com/ec2/pricing/on-demand/"
+        },
+        {
+          "what": "disk",
+          "url": "https://aws.amazon.com/ebs/pricing/"
+        },
+        {
+          "what": "public IPv4 addresses and data sent",
+          "url": "https://aws.amazon.com/vpc/pricing/"
+        }
+      ],
+      "billing": {
+        "increment_ms": 1000,
+        "minimum_ms": 60000,
+        "grace_ms": 0,
+        "stated": true
+      },
+      "free": "none",
+      "rates": {
+        "on_demand_usd_per_cpu_hour": "0.0423",
+        "on_demand_usd_per_gb_hour": "0.0045",
+        "usd_per_public_ipv4_hour": "0.005",
+        "usd_per_gb_sent": "0.09",
+        "gp3_usd_per_gb_month": "0.096",
+        "gp3_usd_per_gb_month_us-east-1": "0.08",
+        "gp3_usd_per_gb_month_us-east-2": "0.08",
+        "gp3_usd_per_gb_month_us-west-2": "0.08",
+        "gp3_usd_per_gb_month_eu-west-1": "0.088",
+        "gp3_usd_per_gb_month_eu-central-1": "0.0952",
+        "gp3_usd_per_gb_month_us-west-1": "0.096",
+        "gp3_usd_per_gb_month_ap-northeast-1": "0.096",
+        "gp3_usd_per_gb_month_ap-southeast-1": "0.096",
+        "gp3_usd_per_gb_month_ap-southeast-2": "0.096",
+        "gp3_usd_per_gb_month_ca-central-1": "0.088",
+        "gp3_usd_per_gb_month_eu-west-2": "0.0928",
+        "gp3_usd_per_gb_month_eu-north-1": "0.0836",
+        "gp3_usd_per_gb_month_ap-south-1": "0.0912"
+      }
+    }
+  ]
+}

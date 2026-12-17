@@ -1,0 +1,62 @@
+{
+  "$schema": "./schema.json",
+  "word": "namespace",
+  "name": "Namespace",
+  "kind": "runner-service",
+  "app": {
+    "slug": "namespace-managed-runners",
+    "owner": "namespacelabs"
+  },
+  "carrier": true,
+  "longest_job_minutes": 360,
+  "cap": "stops-itself",
+  "machines": [
+    {
+      "label": "namespace-profile-default",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "image": "ubuntu22",
+      "free_units_per_minute": 1.0,
+      "from": "2026-12-05"
+    },
+    {
+      "label": "namespace-profile-default-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "image": "ubuntu22",
+      "free_units_per_minute": 1.0,
+      "from": "2026-12-05"
+    }
+  ],
+  "terms": [
+    {
+      "read_on": "2026-12-05",
+      "sources": [
+        {
+          "what": "prices and billing",
+          "url": "https://namespace.so/pricing"
+        }
+      ],
+      "billing": {
+        "increment_ms": 60000,
+        "minimum_ms": 60000,
+        "grace_ms": 15000,
+        "stated": true
+      },
+      "free": {
+        "trial": {
+          "days": 30,
+          "minutes": 0
+        }
+      },
+      "prices": {
+        "namespace-profile-default": "0.004",
+        "namespace-profile-default-arm64": "0.004"
+      }
+    }
+  ]
+}
