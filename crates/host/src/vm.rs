@@ -359,6 +359,18 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
 }
 
+/// Whether its Linux jobs (of its own architecture) can start VMs of their own: a Linux computer's KVM that allows
+/// nesting, a Mac with nested virtualisation (M3 and later, macOS 15 and later).
+pub fn nested_virt() -> bool {
+    #[cfg(target_os = "linux")]
+    { nested_kvm() }
+    #[cfg(target_os = "macos")]
+    // SAFETY: a class method that only answers.
+    { unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() } }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    { false }
+}
+
 /// Whether this computer's KVM lets its VMs have KVM of their own (its module's `nested`, Intel's or AMD's). (In a
 /// debug build, `SUPERCI_HOST_NESTED` names the file to read in its place.)
 #[cfg(target_os = "linux")]

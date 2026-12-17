@@ -132,7 +132,9 @@ impl Vendor {
     /// `bigger` the fewest above them (none named: the smallest). None: no such machine here, or it is pinned to SuperCI's own clouds.
     pub fn machine(&self, s: &Spec, bigger: bool) -> Option<&'static Machine> {
         if pinned(s).is_some() { return None }
-        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r);
+        // (Nested virtualisation: GitHub's x64 Linux runners have it; no other runner service's label says it.)
+        let nested = |m: &&Machine| !s.nested_virt || (self.word == "github" && m.os == "linux" && m.arch == "x64");
+        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m);
         // (No CPUs named: its smallest of the kind.)
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
         let mut found: Vec<&'static Machine> = self.machines.iter().filter(fits).filter(size).collect();
@@ -247,6 +249,16 @@ mod tests {
     use super::*;
 
     fn spec(label: &str) -> Spec { Spec::parse(label, "superci").unwrap().unwrap() }
+
+    #[test]
+    fn nested_virtualization_is_only_githubs_x64_linux_machines() {
+        let github = super::vendor("github").unwrap();
+        let m = github.machine(&spec("superci/nested-virt=true"), false).unwrap();
+        assert_eq!((m.os, m.arch), ("linux", "x64"));
+        assert!(github.machine(&spec("superci/nested-virt=true/arch=arm64"), false).is_none());
+        assert!(github.machine(&spec("superci/arch=arm64"), false).is_some());
+        for v in super::VENDORS.iter().filter(|v| v.word != "github") { assert!(v.machine(&spec("superci/nested-virt=true"), false).is_none(), "{}", v.word) }
+    }
 
     #[test]
     fn a_machine_is_the_vendors_of_the_same_kind_and_size() {

@@ -152,7 +152,10 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     /// VMs keep now, and a Mac short of memory takes no further job. (The job still sees all it asked for.)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool,
     /// A Mac with Apple silicon that takes x64 Linux jobs too, run by Rosetta (their disk made).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool }
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool,
+    /// Its Linux jobs of its own architecture can start VMs of their own (`/dev/kvm` in the job): a Linux computer
+    /// whose KVM allows nesting, a Mac with nested virtualisation (M3 and later). Unsaid (an earlier version): no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool }
 
 /// What a VM whose job used at most `peak_mb` keeps, as a computer whose VMs give memory back keeps it: that, half again
 /// and 2 GB (as superci-host's balloon does).
@@ -229,6 +232,8 @@ impl Host {
                 c.std_ram_gb = 4 * c.std_cpu;
             }
         }
+        // (A Mac's x64 jobs run by Rosetta in an arm64 VM: no x86 VMs of their own.)
+        if spec.nested_virt && spec.arch() != self.machine.arch { return Err(format!("no nested virtualization for {} jobs", spec.arch())) }
         c.fit(spec)
     }
     /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
@@ -239,7 +244,7 @@ impl Host {
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
             images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
-            ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false }
+            ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
 }
 
@@ -723,6 +728,24 @@ mod tests {
     /// Each time limit ends where it says: a computer on for a minute after it was heard from, a join's code ten
     /// minutes, an offer not taken 15 s; a machine's name read without the spaces around it; a job taken from its own
     /// kind's slots only.
+    /// A job asking for nested virtualisation goes to a computer that says its jobs have it, for its own
+    /// architecture only (a Mac's x64 jobs are Rosetta in an arm64 VM); one that does not say it (an earlier
+    /// version) takes none.
+    #[test]
+    fn nested_virtualization_goes_to_computers_that_say_they_have_it() {
+        let host = |nested: bool| -> super::Host { serde_json::from_value(serde_json::json!({
+            "id": "h1", "runner": "computers", "machine": { "name": "Mac", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 32768, "version": "0.25.2" },
+            "key_hash": "", "by": "", "joined_ms": 1, "last_ms": 1_000,
+            "room": { "jobs": 2, "cpus": 12, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 20, "x64": true, "nested_virt": nested }
+        })).unwrap() };
+        let spec = |label: &str| crate::spec::Spec::parse(label, "superci").unwrap().unwrap();
+        assert!(host(true).fit_job(&spec("superci/arch=arm64/nested-virt=true"), None).is_ok());
+        assert_eq!(host(true).fit_job(&spec("superci/arch=x64/nested-virt=true"), None).unwrap_err(), "no nested virtualization for x64 jobs");
+        assert_eq!(host(false).fit_job(&spec("superci/arch=arm64/nested-virt=true"), None).unwrap_err(), "no nested virtualization (nested-virt=true)");
+        assert!(host(false).fit_job(&spec("superci/arch=x64"), None).is_ok());
+        assert!(!serde_json::to_value(host(false).room).unwrap().as_object().unwrap().contains_key("nested_virt"));
+    }
+
     #[test]
     fn each_limit_ends_at_its_time_and_a_job_takes_its_own_kinds_slot() {
         use futures::executor::block_on;

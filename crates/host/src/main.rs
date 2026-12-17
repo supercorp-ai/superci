@@ -278,6 +278,8 @@ impl Give {
         if !vms.ready() { room["linux_jobs"] = 0.into() }
         // (x64 Linux jobs once their disk is made, by Rosetta.)
         if self.x64_jobs && vms.x64_ready() { room["x64"] = true.into() }
+        // (Its own architecture's Linux jobs can start VMs: a job that asks for nested-virt=true can come here.)
+        if vm::nested_virt() { room["nested_virt"] = true.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
         // the jobs it takes. An image that could not be made: no macOS jobs.)
         if self.macos_jobs > 0 && image != Some(false) {

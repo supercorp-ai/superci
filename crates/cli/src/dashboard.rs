@@ -5384,7 +5384,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let region_choices: Vec<(String, String)> = v.aws_regions().into_iter().chain(m.region.clone()).fold(vec![], |mut all: Vec<String>, r| { if !all.contains(&r) { all.push(r) } all })
         .into_iter().map(|r| { let n = match region_said(&r, " (") { s if s == r => s, s => s + ")" }; (r, n) }).collect();
     let region = if region_choices.is_empty() { String::new() } else { choice("region", "Region (AWS)", "Any", &region_choices.iter().map(|(r, n)| (r.as_str(), n.as_str())).collect::<Vec<_>>(), m.region.as_deref()) };
-    let kept_as_is = m.pairs().iter().filter(|(key, _)| ["disk-speed", "disk-iops", "family", "scratch", "provider", "docker-cache"].contains(key)).map(|(key, value)| format!(r#"<input type="hidden" name="{key}" value="{}">"#, esc(value))).collect::<String>();
+    let kept_as_is = m.pairs().iter().filter(|(key, _)| ["disk-speed", "disk-iops", "family", "scratch", "provider", "docker-cache", "nested-virt"].contains(key)).map(|(key, value)| format!(r#"<input type="hidden" name="{key}" value="{}">"#, esc(value))).collect::<String>();
     let machine_fields = format!(r#"<div class="picker-fields">{}{}{}{}{}{}{}{region}</div>{kept_as_is}<label class="check"><input type="checkbox" name="nospot"{}> No spot machines</label>"#,
         sizes("cpu", "CPU", "Provider's standard", &CPUS, m.cpu), sizes("ram", "Memory", "4 GB per CPU", &RAMS, m.ram_gb), sizes("disk", "Disk", "Provider's standard", &DISKS, m.disk_gb),
         choice("arch", "Architecture", "x64", &[("arm64", "arm64")], m.arch.as_deref().filter(|a| *a != "x64")), choice("os", "System", "Linux", &[("windows", "Windows")], m.os.as_deref().filter(|o| *o != "linux")),
@@ -8350,7 +8350,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
         format!("{}{}{}", choice("os", "System", "", &[("linux", "Linux"), ("windows", "Windows")], Some(m.os())), choice("image", "Ubuntu", "As ubuntu-latest", &UBUNTU_CHOICES, m.image.as_deref()),
             region("Any", m.region.as_deref())),
         // (What the dialog does not show is kept as it is.)
-        m.pairs().iter().filter(|(key, _)| ["disk-iops", "gpu", "family", "scratch", "provider", "docker-cache"].contains(key)).map(|(key, value)| format!(r#"<input type="hidden" name="{key}" value="{}">"#, esc(value))).collect::<String>(),
+        m.pairs().iter().filter(|(key, _)| ["disk-iops", "gpu", "family", "scratch", "provider", "docker-cache", "nested-virt"].contains(key)).map(|(key, value)| format!(r#"<input type="hidden" name="{key}" value="{}">"#, esc(value))).collect::<String>(),
         if m.on_demand() { " checked" } else { "" }, pools());
     let default_q = { let (_, d) = view_queues(v); format!(r#"<a href="/?p=queue&name={0}">{0}</a>"#, esc(&d)) };
     let default_row = format!(r#"<div class="default-machine"><span class="logo" style="width:36px;height:36px;background:var(--accent-soft);color:var(--accent)">{ICON_CHIP}</span><span class="dm-main"><strong>Default machine</strong><small>What <code>{base}</code> runs on in {default_q}, and anything a label leaves out. Each queue can set its own.</small></span><span class="dm-spec">{}</span><button type="button" class="button secondary sm" onclick="document.getElementById('default-machine').showModal()">Change</button></div>"#,

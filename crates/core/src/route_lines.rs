@@ -63,9 +63,26 @@ pub enum Route {
     Other { runs_on: String },
 }
 
-/// One job of a workflow file: its id, the line its `runs-on` is on (0-based), and what it is to routing.
+/// One job of a workflow file: its id, the line its `runs-on` is on (0-based), what it is to routing, and whether
+/// its steps plainly start VMs of their own (see `starts_vms`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct Job { pub id: String, pub line: usize, pub route: Route }
+pub struct Job { pub id: String, pub line: usize, pub route: Route, #[serde(skip_serializing_if = "std::ops::Not::not")] pub vms: bool }
+
+/// What in a job's lines plainly says it starts VMs and needs `/dev/kvm`: the device itself, Android's emulator
+/// action, QEMU asked for KVM. Read as written, never learnt from a run.
+const VM_SIGNS: [&str; 4] = ["/dev/kvm", "reactivecircus/android-emulator-runner", "-enable-kvm", "accel=kvm"];
+
+/// Whether these lines of a job plainly start VMs (see `VM_SIGNS`); a comment says nothing.
+fn starts_vms<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
+    lines.map(|l| l.split(" #").next().unwrap_or_default()).filter(|l| !l.trim_start().starts_with('#')).any(|l| VM_SIGNS.iter().any(|s| l.contains(s)))
+}
+
+/// A note for a job that starts VMs on a label that does not ask for a machine with nested virtualisation: what to
+/// add. None for any other job.
+pub fn vm_note(job: &Job) -> Option<String> {
+    let label = match &job.route { Route::Routed { label, .. } | Route::Routable { label, .. } => label, Route::Other { .. } => return None };
+    (job.vms && !label.contains("nested-virt=true")).then(|| format!("it starts VMs (/dev/kvm): runs-on {label}/nested-virt=true sends it to a machine whose jobs can"))
+}
 
 /// A scalar as YAML writes it: quotes taken off.
 fn unquote(v: &str) -> &str {
@@ -91,16 +108,18 @@ pub fn jobs(yaml: &str, base: &str) -> Vec<Job> {
     let Some(at) = lines.iter().position(|l| indent(l) == 0 && key(l).is_some_and(|(k, _)| k == "jobs")) else { return vec![] };
     let mut out = vec![];
     let (mut job_indent, mut current): (Option<usize>, Option<(String, Option<(usize, String)>)>) = (None, None);
-    let finish = |current: Option<(String, Option<(usize, String)>)>, out: &mut Vec<Job>| {
-        if let Some((id, Some((line, value)))) = current { out.push(Job { id, line, route: route(&value, base) }) }
+    let mut start = 0;
+    let finish = |current: Option<(String, Option<(usize, String)>)>, from: usize, to: usize, out: &mut Vec<Job>| {
+        if let Some((id, Some((line, value)))) = current { out.push(Job { id, line, route: route(&value, base), vms: starts_vms(lines[from..to].iter().copied()) }) }
     };
     for (i, l) in lines.iter().enumerate().skip(at + 1) {
         if l.trim().is_empty() || l.trim_start().starts_with('#') { continue }
         let n = indent(l);
-        if n == 0 { break }
+        if n == 0 { finish(current.take(), start, i, &mut out); return out }
         let ji = *job_indent.get_or_insert(n);
         if n == ji {
-            finish(current.take(), &mut out);
+            finish(current.take(), start, i, &mut out);
+            start = i;
             current = key(l).map(|(k, _)| (k, None));
         } else if let Some((_, runs_on)) = current.as_mut() {
             let Some((k, rest)) = key(l) else { continue };
@@ -109,7 +128,7 @@ pub fn jobs(yaml: &str, base: &str) -> Vec<Job> {
             if own && k == "runs-on" { *runs_on = Some((i, rest.split(" #").next().unwrap_or_default().trim().to_string())) }
         }
     }
-    finish(current, &mut out);
+    finish(current, start, lines.len(), &mut out);
     out
 }
 
@@ -146,6 +165,18 @@ pub fn update(yaml: &str, base: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A job whose steps plainly start VMs is noted with the label that sends it where its jobs can, unless its
+    /// label says so already; a comment, another job's steps or a label not SuperCI's say nothing.
+    #[test]
+    fn a_job_that_starts_vms_is_told_to_ask_for_nested_virtualization() {
+        let yaml = "on: push\njobs:\n  emulator:\n    runs-on: superci\n    steps:\n      - uses: reactivecircus/android-emulator-runner@v2\n  vm:\n    runs-on: superci/cpu=8/nested-virt=true\n    steps:\n      - run: qemu-system-x86_64 -enable-kvm -m 1G\n  plain:\n    runs-on: superci\n    steps:\n      - run: echo hi # not /dev/kvm\n  theirs:\n    runs-on: blacksmith-4vcpu-ubuntu-2404\n    steps:\n      - run: ls /dev/kvm\nafter: 1\n";
+        let jobs = jobs(yaml, "superci");
+        assert_eq!(jobs.iter().map(|j| (j.id.as_str(), j.vms)).collect::<Vec<_>>(), [("emulator", true), ("vm", true), ("plain", false), ("theirs", true)]);
+        assert_eq!(jobs.iter().map(vm_note).collect::<Vec<_>>(), [Some("it starts VMs (/dev/kvm): runs-on superci/nested-virt=true sends it to a machine whose jobs can".to_string()), None, None, None]);
+        assert!(serde_json::to_value(&jobs[2]).unwrap().get("vms").is_none() && serde_json::to_value(&jobs[0]).unwrap()["vms"] == true);
+    }
+
     use super::*;
 
     #[test]
@@ -202,7 +233,7 @@ mod tests {
         // Blank lines and comments between a job's keys; a key deeper in (a matrix's) is not the job's; a job whose
         // key is no key, and its lines, are none.
         let odd = "jobs:\n\n  a:\n    # c\n\n    strategy:\n      runs-on: nested\n    runs-on: real\n    steps:\n      - plain\n  b c:\n    runs-on: x\n";
-        assert_eq!(jobs(odd, "superci"), [Job { id: "a".into(), line: 7, route: Route::Other { runs_on: "real".into() } }]);
+        assert_eq!(jobs(odd, "superci"), [Job { id: "a".into(), line: 7, route: Route::Other { runs_on: "real".into() }, vms: false }]);
         assert!(jobs("jobs:\n", "superci").is_empty());
         // What is no key of a job: an empty one, a list item, text with spaces before its colon; a quoted key is one.
         assert_eq!([key(": x"), key("-a: b"), key("a b: c"), key("#a: b")], [None, None, None, None]);
