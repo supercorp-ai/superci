@@ -654,7 +654,7 @@ mod tests {
         assert_eq!(Capacity::modal().fit(&s).unwrap_err(), "no nested virtualization (nested-virt=true)");
         assert!(Capacity::aws().fit(&Spec::default()).is_ok());
         // (The default machine may say it; a label without it then has it too.)
-        assert!(Spec::default().or(&s).nested_virt && !Spec::default().or(&Spec::default()).nested_virt);
+        assert!(Spec::default().or(&s).nested_virt && s.or(&Spec::default()).nested_virt && !Spec::default().or(&Spec::default()).nested_virt);
         let mut set = Spec::default();
         set.set("nested-virt", "true").unwrap();
         assert_eq!(set, s);

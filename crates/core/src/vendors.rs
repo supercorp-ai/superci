@@ -257,6 +257,11 @@ mod tests {
         assert_eq!((m.os, m.arch), ("linux", "x64"));
         assert!(github.machine(&spec("superci/nested-virt=true/arch=arm64"), false).is_none());
         assert!(github.machine(&spec("superci/arch=arm64"), false).is_some());
+        // (Nor GitHub's other systems: a Windows or macOS runner has none.)
+        for os in ["windows", "macos"] {
+            assert!(github.machine(&spec(&format!("superci/os={os}")), false).is_some(), "{os}");
+            assert!(github.machine(&spec(&format!("superci/os={os}/nested-virt=true")), false).is_none(), "{os}");
+        }
         for v in super::VENDORS.iter().filter(|v| v.word != "github") { assert!(v.machine(&spec("superci/nested-virt=true"), false).is_none(), "{}", v.word) }
     }
 
