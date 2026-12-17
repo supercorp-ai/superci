@@ -6,8 +6,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - On a computer, a big layer's download says how far it is: the Mac app's menu read "layer 1 of 22 (4356 MB)" for the whole of a 4 GB download. It now goes on to "layer 1 of 22, 1280 of 4356 MB".
 - A layer a computer was downloading when its host restarted (an update, or changed settings) is no longer spoiled: the download the old host left running went on writing to the same file as the new one, and the layer failed its digest check ("came as sha256:…"), so no x64 jobs until the next restart. One download writes a layer at a time; the other waits and takes it.
 - The Mac app's menu and settings count Linux jobs as the control plane does: a Mac's Linux VMs give back the memory their jobs don't use, so a job is counted at half its memory until its runs say their peak. A Mac with 16 GB for jobs showed "1 public" and takes two.
-
-
+- On your computers, a job's **Machine** group in **Set up job** names the computer that ran it, as it joined: `MacBook Pro (8), 4 CPU, 16 GB` where it said `your computer, 4 CPU, 16 GB`. With several computers in a CI, a slow job's log now says which one it was. Anyone who can read the job's log sees the name. Thanks @nathanpalmer for making the case (#122).
 
 ## 0.25.2 — 2026-12-17
 - Jobs read and write text as UTF-8 by default, as on GitHub's runners (`LANG=C.UTF-8`): on your computers' Linux VMs, Cloudflare and Modal a job started with no locale, so Ruby, Python and others read files as ASCII, and a Ruby regular expression on UTF-8 text failed with `ArgumentError`. AWS already had it. A step's own `LANG` or `LC_ALL` still wins. Thanks @nathanpalmer for finding it and writing the fix for computers (#162).
