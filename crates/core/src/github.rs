@@ -421,7 +421,12 @@ pub async fn job_status(http: &dyn Http, api: &str, token: &str, repo: &str, job
     job_state(http, api, token, repo, job_id).await.map(|(status, _)| status)
 }
 
-/// A job's status ("queued", "in_progress", "completed") and the runner it began on, if it has begun.
+/// Whether GitHub holds a job back from every runner, though it has not ended: "waiting" (an environment's protection
+/// rules, such as required reviewers or a wait timer), "pending" or "requested". It is "queued" once they let it go.
+pub fn held(status: &str) -> bool { matches!(status, "waiting" | "pending" | "requested") }
+
+/// A job's status ("queued", "in_progress", "completed", or one `held` names) and the runner it began on, if it has
+/// begun.
 pub async fn job_state(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<(String, Option<String>)> {
     let v = gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await?;
     let status = v["status"].as_str().ok_or("no job status")?.to_string();

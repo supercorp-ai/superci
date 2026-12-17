@@ -174,15 +174,15 @@ mod tests {
         assert!(run().success());
         let path = dir.join(".setup_info");
         let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(info[0]["group"], "SuperCI: Cloudflare, 2 CPU, 8 GB");
-        assert!(info[0]["detail"].as_str().unwrap().starts_with("CPU: "));
+        assert_eq!(info[0]["group"], "Machine");
+        assert!(info[0]["detail"].as_str().unwrap().starts_with("Cloudflare, 2 CPU, 8 GB\nCPU: "));
         std::fs::remove_file(&path).unwrap();
         // Simulate a guest that exposes its architecture but masks the CPU model.
         let masked = format!("awk() {{ echo unknown; }}\nsysctl() {{ echo unknown; }}\nuname() {{ echo x86_64; }}\n{setup}");
         assert!(std::process::Command::new("bash").args(["-ec", &masked])
             .env("SUPERCI_RUNNER_DIR", &dir).status().unwrap().success());
         let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(info[0]["detail"], "CPU: x86_64");
+        assert_eq!(info[0]["detail"], "Cloudflare, 4 CPU, 12 GB\nCPU: x86_64");
         std::fs::write(&path, "existing").unwrap();
         assert!(run().success());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "existing");

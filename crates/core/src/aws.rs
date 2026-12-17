@@ -1589,7 +1589,7 @@ fn launch_script(script: &str, region: &str) -> String {
   if (!(Test-Path .setup_info)) {{
     $kind = (Get-CimInstance Win32_ComputerSystem).Model
     $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
-    ConvertTo-Json -InputObject @(@{{group="SuperCI: AWS $kind, {region}";detail="CPU: $cpu"}}) | Set-Content .setup_info -Encoding UTF8
+    ConvertTo-Json -InputObject @(@{{group="Machine";detail="AWS $kind, {region}`nCPU: $cpu"}}) | Set-Content .setup_info -Encoding UTF8
   }}
 }} catch {{ }}
 "#))
