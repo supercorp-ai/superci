@@ -2016,13 +2016,15 @@ fn every_step_of_a_jobs_cache_node_and_mirror_failing_is_answered_or_dropped() {
             if let Some(url) = hit["pieces"][0]["url"].as_str() { let _ = agent.get(&url.replace("http://169.254.169.254:82", &cache)).header("range", "bytes=1-2").call(); }
             let _ = agent.get(&format!("{cache}/cache/{link}/cache")).call();
             let layer = format!("/v2/library/alpine/blobs/{}", sha(b"a layer"));
-            for path in ["/v2/library/alpine/manifests/3", &layer] { let _ = agent.get(&format!("{mirror}{path}")).call(); }
+            // (Each answer read whole: one dropped unread can close the connection before the mirror's last write, and
+            // then the layer is not kept, and the ask below goes to Docker Hub instead of to what the computer keeps.)
+            for path in ["/v2/library/alpine/manifests/3", &layer] { let _ = agent.get(&format!("{mirror}{path}")).call().map(|mut r| r.body_mut().read_to_vec()); }
             // (Asked again once it is kept, to be given from the computer: it is kept just after it is given on.)
             let kept = format!("sha256-{}", sha(b"a layer").trim_start_matches("sha256:"));
             // (Four runs at once on a busy runner: a second was not always enough.)
             let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !found(&node_dir, &kept) && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)) }
-            let _ = agent.get(&format!("{mirror}{layer}")).call();
+            let _ = agent.get(&format!("{mirror}{layer}")).call().map(|mut r| r.body_mut().read_to_vec());
         }
         let _ = node.kill();
         let _ = node.wait();
