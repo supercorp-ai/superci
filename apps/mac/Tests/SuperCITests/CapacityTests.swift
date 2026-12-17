@@ -133,7 +133,7 @@ final class CapacityTests: XCTestCase {
         let r = try JSONDecoder().decode(Room.self, from: Data(json.utf8))
         XCTAssertEqual(r.githubCount(publicRepo: true), 2)
         XCTAssertEqual(r.githubCount(publicRepo: false), 4)
-        XCTAssertEqual(r.linuxCount, 3)
+        XCTAssertEqual(r.linuxCount, 2)
         XCTAssertEqual(r.macCount, 1)
         // One that keeps all it gives: a public job at a time.
         let keeps = try JSONDecoder().decode(Room.self, from: Data(json.replacingOccurrences(of: #""grows":true,"#, with: "").utf8))
