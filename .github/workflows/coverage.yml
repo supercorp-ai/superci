@@ -289,6 +289,9 @@ jobs:
           if [ "${{ matrix.arch }}" = x64 ]; then google-chrome --version; fi
           test -n "$TESTS"
           if [ "${{ inputs.tests || 'all' }}" = e2e ]; then set -- --test '*'; else set -- --test browser; fi
+          # (A test past 15 minutes named and stopped, as in the parts.)
+          .github/test-watchdog.sh 900 &
+          trap 'kill $! 2>/dev/null' EXIT
           # shellcheck disable=SC2086
           npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
       - uses: actions/upload-artifact@v4
@@ -368,6 +371,10 @@ jobs:
             (( ${#sweeps[@]} > 0 ))
             tests+=("${sweeps[@]}")
           fi
+          # (A test running past 15 minutes, more than 4 times the slowest, is named and stopped: that test fails and
+          # the rest of the part goes on.)
+          .github/test-watchdog.sh 900 &
+          trap 'kill $! 2>/dev/null' EXIT
           npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
