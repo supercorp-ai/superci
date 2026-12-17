@@ -2,6 +2,11 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+- On a computer, a big layer's download says how far it is: the Mac app's menu read "layer 1 of 22 (4356 MB)" for the whole of a 4 GB download. It now goes on to "layer 1 of 22, 1280 of 4356 MB".
+- A layer a computer was downloading when its host restarted (an update, or changed settings) is no longer spoiled: the download the old host left running went on writing to the same file as the new one, and the layer failed its digest check ("came as sha256:…"), so no x64 jobs until the next restart. One download writes a layer at a time; the other waits and takes it.
+- The Mac app's menu and settings count Linux jobs as the control plane does: a Mac's Linux VMs give back the memory their jobs don't use, so a job is counted at half its memory until its runs say their peak. A Mac with 16 GB for jobs showed "1 public" and takes two.
+
 ## 0.25.2 — 2026-12-17
 - Jobs read and write text as UTF-8 by default, as on GitHub's runners (`LANG=C.UTF-8`): on your computers' Linux VMs, Cloudflare and Modal a job started with no locale, so Ruby, Python and others read files as ASCII, and a Ruby regular expression on UTF-8 text failed with `ArgumentError`. AWS already had it. A step's own `LANG` or `LC_ALL` still wins. Thanks @nathanpalmer for finding it and writing the fix for computers (#162).
 - After a job is re-run, downloading an artifact gets the one GitHub's client asked for. Two artifacts of one name could then be in a run, and the copy SuperCI keeps near your machines was given for either, so the download failed its digest check. Now the copy is given only to a request for the job that made it; anything else gets GitHub's. Thanks @nathanpalmer for tracing it and writing the fix (#163).
