@@ -23,12 +23,13 @@ final class CapacityTests: XCTestCase {
         s.totalDiskGB = 120
         s.macosJobs = 0
         XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
-        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 1)
+        // (Counted at half the memory each gets: a Mac's Linux VMs give back what their jobs don't use.)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 3)
         s.total = mac
         XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
-        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 3)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: false), 6)
         s.memoryGB = 16
-        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 1)
+        XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 3)
         XCTAssertEqual(s.capacity(freeGB: 29).githubJobs(publicRepo: false), 0)
         s.cpus = 3
         XCTAssertEqual(s.capacity(freeGB: 151).githubJobs(publicRepo: true), 0)
@@ -83,7 +84,7 @@ final class CapacityTests: XCTestCase {
         s.save(defaults)
         XCTAssertEqual(Settings.load(defaults, machine: mac), s)
         s.memoryGB = 16
-        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 1)
+        XCTAssertEqual(s.capacity(freeGB: 151).jobs, 3)
         s.cpus = 15
         s.memoryGB = 24
         XCTAssertEqual(s.capacity(freeGB: 151).standard, Resources(cpus: 4, memoryGB: 16))
@@ -123,5 +124,19 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(try room(15, 24576, linux: 0).linuxCount, 0)
         XCTAssertEqual(try room(15, 24576).macCount, 2)
         XCTAssertEqual(try room(7, 12288).macCount, 1)
+    }
+
+    func testAMacsGrowingVMsCountAsTheControlPlaneDoes() throws {
+        // His Mac idle: 12 CPUs, 16 GB for jobs, each job given GitHub's size. Linux jobs counted at half (as the
+        // control plane counts a job whose runs never said their peak); a macOS VM at all it is given.
+        let json = #"{"jobs":16,"cpus":12,"memory_mb":16384,"job_cpus":7,"job_memory_mb":16384,"github_sizing":true,"grows":true,"macos_jobs":1}"#
+        let r = try JSONDecoder().decode(Room.self, from: Data(json.utf8))
+        XCTAssertEqual(r.githubCount(publicRepo: true), 2)
+        XCTAssertEqual(r.githubCount(publicRepo: false), 4)
+        XCTAssertEqual(r.linuxCount, 2)
+        XCTAssertEqual(r.macCount, 1)
+        // One that keeps all it gives: a public job at a time.
+        let keeps = try JSONDecoder().decode(Room.self, from: Data(json.replacingOccurrences(of: #""grows":true,"#, with: "").utf8))
+        XCTAssertEqual(keeps.githubCount(publicRepo: true), 1)
     }
 }

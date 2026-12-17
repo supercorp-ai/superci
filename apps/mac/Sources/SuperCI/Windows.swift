@@ -40,8 +40,8 @@ struct SettingsView: View {
                     .foregroundStyle(.orange)
             } else {
                 Text("GitHub Linux jobs at once after saving").fontWeight(.medium).foregroundStyle(.primary)
-                Text("Public · \(plan.githubJobs(publicRepo: true)) at 4 CPUs and 16 GB each")
-                Text("Private · \(plan.githubJobs(publicRepo: false)) at 2 CPUs and 8 GB each")
+                Text("Public · \(plan.githubJobs(publicRepo: true)) at 4 CPUs and up to 16 GB each")
+                Text("Private · \(plan.githubJobs(publicRepo: false)) at 2 CPUs and up to 8 GB each")
                 if plan.slots > 0 && plan.githubJobs(publicRepo: true) == 0 {
                     if mac.cpus >= 4 && mac.memoryGB >= 16 {
                         Button("Allow public jobs at 4 CPUs and 16 GB") { s.allowPublicJob(on: mac) }
