@@ -77,6 +77,8 @@ fn a_github_job_runs_in_a_container_of_its_own() {
     let options = &start["options"];
     assert!(options["env"]["SUPERCI_JIT"].as_str().is_some_and(|j| !j.is_empty()) && options["image"].as_str().is_some_and(|i| i.contains("superci-runner")) && options["enableInternet"] == true, "{start}");
     assert!(options["instance"]["vcpu"].as_f64().is_some_and(|c| c > 0.0), "{start}");
+    let instance = &options["instance"];
+    assert_eq!(options["env"]["SUPERCI_SIZE"], format!("{} CPU, {} GB", instance["vcpu"].as_f64().unwrap(), instance["memoryMib"].as_f64().unwrap() / 1024.0));
     w.webhook(w.github.start(id));
     w.webhook(w.github.finish(id, "success", "done\n", now_ms()));
     w.until("its container ended", || !w.containers.ops("destroy").is_empty());

@@ -85,7 +85,8 @@ def launched(*a, **k): return asyncio.run(launches(*a, **k))
 for image in [None, "ghcr.io/acme/ci:1"]:
     call, said = launched(None, **({"image": image, "image_secret": "ghcr-read"} if image else {}))
     assert said == ({"id": "sb-1", "kind": "sandbox", "image": image} if kind == "launcher" else {"id": "sb-1"}), said
-    assert call.args == ("/home/runner/run.sh", "--jitconfig", "J") and call.kwargs["workdir"] == "/home/runner", call
+    assert call.args[:2] == ("bash", "-c") and "machine='Modal, 2 CPU, 8 GB'" in call.args[2], call
+    assert call.args[4] == "J" and call.kwargs["workdir"] == "/home/runner", call
     if image:
         modal.Image.from_registry.assert_called_once_with(image, secret=modal.Secret.from_name.return_value)
         modal.Secret.from_name.assert_called_once_with("ghcr-read")

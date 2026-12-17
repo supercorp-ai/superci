@@ -33,18 +33,7 @@ warnings.showwarning = hear
 
 TRUST = json.loads(base64.b64decode("__TRUST__"))  # {"issuer", "subject", "keys": {"keys": [...]}}
 
-def runner_command(jit, fail=None, check=None):
-    """GitHub's runner for one job; a failing runner (`fail`: base64 of why) gets a job-started hook that says why and
-    fails the job before any step; a runner of a queue with rules (`check`: base64 of its hook script) one that asks
-    whether the job it was given may use the queue (all base64, so safe on the command line)."""
-    if fail:
-        name, hook = "fail", f"printf '#!/bin/bash\\necho {fail} | base64 -d\\nexit 1\\n' > /tmp/superci-fail.sh"
-    elif check:
-        name, hook = "check", f"echo {check} | base64 -d > /tmp/superci-check.sh"
-    else:
-        return ["/home/runner/run.sh", "--jitconfig", jit]
-    return ["bash", "-c", f"{hook} && chmod 755 /tmp/superci-{name}.sh"
-            f" && ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-{name}.sh exec /home/runner/run.sh --jitconfig {jit}"]
+# __RUNNER_COMMAND__
 
 NAME = "__NAME__"
 
@@ -189,7 +178,7 @@ def web():
             return {"id": id, "kind": "function", "image": body.get("image")}
         try:
             sandbox = await modal.Sandbox.create.aio(
-                *runner_command(body["jit"], body.get("fail"), body.get("check")),
+                *runner_command(body["jit"], body.get("fail"), body.get("check"), body),
                 app=app, image=job_image(body.get("image"), body.get("image_secret")), workdir="/home/runner",
                 # CPUs as GitHub counts them (vCPUs); Modal's are physical cores of two each. Held to what it asks for, so
                 # it is billed exactly that (Modal bills the higher of reserved and used).
