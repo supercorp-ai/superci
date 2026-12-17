@@ -776,31 +776,34 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
 /// Published prices, per hour, for the machines other clouds started before jobs were sized (jobs recorded without a
 /// price): a Cloudflare container of 2 vCPU, 8 GiB, 16 GB (CPU counted as fully busy, so an upper bound) and a Modal
 /// sandbox of 2 CPU cores and 8 GiB (sandbox rates).
-pub const CLOUDFLARE_CONTAINER_USD_PER_HOUR: f64 = (2.0 * 0.000020 + 8.0 * 0.0000025 + 16.0 * 0.00000007) * 3600.0;
-pub const MODAL_SANDBOX_USD_PER_HOUR: f64 = (2.0 * 0.00003942 + 8.0 * 0.00000667) * 3600.0;
+pub const CLOUDFLARE_CONTAINER_USD_PER_HOUR: f64 = (2.0 * CF_CPU + 8.0 * CF_GIB + 16.0 * CF_DISK) * 3600.0;
+pub const MODAL_SANDBOX_USD_PER_HOUR: f64 = (2.0 * catalog::MODAL_SANDBOX_USD_PER_CORE_SECOND + 8.0 * catalog::MODAL_SANDBOX_USD_PER_GIB_SECOND) * 3600.0;
+
+// (Cloudflare's prices a second, from the catalog.)
+use crate::catalog::{self, CLOUDFLARE_USD_PER_CPU_SECOND as CF_CPU, CLOUDFLARE_USD_PER_GIB_SECOND as CF_GIB, CLOUDFLARE_USD_PER_DISK_GB_SECOND as CF_DISK, CLOUDFLARE_INCLUDED as CF_INCLUDED};
+pub use crate::catalog::{MODAL_CREDITS_USD, MODAL_GPU_USD_PER_SECOND, GITHUB_X64_USD_PER_MINUTE, GITHUB_ARM64_USD_PER_MINUTE, GITHUB_WINDOWS_USD_PER_MINUTE, GITLAB_MINUTES_PER_MINUTE};
 
 /// A Cloudflare container of this size, per hour, at most: memory and disk are billed as provisioned, CPU only while
 /// used (counted here as always busy).
-pub fn cloudflare_usd_per_hour(size: Size) -> f64 { (size.cpu as f64 * 0.000020 + size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
+pub fn cloudflare_usd_per_hour(size: Size) -> f64 { (size.cpu as f64 * CF_CPU + size.ram_gb as f64 * CF_GIB + size.disk_gb as f64 * CF_DISK) * 3600.0 }
 /// What Cloudflare bills for a container's measured usage (its usage analytics: CPU seconds used, memory and disk
 /// byte-seconds provisioned, bytes sent), at list prices: the same numbers Cloudflare's own usage page shows.
 pub fn cloudflare_measured_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64) -> f64 {
-    cpu_secs * 0.000020 + memory_byte_secs / 1_073_741_824.0 * 0.0000025 + disk_byte_secs / 1e9 * 0.00000007 + tx_bytes / 1e9 * 0.025
+    cpu_secs * CF_CPU + memory_byte_secs / 1_073_741_824.0 * CF_GIB + disk_byte_secs / 1e9 * CF_DISK + tx_bytes / 1e9 * catalog::CLOUDFLARE_USD_PER_GB_SENT
 }
 
 /// What Cloudflare bills for a month of an account's containers, after the usage Workers Paid includes each month
 /// (25 GiB-hours of memory, 375 vCPU-minutes, 200 GB-hours of disk, 1 TB sent from North America and Europe).
 pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64) -> f64 {
     let over = |used: f64, included: f64| (used - included).max(0.0);
-    cloudflare_measured_usd(over(cpu_secs, 375.0 * 60.0), over(memory_byte_secs, 25.0 * 3600.0 * 1_073_741_824.0), over(disk_byte_secs, 200.0 * 3600.0 * 1e9), over(tx_bytes, 1e12))
+    cloudflare_measured_usd(over(cpu_secs, CF_INCLUDED.cpu_minutes * 60.0), over(memory_byte_secs, CF_INCLUDED.gib_hours * 3600.0 * 1_073_741_824.0), over(disk_byte_secs, CF_INCLUDED.disk_gb_hours * 3600.0 * 1e9), over(tx_bytes, CF_INCLUDED.gb_sent * 1e9))
 }
 
 /// What Workers Paid includes each month, at list prices: the free usage of a Cloudflare account (see
 /// `cloudflare_billed_usd`), when no bill of it was read.
-pub fn cloudflare_included_usd() -> f64 { cloudflare_measured_usd(375.0 * 60.0, 25.0 * 3600.0 * 1_073_741_824.0, 200.0 * 3600.0 * 1e9, 0.0) }
+pub fn cloudflare_included_usd() -> f64 { cloudflare_measured_usd(CF_INCLUDED.cpu_minutes * 60.0, CF_INCLUDED.gib_hours * 3600.0 * 1_073_741_824.0, CF_INCLUDED.disk_gb_hours * 3600.0 * 1e9, 0.0) }
 
-/// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
-pub const MODAL_CREDITS_USD: f64 = 30.0;
+// (Modal's monthly credits on its Starter plan, `MODAL_CREDITS_USD`: a Modal workspace's free usage when no bill of it was read.)
 
 /// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
 /// (`billed`); else SuperCI's own spend there (`spent`) against what the cloud gives. AWS gives nothing for this.
@@ -814,7 +817,7 @@ pub fn free_used(provider: &str, billed: Option<f64>, spent: f64) -> bool {
 }
 
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
-pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
+pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * CF_GIB + size.disk_gb as f64 * CF_DISK) * 3600.0 }
 
 /// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
 /// so this one is SuperCI's).
@@ -823,14 +826,11 @@ pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 /// A Modal sandbox of this size, per hour (sandbox rates).
 /// A Modal sandbox of `cpu` vCPUs (half as many of Modal's physical cores) and `ram_gb`, per hour, at Modal's sandbox
 /// rates: $0.00003942 a core-second, $0.00000667 a GiB-second (held to its size, it is billed exactly that).
-pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.00003942 + ram_gb as f64 * 0.00000667) * 3600.0 }
+pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * catalog::MODAL_SANDBOX_USD_PER_CORE_SECOND + ram_gb as f64 * catalog::MODAL_SANDBOX_USD_PER_GIB_SECOND) * 3600.0 }
 /// The same as a Modal Function (preemptible), per hour, at Modal's Function rates: $0.0000131 a core-second, $0.00000222
 /// a GiB-second (a third of a sandbox's).
-pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.0000131 + ram_gb as f64 * 0.00000222) * 3600.0 }
+pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * catalog::MODAL_FUNCTION_USD_PER_CORE_SECOND + ram_gb as f64 * catalog::MODAL_FUNCTION_USD_PER_GIB_SECOND) * 3600.0 }
 
-/// Modal's per-second list price of each GPU (A100: the 40 GB one), as modal.com/pricing said it on 2026-12-01.
-pub const MODAL_GPU_USD_PER_SECOND: [(&str, f64); 8] = [("t4", 0.000150), ("l4", 0.000206), ("a10g", 0.000275), ("l40s", 0.000553), ("a100", 0.000608),
-    ("h100", 0.001192), ("h200", 0.001386), ("b200", 0.002081)];
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
 pub fn modal_gpu_usd_per_hour(gpu: Option<&str>) -> f64 {
@@ -1633,13 +1633,6 @@ pub fn github_usd_per_minute(cpu: u32, arm64: bool) -> f64 { by_cpu(if arm64 { &
 /// A price by CPUs, from a table of (most CPUs, price) by size; its last row is for any number more.
 fn by_cpu(table: &[(u32, f64)], cpu: u32) -> f64 { table[table.partition_point(|(most, _)| *most < cpu)].1 }
 
-/// GitHub's hosted Linux runners' prices per minute by CPUs, x64 and arm64.
-pub const GITHUB_X64_USD_PER_MINUTE: [(u32, f64); 7] = [(2, 0.006), (4, 0.012), (8, 0.022), (16, 0.042), (32, 0.082), (64, 0.162), (u32::MAX, 0.252)];
-pub const GITHUB_ARM64_USD_PER_MINUTE: [(u32, f64); 6] = [(2, 0.005), (4, 0.008), (8, 0.014), (16, 0.026), (32, 0.050), (u32::MAX, 0.098)];
-/// GitHub's hosted Windows runners' prices per minute by CPUs (from GitHub's price list).
-pub const GITHUB_WINDOWS_USD_PER_MINUTE: [(u32, f64); 6] = [(2, 0.010), (4, 0.022), (8, 0.042), (16, 0.082), (32, 0.162), (u32::MAX, 0.322)];
-/// GitLab.com's compute minutes counted for each minute of its hosted runners, by CPUs.
-pub const GITLAB_MINUTES_PER_MINUTE: [(u32, f64); 6] = [(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 24.0)];
 
 /// GitHub's price per minute for its hosted Windows runner with this many CPUs.
 pub fn github_windows_usd_per_minute(cpu: u32) -> f64 { by_cpu(&GITHUB_WINDOWS_USD_PER_MINUTE, cpu) }
@@ -1648,7 +1641,7 @@ pub fn github_windows_usd_per_minute(cpu: u32) -> f64 { by_cpu(&GITHUB_WINDOWS_U
 /// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32),
 /// each $10 for 1,000 bought beyond a plan's.
 pub fn gitlab_usd_per_minute(cpu: u32) -> f64 {
-    0.01 * by_cpu(&GITLAB_MINUTES_PER_MINUTE, cpu)
+    catalog::GITLAB_USD_PER_COMPUTE_MINUTE * by_cpu(&GITLAB_MINUTES_PER_MINUTE, cpu)
 }
 
 /// The periods usage is told for: a day (by the hour), a week and 30 days (by the day).
@@ -3085,7 +3078,7 @@ impl<'a> ControlPlane<'a> {
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
         let cpu = j.cpu.or(spec.cpu).unwrap_or(2);
         if j.on_gitlab() { return gitlab_usd_per_minute(cpu) }
-        if spec.gpu.is_some() { return 0.052 }
+        if spec.gpu.is_some() { return catalog::GITHUB_GPU_USD_PER_MINUTE }
         if spec.os() == "windows" { return github_windows_usd_per_minute(cpu) }
         github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"))
     }

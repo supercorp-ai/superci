@@ -375,7 +375,7 @@ pub fn amz_iso(ms: u64) -> String {
 
 /// An on-demand machine's price per hour, estimated from its size (fitted to us-east-1 list prices of the c7a, m7a and
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
-pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { cpu as f64 * 0.0423 + ram_gb as f64 * 0.0045 }
+pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { cpu as f64 * crate::catalog::AWS_ON_DEMAND_USD_PER_CPU_HOUR + ram_gb as f64 * crate::catalog::AWS_ON_DEMAND_USD_PER_GB_HOUR }
 
 /// A one-time machine (spot or on-demand): the first instance type with capacity (or that the region has); it terminates
 /// itself when it powers off.
@@ -1053,10 +1053,10 @@ pub async fn bytes_sent(http: &dyn Http, region: &str, creds: &Credentials, inst
 }
 
 /// Data sent from AWS to the internet, per GB (the first 10 TB a month, after the account's free 100 GB).
-pub const DATA_OUT_USD_PER_GB: f64 = 0.09;
+pub const DATA_OUT_USD_PER_GB: f64 = crate::catalog::AWS_DATA_OUT_USD_PER_GB;
 
 /// A public IPv4 address, per hour (every machine in a default VPC gets one).
-pub const PUBLIC_IPV4_USD_PER_HOUR: f64 = 0.005;
+pub const PUBLIC_IPV4_USD_PER_HOUR: f64 = crate::catalog::AWS_PUBLIC_IPV4_USD_PER_HOUR;
 
 /// What a machine pays per hour besides itself: its disk (gp3, `gb_month` per GB-month), the disk's speed above
 /// what AWS includes, and its public address (none in a private subnet). AWS prices a MiB a second for a month at

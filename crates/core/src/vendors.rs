@@ -7,6 +7,7 @@
 //! vendor's own page; the minute rules are the vendors' own (Blacksmith's checked against its usage page).
 
 use crate::spec::Spec;
+use crate::catalog::{GITHUB_ARM64_USD_PER_MINUTE as ARM64, GITHUB_WINDOWS_USD_PER_MINUTE as WINDOWS, GITHUB_X64_USD_PER_MINUTE as X64};
 
 /// One of a vendor's machines, by its label: what it is, how many of the vendor's free minutes a minute of it uses
 /// (GitHub: a Windows minute is two; Blacksmith: a 4-CPU minute is two), and what a minute of it costs past the free
@@ -51,12 +52,12 @@ pub const VENDORS: &[Vendor] = &[
     Vendor { word: "github", name: "GitHub", app: None, free: Free::Plan, cap: Cap::Budget, longest_min: 6 * 60, carrier: true, machines: &[
         // (26.04 first: GitHub's `ubuntu-latest` since 2026-11-19, so a job naming no Ubuntu gets it, as on SuperCI's
         // own machines.)
-        m("ubuntu-26.04", "linux", "x64", 2, 8, "ubuntu26", 1.0, 0.006),
-        m("ubuntu-24.04", "linux", "x64", 2, 8, "ubuntu24", 1.0, 0.006),
-        m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0, 0.005),
-        m("ubuntu-26.04-arm", "linux", "arm64", 2, 8, "ubuntu26", 1.0, 0.005),
-        m("windows-2025", "windows", "x64", 2, 7, "", 2.0, 0.01),
-        m("macos-15", "macos", "arm64", 3, 7, "", 10.0, 0.062),
+        m("ubuntu-26.04", "linux", "x64", 2, 8, "ubuntu26", 1.0, X64[0].1),
+        m("ubuntu-24.04", "linux", "x64", 2, 8, "ubuntu24", 1.0, X64[0].1),
+        m("ubuntu-24.04-arm", "linux", "arm64", 2, 8, "ubuntu24", 1.0, ARM64[0].1),
+        m("ubuntu-26.04-arm", "linux", "arm64", 2, 8, "ubuntu26", 1.0, ARM64[0].1),
+        m("windows-2025", "windows", "x64", 2, 7, "", 2.0, WINDOWS[0].1),
+        m("macos-15", "macos", "arm64", 3, 7, "", 10.0, crate::catalog::GITHUB_MACOS_USD_PER_MINUTE),
     ] },
     // 2-CPU minutes: a minute counts CPUs / 2, an Arm one 0.625 of that. With a card it bills past the free amount.
     Vendor { word: "blacksmith", name: "Blacksmith", app: Some(("blacksmith-sh", "useblacksmith")), free: Free::Monthly(3000), cap: Cap::Counted, longest_min: 6 * 60, carrier: true, machines: &[

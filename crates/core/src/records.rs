@@ -80,7 +80,7 @@ pub fn job_cost(j: &Value, now_ms: u64) -> Option<f64> {
     }
     // A Cloudflare container while its runner waits: memory and disk only (CPU is billed as used).
     if job.cloud == "cloudflare" && job.waiting_usd_per_hour.is_none() {
-        job.waiting_usd_per_hour = job.usd_per_hour.map(|p| (p - job.cpu.unwrap_or(4) as f64 * 0.000020 * 3600.0).max(0.0));
+        job.waiting_usd_per_hour = job.usd_per_hour.map(|p| (p - job.cpu.unwrap_or(4) as f64 * crate::catalog::CLOUDFLARE_USD_PER_CPU_SECOND * 3600.0).max(0.0));
     }
     job.usd_per_hour?;
     Some(crate::plane::job_usd(&job, now_ms))
