@@ -254,8 +254,8 @@ pub struct Offer {
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub taken_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub stop: bool,
-    /// The memory it is counted at on its computer (MB), when less than `ram_gb` (see `Room::counted_mb`).
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub counted_mb: Option<u64>,
+    /// The memory it is counted at on its computer (MB; see `Room::counted_mb`).
+    pub counted_mb: u64,
 }
 
 fn work_key(host: &str, name: &str) -> String { format!("hwork:{host}:{name}") }
@@ -406,7 +406,7 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
         // Offered, still in time, and with room for it: taken now, once.
         let size = Size { cpu: offer.cpu, ram_gb: offer.ram_gb, disk_gb: offer.disk_gb, gpu: None };
         let macos = offer.work["os"] == "macos";
-        let mb = offer.counted_mb.unwrap_or(size.ram_gb as u64 * 1024);
+        let mb = offer.counted_mb;
         if offer.taken_ms.is_some() || now >= offer.at_ms + OFFER_MS || !room.takes_mb(size, macos, mb) { continue }
         offer.taken_ms = Some(now);
         if !store.swap_until(key, Some(kept), crate::io::json(&offer), Some(now + WORK_KEPT_MS)).await? { continue }
@@ -553,13 +553,12 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
             let was = crate::io::json(&h);
             let mb = h.room.counted_mb(size, macos, peak_mb);
             if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less_mb(size, macos, mb), ..h.clone() })).await? { lost = true; continue }
-            let counted_mb = (mb < size.ram_gb as u64 * 1024).then_some(mb);
             let mut work = work;
             if work["jit"].is_string() {
                 let script = work["script"].as_str().unwrap_or_default().to_string();
                 work["script"] = with_setup_info(&script, size, macos).into();
             }
-            let offer = Offer { name: name.to_string(), job: job.to_string(), work, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb };
+            let offer = Offer { name: name.to_string(), job: job.to_string(), work, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb: mb };
             store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
             return Ok(Some((h.id, h.machine.name, size)))
         }
@@ -721,6 +720,41 @@ mod tests {
             (false, "runs at most 1 CPU".into()));
     }
 
+    /// Each time limit ends where it says: a computer on for a minute after it was heard from, a join's code ten
+    /// minutes, an offer not taken 15 s; a machine's name read without the spaces around it; a job taken from its own
+    /// kind's slots only.
+    #[test]
+    fn each_limit_ends_at_its_time_and_a_job_takes_its_own_kinds_slot() {
+        use futures::executor::block_on;
+        let machine = serde_json::json!({ "name": " Mac ", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 16384, "version": "0.25.0" });
+        assert_eq!(super::Machine::of(&machine).unwrap().name, "Mac");
+        // (Codes drawn from every letter: 2,000 of them leave one out by a chance under 1 in 10^40.)
+        let drawn: std::collections::BTreeSet<char> = (0..250).flat_map(|_| super::new_code().chars().collect::<Vec<_>>()).filter(|c| c.is_ascii_alphabetic()).collect();
+        assert_eq!(drawn.len(), super::CODE_LETTERS.len());
+        let h: super::Host = serde_json::from_value(serde_json::json!({
+            "id": "h1", "runner": "computers", "machine": machine, "key_hash": "", "by": "", "joined_ms": 1, "last_ms": 1_000,
+            "room": { "jobs": 3, "cpus": 12, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20, "macos_jobs": 2, "linux_jobs": 2 }
+        })).unwrap();
+        assert_eq!((h.on(1_000 + super::ON_MS - 1), h.on(1_000 + super::ON_MS)), (true, false));
+        let size = super::Size { cpu: 4, ram_gb: 8, disk_gb: 20, gpu: None };
+        let (mac, linux) = (h.room.less_mb(size, true, 8192), h.room.less_mb(size, false, 8192));
+        assert_eq!(((mac.macos_jobs, mac.linux_jobs), (linux.macos_jobs, linux.linux_jobs)), ((Some(1), Some(2)), (Some(2), Some(1))));
+        let store = Mem::default();
+        let code = super::new_code();
+        let join = super::Join { code: code.clone(), device_hash: String::new(), machine: super::Machine::of(&machine).unwrap(), at_ms: 1_000, approved: None };
+        store.0.borrow_mut().insert(format!("hjoin:{code}"), serde_json::to_string(&join).unwrap());
+        let until = 1_000 + super::JOIN_MS;
+        assert_eq!((block_on(super::waiting(&store, until - 1)).unwrap().len(), block_on(super::waiting(&store, until)).unwrap().len()), (1, 0));
+        let approve = |now| block_on(super::approve(&store, now, serde_json::json!({ "code": code, "runner": "computers" }).to_string().as_bytes(), "me", &["computers".into()])).unwrap().status;
+        assert_eq!(approve(until), 404);
+        assert_eq!(approve(until - 1), 200);
+        let offer = super::Offer { name: "m".into(), job: "job:1".into(), work: serde_json::json!({}), cpu: 4, ram_gb: 8, disk_gb: 20, at_ms: 1_000, taken_ms: None, stop: false, counted_mb: 8192 };
+        store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&super::Host { last_ms: 10_000, ..h.clone() }).unwrap());
+        store.0.borrow_mut().insert(super::work_key("h1", "m"), serde_json::to_string(&offer).unwrap());
+        let standing = |now| block_on(super::standing(&store, now, "h1/m")).unwrap();
+        assert_eq!((standing(1_000 + super::OFFER_MS - 1), standing(1_000 + super::OFFER_MS)), (super::Standing::Fine, super::Standing::NotRun));
+    }
+
     #[test]
     fn setup_says_the_size_and_never_the_computers_name() {
         let size = super::Size { cpu: 4, ram_gb: 16, disk_gb: 60, gpu: None };
@@ -769,7 +803,7 @@ mod tests {
         let finishing = |h: &super::Host| block_on(super::finishing(&store, std::slice::from_ref(h), &spec, now, Some(true))).unwrap();
         assert!(!block_on(super::finishing(&store, &[], &spec, now, Some(true))).unwrap());
         assert!(!finishing(&host));
-        store.0.borrow_mut().insert("hwork:a:old".into(), serde_json::json!({"name":"old","job":"job:1","work":{},"cpu":4,"ram_gb":16,"disk_gb":20,"at_ms":1,"taken_ms":2,"stop":true}).to_string());
+        store.0.borrow_mut().insert("hwork:a:old".into(), serde_json::json!({"name":"old","job":"job:1","work":{},"cpu":4,"ram_gb":16,"disk_gb":20,"at_ms":1,"taken_ms":2,"stop":true,"counted_mb":16384}).to_string());
         assert!(finishing(&host));
         host.making.insert("image".into(), "downloading".into());
         assert!(!finishing(&host));
