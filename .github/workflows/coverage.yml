@@ -136,8 +136,13 @@ jobs:
       arm-shards: ${{ steps.deal.outputs.arm }}
       parts: ${{ steps.deal-all.outputs.parts }}
       programs: ${{ steps.key.outputs.programs }}
+      supercov: ${{ steps.supercov.outputs.version }}
     steps:
       - uses: actions/checkout@v6
+      # (One supercov for the whole run: a release while it runs would leave the parts' runs out of the merge, as
+      # recorded by another version.)
+      - id: supercov
+        run: echo "version=$(npm view supercov version)" >> "$GITHUB_OUTPUT"
       # (What the programs are built from: the control planes, the runner agent, the cache program and the layer
       # store, with the core they share.)
       - id: key
@@ -247,6 +252,8 @@ jobs:
   shard:
     needs: [prepare, superci]
     if: (inputs.tests || 'all') != 'all'
+    env:
+      SUPERCOV: ${{ needs.prepare.outputs.supercov }}
     name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
     # (The browser shards on GitHub's x64 runners, named directly: Chrome and KVM; the rest where the route job placed them.)
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-26.04' || fromJSON(needs.superci.outputs.runs-on).shard[matrix.leg] }}
@@ -293,7 +300,7 @@ jobs:
           .github/test-watchdog.sh 900 &
           trap 'kill $! 2>/dev/null' EXIT
           # shellcheck disable=SC2086
-          npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
+          npx -y supercov@${SUPERCOV:-latest} -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -328,6 +335,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.parts) }}
     env:
+      SUPERCOV: ${{ needs.prepare.outputs.supercov }}
       SUPERCI_BUILT: ${{ github.workspace }}
       # (superci-layers' end-to-end suite in a privileged container, measured with the rest.)
       SUPERCI_LAYERS_E2E: "1"
@@ -375,7 +383,7 @@ jobs:
           # the rest of the part goes on.)
           .github/test-watchdog.sh 900 &
           trap 'kill $! 2>/dev/null' EXIT
-          npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
+          npx -y supercov@${SUPERCOV:-latest} -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -386,10 +394,12 @@ jobs:
   # The shards' runs, as one: what the tests reach, and each file's conditions still to show.
   merge:
     name: 100% coverage
-    needs: [superci-tested, tested, shard, all]
+    needs: [superci-tested, tested, prepare, shard, all]
     # (Also when a shard was cut off at its time limit: the others' runs, merged, still say what they reach. And when
     # this code was tested already: passed at once, see `tested`.)
     if: ${{ always() && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
+    env:
+      SUPERCOV: ${{ needs.prepare.outputs.supercov }}
     runs-on: ${{ fromJSON(needs.superci-tested.outputs.runs-on).merge }}
     timeout-minutes: 20
     steps:
@@ -408,7 +418,7 @@ jobs:
           merge-multiple: true
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
-        run: npx -y supercov@latest merge
+        run: npx -y supercov@${SUPERCOV:-latest} merge
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
@@ -466,8 +476,10 @@ jobs:
         mutants-merge: superci/arch=arm64/image=ubuntu26
 
   mutation-plan:
-    needs: [merge, superci-mutants]
+    needs: [prepare, merge, superci-mutants]
     if: ${{ !cancelled() && needs.superci-mutants.result == 'success' }}
+    env:
+      SUPERCOV: ${{ needs.prepare.outputs.supercov }}
     runs-on: ${{ fromJSON(needs.superci-mutants.outputs.runs-on).mutation-plan }}
     timeout-minutes: 15
     outputs:
@@ -490,7 +502,7 @@ jobs:
           set -- --plan --json --plan-shards 96
           if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
-          npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
+          npx -y supercov@${SUPERCOV:-latest} runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
           # Keep at least half the VM disk for tools, Cargo, the switched builds and results.
           arch=x64
           mib=$(du -sm .supercov/runs | cut -f1)
@@ -514,6 +526,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.mutation-plan.outputs.matrix) }}
     env:
+      SUPERCOV: ${{ needs.prepare.outputs.supercov }}
       SUPERCI_BUILT: ${{ github.workspace }}
       SUPERCI_LAYERS_E2E: "1"
       IMAGES: mirror.gcr.io/library
@@ -556,7 +569,7 @@ jobs:
             df -h .
           fi
           code=0
-          npx -y supercov@latest runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
+          npx -y supercov@${SUPERCOV:-latest} runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
           # Preserve partial progress for a later pass if this worker ran out of time.
           if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
             for file in .supercov/runs/*/strong-mutation.json; do
@@ -564,7 +577,7 @@ jobs:
             done
           fi
           jq '.summary' "share/summary-$SHARD.json"
-          npx -y supercov@latest runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
+          npx -y supercov@${SUPERCOV:-latest} runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
           jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
           exit "$code"
       - uses: actions/upload-artifact@v4
