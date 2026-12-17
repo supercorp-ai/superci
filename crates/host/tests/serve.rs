@@ -1693,7 +1693,13 @@ fn a_macos_image_not_made_for_want_of_room_is_made_once_there_is_room() {
     let free = folder.join("free");
     std::fs::write(&free, "5").unwrap();
     let made = folder.join("made");
-    let more = { let free = free.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(800)); std::fs::write(&free, "100").unwrap() }) };
+    // (More room once the host has said the image was not made: its status says so; not after a set time, which a host
+    // slow to start under load would outlast.)
+    let more = { let (free, folder) = (free.clone(), folder.clone()); std::thread::spawn(move || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !std::fs::read_to_string(folder.join("status.json")).unwrap_or_default().contains("needs about 60 GB here while it is made") && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) }
+        std::fs::write(&free, "100").unwrap()
+    }) };
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--macos-jobs=1"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_MACOS_IMAGE", made.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
     more.join().unwrap();
     assert!(code == Some(1) && said.contains("The macOS jobs' image was not made: their image needs about 60 GB here while it is made, and 5 GB is free. Free some room") && said.contains("The macOS jobs' image is made."), "{said}");
