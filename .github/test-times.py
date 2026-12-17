@@ -3,7 +3,7 @@
 
   test-times.py merge OLD.json JUNIT.xml...   each test's time (seconds) from nextest's JUnit reports, over OLD's
   test-times.py e2e TIMES.json TESTS.txt BROWSER.txt   eight CLI shards, keeping Chrome on x64
-  test-times.py deal TIMES.json TESTS.txt N [ARM]   TESTS (a line each: its program, a tab, its name) dealt into N parts,
+  test-times.py deal TIMES.json TESTS.txt N [ARM [VM]]   TESTS (a line each: its program, a tab, its name) dealt into N parts,
                                               longest first, each to the part with the least time so far, every part
                                               with a test of each compatible program. ARM parts come last.
 
@@ -33,10 +33,10 @@ def costs(names, times):
     # parts as they come, not all dealt to whichever part is shortest when they come, as nothing would change it.)
     return {x: max(times.get(x, average), 0.1) for x in names}
 
-def spread(names, cost, n, x64_only=(), arm=0):
+def spread(names, cost, n, x64_only=(), arm=0, vm_only=(), vm=0):
     parts, totals = [[] for _ in range(n)], [0.0] * n
     for x in sorted(names, key=lambda x: (-cost[x], x)):
-        eligible = totals[:n-arm] if x in x64_only else totals
+        eligible = totals[:vm] if x in vm_only else totals[:n-arm] if x in x64_only else totals
         i = totals.index(min(eligible))
         parts[i].append(x)
         totals[i] += cost[x]
@@ -65,7 +65,7 @@ def e2e(times_path, tests_path, browser_path):
     print(f"{len(browser)} browser names on {chrome} x64 shards, {len(portable)} other names on {slots - chrome} arm64 shards", file=sys.stderr)
     json.dump(shards, sys.stdout)
 
-def deal(times_path, tests_path, n, arm=0):
+def deal(times_path, tests_path, n, arm=0, vm=0):
     try: times = json.load(open(times_path))
     except (OSError, ValueError): times = {}
     # Each line: the test program, a tab, the test's name (or the name alone).
@@ -75,6 +75,10 @@ def deal(times_path, tests_path, n, arm=0):
     cost = costs(names, times)
     if not 0 <= arm < n:
         sys.exit("At least one x64 part must run the VM tests and fault sweeps")
+    # The first `vm` parts run on machines with KVM (GitHub's x64 runners): the VM tests go there alone. The other x64
+    # parts may run where x64 is emulated, with no KVM (a Mac's x64 jobs). None: every x64 part runs them.
+    if not 0 <= vm <= n - arm:
+        sys.exit("More parts for the VM tests than x64 parts")
     # Cargo prints a program as (target/debug/deps/browser-<hash>). An exact name selects
     # every test of that name, even in a different binary. Pin the whole name to x64.
     def binary(path):
@@ -86,7 +90,8 @@ def deal(times_path, tests_path, n, arm=0):
     x64.add("a_layer_from_the_store_is_served_and_mounted_again_after_a_restart")
     # (The test kit's own check that a measured run has Chrome: ARM's runners have none.)
     x64.add("tests::a_run_that_skips_nothing_has_chrome_and_the_cloudflare_control_plane")
-    parts, totals = spread(names, cost, n, x64, arm)
+    vms = {x for prog, x in rows if binary(prog) == "vm"} if vm else set()
+    parts, totals = spread(names, cost, n, x64, arm, vms, vm)
     # Keep one test per compatible program so each part measures the same sources.
     programs = {}
     for prog, x in rows: programs.setdefault(prog, []).append(x)
@@ -96,8 +101,9 @@ def deal(times_path, tests_path, n, arm=0):
     added = 0
     for prog, tests in sorted(programs.items()):
         compatible = [x for x in tests if x not in x64]
+        anywhere = [x for x in tests if x not in vms]
         for i, part in enumerate(parts):
-            choices = compatible if i >= n - arm else tests
+            choices = compatible if i >= n - arm else anywhere if vm and i >= vm else tests
             if not choices: continue
             quickest = min(choices, key=lambda x: (cost[x], x))
             if not any(x in part for x in tests): part.append(quickest); totals[i] += cost[quickest]; added += 1
@@ -105,6 +111,8 @@ def deal(times_path, tests_path, n, arm=0):
         sys.exit("Empty part or missing test")
     if any(x64.intersection(p) for p in parts[n-arm:]):
         sys.exit("An x64 test was assigned to ARM")
+    if vm and any(vms.intersection(p) for p in parts[vm:]):
+        sys.exit("A VM test was assigned to a part without KVM")
     print(f"dealt {len(names)} tests ({sum(x in times for x in names)} timed) into {n} parts of {min(totals):.0f}–{max(totals):.0f} s ({added} quickest tests again, for each compatible program)", file=sys.stderr)
     json.dump(parts, sys.stdout)
 
