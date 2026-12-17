@@ -597,7 +597,7 @@ fn build(at: SocketAddrV4, paths: &[&str]) -> serde_json::Value {
 fn the_builder_installs_packages_with_the_images_apt_and_puts_its_resolver_back() {
     if kit().is_none() || mke2fs().is_none() { return }
     let mut files = std::collections::BTreeMap::new();
-    for program in ["sh", "mktemp", "mv", "rm", "chmod", "mkdir"] {
+    for program in ["sh", "mktemp", "mv", "rm", "chmod", "mkdir", "date", "timeout"] {
         let path = format!("/bin/{program}");
         files.insert(format!("bin/{program}"), std::fs::read(&path).unwrap());
         let libraries = Command::new("ldd").arg(&path).output().unwrap();
