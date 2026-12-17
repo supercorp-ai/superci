@@ -19,4 +19,4 @@ def runner_command(jit, fail=None, check=None, sandbox=None):
         name = "check"
     if hook:
         hook += f" && chmod 755 /tmp/superci-{name}.sh && export ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-{name}.sh || exit 1\n"
-    return ["bash", "-c", setup + hook + 'exec /home/runner/run.sh --jitconfig "$1"', "superci", jit, fail or check or ""]
+    return ["bash", "-c", setup + hook + 'export LANG="${LANG:-C.UTF-8}"\nexec /home/runner/run.sh --jitconfig "$1"', "superci", jit, fail or check or ""]

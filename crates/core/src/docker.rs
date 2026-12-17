@@ -135,7 +135,7 @@ const FULL_IMAGE: &str = r#"full_image() {
   }
   local hook=""
   if up; then
-    exec sudo chroot $root /usr/bin/sudo -u runner -H bash -c 'while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; v=${v#\"}; v=${v%\"}; case "$k" in ""|[0-9]*|*[!A-Za-z0-9_]*) ;; *) [ "$k" != "$l" ] && export "$k=$v" ;; esac; done < /etc/environment; [ -n "$1" ] && export ACTIONS_RUNNER_HOOK_JOB_STARTED=$1; cd /opt/actions-runner && exec ./run.sh --jitconfig "$0"' "$SUPERCI_JIT" "$hook"
+    exec sudo chroot $root /usr/bin/sudo -u runner -H bash -c 'while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; v=${v#\"}; v=${v%\"}; case "$k" in ""|[0-9]*|*[!A-Za-z0-9_]*) ;; *) [ "$k" != "$l" ] && export "$k=$v" ;; esac; done < /etc/environment; export LANG="${LANG:-C.UTF-8}"; [ -n "$1" ] && export ACTIONS_RUNNER_HOOK_JOB_STARTED=$1; cd /opt/actions-runner && exec ./run.sh --jitconfig "$0"' "$SUPERCI_JIT" "$hook"
   fi
   sudo umount -R -l $root >/dev/null 2>&1; sudo umount -l $img/lower >/dev/null 2>&1
   sudo kill "$(cat /tmp/image-reader.pid 2>/dev/null)" >/dev/null 2>&1; sudo umount -l $img/file >/dev/null 2>&1
@@ -163,6 +163,9 @@ elif [ -n "$SUPERCI_CHECK" ]; then echo "$SUPERCI_CHECK" | base64 -d > /tmp/supe
 unset SUPERCI_CHECK
 printf '%s' "$SUPERCI_DOCKER" | sudo tee /usr/local/bin/docker >/dev/null && sudo chmod 755 /usr/local/bin/docker
 unset SUPERCI_DOCKER
+# (UTF-8 as on GitHub's runners, whose machines set it: a container starts with no locale, and Ruby, Python and
+# others then read files as ASCII. A step's own LANG or LC_ALL still wins.)
+export LANG="${LANG:-C.UTF-8}"
 exec /home/runner/run.sh --jitconfig "$SUPERCI_JIT""#;
 
 #[cfg(all(test, unix))]

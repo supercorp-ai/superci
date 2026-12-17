@@ -3056,6 +3056,8 @@ fn cloudflare_runners_get_githubs_full_image_by_its_address_when_set() {
     let start = superci_core::docker::start();
     assert!(start.contains(r#"[ -n "$SUPERCI_IMAGE" ] && [ -z "$SUPERCI_FAIL" ] && full_image"#) && start.contains("reader-x86_64") && start.contains("mount -t overlay"));
     assert!(start.find("full_image()").unwrap() < start.find(r#"exec /home/runner/run.sh --jitconfig "$SUPERCI_JIT""#).unwrap(), "the plain start stays, after it");
+    // UTF-8 as on GitHub's runners, unless the job's environment says otherwise: both ways the runner starts.
+    assert!(start.contains("export LANG=\"${LANG:-C.UTF-8}\"\nexec /home/runner/run.sh --jitconfig") && start.contains("done < /etc/environment; export LANG=\"${LANG:-C.UTF-8}\";"));
     // What the address pins is checked before anything of it runs: the index against the address, the reader
     // program against the index. An image that cannot be had fails the job saying so, not a job in the small image.
     let at = |what: &str| start.find(what).unwrap_or_else(|| panic!("{what}"));
