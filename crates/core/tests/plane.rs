@@ -10930,6 +10930,13 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     let computers = Config { routing: Routing { order: vec![Pool::of("office")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
     queue_run(&computers, 23, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4");
     assert_eq!((out(), route(23)["routes"][1]["note"].as_str()), (serde_json::json!({ "a": "superci/cpu=4", "b": "superci/cpu=4" }), Some("office had no room: it waits at office")), "{}", route(23));
+    // A computer whose VMs give memory back (a Mac's): each job counted at half the 16 GB it asks for, so two in its
+    // 16 GB; the third goes on.
+    store.0.borrow_mut().insert("host:h1".into(), serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "mac", "os": "macos", "arch": "x64", "cpus": 15, "memory_mb": 24576, "version": "0.25.0" },
+        "key_hash": "x", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
+        "room": { "jobs": 4, "cpus": 12, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "grows": true } }).to_string());
+    queue_run(&config, 61, "acme/app", "a: superci/cpu=4\nb: superci/cpu=4\nc: superci/cpu=4");
+    assert_eq!(out(), serde_json::json!({ "a": "superci/cpu=4", "b": "superci/cpu=4", "c": "blacksmith-4vcpu-ubuntu-2404" }), "{}", route(61));
     config.routing.order.remove(0);
     // GitHub handing the runner no job: the route fails, its runner taken out.
     never.set(true);
