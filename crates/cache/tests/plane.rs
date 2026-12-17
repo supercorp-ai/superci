@@ -301,7 +301,8 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     // of another run.
     let token = |scp: &str| GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "ac": r#"[{"Scope":"refs/heads/main","Permission":3}]"#, "scp": scp, "exp": 4_102_444_800u64 }));
     let (build, test, other) = (token("Actions.GenericRead:x Actions.Results:4b1c-run:9a1-build"), token("Actions.Results:4b1c-run:9a2-test"), token("Actions.Results:77aa-run:1-job"));
-    let artifacts = |t: &str, op: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
+    let artifacts = |t: &str, op: &str, mut body: serde_json::Value| -> (u16, serde_json::Value) {
+        if body.get("workflow_job_run_backend_id").is_none() { body["workflow_job_run_backend_id"] = serde_json::json!("9a1-build"); }
         let (status, _, b) = call(port, "POST", &format!("/twirp/github.actions.results.api.v1.ArtifactService/{op}"), &[("authorization", &format!("Bearer {t}")), ("content-type", "application/json")], body.to_string().as_bytes());
         (status, serde_json::from_slice(&b).unwrap_or_default())
     };
@@ -335,6 +336,12 @@ fn a_github_jobs_artifact_goes_to_github_and_a_copy_stays_for_the_runs_later_job
     let local = path(got["signed_url"].as_str().unwrap()).expect("the copy here");
     assert_eq!(call(port, "GET", &local, &[], b"").2, b"the tests, compiled");
     assert_eq!(asked("GetSignedArtifactURL"), 1);
+    // A rerun can leave two artifacts with the same name. GitHub knows which one was selected.
+    for producer in [Some("another-attempt"), None] {
+        let (_, selected) = artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "tests", "workflow_job_run_backend_id": producer }));
+        assert!(selected["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{selected}");
+    }
+    assert!(path(artifacts(&test, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" })).1["signed_url"].as_str().unwrap()).is_some());
     // Another run's job: from GitHub. The run's list: GitHub's.
     let (_, theirs) = artifacts(&other, "GetSignedArtifactURL", serde_json::json!({ "name": "tests" }));
     assert!(theirs["signed_url"].as_str().unwrap().ends_with("/blob/github"), "{theirs}");
