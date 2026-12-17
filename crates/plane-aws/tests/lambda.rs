@@ -111,8 +111,15 @@ fn url_event(method: &str, path: &str, headers: Value, body: &str) -> Value {
 }
 
 fn item(aws: &Aws, key: &str) -> Option<String> {
-    let p = key.split(':').next().unwrap();
-    aws.items.lock().unwrap().get(&(TABLE.to_string(), p.to_string(), key.to_string())).and_then(|i| i["v"]["S"].as_str().map(str::to_string))
+    aws.items.lock().unwrap().get(&(TABLE.to_string(), part(key), key.to_string())).and_then(|i| i["v"]["S"].as_str().map(str::to_string))
+}
+
+/// The partition the function keeps a key in: its kind, and for a job one of sixteen shards (FNV-1a of the key).
+fn part(key: &str) -> String {
+    let kind = key.split(':').next().unwrap();
+    if kind != "job" { return kind.to_string() }
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("job.{}", hash % 16)
 }
 
 fn aws() -> Aws {
@@ -322,7 +329,7 @@ fn a_batch_read_dynamodb_never_processes_is_read_key_by_key() {
     let (id, (body, signature)) = github.queue("tests", "superci/cpu=2", now_ms());
     let event = url_event("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": signature, "content-type": "application/json" }), &String::from_utf8(body).unwrap());
     assert_eq!(runtime.invoke(event).1["statusCode"].as_u64(), Some(202));
-    let unprocessed = json!({ "Responses": { TABLE: [] }, "UnprocessedKeys": { TABLE: { "Keys": [{ "p": { "S": "job" }, "k": { "S": format!("job:{id}") } }] } } });
+    let unprocessed = json!({ "Responses": { TABLE: [] }, "UnprocessedKeys": { TABLE: { "Keys": [{ "p": { "S": part(&format!("job:{id}")) }, "k": { "S": format!("job:{id}") } }] } } });
     aws.fail("DynamoDB_20120810.BatchGetItem", 200, &unprocessed.to_string(), None);
     let began = Instant::now();
     assert_eq!(runtime.invoke(json!({ "superci": "sweep" })).1, json!({ "swept": true }));
