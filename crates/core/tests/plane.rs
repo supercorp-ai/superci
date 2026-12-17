@@ -1970,6 +1970,29 @@ fn a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_r
     assert!(ops.get() < 40 * 30, "{} store operations for 40 jobs waiting", ops.get());
 }
 
+/// A job's event reads the live jobs once, however often its launch weighs them (its place, limits, quotas, spot
+/// endings): each was a read of every live job, and with many at once that was the most read partition of a table.
+#[test]
+fn a_jobs_event_reads_the_live_jobs_once() {
+    let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: Some(30), monthly_usd: None, free: None }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    for id in 1..=20 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
+    // (Its indexes made, as a sweep makes them.)
+    block_on(plane.alarm()).unwrap();
+    let lists = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let counted = lists.clone();
+    store.meddling(move |op, k, _| if op == "list" && k == "live:" { counted.set(counted.get() + 1) });
+    block_on(plane.handle(job_event("queued", 21, "acme/app", None)));
+    assert_eq!((lists.get(), job(&store, 21)["state"].as_str()), (1, Some("launched")));
+    // The next request reads them again, its own write among them.
+    block_on(plane.handle(job_event("queued", 22, "acme/app", None)));
+    assert_eq!(lists.get(), 2);
+}
+
 #[test]
 fn limits_make_jobs_wait_or_move_down_the_order() {
     let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
