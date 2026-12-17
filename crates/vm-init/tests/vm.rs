@@ -580,7 +580,7 @@ fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(Socket
     let root = disk_root(&dir, &mke2fs);
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
     let at = layers(here, served);
-    let (image, own) = (disk(&dir, "image.raw", 64), disk(&dir, "own.raw", 64));
+    let (image, own) = (disk(&dir, "image.raw", 256), disk(&dir, "own.raw", 64));
     let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0, bare: false, rosetta: None });
     network.stack.stop();
