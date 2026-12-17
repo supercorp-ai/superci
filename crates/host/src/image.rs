@@ -152,7 +152,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         if !file.exists() {
             let says = format!("Pulling {reference}: layer {} of {all}", i + 1);
             eprintln!("{says} ({} MB).", l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
-            fetch(&mut reg, &says, &d, l["size"].as_u64().unwrap_or(0), &file)?;
+            fetch(&mut reg, reference, &says, &d, l["size"].as_u64().unwrap_or(0), &file)?;
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
@@ -189,10 +189,10 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
     Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, codeql: None, boot: false })
 }
 
-/// A layer fetched into `file`, checked by its digest `d`; how far it is said after each part, after `says` (which
-/// layer of which image), for a big layer's minutes.
-fn fetch(reg: &mut Registry, says: &str, d: &str, size: u64, file: &Path) -> Result<(), String> {
-    let what = format!("{says}: {d}");
+/// A layer of `reference` fetched into `file`, checked by its digest `d`; how far it is said after each part, after
+/// `says` (which layer of which image), for a big layer's minutes.
+fn fetch(reg: &mut Registry, reference: &str, says: &str, d: &str, size: u64, file: &Path) -> Result<(), String> {
+    let what = format!("{reference}: layer {d}");
     let part = file.with_extension("part");
     // (One writer at a time: a maker left running by a host that restarted goes on appending to the part, so this
     // one waits for it, and takes what it kept when it is done.)
