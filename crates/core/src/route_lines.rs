@@ -105,7 +105,7 @@ pub fn jobs(yaml: &str, base: &str) -> Vec<Job> {
         } else if let Some((_, runs_on)) = current.as_mut() {
             let Some((k, rest)) = key(l) else { continue };
             // (The job's own keys, one level in: a step's `runs-on` is no such thing.)
-            let own = lines[at + 1..i].iter().rev().find(|p| !p.trim().is_empty() && !p.trim_start().starts_with('#') && indent(p) < n).is_some_and(|p| indent(p) == ji);
+            let own = lines[..i].iter().rev().find(|p| !p.trim().is_empty() && !p.trim_start().starts_with('#') && indent(p) < n).is_some_and(|p| indent(p) == ji);
             if own && k == "runs-on" { *runs_on = Some((i, rest.split(" #").next().unwrap_or_default().trim().to_string())) }
         }
     }
@@ -120,8 +120,8 @@ fn route(value: &str, base: &str) -> Route {
     if let Some((key, fallback)) = read_variable(value) {
         return [fallback.as_str(), key.as_str()].into_iter().find_map(|l| routable(l, base)).unwrap_or(Route::Other { runs_on: value.trim().to_string() })
     }
+    // (An expression or a list is no label: neither reads as one.)
     let v = unquote(value);
-    if v.contains("${{") || v.starts_with('[') { return Route::Other { runs_on: v.to_string() } }
     routable(v, base).unwrap_or(Route::Other { runs_on: v.to_string() })
 }
 
@@ -197,6 +197,8 @@ mod tests {
         assert!(jobs(FILE.replace("jobs:", "steps:").as_str(), "superci").is_empty());
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ''\n", "superci")[0].route, Route::Other { runs_on: String::new() });
         assert_eq!(jobs("jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n", "superci")[0].route, Route::Other { runs_on: "${{ matrix.os }}".into() });
+        // (A label with an expression in it, or a list of one: left as written.)
+        for v in ["superci/cpu=${{ matrix.cpu }}", "[superci]"] { assert_eq!(jobs(&format!("jobs:\n  a:\n    runs-on: {v}\n"), "superci")[0].route, Route::Other { runs_on: v.into() }, "{v}") }
         // Blank lines and comments between a job's keys; a key deeper in (a matrix's) is not the job's; a job whose
         // key is no key, and its lines, are none.
         let odd = "jobs:\n\n  a:\n    # c\n\n    strategy:\n      runs-on: nested\n    runs-on: real\n    steps:\n      - plain\n  b c:\n    runs-on: x\n";
