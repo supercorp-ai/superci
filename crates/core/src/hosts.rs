@@ -561,7 +561,7 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
             let mut work = work;
             if work["jit"].is_string() {
                 let script = work["script"].as_str().unwrap_or_default().to_string();
-                work["script"] = with_setup_info(&script, size, macos).into();
+                work["script"] = with_setup_info(&script, &h.machine.name, size, macos).into();
             }
             let offer = Offer { name: name.to_string(), job: job.to_string(), work, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb: mb };
             store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;
@@ -572,10 +572,14 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     Ok(None)
 }
 
-/// Only after taking its room is the size known. The computer's name stays out: a job's log may be public.
-fn with_setup_info(script: &str, size: Size, macos: bool) -> String {
+/// Only after taking its room is the size known. The computer is said by its name (as it joined: anyone who can read
+/// the job's log sees it), kept to letters, digits and plain marks for the shell and the log; "your computer" when
+/// none is left.
+fn with_setup_info(script: &str, name: &str, size: Size, macos: bool) -> String {
     let root = if macos { "/Users/runner/actions-runner" } else { "/home/runner" };
-    let setup = format!("(root={root}; machine='your computer, {} CPU, {} GB'\n{})\n", size.cpu, size.ram_gb, crate::github::SETUP_INFO);
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || " ._()+@-".contains(*c)).take(64).collect();
+    let name = match name.trim() { "" => "your computer", n => n };
+    let setup = format!("(root={root}; machine='{name}, {} CPU, {} GB'\n{})\n", size.cpu, size.ram_gb, crate::github::SETUP_INFO);
     script.replacen("#!/bin/bash\n", &format!("#!/bin/bash\n{setup}"), 1)
 }
 
@@ -779,12 +783,15 @@ mod tests {
     }
 
     #[test]
-    fn setup_says_the_size_and_never_the_computers_name() {
+    fn setup_says_the_computers_name_and_the_size() {
         let size = super::Size { cpu: 4, ram_gb: 16, disk_gb: 60, gpu: None };
         let script = "#!/bin/bash\nrun\n";
-        let linux = super::with_setup_info(script, size, false);
-        assert!(linux.contains("root=/home/runner; machine='your computer, 4 CPU, 16 GB'") && linux.ends_with("\nrun\n"));
-        assert!(super::with_setup_info(script, size, true).contains("root=/Users/runner/actions-runner;"));
+        let linux = super::with_setup_info(script, "MacBook Pro (8)", size, false);
+        assert!(linux.contains("root=/home/runner; machine='MacBook Pro (8), 4 CPU, 16 GB'") && linux.ends_with("\nrun\n"));
+        assert!(super::with_setup_info(script, "Mac", size, true).contains("root=/Users/runner/actions-runner;"));
+        // (What would end the shell's quotes or the log's JSON left out; none left: said as "your computer".)
+        assert!(super::with_setup_info(script, "Dom's \"box\"\\ büro_1+@x", size, false).contains("machine='Doms box büro_1+@x, 4 CPU"));
+        assert!(super::with_setup_info(script, " '\"\\ ", size, false).contains("machine='your computer, 4 CPU"));
     }
 
     #[test]
