@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+- On your computers, a job's **Machine** group in **Set up job** names the computer that ran it, as it joined: `MacBook Pro (8), 4 CPU, 16 GB` where it said `your computer, 4 CPU, 16 GB`. With several computers in a CI, a slow job's log now says which one it was. Anyone who can read the job's log sees the name. Thanks @nathanpalmer for making the case (#122).
+
 ## 0.25.2 — 2026-12-17
 - Jobs read and write text as UTF-8 by default, as on GitHub's runners (`LANG=C.UTF-8`): on your computers' Linux VMs, Cloudflare and Modal a job started with no locale, so Ruby, Python and others read files as ASCII, and a Ruby regular expression on UTF-8 text failed with `ArgumentError`. AWS already had it. A step's own `LANG` or `LC_ALL` still wins. Thanks @nathanpalmer for finding it and writing the fix for computers (#162).
 - After a job is re-run, downloading an artifact gets the one GitHub's client asked for. Two artifacts of one name could then be in a run, and the copy SuperCI keeps near your machines was given for either, so the download failed its digest check. Now the copy is given only to a request for the job that made it; anything else gets GitHub's. Thanks @nathanpalmer for tracing it and writing the fix (#163).
