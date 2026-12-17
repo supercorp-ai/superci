@@ -83,19 +83,22 @@ struct Room: Decodable {
     let job_cpus: Int
     let job_memory_mb: Int
     let github_sizing: Bool?
+    let grows: Bool?
     let free_disk_gb: Int?
     let notes: [String]?
 
     // The host has already taken running VMs, free disk and the slot limit into account.
-    private var capacity: Capacity {
+    private var capacity: Capacity { capacity(grows: grows == true) }
+    private func capacity(grows: Bool) -> Capacity {
         Capacity(slots: jobs, available: Resources(cpus: cpus, memoryGB: memory_mb / 1024),
-                 perJob: Resources(cpus: job_cpus, memoryGB: job_memory_mb / 1024))
+                 perJob: Resources(cpus: job_cpus, memoryGB: job_memory_mb / 1024), grows: grows)
     }
     var linuxCount: Int { min(linux_jobs ?? jobs, capacity.jobs) }
     func githubCount(publicRepo: Bool) -> Int {
         min(linux_jobs ?? jobs, capacity.githubJobs(publicRepo: publicRepo))
     }
-    var macCount: Int? { macos_jobs.map { min($0, capacity.jobs) } }
+    // (A macOS VM keeps all it is given.)
+    var macCount: Int? { macos_jobs.map { min($0, capacity(grows: false).jobs) } }
 }
 
 /// A CI this Mac joined: its control plane, this Mac's id and runner there, and whether it answers (on, off).
@@ -215,18 +218,24 @@ struct Capacity {
     let slots: Int
     let available: Resources
     let perJob: Resources
+    /// Whether its Linux VMs give back the memory their jobs don't use (a Mac's do): then a job is counted at half the
+    /// memory it gets, as the control plane counts one whose runs never said their peak (`Room::counted_mb` in
+    /// crates/core/src/hosts.rs). Each job still gets all of it.
+    var grows = false
+
+    private func counted(_ memoryGB: Int) -> Int { grows ? max(1, memoryGB / 2) : memoryGB }
 
     // Match Host::capacity in crates/core/src/hosts.rs. Never divide the budget among all slots.
     var standard: Resources { Resources(cpus: min(4, perJob.cpus), memoryGB: min(16, perJob.memoryGB)) }
     var jobs: Int {
         guard standard.cpus > 0, standard.memoryGB > 0 else { return 0 }
-        return min(slots, available.cpus / standard.cpus, available.memoryGB / standard.memoryGB)
+        return min(slots, available.cpus / standard.cpus, available.memoryGB / counted(standard.memoryGB))
     }
     func githubJobs(publicRepo: Bool) -> Int {
         let cpu = publicRepo ? 4 : 2
         let ram = 4 * cpu
         guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
-        return min(slots, available.cpus / cpu, available.memoryGB / ram)
+        return min(slots, available.cpus / cpu, available.memoryGB / counted(ram))
     }
     // Upper bounds for jobs with explicit resource requests, which can differ in size.
     var peak: Resources {
@@ -259,7 +268,7 @@ struct Settings: Equatable {
         let space = min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)
         let slots = min(jobs, max(0, space) / linuxDiskGB)
         // Even a custom request needs at least one CPU and one GB per VM.
-        return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB))
+        return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB), grows: true)
     }
 
     mutating func allowPublicJob(on machine: Resources) {

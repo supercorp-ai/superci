@@ -150,8 +150,9 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         if !kind.contains("gzip") { return Err(format!("{reference}: a layer of {kind}, not gzip")) }
         let file = blobs.join(d.replace(':', "-"));
         if !file.exists() {
-            eprintln!("Pulling {reference}: layer {} of {all} ({} MB).", i + 1, l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
-            fetch(&mut reg, reference, &d, l["size"].as_u64().unwrap_or(0), &file)?;
+            let says = format!("Pulling {reference}: layer {} of {all}", i + 1);
+            eprintln!("{says} ({} MB).", l["size"].as_u64().unwrap_or(0).div_ceil(1 << 20));
+            fetch(&mut reg, &says, &d, l["size"].as_u64().unwrap_or(0), &file)?;
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
@@ -188,10 +189,16 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
     Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, codeql: None, boot: false })
 }
 
-/// A layer fetched into `file`, checked by its digest `d`.
-fn fetch(reg: &mut Registry, reference: &str, d: &str, size: u64, file: &Path) -> Result<(), String> {
-    let what = format!("{reference}: layer {d}");
+/// A layer fetched into `file`, checked by its digest `d`; how far it is said after each part, after `says` (which
+/// layer of which image), for a big layer's minutes.
+fn fetch(reg: &mut Registry, says: &str, d: &str, size: u64, file: &Path) -> Result<(), String> {
+    let what = format!("{says}: {d}");
     let part = file.with_extension("part");
+    // (One writer at a time: a maker left running by a host that restarted goes on appending to the part, so this
+    // one waits for it, and takes what it kept when it is done.)
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(file.with_extension("lock")).step().map_err(|e| e.to_string())?;
+    lock.lock().step().map_err(|e| e.to_string())?;
+    if file.exists() { return Ok(()) }
     // (Tries in a row that brought nothing: after the third, the layer is not got.)
     let mut failed = 0;
     loop {
@@ -215,7 +222,7 @@ fn fetch(reg: &mut Registry, reference: &str, d: &str, size: u64, file: &Path) -
         let now = std::fs::metadata(&part).map_or(0, |m| m.len());
         match got {
             Ok(true) => break,
-            Ok(false) => failed = 0,
+            Ok(false) => { failed = 0; eprintln!("{says}, {} of {} MB.", now >> 20, size.div_ceil(1 << 20)) }
             Err(e) if now > have => { failed = 0; eprintln!("  ({e}: going on from {} MB)", now >> 20) }
             Err(e) => { failed += 1; if failed == 3 { return Err(e) } std::thread::sleep(std::time::Duration::from_secs(1)) }
         }

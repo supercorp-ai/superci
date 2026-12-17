@@ -1493,7 +1493,7 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let (code, said) = disk(&reg, &folder, &app);
     assert!(cut.load(std::sync::atomic::Ordering::SeqCst), "{said}");
     assert_eq!(ranges.lock().unwrap()[..2], ["bytes=0-8".to_string(), "bytes=4-8".to_string()], "{said}");
-    assert!(said.contains("going on from 0 MB"), "{said}");
+    assert!(said.contains("going on from 0 MB") && said.contains("Pulling reg.example/acme/app:1: layer 1 of 1, 0 of 1 MB."), "{said}");
     assert!(code == Some(1) && said.contains("Pulling reg.example/acme/app:1.") && said.contains("Pulling ghcr.io/actions/actions-runner:latest.")
         && said.contains("Unpacking 4 layers in a VM.") && said.contains("the image's disk was not made"), "{said}");
     // (No disk; GitHub's kernel beside where it would be, the builder's too.)
@@ -1505,6 +1505,26 @@ fn an_images_layers_are_pulled_checked_by_their_digests_and_a_disk_not_made_is_s
     let manifests: Vec<Route> = images().into_iter().filter(|r| !r.0.contains("/blobs/")).collect();
     let (_, said) = disk(&registry(manifests, None, ""), &folder, &app);
     assert!(said.contains("Unpacking 4 layers in a VM."), "{said}");
+    // A layer another maker is writing (one a host left running when it restarted): waited for, and what it kept
+    // taken, not fetched again (this registry has none of it).
+    let waits = temp("waits");
+    let blob = waits.join("blobs").join(sha(b"layer one").replace(':', "-"));
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    let other = std::fs::File::create(blob.with_extension("lock")).unwrap();
+    other.lock().unwrap();
+    let no_layer: Vec<Route> = images().into_iter().filter(|r| r.0 != format!("/v2/acme/app/blobs/{}", sha(b"layer one"))).collect();
+    let (folder_arg, kit_arg) = (format!("--folder={}", waits.display()), format!("--kit={}", kit.display()));
+    let mut maker = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &folder_arg, &kit_arg]).args(app).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere")
+        .envs(ubuntu().iter().map(|(k, v)| (*k, v.as_str()))).env("SUPERCI_HOST_REGISTRY", registry(no_layer, None, "")).env("SUPERCI_HOST_FREE", &free)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(maker.stderr.take().unwrap())).map_while(Result::ok);
+    let mut said = String::new();
+    for line in lines.by_ref() { said += &line; said += "\n"; if line.contains("layer 1 of 1 (1 MB)") { break } }
+    std::fs::write(&blob, b"layer one").unwrap();
+    drop(other);
+    said.extend(lines.map(|l| l + "\n"));
+    maker.wait().unwrap();
+    assert!(said.contains("Unpacking 4 layers in a VM.") && !said.contains("came as"), "{said}");
     // From a registry that gives a layer whole when a part is asked for: taken whole.
     let whole = changed_routes(images(), &|r: &mut Route| if r.0.contains("/blobs/") { r.2 = "accept-ranges: none\r\n".into() });
     let (_, said) = disk(&registry(whole, None, ""), &temp("whole"), &app);
