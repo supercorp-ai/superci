@@ -735,7 +735,7 @@ mod tests {
             "id": "h1", "runner": "computers", "machine": machine, "key_hash": "", "by": "", "joined_ms": 1, "last_ms": 1_000,
             "room": { "jobs": 3, "cpus": 12, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20, "macos_jobs": 2, "linux_jobs": 2 }
         })).unwrap();
-        assert_eq!((h.on(1_000 + super::ON_MS - 1), h.on(1_000 + super::ON_MS)), (true, false));
+        assert_eq!((h.on(1_000 + 60_000 - 1), h.on(1_000 + 60_000)), (true, false));
         let size = super::Size { cpu: 4, ram_gb: 8, disk_gb: 20, gpu: None };
         let (mac, linux) = (h.room.less_mb(size, true, 8192), h.room.less_mb(size, false, 8192));
         assert_eq!(((mac.macos_jobs, mac.linux_jobs), (linux.macos_jobs, linux.linux_jobs)), ((Some(1), Some(2)), (Some(2), Some(1))));
@@ -743,7 +743,7 @@ mod tests {
         let code = super::new_code();
         let join = super::Join { code: code.clone(), device_hash: String::new(), machine: super::Machine::of(&machine).unwrap(), at_ms: 1_000, approved: None };
         store.0.borrow_mut().insert(format!("hjoin:{code}"), serde_json::to_string(&join).unwrap());
-        let until = 1_000 + super::JOIN_MS;
+        let until = 1_000 + 10 * 60_000;
         assert_eq!((block_on(super::waiting(&store, until - 1)).unwrap().len(), block_on(super::waiting(&store, until)).unwrap().len()), (1, 0));
         let approve = |now| block_on(super::approve(&store, now, serde_json::json!({ "code": code, "runner": "computers" }).to_string().as_bytes(), "me", &["computers".into()])).unwrap().status;
         assert_eq!(approve(until), 404);
@@ -752,7 +752,7 @@ mod tests {
         store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&super::Host { last_ms: 10_000, ..h.clone() }).unwrap());
         store.0.borrow_mut().insert(super::work_key("h1", "m"), serde_json::to_string(&offer).unwrap());
         let standing = |now| block_on(super::standing(&store, now, "h1/m")).unwrap();
-        assert_eq!((standing(1_000 + super::OFFER_MS - 1), standing(1_000 + super::OFFER_MS)), (super::Standing::Fine, super::Standing::NotRun));
+        assert_eq!((standing(1_000 + 15_000 - 1), standing(1_000 + 15_000)), (super::Standing::Fine, super::Standing::NotRun));
     }
 
     #[test]

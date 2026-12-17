@@ -3187,8 +3187,12 @@ impl<'a> ControlPlane<'a> {
 
     /// The GitHub App a job's event came through (jobs from before there could be several: the first), and the
     /// account its runners register with.
-    fn app_of(&self, j: &Job) -> Option<&App> {
-        match j.app_id { Some(id) => self.config.apps().find(|a| a.id == id), None => self.config.app.as_ref() }
+    fn app_of(&self, j: &Job) -> Option<&App> { self.app_by_id(j.app_id) }
+
+    /// The App of a job or a route, by the one GitHub sent it through (one this control plane no longer has: none);
+    /// the first, for one kept without it.
+    pub(super) fn app_by_id(&self, id: Option<u64>) -> Option<&App> {
+        match id { Some(id) => self.config.apps().find(|a| a.id == id), None => self.config.app.as_ref() }
     }
 
     /// Which runners can take a GitHub job: those with its label, in its organization (in its repository, for a person's).
