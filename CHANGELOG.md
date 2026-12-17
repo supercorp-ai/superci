@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.25.1 — 2026-12-17
 - A job that GitHub holds back from every runner (an environment's required reviewers, or its wait timer) waits with no machine and gets one once GitHub queues it. Before, the machine started for it was ended as unused after its runner waited, and the job was marked failed and never started again, though GitHub ran it once approved. GitHub's note that it holds the job ends a machine already up for it at once, not at the next look. Thanks @ag-andesite for finding it and writing the fix (#118).
 - An AWS control plane spreads its jobs over sixteen partitions of its table. All were in one, which DynamoDB serves at most 3,000 reads a second: every webhook and sweep reads each live job, so with many short jobs at once (a pull request's checks across a stack of them) reads were throttled and jobs waited. Jobs already kept are read where they are and moved a few hundred at each sweep. A control plane rolled back to an earlier version does not see the jobs kept in the new partitions until it is updated again. Each webhook also reads the live jobs once, where a launch read them up to four times. Thanks @ag-andesite for tracing the throttling and writing the shards (#119).
 - A GitHub job's **Set up job** log says where SuperCI ran it, in a **Machine** group as GitHub's own runners have: `AWS c7i.xlarge, us-east-1`, `Cloudflare, 4 CPU, 12 GB`, `Modal, 2 CPU, 8 GB`, `Modal Functions` or `your computer, 4 CPU, 16 GB` (never the computer's name), and the CPU the job sees. Thanks @nathanpalmer, who wrote it (#122).
