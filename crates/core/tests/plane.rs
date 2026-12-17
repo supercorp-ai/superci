@@ -965,6 +965,11 @@ fn a_waiting_note_holds_only_a_job_whose_machine_waits_for_it() {
     unchanged("seen in progress", &|j| j["seen_in_progress"] = true.into());
     unchanged("its machine still being made", &|j| j["state"] = "launching".into());
     unchanged("an App no longer here", &|j| j["app_id"] = 999.into());
+    // Still waiting for room, no machine yet: held, so it gets none until GitHub queues it.
+    store.0.borrow_mut().insert("job:7".into(), launched.clone());
+    changed(&store, |j| j["state"] = "waiting".into());
+    block_on(plane.handle(webhook("waiting", None)));
+    assert_eq!((stops(), job(&store, 7)["held_by_github"].as_bool(), job(&store, 7)["state"].as_str()), (0, Some(true), Some("waiting")));
     // (An action of no meaning here: nothing.)
     store.0.borrow_mut().insert("job:7".into(), launched.clone());
     block_on(plane.handle(webhook("requested", None)));
