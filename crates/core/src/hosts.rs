@@ -147,8 +147,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     /// The Ubuntu its Linux jobs' image is (`ubuntu26`, `ubuntu24`, or both for an image of one's own); none said (a
     /// superci-host from before it said so): 24.04, its image then.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub images: Option<Vec<String>>,
-    /// Its Linux VMs give back the memory their jobs do not use (a Mac's balloon): a job whose runs used less than it
-    /// asks for is counted at what they used, with room to grow (`grown_mb`). (The job still sees all it asked for.)
+    /// Its Linux VMs give back the memory their jobs do not use (a Mac's balloon): a job is counted at what its runs
+    /// used, with room to grow (`grown_mb`), else at half what it asks for; the computer's next report says what its
+    /// VMs keep now, and a Mac short of memory takes no further job. (The job still sees all it asked for.)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool,
     /// A Mac with Apple silicon that takes x64 Linux jobs too, run by Rosetta (their disk made).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool }
@@ -166,12 +167,15 @@ impl Room {
             && r.images.as_ref().is_none_or(|i| (1..=2).contains(&i.len()) && i.iter().all(|i| i == "ubuntu24" || i == "ubuntu26"))).then_some(r)
     }
     /// The memory a machine of `size` is counted at here (MB): all it asks for; on a computer whose Linux VMs give
-    /// memory back, what its job's last runs used with room to grow, when they said and it is less.
+    /// memory back, what its job's last runs used with room to grow when they said, else half (a VM starts small and
+    /// grows as its job uses memory: what it keeps then is in the computer's next report), at most all.
     pub fn counted_mb(&self, size: Size, macos: bool, peak_mb: Option<u64>) -> u64 {
         let asked = size.ram_gb as u64 * 1024;
-        match peak_mb { Some(p) if self.grows && !macos => asked.min(grown_mb(p)), _ => asked }
+        if !self.grows || macos { return asked }
+        peak_mb.map_or(asked / 2, grown_mb).min(asked)
     }
     /// Whether a machine of `size` starts in it now (a macOS one: a macOS VM's room too).
+    #[cfg(test)]
     fn takes(&self, size: Size, macos: bool) -> bool { self.takes_mb(size, macos, size.ram_gb as u64 * 1024) }
     /// The same, counted at `mb` of memory.
     fn takes_mb(&self, size: Size, macos: bool, mb: u64) -> bool {
@@ -180,6 +184,7 @@ impl Room {
             && if macos { self.macos_jobs.unwrap_or(0) >= 1 } else { self.linux_jobs.is_none_or(|l| l >= 1) }
     }
     /// What is left once a machine of `size` is in it.
+    #[cfg(test)]
     fn less(&self, size: Size, macos: bool) -> Room { self.less_mb(size, macos, size.ram_gb as u64 * 1024) }
     /// The same, counted at `mb` of memory.
     fn less_mb(&self, size: Size, macos: bool, mb: u64) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - mb, macos_jobs: self.macos_jobs.map(|m| m - macos as u32),
@@ -461,7 +466,11 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
 pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
     let macos = spec.os() == "macos";
     for h in hosts.iter_mut().filter(|h| h.on(now)) {
-        if let Ok(size) = h.fit_job(spec, public) { if h.room.takes(size, macos) { h.room = h.room.less(size, macos); return true } }
+        if let Ok(size) = h.fit_job(spec, public) {
+            // (Counted as an offer counts a job whose runs never said: see `Room::counted_mb`.)
+            let mb = h.room.counted_mb(size, macos, None);
+            if h.room.takes_mb(size, macos, mb) { h.room = h.room.less_mb(size, macos, mb); return true }
+        }
     }
     false
 }
@@ -480,14 +489,15 @@ pub fn no_room(runner: &str, hosts: &[Host], spec: &Spec, now: u64, public: Opti
     let [(host, size)] = choices.as_slice() else { return generic };
     let room = &host.room;
     let mac = spec.os() == "macos";
-    if room.takes(*size, mac) { return generic }
+    let needed = room.counted_mb(*size, mac, None);
+    if room.takes_mb(*size, mac, needed) { return generic }
     let disk = room.disk_budget.map(|d| {
         let need = if mac { d.macos_gb } else { u64::from(size.disk_gb) };
         format!(" · {} GB disk available, {need} GB needed", d.left_gb)
     }).unwrap_or_default();
     let slots = if mac { room.macos_jobs.unwrap_or(0) } else { room.linux_jobs.unwrap_or(room.jobs) };
-    format!("{generic}. {} · free slots {} · {} CPUs and {} MB available · needed {} CPUs and {} MB{disk}",
-        host.machine.name, slots.min(room.jobs), room.cpus, room.memory_mb, size.cpu, size.ram_gb * 1024)
+    format!("{generic}. {} · free slots {} · {} CPUs and {} MB available · needed {} CPUs and {needed} MB{disk}",
+        host.machine.name, slots.min(room.jobs), room.cpus, room.memory_mb, size.cpu)
 }
 
 /// No delay for a free computer, an image still being made, or a busy VM that has not been told to stop.
@@ -495,7 +505,8 @@ pub async fn finishing(store: &dyn Store, hosts: &[Host], spec: &Spec, now: u64,
     let mut pending = Vec::new();
     for h in hosts.iter().filter(|h| h.on(now)) {
         let Ok(size) = h.fit_job(spec, public) else { continue };
-        if h.room.takes(size, spec.os() == "macos") { return Ok(false) }
+        let macos = spec.os() == "macos";
+        if h.room.takes_mb(size, macos, h.room.counted_mb(size, macos, None)) { return Ok(false) }
         if spec.os() == "linux" && h.making.is_empty() && now.saturating_sub(h.last_ms) <= 2 * ASK_S * 1000 {
             pending.extend(h.running.iter().map(|name| work_key(&h.id, name)));
         }
@@ -648,6 +659,8 @@ mod tests {
         // (A macOS job on a Mac whose Linux VMs give memory back: its own VM keeps all it asks for.)
         room.grows = true;
         assert_eq!((room.counted_mb(size, true, Some(1000)), room.counted_mb(size, false, Some(1000))), (4096, 3548));
+        // (Its runs never said: half; they used more than it asks for: all.)
+        assert_eq!((room.counted_mb(size, false, None), room.counted_mb(size, false, Some(9000))), (2048, 4096));
     }
 
     #[test]
@@ -673,6 +686,10 @@ mod tests {
         let generic = "No computer in computers had room for this job";
         assert_eq!(note(&[], &spec), generic);
         assert!(note(&[h.clone()], &spec).contains("12288 MB available · needed 4 CPUs and 16384 MB"));
+        // (A computer whose VMs give memory back: what such a job is counted at.)
+        let mut growing = h.clone();
+        (growing.room.grows, growing.room.memory_mb) = (true, 6000);
+        assert!(note(&[growing], &spec).contains("6000 MB available · needed 4 CPUs and 8192 MB"));
         let mut available = h.clone();
         available.room.memory_mb = 16384;
         assert_eq!(note(&[available.clone()], &spec), generic);

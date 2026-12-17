@@ -5284,7 +5284,7 @@ impl<'a> ControlPlane<'a> {
                         let recent = if hosts.len() > 1 { self.newest_jobs(32).await.unwrap_or_default() } else { Vec::new() };
                         let times = crate::hosts::durations(job, &recent);
                         // (What its last runs used of their memory: on a computer whose VMs give memory back, it is
-                        // counted at that, so more jobs run at once there.)
+                        // counted at that, else at half what it asks for, so more jobs run at once there.)
                         let peak = crate::history::memory_peak(self.store, &job.repo, &job.workflow, &job.name).await?;
                         match crate::hosts::offer(self.store, self.clock.now_ms(), &place, &spec, &name, &key, told, public, &times, peak).await? {
                             Some((host, computer, size)) => {

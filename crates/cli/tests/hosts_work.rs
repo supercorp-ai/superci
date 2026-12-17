@@ -530,19 +530,21 @@ fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fi
     }
 }
 
-/// A computer whose VMs give back the memory their jobs do not use (a Mac's, `grows`): a job whose last runs used less
-/// than it asks for is counted at what they used, half again and 2 GB, so more run at once; one whose runs never said,
-/// or on a computer whose VMs keep all they are given, at all it asks for.
+/// A computer whose VMs give back the memory their jobs do not use (a Mac's, `grows`): a job whose runs never said is
+/// counted at half what it asks for, one whose last runs used less at what they used, half again and 2 GB, so more run
+/// at once; on a computer whose VMs keep all they are given, at all it asks for.
 #[test]
 fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
     let served = with_order(&["computers"]);
     let (key, _) = joined(&served, "arm64");
-    let grows = json!({ "jobs": 3, "cpus": 12, "memory_mb": 9000, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "grows": true });
+    let grows = json!({ "jobs": 3, "cpus": 12, "memory_mb": 12000, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "grows": true });
     hello(&served, &key, grows.clone(), &[]);
-    // (Its runs never said: all 16 GB, more than is free.)
+    // (Its runs never said: half its 16 GB, 8 GB, so one in 12000 MB and the next waits.)
     let first = queued(&served, "superci/arch=arm64");
-    assert_eq!(job(&served, first)["error"], "waiting: computers has no computer with room for it now");
-    // Its last run's VM said it used 1000 MB at most: counted at 3548 MB, two at once in 9000 MB.
+    let second = queued(&served, "superci/arch=arm64");
+    assert_eq!(job(&served, first)["cloud"], "computers", "{}", job(&served, first));
+    assert_eq!(job(&served, second)["error"], "waiting: computers has no computer with room for it now");
+    // Its last run's VM said it used 1000 MB at most: counted at 3548 MB, so it fits in what is left.
     let j = job(&served, first);
     let at = superci_core::history::prefix(j["repo"].as_str().unwrap(), j["workflow"].as_str().unwrap(), j["name"].as_str().unwrap());
     {
@@ -551,12 +553,12 @@ fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
         m.insert("peak:900".into(), "1000".into());
     }
     served.upkeep();
-    let second = queued(&served, "superci/arch=arm64");
     let third = queued(&served, "superci/arch=arm64");
-    assert!(job(&served, first)["cloud"] == "computers" && job(&served, second)["cloud"] == "computers", "{}", job(&served, first));
+    assert_eq!(job(&served, second)["cloud"], "computers", "{}", job(&served, second));
     assert_eq!(job(&served, third)["error"], "waiting: computers has no computer with room for it now");
-    let counted: Vec<Value> = served.store.under("hwork:").into_iter().map(|(_, o)| o["counted_mb"].clone()).collect();
-    assert_eq!(counted, [json!(3548), json!(3548)]);
+    let mut counted: Vec<Value> = served.store.under("hwork:").into_iter().map(|(_, o)| o["counted_mb"].clone()).collect();
+    counted.sort_by_key(|c| c.as_u64());
+    assert_eq!(counted, [json!(3548), json!(8192)]);
     // (Taken by the computer, counted the same.)
     assert_eq!(hello(&served, &key, grows.clone(), &[])["work"].as_array().map(Vec::len), Some(2));
     // A computer whose VMs keep all they are given: the same job at all it asks for.
