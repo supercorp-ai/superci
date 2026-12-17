@@ -556,9 +556,8 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
             let counted_mb = (mb < size.ram_gb as u64 * 1024).then_some(mb);
             let mut work = work;
             if work["jit"].is_string() {
-                if let Some(script) = work["script"].as_str() {
-                    work["script"] = with_setup_info(script, size, macos).into();
-                }
+                let script = work["script"].as_str().unwrap_or_default().to_string();
+                work["script"] = with_setup_info(&script, size, macos).into();
             }
             let offer = Offer { name: name.to_string(), job: job.to_string(), work, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, at_ms: now, taken_ms: None, stop: false, counted_mb };
             store.put_until(&work_key(&h.id, name), crate::io::json(&offer), now + WORK_KEPT_MS).await?;

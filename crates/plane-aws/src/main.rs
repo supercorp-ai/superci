@@ -119,7 +119,12 @@ impl Dynamo<'_> {
     }
     /// A record still in an old partition: which, and its value.
     async fn get_old(&self, key: &str) -> io::Result<Option<(&'static str, String)>> {
-        for p in self.old(key).await? {
+        let parts = self.old(key).await?;
+        self.get_old_in(&parts, key).await
+    }
+    /// The same, in these old partitions.
+    async fn get_old_in(&self, parts: &[&'static str], key: &str) -> io::Result<Option<(&'static str, String)>> {
+        for &p in parts {
             let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.old_key(p, key), "ConsistentRead": true })).await?;
             if let Some(found) = v["Item"]["v"]["S"].as_str() { return Ok(Some((p, found.to_string()))) }
         }
@@ -128,8 +133,9 @@ impl Dynamo<'_> {
     /// The same, then the key's own partition read again while records may still be moved: a record moved between
     /// the two reads is there, and is newer than one still in an older partition.
     async fn get_old_or_moved(&self, key: &str) -> io::Result<Option<String>> {
-        let old = self.get_old(key).await?.map(|(_, v)| v);
-        if self.old(key).await?.is_empty() { return Ok(old) }
+        let parts = self.old(key).await?;
+        if parts.is_empty() { return Ok(None) }
+        let old = self.get_old_in(&parts, key).await?.map(|(_, v)| v);
         let v = self.call("GetItem", json!({ "TableName": self.table, "Key": self.key(key), "ConsistentRead": true })).await?;
         Ok(v["Item"]["v"]["S"].as_str().map(str::to_string).or(old))
     }
@@ -180,8 +186,9 @@ impl Store for Dynamo<'_> {
     async fn list(&self, prefix: &str) -> io::Result<Vec<(String, String)>> {
         let mut out = std::collections::BTreeMap::new();
         for p in self.old(prefix).await?.into_iter().rev() { out.extend(self.query(p, prefix, None).await?) }
-        let parts = if sharded(prefix) { (0..JOB_SHARDS).map(|s| format!("job.{s}")).collect() } else { vec![part(prefix)] };
-        for p in parts { out.extend(self.query(&p, prefix, None).await?) }
+        // (A job's in each shard; another kind's in its own partition.)
+        for s in 0..if sharded(prefix) { JOB_SHARDS } else { 0 } { out.extend(self.query(&format!("job.{s}"), prefix, None).await?) }
+        if !sharded(prefix) { out.extend(self.query(&part(prefix), prefix, None).await?) }
         Ok(out.into_iter().collect())
     }
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> {
@@ -240,8 +247,7 @@ impl Store for Dynamo<'_> {
     /// its newer record.
     async fn migrate(&self, budget: usize) -> io::Result<bool> {
         let old = self.old("job:").await?;
-        if old.is_empty() { return Ok(true) }
-        for p in old {
+        for &p in &old {
             let v = self.call("Query", json!({ "TableName": self.table, "KeyConditionExpression": "p = :p", "ExpressionAttributeValues": { ":p": { "S": p } }, "Limit": budget.max(1), "ConsistentRead": true })).await?;
             let items = v["Items"].as_array().cloned().unwrap_or_default();
             for item in &items {
@@ -253,8 +259,11 @@ impl Store for Dynamo<'_> {
             }
             if !items.is_empty() || !v["LastEvaluatedKey"].is_null() { return Ok(false) }
         }
-        self.put(LAYOUT, "kinds shards".into()).await?;
-        self.old.set(Some((false, false)));
+        // (Said once, when the last was moved: a layout said already is left as it is.)
+        if !old.is_empty() {
+            self.put(LAYOUT, "kinds shards".into()).await?;
+            self.old.set(Some((false, false)));
+        }
         Ok(true)
     }
 }
@@ -722,6 +731,24 @@ mod tests {
         assert!(block_on(s.migrate(10)).unwrap(), "nothing of an earlier layout");
     }
 
+    /// Another kind's last records, in a table whose records were all moved: read from its own partition backwards,
+    /// page after page until there are enough, given in the key's order; the layout not said again.
+    #[test]
+    fn the_last_records_of_a_kind_are_read_backwards_from_its_partition() {
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds shards" } }));
+        let s = store(&fake);
+        for i in 1..=5 { block_on(s.put(&format!("rline:t:{i}"), i.to_string())).unwrap() }
+        fake.calls.replace(0);
+        assert_eq!(block_on(s.list_last("rline:t:", 3)).unwrap().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["rline:t:3", "rline:t:4", "rline:t:5"]);
+        assert_eq!(*fake.calls.borrow(), 3, "where the layout is, then two pages of one partition");
+        assert_eq!(block_on(s.list("rline:")).unwrap().len(), 5);
+        assert_eq!(block_on(s.get("rline:t:9")).unwrap(), None);
+        fake.calls.replace(0);
+        assert!(block_on(s.migrate(10)).unwrap());
+        assert_eq!(*fake.calls.borrow(), 0, "nothing to move, the layout said already");
+    }
+
     #[test]
     fn jobs_in_the_one_partition_before_are_read_there_and_moved_to_their_shards() {
         let fake = FakeDynamo::default();
@@ -791,6 +818,8 @@ mod tests {
         keep(block_on(s().put_until("rline:t:1", "lines".into(), 1_790_000_000_000)));
         for _ in 0..4 { keep(block_on(s().migrate(2)).map(|_| ())) }
         keep(block_on(s().list_last("job:", 2)).map(|_| ()));
+        keep(block_on(s().list_last("rline:", 2)).map(|_| ()));
+        keep(block_on(s().get("rline:t:9")).map(|_| ()));
         errors
     }
 
@@ -828,6 +857,11 @@ mod tests {
         assert_eq!(block_on(s.get_many(&["job:0".into()])).unwrap(), [None]);
         assert!(!block_on(s.migrate(5)).unwrap() || fake.items.borrow().contains_key(&("layout".to_string(), "layout".to_string())));
         assert_eq!(block_on(s.list_last("job:", 0)).unwrap(), vec![]);
+        // (In a table whose records were all moved: a batch's item with no value is not a record either.)
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds shards" } }));
+        fake.items.borrow_mut().insert((part("job:0"), "job:0".into()), json!({ "p": { "S": part("job:0") }, "k": { "S": "job:0" } }));
+        assert_eq!(block_on(store(&fake).get_many(&["job:0".into()])).unwrap(), [None]);
         // A page that says nothing, more after it.
         let fake = FakeDynamo::default();
         fake.items.borrow_mut().insert(("s".into(), "job:1".into()), json!({ "p": { "S": "s" }, "k": { "S": "job:1" }, "v": { "S": "one" } }));
