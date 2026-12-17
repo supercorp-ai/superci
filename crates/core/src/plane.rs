@@ -7707,7 +7707,8 @@ impl<'a> ControlPlane<'a> {
                             return Ok(Response::json(&serde_json::json!({ "ok": true, "urls": urls })))
                         }
                         let pieces: Vec<(String, u64)> = body["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_u64()?))).collect();
-                        let done = cache::finish(self.store, &at, &entry, pieces).await?;
+                        let producer = body["producer"].as_str().filter(|id| !id.is_empty()).map(str::to_string);
+                        let done = cache::finish_with(self.store, &at, &entry, pieces, producer).await?;
                         Ok(Response::json(&serde_json::json!({ "ok": true, "size": done.size })))
                     }
                     "copy-get" => {
@@ -7718,7 +7719,7 @@ impl<'a> ControlPlane<'a> {
                         let _ = cache::used(self.store, &hit, now).await;
                         let prefix = hit.entry.prefix(&access.ns);
                         let pieces = hit.entry.pieces.iter().map(|(p, size)| Ok(serde_json::json!({ "url": link("GET", &hit.entry.region, &format!("{prefix}/{p}"))?, "size": size }))).collect::<Result<Vec<_>>>()?;
-                        Ok(Response::json(&serde_json::json!({ "ok": true, "size": hit.entry.size, "pieces": pieces })))
+                        Ok(Response::json(&serde_json::json!({ "ok": true, "size": hit.entry.size, "producer": hit.entry.meta, "pieces": pieces })))
                     }
                     // Deleted at GitHub: the copy goes too (its pieces by the folder's or the bucket's own age rule).
                     _ => {

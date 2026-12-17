@@ -440,7 +440,7 @@ impl State {
                     (200, Some(pieces), None) => {
                         let size: u64 = pieces.iter().map(|(_, s)| s).sum();
                         let list: Vec<Value> = pieces.iter().map(|(n, s)| json!([n, s])).collect();
-                        match self.plane("copy-finish", json!({ "token": token, "name": name, "pieces": list })) {
+                        match self.plane("copy-finish", json!({ "token": token, "name": name, "producer": field(asked, "workflow_job_run_backend_id"), "pieces": list })) {
                             Ok((200, _)) => {
                                 eprintln!("artifact {name}: at GitHub, and kept here, {} in {:.1} s", mb(size), began.elapsed().as_secs_f64());
                                 self.tell(token, "artifact", "write", &name, size, began.elapsed().as_millis() as u64);
@@ -460,6 +460,9 @@ impl State {
                 let reply = Response::bytes(status, &kind, body);
                 let Some(theirs) = said["signed_url"].as_str().filter(|_| status == 200) else { return Ok(reply) };
                 let Ok((200, v)) = self.plane("copy-get", json!({ "token": token, "name": name })) else { return Ok(reply) };
+                // A rerun may have another artifact of this name. Only serve the job GitHub's client selected.
+                let producer = field(asked, "workflow_job_run_backend_id");
+                if producer.is_empty() || v["producer"] != producer.as_str() { return Ok(reply) }
                 let pieces: Vec<(String, u64)> = v["pieces"].as_array().into_iter().flatten().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
                 if let Err(e) = self.whole(&pieces) {
                     eprintln!("artifact {name}: the copy here is not whole ({e}), GitHub's");
