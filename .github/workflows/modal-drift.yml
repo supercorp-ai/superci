@@ -18,8 +18,16 @@ permissions:
   contents: read
 
 jobs:
+  # Where it runs: the Mac while it has room, else GitHub's own runners (Supercorp CI's order); a fork's, GitHub's.
+  superci:
+    uses: ./.github/workflows/route.yml
+    with:
+      jobs: |
+        drift: superci/arch=arm64
+
   drift:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}
+    needs: superci
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).drift }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
