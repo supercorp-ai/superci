@@ -178,9 +178,15 @@ impl<'a> ControlPlane<'a> {
 
     /// Takes a route's runner out at GitHub (it keeps an idle just-in-time runner registered).
     async fn route_unregister(&self, r: &Route) {
-        let (Some(id), Some(app)) = (r.runner_id, r.app_id.and_then(|id| self.config.apps().find(|a| a.id == id)).or(self.config.app.as_ref())) else { return };
+        let (Some(id), Some(app)) = (r.runner_id, self.route_app(r)) else { return };
         // (Not taken out, it is gone with GitHub's own sweep of idle just-in-time runners.)
         let _: Result<()> = async { github::delete_runner(self.http, &app.api(), &self.installation_token(app, r.installation_id).await?, &Self::owner_of(app), &r.repo, id).await }.await;
+    }
+
+    /// A route's App: the one GitHub sent it through (one this control plane no longer has: none); the first, for a
+    /// route kept without one.
+    fn route_app(&self, r: &Route) -> Option<&App> {
+        match r.app_id { Some(id) => self.config.apps().find(|a| a.id == id), None => self.config.app.as_ref() }
     }
 
     fn route_step(&self, r: &mut Route, what: &str) { r.steps.push((what.to_string(), self.clock.now_ms().saturating_sub(r.at_ms))) }
@@ -191,7 +197,7 @@ impl<'a> ControlPlane<'a> {
         if r.state != "queued" { return Ok(()) }
         r.state = "taking".into();
         put_json(self.store, key, &r).await?;
-        let app = match r.app_id.and_then(|id| self.config.apps().find(|a| a.id == id)).or(self.config.app.as_ref()) { Some(a) => a, None => return Ok(()) };
+        let Some(app) = self.route_app(&r) else { return Ok(()) };
         let owner = Self::owner_of(app);
         let taken: Result<()> = async {
             let token = self.installation_token(app, r.installation_id).await?;
@@ -353,7 +359,7 @@ impl<'a> ControlPlane<'a> {
                 // (A runner service: the jobs it runs at once, as GitHub tells of them, and those the route gave it.)
                 Runner::Carrier(v, _) => {
                     let given = room.given.get(row).copied().unwrap_or(0);
-                    if let Some(max) = self.config.routing.pool(row).and_then(|p| p.max_jobs).filter(|_| given > 0) {
+                    if let Some(max) = self.config.routing.pool(row).and_then(|p| p.max_jobs) {
                         if self.vendor_running(repo, v).await.unwrap_or(0) + given >= max { full.push(format!("{} runs {max} at once", v.name)); continue }
                     }
                     room.given.insert(row.clone(), given + 1);

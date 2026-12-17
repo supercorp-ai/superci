@@ -10186,6 +10186,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     // (Held against it from GitHub's word that it is queued, before it begins; begun, kept two days at most.)
     run(&config, vendor_job("queued", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
     assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| l.contains(r#""started_ms":null"#) || !l.contains("started_ms")));
+    assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
     run(&config, vendor_job("in_progress", 501, "acme/app", "blacksmith-2vcpu-ubuntu-2404", 0));
     assert!(store.0.borrow().get("vendor-live:acme:blacksmith:501").is_some_and(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|l| l["started_ms"].is_u64())));
     assert_eq!(store.3.borrow().get("vendor-live:acme:blacksmith:501"), Some(&(1_790_000_000_000 + 2 * 86_400_000)));
@@ -10507,9 +10508,15 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     assert_eq!(ask(&token("acme/app/.github/workflows/superci.yml@refs/heads/release/1"), key).status, 200);
     assert_eq!(local("refs/heads/missing")["cloud"], "cloudflare");
     assert_eq!(local("refs/heads/invalid")["cloud"], "cloudflare");
+    // (With no row after it: no carrier on the branch, or one GitHub will not dispatch, said with what to do.)
+    let alone = Config { routing: Routing { order: vec![Pool::of("groundbox")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
+    for branch in ["missing", "invalid"] {
+        let j = start(&alone, "superci/cpu=4", serde_json::json!({ "ref": format!("refs/heads/{branch}") }));
+        assert!(j.to_string().contains(&format!("acme/app needs .github/workflows/superci.yml on {branch} and its default branch")), "{j}");
+    }
     assert_eq!(local("refs/tags/v1")["cloud"], "cloudflare");
     assert_eq!(local("refs/heads/")["cloud"], "cloudflare");
-    assert_eq!(refs().len(), before + 4);
+    assert_eq!(refs().len(), before + 6);
     // Groundbox out of room (its jobs waiting without starting): SuperCI's own runners.
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
     assert_eq!(start(&config, "superci/cpu=4", serde_json::json!({}))["cloud"], "cloudflare");
@@ -10523,9 +10530,16 @@ fn a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_i
     let month = superci_core::plane::month_of(1_790_000_000_000);
     assert_eq!(start(&config, "superci/cpu=4", serde_json::json!({}))["usd_per_hour"].as_f64(), Some(0.0));
     let paying = |w: &str| Config { routing: Routing { order: vec![Pool { free: Some(false), ..Pool::of(w) }, Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
-    store.0.borrow_mut().insert(format!("vendor-used:acme:groundbox:{month}:x"), "1000000".into());
+    // (Its 3,000 minutes used to the last; or 2,990 used with a job running, held at an hour's: both past them, at
+    // its price, $0.007 a minute.)
+    store.0.borrow_mut().insert(format!("vendor-used:acme:groundbox:{month}:x"), "3000".into());
     let j = start(&paying("groundbox"), "superci/cpu=4", serde_json::json!({}));
-    assert!(j["cloud"] == "groundbox" && j["usd_per_hour"].as_f64().is_some_and(|u| u > 0.0), "{j}");
+    assert!(j["cloud"] == "groundbox" && j["usd_per_hour"].as_f64().is_some_and(|u| (u - 0.42).abs() < 1e-9), "{j}");
+    store.0.borrow_mut().insert(format!("vendor-used:acme:groundbox:{month}:x"), "2990".into());
+    store.0.borrow_mut().insert("vendor-live:acme:groundbox:901".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
+    let j = start(&paying("groundbox"), "superci/cpu=4", serde_json::json!({}));
+    assert!(j["cloud"] == "groundbox" && j["usd_per_hour"].as_f64().is_some_and(|u| (u - 0.42).abs() < 1e-9), "{j}");
+    store.0.borrow_mut().remove("vendor-live:acme:groundbox:901");
     store.0.borrow_mut().remove(&format!("vendor-used:acme:groundbox:{month}:x"));
     // GitHub's own machines past its minutes: its price for a private repository; nothing for a public one.
     store.0.borrow_mut().insert(format!("vendor-billed:acme:{month}"), "3000.0".into());
@@ -10735,6 +10749,13 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     assert_eq!((done["conclusion"].as_str(), done["planId"].as_str(), done["jobId"].as_str()), (Some("succeeded"), Some("a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba"), Some("20a7bc8d-af51-5fc6-b111-22ae73feea32")), "{done}");
     assert_eq!(out(), serde_json::json!({ "build": "blacksmith-4vcpu-ubuntu-2404" }));
     let r = route(1);
+    // (Kept a week from its end, each step's time said; its runner's token asked with its assertion made now.)
+    assert_eq!((store.3.borrow().get("route:1").copied(), r.get("tries"), r["steps"].as_array().map(|s| s.iter().map(|s| s[0].as_str().unwrap_or_default()).collect::<Vec<_>>())),
+        (Some(1_790_000_000_000 + 7 * 86_400_000), None, Some(vec!["registered", "token", "session", "message", "acquired", "completed"])), "{r}");
+    let form = clouds.0.calls.borrow().iter().find(|c| c.1.contains("/oauth2/token")).map(|c| c.2.clone()).unwrap();
+    let jwt = form.split("client_assertion=").nth(1).unwrap().to_string();
+    let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1).unwrap()).unwrap()).unwrap();
+    assert_eq!((claims["iat"].as_u64(), claims["exp"].as_u64()), (Some(1_790_000_000), Some(1_790_000_300)), "{claims}");
     assert_eq!((r["state"].as_str(), &r["routes"]), (Some("routed"), &serde_json::json!([{ "job": "build", "asked": "superci/cpu=4", "routed": "blacksmith-4vcpu-ubuntu-2404", "place": "blacksmith" }])), "{r}");
     assert!(!store.0.borrow().contains_key("job:1") && !store.0.borrow().contains_key("route-live:1") && deletes() == 1 && store.3.borrow().contains_key("route:1"), "kept a week, no longer live");
     // (Its token asked for as the runner asks, a form; the broker asked as the runner asks, its session and version
@@ -10914,12 +10935,37 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     queue_run(&config, 20, "acme/gone-public", "build: superci");
     assert!(route(20)["routes"][0]["place"] == "github" && route(20)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("not known")), "{}", route(20));
     *repo.borrow_mut() = "acme/app".into();
+    // (Its run as the job GitHub handed over says it, public, whatever the event said: GitHub's own runner, as for a
+    // public repository's run not known to be from itself.)
+    private.set(false);
+    queue_run(&own_only, 48, "acme/app", "build: superci");
+    assert_eq!(route(48)["routes"][0]["place"], "github", "{}", route(48));
     private.set(true);
+    // What GitHub said of the job kept with it: its name, its workflow's, when it was made.
+    route_lists("build: superci/cpu=4");
+    let payload = serde_json::json!({ "action": "queued", "workflow_job": { "id": 62, "run_id": 3, "labels": ["superci/route"], "name": "superci", "workflow_name": "CI", "created_at": "2026-09-21T13:46:00Z" },
+        "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
+    let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+    run(&config, Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload));
+    let r = route(62);
+    assert_eq!((r["name"].as_str(), r["workflow"].as_str(), r["queued_ms"].as_u64(), r["label"].as_str(), r["installation_id"].as_u64()), (Some("superci"), Some("CI"), Some(1_789_998_360_000), Some("superci/route"), Some(42)), "{r}");
+    // The latest runner's version read once for six hours: not again a moment before they end; again at their end.
+    let latest = || calls("/releases/latest");
+    let read_ago = |ago: u64| { store.0.borrow_mut().insert("route_version".into(), serde_json::json!(["2.300.0", 1_790_000_000_000u64 - ago]).to_string()); };
+    read_ago(6 * 3_600_000 - 1);
+    let n = latest();
+    queue_run(&config, 63, "acme/app", "build: superci");
+    assert_eq!(latest(), n);
+    read_ago(6 * 3_600_000);
+    queue_run(&config, 64, "acme/app", "build: superci");
+    assert_eq!(latest(), n + 1);
     // A queue's rules: a repository pinned elsewhere, or a run its rules do not take, gets the label asked for back,
     // and SuperCI's own path says why.
     config.records.queues = vec![superci_core::plane::Queue { name: "vendor".into(), order: vec!["blacksmith".into()], allow: superci_core::plane::Allow { repos: vec!["acme/other".into()], ..Default::default() }, ..Default::default() }];
     queue_run(&config, 21, "acme/app", "build: superci/queue=vendor");
     assert_eq!((out(), route(21)["routes"][0]["note"].is_string()), (serde_json::json!({ "build": "superci/queue=vendor" }), true), "{}", route(21));
+    // (Its run asked for with a token of the route's own installation: GitHub has no such run here, and that is said.)
+    assert!(route(21)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("could not read its run from GitHub (GitHub GET /repos/acme/app/actions/runs/3")), "{}", route(21));
     let open = superci_core::plane::Allow { forks: true, ..Default::default() };
     config.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["blacksmith".into(), "cloudflare".into()], allow: open.clone(), ..Default::default() },
         superci_core::plane::Queue { name: "eu".into(), order: vec!["cloudflare".into()], pins: vec!["acme/*".into()], allow: open, ..Default::default() }];
@@ -11002,6 +11048,8 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &after, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(labelled("queued", 24, "acme/app", None, "superci/route")));
     assert_eq!((route(24)["state"].as_str(), after.1.borrow().clone()), (Some("queued"), vec!["route 24".to_string()]));
+    // (Live for the sweep a week at most.)
+    assert_eq!(store.3.borrow().get("route-live:24"), Some(&(1_790_000_000_000 + 7 * 86_400_000)));
     block_on(plane.later(&format!("{PLANE_URL}/webhook"), "route 24")).unwrap();
     assert_eq!(route(24)["state"], "routed");
     // (Left twice: taken once.)

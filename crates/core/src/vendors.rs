@@ -189,18 +189,26 @@ pub fn past_free_usd(v: &Vendor, plan: &str, used: f64, usd: f64) -> f64 {
     }
 }
 
+/// Whether a vendor may be given a job now, or what decides it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Room {
+    /// Decided: yes or no, whatever the CI spent there.
+    Decided(bool),
+    /// While what the CI's jobs there cost past the free amount and what its running jobs could still cost stay
+    /// under this budget (USD a month).
+    Budget(f64),
+}
+
 /// Whether a vendor may be given a job now: never while its jobs stall; while its free minutes cover its running
 /// jobs (`running`, in its minutes); free only, while it stops by itself at its free amount (a trial, a credit);
-/// else while what the CI's jobs there cost past the free amount (`past`) and what its running jobs could still
-/// cost (`running_usd`) stay under `budget` (none: no limit).
-#[allow(clippy::too_many_arguments)]
-pub fn room(v: &Vendor, plan: &str, used: f64, running: f64, stalled: bool, free_only: bool, budget: Option<f64>, past: f64, running_usd: f64) -> bool {
-    if stalled { return false }
+/// else by its `budget` (none: no limit). (What it cost is read only when the budget decides.)
+pub fn room(v: &Vendor, plan: &str, used: f64, running: f64, stalled: bool, free_only: bool, budget: Option<f64>) -> Room {
+    if stalled { return Room::Decided(false) }
     match minutes_left(v, plan, used) {
-        Some(left) if left - running > 0.0 => true,
-        None if free_only => true,
-        _ if free_only => false,
-        _ => budget.is_none_or(|b| past + running_usd < b),
+        Some(left) if left - running > 0.0 => Room::Decided(true),
+        None if free_only => Room::Decided(true),
+        _ if free_only => Room::Decided(false),
+        _ => budget.map_or(Room::Decided(true), Room::Budget),
     }
 }
 
@@ -321,20 +329,21 @@ mod tests {
         assert_eq!([past_free_usd(bs, "free", 2000.0, 8.0), past_free_usd(bs, "free", 4000.0, 16.0), past_free_usd(celesto, "free", 0.0, 7.5), past_free_usd(celesto, "free", 0.0, 3.0), past_free_usd(ns, "free", 0.0, 2.0)],
             [0.0, 4.0, 2.5, 0.0, 2.0]);
         assert_eq!(past_free_usd(monk, "free", 6000.0, 24.0), 4.0);
+        let has = |r: Room, past: f64, running_usd: f64| match r { Room::Decided(d) => d, Room::Budget(b) => past + running_usd < b };
         // Never while its jobs stall; while its free minutes cover what runs, whatever its spend.
-        assert!(!room(bs, "free", 0.0, 0.0, true, false, None, 0.0, 0.0));
-        assert!(room(bs, "free", 2000.0, 60.0, false, true, Some(1.0), 99.0, 9.0));
+        assert!(!has(room(bs, "free", 0.0, 0.0, true, false, None), 0.0, 0.0));
+        assert!(has(room(bs, "free", 2000.0, 60.0, false, true, Some(1.0)), 99.0, 9.0));
         // Free only: one that stops by itself may; one counted by minutes, past them, may not.
-        assert!(room(ns, "free", 0.0, 0.0, false, true, None, 0.0, 0.0));
-        assert!(!room(bs, "free", 2990.0, 60.0, false, true, None, 0.0, 0.0));
+        assert!(has(room(ns, "free", 0.0, 0.0, false, true, None), 0.0, 0.0));
+        assert!(!has(room(bs, "free", 2990.0, 60.0, false, true, None), 0.0, 0.0));
         // Past them: while what it cost and what runs stay under the budget; no budget, always.
-        assert!(room(bs, "free", 3100.0, 60.0, false, false, Some(10.0), 2.0, 0.24));
-        assert!(!room(bs, "free", 3100.0, 60.0, false, false, Some(10.0), 9.9, 0.24));
-        assert!(room(ns, "free", 0.0, 0.0, false, false, None, 500.0, 1.0));
+        assert!(has(room(bs, "free", 3100.0, 60.0, false, false, Some(10.0)), 2.0, 0.24));
+        assert!(!has(room(bs, "free", 3100.0, 60.0, false, false, Some(10.0)), 9.9, 0.24));
+        assert!(has(room(ns, "free", 0.0, 0.0, false, false, None), 500.0, 1.0));
         // One that stops by itself, given an amount: held to it as any other (not free only), at it as past it.
-        assert!(room(ns, "free", 0.0, 0.0, false, false, Some(10.0), 2.0, 1.0));
-        assert!(!room(ns, "free", 0.0, 0.0, false, false, Some(10.0), 9.5, 1.0));
-        assert!(!room(ns, "free", 0.0, 0.0, false, false, Some(10.0), 9.0, 1.0));
+        assert!(has(room(ns, "free", 0.0, 0.0, false, false, Some(10.0)), 2.0, 1.0));
+        assert!(!has(room(ns, "free", 0.0, 0.0, false, false, Some(10.0)), 9.5, 1.0));
+        assert!(!has(room(ns, "free", 0.0, 0.0, false, false, Some(10.0)), 9.0, 1.0));
     }
 
     #[test]

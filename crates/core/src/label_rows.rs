@@ -303,9 +303,10 @@ impl<'a> ControlPlane<'a> {
         // (Unset: a runner service is free only.)
         let (free_only, budget) = self.config.routing.pool(v.word).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
         // (What the CI spent past the free amount is read only when that is what decides.)
-        let free = vendors::minutes_left(v, plan, u.used).is_some_and(|left| left - u.running > 0.0);
-        let past = if free || free_only || u.stalled || budget.is_none() { 0.0 } else { self.vendor_past_free(v).await? };
-        Ok(vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, past, u.running_usd))
+        Ok(match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget) {
+            vendors::Room::Decided(d) => d,
+            vendors::Room::Budget(b) => self.vendor_past_free(v).await? + u.running_usd < b,
+        })
     }
 
     /// How many of a repository's owner's jobs a vendor has queued or running, as GitHub told of them: for its row's
