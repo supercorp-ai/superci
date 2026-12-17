@@ -19,10 +19,19 @@ env:
   # (How the twins are made: a newer one makes them again for each image.)
   TWINS: "3"
 jobs:
+  # Where the jobs that need no GitHub machine run: the Mac while it has room, else GitHub's own runners (Supercorp
+  # CI's order). (A copy reads GitHub's own runner image: GitHub's runners, named directly.)
+  superci:
+    uses: ./.github/workflows/route.yml
+    with:
+      jobs: |
+        twin-tools: superci/arch=arm64/image=ubuntu26
+        name: { runs-on: superci, count: 2 }
   # The twins' own programs, for arm64: the handler binfmt runs for a marked x64 file, the preload the twins run with,
-  # the rustc twin. (Built on GitHub's arm64 runner, natively.)
+  # the rustc twin. (Built on arm64, natively.)
   twin-tools:
-    runs-on: ubuntu-26.04-arm
+    needs: superci
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).twin-tools }}
     timeout-minutes: 20
     permissions: { contents: read }
     steps:
@@ -108,8 +117,8 @@ jobs:
           sudo skopeo copy --retry-times 5 --dest-creds "x:$GH_TOKEN" "oci:/mnt/twins-image:image" "docker://$REPO:${{ steps.twins.outputs.name }}"
   # (Both architectures under one name: the newest of each.)
   name:
-    needs: copy
-    runs-on: ubuntu-latest
+    needs: [superci, copy]
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).name[strategy.job-index] }}
     timeout-minutes: 10
     permissions: { packages: write }
     strategy:
