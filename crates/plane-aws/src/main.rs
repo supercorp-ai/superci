@@ -803,6 +803,7 @@ mod tests {
         keep(block_on(s().get("job:2")).map(|_| ()));
         keep(block_on(s().get("job:9")).map(|_| ()));
         keep(block_on(s().list("job:")).map(|_| ()));
+        keep(block_on(s().list("hello:")).map(|_| ()));
         keep(block_on(s().list_last("job:", 2)).map(|_| ()));
         keep(block_on(s().get_many(&["job:3".into(), "job:9".into(), "job:5".into()])).map(|_| ()));
         keep(block_on(s().get_many(&(0..10).map(|i| format!("job:{i}")).collect::<Vec<_>>())).map(|_| ()));
