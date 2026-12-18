@@ -213,6 +213,13 @@ ok "a hot list the registry has not: files read as packed" "$(sums s | sha256sum
 ok "a hot list the registry has not: not used" "$(grep -c 'hot:' /mnt/s/log)" 0
 finish s > /mnt/s/ended
 ok "a hot list the registry has not: unmounted, it ends" "$(cat /mnt/s/ended)" 0
+# (An index that names no hot list, from a registry: none read. nohot's was packed before its hot.json was written.)
+(cd /srv && python3 /t/registry.py 8005 /srv/nohot/$NOHOT 30 >/dev/null 2>&1 &)
+listening 8005
+start_at "http://127.0.0.1:8005/v2/r/blobs/sha256:$(sha256sum /srv/nohot/$NOHOT/index.json | cut -d' ' -f1)" u
+ok "a registry's index that names no hot list: files read as packed" "$(sums u | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
+ok "a registry's index that names no hot list: none read" "$(grep -c 'hot:' /mnt/u/log)" 0
+finish u > /dev/null
 
 echo "passed $pass, failed $fail"
-[ $fail = 0 ] || { for d in a b c d e f g hb hc hd i m n o q r s; do echo "--- $d"; tail -5 /mnt/$d/log 2>/dev/null; cat /mnt/$d/mounterr 2>/dev/null; done; }
+[ $fail = 0 ] || { for d in a b c d e f g hb hc hd i m n o q r s u; do echo "--- $d"; tail -5 /mnt/$d/log 2>/dev/null; cat /mnt/$d/mounterr 2>/dev/null; done; }
