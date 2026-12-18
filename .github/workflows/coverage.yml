@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: Every test, the browser suite alone, or the end-to-end suites (browser and CLI)
+        description: Every test, the browser suite alone, the end-to-end suites (browser and CLI), or only the tests named below (unmeasured, in minutes)
         type: choice
-        options: [all, browser, e2e]
+        options: [all, browser, e2e, named]
         default: all
       mutants:
         description: After the run, its mutants tested (every test of every crate only); what this branch changed since main, or all
@@ -27,13 +27,18 @@ on:
         description: With mutants, only these source files' mutants (paths, space between)
         type: string
         default: ""
+      names:
+        description: With named, the tests to run (parts of their names, space between), on one machine with KVM
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
-# (Each push to main measured; one pushed meanwhile waits for it, the newest of those waiting run next.)
+# (Each push to main measured; one pushed meanwhile waits for it, the newest of those waiting run next. Named tests
+# queue apart: they never wait for a whole run.)
 concurrency:
-  group: coverage-${{ github.event_name }}-${{ github.ref }}
+  group: coverage-${{ github.event_name }}-${{ github.ref }}${{ inputs.tests == 'named' && '-named' || '' }}
   cancel-in-progress: false
 
 env:
@@ -129,7 +134,8 @@ jobs:
   # dealt into eight shards.
   prepare:
     needs: [superci-tested, tested]
-    if: needs.tested.outputs.by == ''
+    # (Named tests run whatever was measured before: they need the programs it builds.)
+    if: needs.tested.outputs.by == '' || inputs.tests == 'named'
     runs-on: ${{ fromJSON(needs.superci-tested.outputs.runs-on).prepare }}
     timeout-minutes: 45
     outputs:
@@ -250,7 +256,7 @@ jobs:
 
   shard:
     needs: [prepare, superci]
-    if: (inputs.tests || 'all') != 'all'
+    if: (inputs.tests || 'all') != 'all' && inputs.tests != 'named'
     name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
     # (Where the route job placed them: the browser shards on machines with KVM, the rest on arm64.)
     runs-on: ${{ fromJSON(needs.superci.outputs.runs-on)[matrix.arch == 'x64' && 'browser' || 'shard'][matrix.leg] }}
@@ -314,9 +320,10 @@ jobs:
     uses: ./.github/workflows/route.yml
     with:
       jobs: |
-        ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4, count: 47 }' || (needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
+        ${{ inputs.tests == 'named' && 'named: superci/cpu=4/nested-virt=true' || '' }}
+        ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4, count: 47 }' || (inputs.tests != 'named' && needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
         ${{ (inputs.tests || 'all') == 'all' && 'arm64: { runs-on: superci/arch=arm64/image=ubuntu26/cpu=4, count: 1 }' || '' }}
-        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/nested-virt=true, count: 8 }' || (needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
+        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/nested-virt=true, count: 8 }' || (inputs.tests != 'named' && needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
 
   # Only the x64 parts split the fault sweeps. One sweep changes a Docker machine's layer
   # store. Each fault must still run once even when some parts have no VM kit or Chrome.
@@ -404,12 +411,40 @@ jobs:
           if-no-files-found: ignore
 
   # The shards' runs, as one: what the tests reach, and each file's conditions still to show.
+  # Only the tests named, as a fix to them is tried: no measuring, no other part, a few minutes from the push.
+  named:
+    needs: [prepare, superci]
+    if: inputs.tests == 'named'
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).named }}
+    timeout-minutes: 30
+    env:
+      SUPERCI_BUILT: ${{ github.workspace }}
+      SUPERCI_LAYERS_E2E: "1"
+      IMAGES: mirror.gcr.io/library
+      SUPERCI_BROWSER_WAIT_S: "120"
+      NAMES: ${{ inputs.names }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/suite
+        with:
+          programs: ${{ needs.prepare.outputs.programs }}
+          rust-cache: coverage-all
+      - name: The tests named
+        shell: bash
+        run: |
+          read -ra names <<< "$NAMES"
+          (( ${#names[@]} > 0 )) || { echo "Name a test (the names input)."; exit 1; }
+          # (Each name a filter of its own: a run of the test binaries per name, every one that holds it run.)
+          code=0
+          for n in "${names[@]}"; do cargo test --workspace --no-fail-fast -- --test-threads=4 "$n" || code=1; done
+          exit $code
+
   merge:
     name: 100% coverage
     needs: [superci-tested, tested, shard, all]
     # (Also when a shard was cut off at its time limit: the others' runs, merged, still say what they reach. And when
     # this code was tested already: passed at once, see `tested`.)
-    if: ${{ always() && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
+    if: ${{ always() && inputs.tests != 'named' && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
     runs-on: ${{ fromJSON(needs.superci-tested.outputs.runs-on).merge }}
     timeout-minutes: 20
     steps:
