@@ -198,7 +198,8 @@ jobs:
 
       # (Every test of every crate by its name, the sweeps apart: each part runs the compatible test programs,
       # so that every part measures the same code; dealt as the end-to-end suites are.)
-      # (Each test's time as the Test workflow last kept it, or as committed: the parts dealt by it, see below.)
+      # (Each test's time as the last Coverage run scaled it, or the Test workflow kept it, or as committed: the parts
+      # dealt by it, see below.)
       - uses: actions/cache/restore@v4
         if: (inputs.tests || 'all') == 'all'
         with:
@@ -380,13 +381,27 @@ jobs:
           # the rest of the part goes on.)
           .github/test-watchdog.sh 900 &
           trap 'kill $! 2>/dev/null' EXIT
+          date +%s > "$RUNNER_TEMP/began"
           npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
+      # (How long the part took: the merge scales its tests' times by it, for the next run's parts.)
+      - name: How long it took
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/took"
+          [ -f "$RUNNER_TEMP/began" ] && echo "{\"seconds\": $(( $(date +%s) - $(cat "$RUNNER_TEMP/began") ))}" > "$RUNNER_TEMP/took/${{ matrix.part }}.json" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-shard-${{ matrix.part }}
           path: .supercov/runs
           include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-took-${{ matrix.part }}
+          path: ${{ runner.temp }}/took
+          if-no-files-found: ignore
 
   # The shards' runs, as one: what the tests reach, and each file's conditions still to show.
   merge:
@@ -414,6 +429,35 @@ jobs:
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
         run: npx -y supercov@latest merge
+      # Each test's time, scaled by how long its part took, for the next run's parts (Coverage times no test on its
+      # own: see `.github/test-times.py scale`). Kept under a newer key than this run's own: the next run restores it.
+      - uses: actions/download-artifact@v4
+        if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
+        with:
+          pattern: coverage-took-*
+          path: took
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
+        with:
+          name: coverage-parts
+          path: parts
+      - uses: actions/cache/restore@v4
+        if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
+        with:
+          path: test-times.json
+          key: test-times-${{ github.run_id }}
+          restore-keys: test-times-
+      - name: Each test's time, by its part's
+        if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
+        run: |
+          [ -f test-times.json ] || cp .github/test-times.json test-times.json
+          python3 .github/test-times.py scale test-times.json parts took > scaled.json && mv scaled.json test-times.json
+      - uses: actions/cache/save@v4
+        if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
+        with:
+          path: test-times.json
+          key: test-times-${{ github.run_id }}-scaled
       - name: What the tests reach
         if: needs.tested.outputs.by == ''
         run: .github/coverage-gaps.sh
