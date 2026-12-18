@@ -77,11 +77,22 @@ struct ThisMacPage: View {
     /// What the host says needs looking at (not pausing: the sidebar says that).
     @ViewBuilder func notes(_ s: Status) -> some View {
         let notes = (s.room?.notes ?? []).filter { !$0.hasPrefix("Paused") }
-        ForEach(notes, id: \.self) { n in
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(Color.warn)
-                Text(inApp(n)).fixedSize(horizontal: false, vertical: true)
-            }.font(.system(size: 12)).padding(.top, 10)
+        ForEach(notes.map { Issue($0, free: s.room?.free_disk_gb) }, id: \.self) { i in
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 13))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(i.title).font(.system(size: 12.5, weight: .semibold))
+                    if !i.detail.isEmpty { Text(i.detail).font(.system(size: 12)).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 12)
+                ForEach(i.fixes, id: \.self) { p in
+                    Button(p.fixing) { withAnimation(.quick) { w.page = p } }.buttonStyle(SoftButton())
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.warn.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.warn.opacity(0.25)))
+            .padding(.top, 12)
         }
     }
 

@@ -179,7 +179,7 @@ struct ImagesPage: View {
                 RowText(title: title, sub: sub)
                 switch image?.state {
                 case "making": HStack(spacing: 6) { Spinner(size: 11); Text(image?.said.flatMap { $0.isEmpty ? nil : $0 } ?? "Preparing the image…").lineLimit(1) }.font(.system(size: 11.5)).foregroundStyle(.secondary)
-                case "failed": Label(inApp(image?.said ?? "Not made"), systemImage: "exclamationmark.circle").font(.system(size: 11.5)).foregroundStyle(Color.warn).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                case "failed": Label(image?.said.map { Issue.reason($0, free: model.status?.room?.free_disk_gb) } ?? "Not made", systemImage: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(Color.warn).lineLimit(1)
                 default: EmptyView()
                 }
             }

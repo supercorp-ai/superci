@@ -41,9 +41,22 @@ struct MenuPopover: View {
                 jobs(s).padding(.vertical, 12)
                 if let r = s.room { Divider(); resources(r, s.running ?? []).padding(.vertical, 12) }
                 if let notes = s.room?.notes?.filter({ !$0.hasPrefix("Paused") }), !notes.isEmpty {
-                    ForEach(notes, id: \.self) { n in
-                        Label(inApp(n), systemImage: "exclamationmark.circle").font(.system(size: 11.5)).foregroundStyle(.orange).padding(.bottom, 8)
-                    }
+                    // (One line each, to This Mac, where it says what fixes it.)
+                    VStack(spacing: 2) {
+                        ForEach(notes.map { Issue($0, free: s.room?.free_disk_gb) }, id: \.self) { i in
+                            Button(action: act.thisMac) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 11))
+                                    Text(i.title).fontWeight(.medium)
+                                    Text(i.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                                }.font(.system(size: 11.5)).padding(.horizontal, 9).frame(height: 28)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.bottom, 12)
                 }
                 let cis = s.joins ?? []
                 if !cis.isEmpty { Divider(); workspaces(cis, all: s.state).padding(.vertical, 10) }
@@ -235,9 +248,46 @@ func planeProvider(_ plane: String?) -> String? {
     return h
 }
 
-/// What superci-host says, with its flags said as the app's Settings.
-func inApp(_ note: String) -> String {
-    note.replacingOccurrences(of: "or --macos-jobs=0", with: "or macOS jobs off in Images & cache")
-        .replacingOccurrences(of: "lower --disk-gb", with: "a smaller job disk in Advanced limits")
-        .replacingOccurrences(of: "use --image=slim", with: "Slim in Images & cache")
+/// A note of superci-host's, said short: what does not run, why in a few words, and the pages that fix it. (The host
+/// says it whole, with its sums and its flags, for its log and the command line.)
+struct Issue: Hashable {
+    let title: String
+    let detail: String
+    let fixes: [Page]
+
+    /// (`free`: the disk free now, which the shortfall is counted against: the note's own figure is from when it tried.)
+    init(_ note: String, free: Int? = nil) {
+        let head = note.range(of: ": ").map { String(note[..<$0.lowerBound]) }
+        let rest = note.range(of: ": ").map { String(note[$0.upperBound...]) } ?? note
+        title = head ?? note.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        detail = head == nil ? "" : Issue.reason(rest, free: free)
+        let disk = rest.contains("GB is free") || rest.contains("GB free") || rest.contains("is free.")
+        fixes = !disk ? [] : title.hasPrefix("No macOS") ? [.images] : [.resources, .images]
+    }
+
+    /// Why, in a few words: how short of disk it is, when its words give the sums; else its first clause.
+    static func reason(_ s: String, free now: Int? = nil) -> String {
+        let gb = { (pattern: String) -> Int? in
+            (try? NSRegularExpression(pattern: pattern)).flatMap { $0.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) }
+                .flatMap { Range($0.range(at: 1), in: s) }.flatMap { Int(s[$0]) }
+        }
+        if let said = gb(#"(\d+) GB is free"#), let kept = gb(#"with (\d+) GB kept free"#) {
+            let need = (gb(#"needs about (\d+) GB"#) ?? 0) + (gb(#"a job (\d+) GB"#) ?? 0) + kept
+            let free = now ?? said
+            return need > free ? "Needs \(need - free) GB more disk" : "Not enough disk"
+        }
+        let first = s.components(separatedBy: CharacterSet(charactersIn: ".;")).first ?? s
+        return first.prefix(1).uppercased() + first.dropFirst()
+    }
+}
+
+extension Page {
+    /// What a page fixes, said on its button under a note.
+    var fixing: String {
+        switch self {
+        case .resources: return "Smaller job disks"
+        case .images: return "Image settings"
+        default: return rawValue
+        }
+    }
 }
