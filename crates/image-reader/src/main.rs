@@ -198,22 +198,23 @@ mod linux {
         /// What is at `url`, at most `most` bytes. A registry's refusal (401) names where a token is had: taken there,
         /// and the request made again with it, once.
         fn get(&self, agent: &ureq::Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
-            for again in [false, true] {
+            let send = || {
                 let mut req = agent.get(url).header("user-agent", "image-reader");
                 if let Some(t) = self.token.lock().unwrap().clone() { req = req.header("authorization", format!("Bearer {t}")) }
-                let res = req.call().map_err(|e| format!("{url}: {e}"))?;
-                if res.status() == 401 && self.blobs.is_some() && !again {
-                    let challenge = res.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-                    *self.token.lock().unwrap() = Some(token(agent, &challenge).map_err(|e| format!("{url}: {e}"))?);
-                    continue
-                }
-                if !res.status().is_success() { return Err(format!("{url}: {}", res.status())) }
-                let mut body = Vec::new();
-                res.into_body().into_reader().take(most + 1).read_to_end(&mut body).map_err(|e| format!("{url}: {e}"))?;
-                if body.len() as u64 > most { return Err(format!("{url}: more than {most} bytes")) }
-                return Ok(body)
+                req.call().map_err(|e| format!("{url}: {e}"))
+            };
+            let mut res = send()?;
+            if res.status() == 401 && self.blobs.is_some() {
+                let challenge = res.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                *self.token.lock().unwrap() = Some(token(agent, &challenge).map_err(|e| format!("{url}: {e}"))?);
+                res = send()?;
+                if res.status() == 401 { return Err(format!("{url}: refused with a fresh token")) }
             }
-            Err(format!("{url}: refused with a fresh token"))
+            if !res.status().is_success() { return Err(format!("{url}: {}", res.status())) }
+            let mut body = Vec::new();
+            res.into_body().into_reader().take(most + 1).read_to_end(&mut body).map_err(|e| format!("{url}: {e}"))?;
+            if body.len() as u64 > most { return Err(format!("{url}: more than {most} bytes")) }
+            Ok(body)
         }
     }
 
