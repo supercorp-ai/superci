@@ -2940,7 +2940,7 @@ fn a_preempted_modal_function_is_run_again_once_further_down_the_order_and_count
     assert_eq!(own.0.borrow().iter().filter(|c| c.starts_with(&format!("start superci-{PLANE_ID}-8 "))).count(), 1, "{:?}", own.0.borrow());
     let j = job(&store, 8);
     assert_eq!((j.get("notice"), j["machine_type"].as_str(), j["after_reclaim"].as_bool()), (None, Some("8cpu-16gb"), Some(true)));
-    assert!((j["usd_per_hour"].as_f64().unwrap() - modal_usd_per_hour(8, 16, 0)).abs() < 1e-9);
+    assert!((j["usd_per_hour"].as_f64().unwrap() - modal_usd_per_hour(8, 16, 0)).abs() < 1e-9 && j["waiting_usd_per_hour"].is_null(), "Modal bills no waiting apart: {j}");
     run(labelled("queued", 9, "acme/app", None, "superci/cpu=8/ram=16"));
     assert!(own.0.borrow().last().unwrap().starts_with(&format!("function superci-{PLANE_ID}-9 ")));
     // Stopped by its call's id.
@@ -6890,6 +6890,12 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     for id in 4..7 { run(event(id, "build", "blacksmith-2vcpu-ubuntu-2404", "completed", "success", 60)); }
     // test: four times on GitHub's runner, 3 minutes 20 seconds each.
     for id in 10..14 { run(event(id, "test", "ubuntu-24.04", "completed", "success", 200)); }
+    // check: queued half a minute after its run began, done a minute later: so in its workflow's shape.
+    run(signed_event(serde_json::json!({ "action": "completed", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+        "workflow_job": { "id": 15, "run_id": 3, "run_attempt": 1, "name": "check", "workflow_name": "CI", "labels": ["ubuntu-24.04"], "runner_name": "r", "conclusion": "success",
+            "created_at": "2026-12-14T10:00:30Z", "started_at": "2026-12-14T10:01:00Z", "completed_at": "2026-12-14T10:01:30Z", "steps": [] } })));
+    let shape: serde_json::Value = serde_json::from_str(&store.0.borrow()["estimateshape:acme%2Fapp/CI/"]).unwrap();
+    assert_eq!((shape["jobs"]["check"]["offset_ms"].as_f64(), shape["jobs"]["check"]["took_ms"].as_f64()), (Some(30_000.0), Some(60_000.0)), "{shape}");
     let pair: serde_json::Value = serde_json::from_str(&store.0.borrow()["estimatepair:blacksmith/2|github/2"]).unwrap();
     assert_eq!(pair["n"], 3, "{pair}");
     assert!((pair["mean"].as_f64().unwrap() - 0.5f64.ln()).abs() < 1e-9, "Blacksmith took half GitHub's time: {pair}");
@@ -11753,7 +11759,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_says_what_it_would_take_on_each_row_from_what_ended,
         a_route_with_auto_ranks_each_jobs_runners_and_says_why,
         each_kind_of_row_says_its_machine_and_price,
-        auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come
+        auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come, a_machine_whose_spot_price_is_not_said_is_priced_by_its_cpus_and_ram_on_demand
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
@@ -12521,4 +12527,31 @@ fn an_edit_is_the_changes_of_its_fields_and_they_apply_over_others() {
     let sent: Vec<Change> = serde_json::from_str(r#"[{"op":"set","path":["a"],"value":1,"from":null},{"op":"set","path":["a"],"value":1}]"#).unwrap();
     assert_eq!(sent, vec![Change::Set { path: path(&["a"]), value: 1.into(), from: Some(serde_json::Value::Null) }, Change::Set { path: path(&["a"]), value: 1.into(), from: None }]);
     assert_eq!(serde_json::to_string(&sent[1]).unwrap(), r#"{"op":"set","path":["a"],"value":1}"#);
+}
+
+/// The fake clouds, where AWS does not say a zone's spot price.
+struct NoZonePrice(FakeClouds);
+#[async_trait(?Send)]
+impl Http for NoZonePrice {
+    async fn send(&self, r: Request) -> io::Result<Response> {
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        if body.contains("Action=DescribeSpotPriceHistory") && body.contains("AvailabilityZone=") { return Ok(Response::new(503, "text/xml", "<Response/>".to_string())) }
+        self.0.send(r).await
+    }
+}
+
+/// A machine whose zone's spot price AWS does not say: priced as AWS lists its CPUs and RAM on demand (4 GiB a CPU where
+/// its label says none), with its disk and address.
+#[test]
+fn a_machine_whose_spot_price_is_not_said_is_priced_by_its_cpus_and_ram_on_demand() {
+    let (store, clouds, wakes, cache) = (Mem::default(), NoZonePrice(FakeClouds::default()), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/cpu=8")));
+    let j = job(&store, 1);
+    let now = 1_790_000_000_000;
+    let want = superci_core::aws::on_demand_usd_per_hour(8, 32, now) + superci_core::aws::extras_usd_per_hour(0.08, 60, 250, 3000, true, now);
+    assert!(j["state"] == "launched" && (j["usd_per_hour"].as_f64().unwrap() - want).abs() < 1e-9, "{want} {j}");
 }
