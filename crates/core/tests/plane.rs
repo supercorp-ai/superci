@@ -7642,7 +7642,7 @@ fn usage_counts_every_job_of_a_period_its_minutes_and_what_the_code_host_would_h
         started_ms: ran_s.map(|_| now - at_ago + 10_000), ended_ms: ran_s.map(|s| now - at_ago + 10_000 + s * 1000), ..Default::default() };
     let jobs = vec![
         job(3_600_000, Some(61), "done", 0.01, ""),          // an hour ago: 61 s, billed 2 minutes
-        job(5 * 3_600_000, Some(30), "done", 0.02, "gitlab"), // five hours ago: 30 s, billed 1 minute
+        job(5 * 3_600_000, Some(30), "done", 0.02, "gitlab"), // five hours ago: 30 s, counted 1 minute, GitLab's half
         job(7_200_000, None, "failed", 0.0, ""),              // two hours ago: never ran
         job(3 * 86_400_000, Some(600), "done", 0.05, ""),     // three days ago: in the week only
         job(40 * 86_400_000, Some(600), "done", 0.05, ""),    // forty days ago: in none
@@ -7651,7 +7651,7 @@ fn usage_counts_every_job_of_a_period_its_minutes_and_what_the_code_host_would_h
     let day = usage(&jobs, &price, now, 3_600_000, 24);
     assert_eq!((day["jobs"].as_u64(), day["ran"].as_u64(), day["not_ran"].as_u64(), day["billed_minutes"].as_u64()), (Some(3), Some(2), Some(1), Some(3)));
     assert_eq!(day["machine_minutes"].as_f64(), Some(1.5));
-    assert!((day["usd"].as_f64().unwrap() - 0.03).abs() < 1e-9 && (day["host_usd"].as_f64().unwrap() - (2.0 * 0.006 + 0.01)).abs() < 1e-9, "{day}");
+    assert!((day["usd"].as_f64().unwrap() - 0.03).abs() < 1e-9 && (day["host_usd"].as_f64().unwrap() - (2.0 * 0.006 + 0.5 * 0.01)).abs() < 1e-9, "{day}");
     assert_eq!(day["wait_median_ms"].as_u64(), Some(10_000));
     // By the hour, the oldest first (the last is this hour: a job an hour ago is in the one before).
     let steps = day["steps"].as_array().unwrap();

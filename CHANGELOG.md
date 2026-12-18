@@ -3,6 +3,7 @@
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
 ## Unreleased
+- GitLab's compute minutes counted as GitLab counts them: a job's running seconds over 60, times its cost factor, with no rounding up per job (its documentation's formula; it was taken as whole minutes). What GitLab's own runners would have charged is now that much lower for short jobs.
 - Each week a check reads every provider's pages again: that they answer, that the words the registry quotes from them (prices, limits) are still there, and that none was read over 120 days ago. A change fails the run with the pages to read again.
 - A month's bill for each account, estimated: its machines at this month's pace so far, and its plan's own fee once the plan is said (`superci accounts update cloudflare --plan=workers-paid`; the plans are its provider's file's). Shown by `superci accounts update` and `superci usage retrieve --period=month`; nothing is routed by it.
 - Each provider SuperCI sends jobs to has a folder in the repository (`providers/<id>/`): what it offers (one size by its label, or sizes to choose from), its prices by what they count (a machine's minutes, CPUs, memory, disk, GPUs, data sent), its billing rule, free amount and limits, each dated and with where it was read, and its logo. SuperCI is built with them. A price change is a new dated row, so a job is counted at the prices of its day; a price may hold for a region, plan, public or private repositories, or accounts made before a day.

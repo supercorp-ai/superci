@@ -7,7 +7,8 @@
   "sources": {
     "compute-minutes": {
       "url": "https://docs.gitlab.com/ci/pipelines/compute_minutes/",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-18",
+      "quote": "Job duration / 60 * Cost factor"
     },
     "linux": {
       "url": "https://docs.gitlab.com/ci/runners/hosted_runners/linux/",
@@ -225,11 +226,11 @@
   ],
   "billing": [
     {
-      "increment_seconds": 60.0,
-      "basis": "assumed",
+      "increment_seconds": 1.0,
+      "basis": "stated",
       "from": "2026-10-12",
       "source": "compute-minutes",
-      "notes": "Its pages do not say: whole minutes, the most any bills."
+      "notes": "A job's running seconds over 60, times the runner's cost factor, added to its namespace's count: no rounding up per job. Pending time is not counted."
     }
   ],
   "free": [

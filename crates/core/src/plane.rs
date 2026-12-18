@@ -732,8 +732,9 @@ pub fn needs_care(j: &Job, now: u64) -> bool {
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour> }
 
-/// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and the minutes the code
-/// host bills (each job rounded up); what they cost and what the code host's runners would have; each one's wait.
+/// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and their minutes, each
+/// job rounded up (as GitHub bills); what they cost and what the code host's runners would have (by its own rule:
+/// GitLab counts seconds); each one's wait.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Hour {
     /// Runs: each counted once, in the hour of its first job counted.
@@ -775,7 +776,9 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
     if let Some(start) = j.started_ms {
         let took = j.ended_ms.unwrap_or(if active(j) { now } else { start }).saturating_sub(start);
         let minutes = took.div_ceil(60_000).max(1);
-        (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, minutes as f64 * host_price);
+        // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
+        let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
+        (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
         h.waits.push(start.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)));
     }
     (j.at_ms / 3_600_000, h)
