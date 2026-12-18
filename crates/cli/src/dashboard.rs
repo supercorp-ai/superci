@@ -5560,7 +5560,6 @@ impl Dashboard {
             return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="cards"><section class="card">{}</section></div>{dialog}"#,
                 superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, or a runner service. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
         }
-        let _ = (|word: &str| self.provider_card(v, word), service_card);
         // One row a runner, in the order: its account under its name, its machine (as its latest job had it), its
         // slots in use, the queues it is in, its jobs in a day and how it stands; its account's page an arrow away.
         let ph = |n: &str| superci_core::icons::icon(n, false);
@@ -5623,24 +5622,7 @@ impl Dashboard {
         v.order().into_iter().enumerate().filter(|(_, p)| v.records().account_of(&p.cloud) == word).collect()
     }
 
-    /// How an account is doing, as its card and page say it: AWS by what it allows, the others connected.
-    fn provider_state(&self, v: &PlaneView, word: &str) -> String {
-        if v.records().provider_of(word) == "aws" && word == "aws" { self.aws_look().map(|l| match l.kind() { aws::Kind::Open => pill("good", "Nothing refused"), aws::Kind::Unanswered => pill("open", "Not known"), _ => pill("open", "Restricted") }).unwrap_or_else(|| pill("good", "Connected")) } else { pill("good", "Connected") }
-    }
 
-    fn provider_card(&self, v: &PlaneView, word: &str) -> String {
-        let (title, sub) = self.provider_said(v, word);
-        let here = v.plane.cloud() == v.records().provider_of(word) && (word == v.records().provider_of(word));
-        let state = self.provider_state(v, word);
-        // (The one the control plane runs with says so in its line, not in a second pill.)
-        let sub = if here { format!("{sub} · runs the control plane") } else { sub };
-        let chips: String = self.provider_runners(v, word).iter().map(|(_, p)| {
-            let (_, name, _) = pool_text(v, p);
-            format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if p.off { " off" } else { "" }, esc(&name), if p.off { " · taken out" } else { "" })
-        }).collect();
-        let figs = prov_figs(v, |cloud| v.records().account_of(cloud) == word);
-        prov_row(&format!("/?p=provider&id={word}"), &logo(v.records().provider_of(word), 26), &title, &sub, &chips, &figs, &state)
-    }
 
     /// An account's own page: what it is, its runners (their settings, the queues they are in), what it allows and
     /// its settings, each a line opened in place; removing it, last.
@@ -5661,16 +5643,8 @@ impl Dashboard {
         let provider = v.records().provider_of(&word).to_string();
         let (title, sub) = self.provider_said(v, &word);
         let (queues, default_q) = view_queues(v);
-        // Its runners: as their rows in Routing show them, with the queues each is in; their settings in the same dialogs.
+        // Its runners' settings: in the same dialogs as Routing's rows.
         let pools = pools_card(v, &self.quotas, self.aws_look(), None);
-        let rows: String = self.provider_runners(v, &word).iter().map(|(i, p)| {
-            let (logo_key, name, what) = pool_text(v, p);
-            let (what, state) = if p.off { (what, pill("open", "taken out")) } else { pool_state(v, p, what, self.aws_look()) };
-            let inq: Vec<&str> = queues.iter().filter(|q| q.order.contains(&p.cloud)).map(|q| q.name.as_str()).collect();
-            let inq = if inq.is_empty() { "In no queue".to_string() } else { format!("In {}", inq.join(", ")) };
-            let gear = if p.off { String::new() } else { step_menu(v, p, Some(*i), &name, "") };
-            format!(r#"<li class="pool step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{} · {}</small></span>{gear}</div></li>"#, logo(&logo_key, 28), esc(&name), esc(&inq), esc(&what))
-        }).collect();
         let dialogs = dialogs_in(&pools, r#"id="pool-"#);
         // Its settings and removing it: the Clouds dialogs, by the account's place among them.
         let words = self.signed_in_words(v);
@@ -5729,7 +5703,6 @@ impl Dashboard {
             }
         };
         let here = v.plane.cloud() == provider && word == provider;
-        let _ = (&sub, here);
         // (The new design: its name and how it stands; a strip of figures; its capacity beside the queues that use it;
         // the account's own settings; its recent runs.)
         let ph = |n: &str| superci_core::icons::icon(n, false);
@@ -5777,7 +5750,6 @@ impl Dashboard {
         let mut runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| r["job_ids"].as_array().is_some_and(|ids| mine.iter().any(|j| ids.contains(&j["job_id"]) && j["repo"] == r["repo"] && j["run_id"] == r["id"]))).collect();
         runs.truncate(5);
         let recent = if runs.is_empty() { String::new() } else { format!(r#"<section class="ov-runs prov-runs"><div class="sec-head"><h2>Recent runs</h2><a class="button secondary sm" href="/?p=jobs&filter=runner:{}">View runs{}</a></div>{}</section>"#, esc(&word), ph("ArrowRight"), runs_view::run_list(&runs, &jobs)) };
-        let _ = rows;
         format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
             logo(&provider, 28), esc(&title))
     }
@@ -5881,9 +5853,8 @@ impl Dashboard {
         }
         // Connected: a card for each App and each GitLab, as Providers shows its accounts; one button to connect another.
         // (Once it says the App is installed nothing is awaited any more: see `live`.)
-        let card = |key: &str, title: &str, what: &str, end: &str, chips: &str, href: Option<String>, id: &str| {
+        let card = |_key: &str, title: &str, what: &str, end: &str, chips: &str, href: Option<String>, id: &str| {
             let chips = if chips.is_empty() { String::new() } else { format!(r#"<span class="rchips">{chips}</span>"#) };
-            let _ = key;
             let top = format!(r#"<span class="host-main"><strong>{}</strong><small>{}</small>{chips}</span><span class="pick-end">{end}</span>"#, esc(title), what);
             match href { Some(h) => format!(r#"<a class="set-row host-row"{id} href="{}">{top}</a>"#, esc(&h)), None => format!(r#"<div class="set-row host-row"{id}>{top}</div>"#) }
         };
@@ -6009,8 +5980,7 @@ impl Dashboard {
         let runs_on = if is_default { label.clone() } else { format!("{label}/queue={qname}") };
         let order: Vec<String> = match q { Some(q) if !is_default => q.order.clone(), _ => v.order().iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect() };
         let services: Vec<&str> = order.iter().filter_map(|c| superci_core::vendors::vendor(c).map(|x| x.name)).collect();
-        let (default_card, picker) = machines_card(v);
-        let _ = default_card;
+        let (_, picker) = machines_card(v);
         let menu = queues.iter().map(|x| format!(r#"<a href="/?p=workflows&setup={0}" aria-current="{1}">{2}<span>{0}</span></a>"#, esc(&x.name), x.name == qname, ph("Stack"))).collect::<String>();
         let queue_pick = format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{menu}</div></details>"#, ph("Stack"), esc(&qname), ph("ArrowsLeftRight"));
         let m = q.map(|q| q.machine.clone()).unwrap_or_default();
@@ -6169,7 +6139,7 @@ jobs:
         let Some(r) = found else {
             return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Run</h1></div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
         };
-        let (title, sub) = run_names(&r);
+        let (title, _) = run_names(&r);
         let (kind, word) = run_state(&r);
         let ids: Vec<u64> = r["job_ids"].as_array().into_iter().flatten().filter_map(|i| i.as_u64()).collect();
         let mut its: Vec<serde_json::Value> = jobs.into_iter().filter(|j| j["repo"] == r["repo"] && j["run_id"] == r["id"] && j["job_id"].as_u64().is_some_and(|i| ids.contains(&i))
@@ -6178,14 +6148,6 @@ jobs:
         let link = r["link"].as_str().unwrap_or_default().to_string();
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
             else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} run</a>"#, esc(&link), crate::logos::bare(if r["code_host"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["code_host"] == "gitlab" { "GitLab" } else { "GitHub" }) };
-        let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div class="limit"><span class="limit-text"><strong>{label}</strong></span><span class="limit-do">{value}</span></div>"#) };
-        let facts = [
-            row("Status", format!(r#"<span class="jt-state {kind}"><i></i>{word}</span>"#)),
-            row("Jobs on SuperCI", its.len().to_string()),
-            row("Time", r["duration_ms"].as_u64().map(span).unwrap_or_default()),
-            row("Cost", r["cost_usd"].as_f64().map(usd).unwrap_or_default()),
-            row("Last to end", esc(run_last(&r).trim_start_matches("Last to end: "))),
-        ].concat();
         let going = kind == "accent";
         // While it runs: Cancel, as GitHub's does (a run of GitHub's, cancelled by GitHub; one from a computer, here).
         let at = if going && r["code_host"] != "gitlab" {
@@ -6204,7 +6166,6 @@ jobs:
         };
         // (The new design: back, the run's own page and its link above; its name and how it stands; four figures;
         // then its jobs along one time axis.)
-        let _ = (facts, sub);
         let machine_ms: u64 = its.iter().filter_map(|j| Some(j["ended_ms"].as_u64().unwrap_or(now_ms()).saturating_sub(j["started_ms"].as_u64()?))).sum();
         let last = r["last"]["job"].as_str().map(|l| format!(r#"{}<span>{}</span>"#, superci_core::icons::icon("FlagCheckered", false), esc(l))).unwrap_or_else(|| "—".into());
         let repo = r["repo"].as_str().unwrap_or_default();
@@ -6230,7 +6191,7 @@ jobs:
         let Some(j) = found.map(|j| with_hosts(v, &j)) else {
             return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div><div class="cards">{}</div>"#, empty_state(&icon("jobs"), "Not among the latest jobs", "The control plane keeps the latest jobs; this one is not among them.", ""))
         };
-        let (title, sub) = job_names(&j);
+        let (title, _) = job_names(&j);
         let (kind, word) = job_ended(&j);
         let going = ["launching", "launched", "running", "waiting"].contains(&j["state"].as_str().unwrap_or_default());
         let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div><dt>{label}</dt><dd>{value}</dd></div>"#) };
@@ -6272,7 +6233,6 @@ jobs:
         let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label><button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div></section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_rows(7, 1).replace("sk-rows", "sk-rows log-sk"));
         // (The new design: back to its run, its links; its name and how it stands, where it is from; one line of where
         // it ran and how long; its details a press away; then its log.)
-        let _ = sub;
         let ico = superci_core::icons::icon;
         let its_run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
         let crumb = match &its_run { Some(r) => format!(r#"<a class="crumb" href="{}">{}{}</a>"#, esc(&run_page_link(r)), ico("ArrowLeft", false), esc(&run_names(r).0)), None => format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, ico("ArrowLeft", false)) };
@@ -7014,11 +6974,6 @@ fn date_said(date: &str) -> String {
 fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permissions::Need]) -> String {
     // Against the control plane in use (others, not in use, update when moved to).
     let oldest = views.get(view::in_use(views)).filter(|v| v.online).map(|v| v.version.clone());
-    // This dashboard's version, and the control plane's when it is older.
-    let versions = match oldest.as_ref().and_then(|o| o.clone()).filter(|o| view::older(Some(o), DASHBOARD_VERSION)) {
-        Some(plane) => format!("Dashboard {DASHBOARD_VERSION} · Control plane {}", esc(&plane)),
-        None => format!("Dashboard {DASHBOARD_VERSION}"),
-    };
     // What updating also asks of your clouds and code hosts, each with why.
     let needs = views.get(view::in_use(views)).filter(|v| v.online && v.outdated()).map(|v| new_needs(v, aws_lacks)).unwrap_or_default();
     let asks = if needs.is_empty() { String::new() } else {
@@ -7058,7 +7013,6 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
             items.iter().enumerate().map(|(k, i)| format!("<li{}>{}</li>", if k >= 3 && items.len() > 4 { " hidden" } else { "" }, change_html(i))).collect::<String>(),
             if items.len() > 4 { format!(r#"<button type="button" class="button secondary sm" onclick="this.closest('.rel').querySelectorAll('li[hidden]').forEach(function(l){{l.hidden=false}});this.remove()">Show {} more changes</button>"#, items.len() - 3) } else { String::new() },
             esc(v), superci_core::icons::icon("ArrowUpRight", false)))).collect::<String>();
-    let _ = versions;
     let find = format!(r#"<label class="find">{}<input type="search" placeholder="Search releases" aria-label="Search releases" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.rel').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false));
     format!(r#"<div class="chg-page"><div class="bar"><h1 class="page-title">Changelog</h1></div>{head}<div class="sec-head"><h2>Releases</h2><span class="sec-tools">{find}</span></div>{asks}<div class="rels" id="whats-new">{news}</div></div>"#)
 }
@@ -7869,31 +7823,7 @@ fn service_what(x: &'static superci_core::vendors::Vendor) -> String {
     format!("{how} · {} · {}", vendor_machines(x), vendor_free(x).to_lowercase())
 }
 
-/// A connected runner service on Providers: its line, whether its App is in each organization (its install link
-/// where not), the queues it is in, and removing it.
-fn service_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> String {
-    // (Its line: how it is reached, and its minutes this month as its row in Routing counts them.)
-    let how = if x.app.is_some() { "Through its GitHub App" } else { "GitHub's own machines" };
-    let (line, state) = vendor_state(v, x.word, how.to_string());
-    let line = if line == how { format!("{how} · {}", vendor_free(x).to_lowercase()) } else { line };
-    // (And what it may spend: free only unless set.)
-    let line = format!("{line} · {}", spend_said(&v.order().into_iter().find(|p| p.cloud == x.word).unwrap_or_else(|| superci_core::plane::Pool::of(x.word))).to_lowercase());
-    // (What keeps it from jobs, such as its App to install, is said first. Then whether recent jobs passed it over as
-    // they name SuperCI's label without a route job: it takes none of those.)
-    let passed = passed_for_route(v, x);
-    let line = if passed > 0 { format!("{line} · {passed} recent {} passed it over: add a route job", if passed == 1 { "job" } else { "jobs" }) } else { line };
-    let state = if !state.is_empty() { state } else if passed > 0 { pill("open", "No route job") } else { pill("good", "Connected") };
-    let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
-    let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
-    prov_row(&format!("/?p=provider&id={}", x.word), &logo(x.word, 26), x.name, &line, &chips, &prov_figs(v, |cloud| cloud == x.word), &state)
-}
 
-/// A provider as a row of Providers' table: its mark, name and line; its runners; its jobs running now and in the
-/// last day; how it is doing; to its page.
-fn prov_row(href: &str, mark: &str, title: &str, sub: &str, chips: &str, figs: &(usize, usize), state: &str) -> String {
-    format!(r#"<a class="prov-card prov-row" href="{}"><span class="prov-top">{mark}<span class="prov-main"><strong>{}</strong><small>{}</small></span></span><span class="rchips">{chips}</span><span class="fig{}">{}</span><span class="fig">{}</span><span class="prov-end">{state}</span>{}</a>"#,
-        esc(href), esc(title), esc(sub), if figs.0 > 0 { " live" } else { " faint" }, figs.0, figs.1, superci_core::icons::icon("ArrowRight", false))
-}
 
 /// A provider's jobs, by whether their runner is its: running now, and begun in the last day.
 fn prov_figs(v: &PlaneView, its: impl Fn(&str) -> bool) -> (usize, usize) {
@@ -9369,8 +9299,6 @@ impl Dashboard {
     fn listed_card(&self, list: &str, v: Option<&PlaneView>) -> String {
         let (filter, after) = self.list_shown.clone();
         let fields = if list == "runs" { superci_core::records::RUN_FIELDS } else { superci_core::records::JOB_FIELDS };
-        let keys = fields.iter().map(|f| f.key()).collect::<Vec<_>>().join(" ");
-        let _ = keys;
         let form = list_tools(list, &filter, fields, v);
         let head = |body: String| format!(r#"<section class="card"><div class="card-head"><h2>{}</h2>{form}</div>{body}</section>"#, if list == "runs" { "Runs" } else { "Jobs" });
         let (Some(v), false) = (v, filter.is_empty() && after.is_empty()) else { return if list == "runs" { runs_card(v, &form) } else { jobs_card(v, 200, &form) } };
@@ -11466,12 +11394,6 @@ mod tests {
         let menu = step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "<form>out</form>");
         assert!(menu.contains("Free only<br>3,000 free minutes a month") && menu.contains("<hr><form>out</form>") && !menu.contains("Settings…"), "{menu}");
         assert!(!step_menu(&view, &pool("blacksmith"), None, "Blacksmith", "").contains("<hr>"));
-        // On Providers: connected (jobs reach it through routes: nothing to set up in each repository), its App to
-        // install first, taken out of the order; GitHub's own, with no App.
-        let card = |w: &str| service_card(&view, x(w));
-        assert!(card("blacksmith").contains("Connected") && !card("blacksmith").contains("carrier") && card("blacksmith").contains("Through its GitHub App · 2,900 of 3,000 free minutes left this month"));
-        assert!(card("groundbox").contains("Install its App") && card("groundbox").contains("Groundbox · taken out"));
-        assert!(card("github").contains("own machines · acme: 20") && card("celesto").contains("Through its GitHub App · $5 of free credit, once"), "{}", card("github"));
         // Its own logo, as an image of its own.
         assert!(logo("celesto", 36).contains("data:image/png;base64,") && logo("blacksmith", 36).contains("data:image/svg+xml;base64,"));
         // A queue with rules is offered no runner service: its machine would take any job with the label.
@@ -11568,17 +11490,12 @@ mod tests {
         let card = route_card(&acme, vendor("blacksmith").unwrap());
         assert!(card.contains("    with:\n      label: acmeci\n      jobs: |\n        build: acmeci\n") && card.contains("test: acmeci/cpu=8"), "{card}");
         assert!(page_of("avrea").contains("<h2>Jobs</h2>") && !page_of("avrea").contains("<h2>Runs from a computer</h2>"));
-        // (On Providers: nothing of carriers, however many repositories have one.)
-        assert!(!service_card(&repos, vendor("blacksmith").unwrap()).contains("carrier") && !service_card(&none, vendor("github").unwrap()).contains("carrier"));
         // Recent jobs that passed it over as they name SuperCI's label without a route job: said on its card and its page,
         // counted for it alone (Blacksmith's and Groundbox's together, Groundbox's alone, another job's none).
         let passing = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }] }, "jobs": [
             { "repo": "acme/app", "state": "passed", "route_note": "Blacksmith and Groundbox passed over: they take a job through a route job" },
             { "repo": "acme/app", "state": "passed", "route_note": "Groundbox passed over: it takes a job through a route job" },
             { "repo": "acme/app", "state": "passed" }] })), ..view.clone() };
-        let card = service_card(&passing, vendor("blacksmith").unwrap());
-        assert!(card.contains("No route job") && card.contains("1 recent job passed it over: add a route job"), "{card}");
-        assert!(service_card(&passing, vendor("groundbox").unwrap()).contains("2 recent jobs passed it over") && !service_card(&passing, vendor("github").unwrap()).contains("No route job"));
         let (i, p) = passing.order().into_iter().enumerate().find(|(_, p)| p.cloud == "blacksmith").unwrap();
         let page = service_page(&passing, vendor("blacksmith").unwrap(), i, &p, &HashMap::new(), None, Some(&[]));
         assert!(page.contains("1 recent job passed Blacksmith over: it names SuperCI's label without a route job."), "{page}");
@@ -12527,6 +12444,127 @@ mod tests {
         // (Workflows in its own: its table's rows, under its tools.)
         let workflows = skeleton("workflows", "Workflows");
         assert!(workflows.contains(r#"<div class="sk-tools">"#) && workflows.contains(r#"<div class="sk-rows">"#), "{workflows}");
+    }
+
+    #[test]
+    fn usage_says_what_a_period_took_and_breaks_it_down_by_provider_queue_repository_and_pricing() {
+        let d = with_cloudflare(&[("a1", "Acme Inc.")]);
+        // (Its words, a space between elements.)
+        let plain = |h: &str| plain(&h.replace('<', " <"));
+        let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
+        let t = now_ms() - 3_600_000;
+        // A job of each kind: where it ran, how it was priced, whether it ended.
+        let job = |id: u64, cloud: &str, more: serde_json::Value| {
+            let mut j = serde_json::json!({ "job_id": id, "run_id": id, "repo": if id % 2 == 0 { "acme/web" } else { "acme/app" }, "state": "done", "conclusion": "success", "at_ms": t + id,
+                "started_ms": t + 5_000, "ended_ms": t + 65_000, "cloud": cloud, "machine_id": "m", "cpu": 4, "usd_per_hour": 0.4, "name": format!("job{id}"), "workflow": "ci", "installation_id": 1, "runner": null, "runner_id": null, "error": null, "launched_ms": t + 5_000, "machine_type": "m", "seen_in_progress": false });
+            for (k, v) in more.as_object().unwrap() { j[k] = v.clone() }
+            j
+        };
+        let jobs = vec![
+            job(1, "aws", serde_json::json!({ "queue": "release", "usd_per_hour": 0.1 })), job(2, "aws", serde_json::json!({ "on_demand": true })),
+            job(3, "cloudflare", serde_json::json!({})), job(4, "modal", serde_json::json!({})),
+            job(5, "github", serde_json::json!({ "usd_per_hour": 0.0 })), job(6, "github", serde_json::json!({ "usd_per_hour": 0.48 })),
+            job(7, "aws-on-demand", serde_json::json!({})), job(8, "aws-two", serde_json::json!({})), job(9, "modal-two-functions", serde_json::json!({})),
+            job(10, "cloudflare-two", serde_json::json!({})), job(11, "blacksmith", serde_json::json!({})),
+            job(12, "machine", serde_json::json!({ "computer": "office" })), job(13, "computers", serde_json::json!({})),
+            job(14, "aws", serde_json::json!({ "ended_ms": null, "state": "running" })),
+            job(15, "", serde_json::json!({ "machine_id": null, "started_ms": null, "ended_ms": null, "state": "waiting" })),
+            // (Before the period: not among its rows.)
+            job(16, "aws", serde_json::json!({ "at_ms": t - 3 * 86_400_000, "name": "an old one" })),
+        ];
+        let steps = |n: usize| (0..n).map(|i| serde_json::json!({ "ran": i % 2, "not_ran": 0, "minutes": i as f64, "usd": if i == 0 { 0.0 } else { i as f64 / 100.0 }, "wait_median_ms": i * 1_000 })).collect::<Vec<_>>();
+        let usage = |minutes: f64, usd: f64, host: f64, wait: Option<u64>, n: usize| serde_json::json!({ "since_ms": t - 3_600_000, "step_ms": if n == 24 { 3_600_000 } else { 86_400_000 }, "runs": 9, "jobs": 100,
+            "ran": 14, "not_ran": 1, "machine_minutes": minutes, "billed_minutes": 20, "usd": usd, "host_usd": host, "wait_median_ms": wait, "steps": steps(n) });
+        let view = |status: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+            version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let v = view(serde_json::json!({ "jobs": jobs, "usage": { "day": usage(30.0, 0.4, 1.0, Some(4_000), 24), "week": usage(7_000.0, 2.0, 1.0, None, 7), "month": usage(0.0, 0.0, 0.0, None, 0) } }));
+        // A day: its figures, a bar an hour, the hours under it (the last says now), what GitHub would have charged more.
+        let day = usage_view::usage_page(&v, "day", "provider");
+        preview("usage-day", &day);
+        let said = plain(&day);
+        assert!(said.contains("Est. spend $0.40") && said.contains("Machine time 30.0 min") && said.contains("Median wait 4s") && said.contains("Jobs 100"), "{said}");
+        assert!(day.contains("per hour") && day.contains(r#"data-only="hm""#) && day.contains(">Now<") && day.contains("$0.60 below GitHub") && day.contains(r#"<i style="height:0.0%">"#), "{day}");
+        // By provider: each by its name, your computers as one, a job with no machine as that; none from before the period.
+        for name in ["AWS spot", "AWS on-demand", "Cloudflare", "Modal", "Your computers", "No machine"] { assert!(said.contains(name), "{name}: {said}") }
+        assert!(!said.contains("an old one") && said.contains("rows from the latest 15 of 100 jobs"), "{said}");
+        assert!(day.contains(r#"href="/?p=provider&amp;id=aws""#) && day.contains(r#"<div class="ub-row"><span class="ub-name">No machine</span>"#), "{day}");
+        // By queue, by repository, by pricing: how each job's cost was come by, and a note on what may still change.
+        let queue = plain(&usage_view::usage_page(&v, "day", "queue"));
+        assert!(queue.contains("release") && queue.contains("standard"), "{queue}");
+        let repo = usage_view::usage_page(&v, "day", "repo");
+        assert!(plain(&repo).contains("acme/web") && repo.contains(r#"href="/?p=runs""#), "{repo}");
+        let pricing = plain(&usage_view::usage_page(&v, "day", "pricing"));
+        for kind in ["Own machine", "Unpriced", "Running estimate", "Included minutes", "Billed rates", "Metered usage", "List estimate", "Running jobs can still change"] { assert!(pricing.contains(kind), "{kind}: {pricing}") }
+        // A grouping it does not have: by provider.
+        assert_eq!(usage_view::usage_page(&v, "day", "nope"), day);
+        // A week: hours past a hundred said in hours, a bar a day dated, no wait said; spent more than GitHub would: nothing said of it.
+        let week = usage_view::usage_page(&v, "week", "provider");
+        assert!(plain(&week).contains("Machine time 116.7 h") && plain(&week).contains("Median wait —") && week.contains("per day") && week.contains(r#"data-only="date""#) && !week.contains("below GitHub"), "{}", plain(&week));
+        // A period with no steps: no chart. No usage at all: said so.
+        assert!(!usage_view::usage_page(&v, "month", "provider").contains(r#"class="uc""#));
+        assert!(plain(&usage_view::usage_page(&view(serde_json::json!({ "jobs": [] })), "day", "provider")).contains("No usage yet"));
+        // No jobs listed in the period: said so.
+        assert!(plain(&usage_view::usage_page(&view(serde_json::json!({ "jobs": [], "usage": { "day": usage(1.0, 0.0, 0.0, None, 24) } })), "day", "queue")).contains("No jobs listed in this period"));
+        // (The page as the dashboard draws it.)
+        assert!(plain(&d.render("usage", &[v.clone()], None)).contains("Breakdown"));
+    }
+
+    #[test]
+    fn runs_rows_say_where_their_jobs_ran_and_a_big_runs_row_opens_on_the_ones_to_look_at_first() {
+        let plain = |h: &str| plain(&h.replace('<', " <"));
+        let t = now_ms() - 3_600_000;
+        let job = |id: u64, run: u64, cloud: &str, more: serde_json::Value| {
+            let mut j = serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": t + id * 1_000, "started_ms": t + id * 1_000 + 5_000,
+                "ended_ms": t + id * 1_000 + 65_000, "cloud": cloud, "machine_id": "m", "cpu": 4, "usd_per_hour": 0.4, "name": format!("job{id}"), "workflow": "ci", "installation_id": 1, "runner": null,
+                "runner_id": null, "error": null, "machine_type": null, "seen_in_progress": false });
+            for (k, v) in more.as_object().unwrap() { j[k] = v.clone() }
+            j
+        };
+        // A run of fourteen jobs on five providers: a runner service's, a computer with no name, one that started with no
+        // machine said; failed, running and waiting among them.
+        let mut jobs: Vec<serde_json::Value> = (1..=14).map(|i| job(i, 7, ["aws", "cloudflare", "modal", "blacksmith", "machine"][i as usize % 5], serde_json::json!({}))).collect();
+        jobs[0]["conclusion"] = "failure".into();
+        (jobs[1]["state"], jobs[1]["ended_ms"]) = ("running".into(), serde_json::Value::Null);
+        (jobs[2]["state"], jobs[2]["started_ms"], jobs[2]["ended_ms"], jobs[2]["machine_id"]) = ("waiting".into(), serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null);
+        jobs[3]["computer"] = "".into();
+        jobs.push(job(15, 7, "", serde_json::json!({ "machine_id": null })));
+        // A run of four jobs on two providers; one of two, on one.
+        jobs.extend((16..=19).map(|i| job(i, 8, if i % 2 == 0 { "aws" } else { "github" }, serde_json::json!({}))));
+        jobs.extend((20..=21).map(|i| job(i, 9, "aws", serde_json::json!({}))));
+        let runs = runs_of(&jobs);
+        let list = runs_view::run_list(&runs, &jobs);
+        preview("runs-big", &list);
+        let row = |run: u64| { let at = list.find(&format!(r#"id="run-acme-app-{run}-"#)).unwrap(); let end = list[at..].find("</details>").unwrap() + at; list[at..end].to_string() };
+        let big = row(7);
+        // Five providers: two marks and how many; a dozen jobs and more: a bar a kind, as wide as its share.
+        assert!(big.contains(r#"<span class="pn more">5 providers</span>"#) && big.contains(r#"<i class="good" style="flex:"#), "{big}");
+        // Opened: five of its fifteen, failed first, said as that.
+        assert!(plain(&big).contains("5 of 15 jobs: the ones to look at first") && big.matches(r#"class="tl-row" href"#).count() == 5 && big.contains(">job1<"), "{}", plain(&big));
+        // A runner service's job by its name; a computer with no name as yours.
+        assert!(big.contains("Blacksmith") && big.contains("Your computer"), "{big}");
+        // A few providers on more jobs than that: each with how many on it.
+        assert!(row(8).contains(r#"<span class="pn">"#) && row(8).contains("<span>2</span>"), "{}", row(8));
+        // A run whose jobs are not among those listed: its row, nothing to open.
+        let lone = runs_view::run_list(&runs[..1], &[]);
+        assert!(!lone.contains("rec-open"), "{lone}");
+        // On its page: how many stand each way, failed first; each provider's count; a computer's job by its name and CPUs.
+        let of: Vec<serde_json::Value> = jobs.iter().filter(|j| j["run_id"] == 7).cloned().collect();
+        let page = runs_view::run_jobs(&of);
+        assert!(plain(&page).contains("Failed 1") && page.find(r#"aria-label="Failed""#) < page.find(r#"aria-label="Passed""#) && page.contains("prov-pill"), "{}", plain(&page));
+        assert!(page.contains(r#"<span class="find">"#) || page.contains(r#"placeholder="Find a job""#));
+        let alike = runs_view::run_jobs(&jobs[19..]);
+        assert!(!alike.contains(r#"class="st-count""#) && !runs_view::run_jobs(&[]).contains("Find a job"), "{alike}");
+        // A job's machine: a computer's by its name (with its CPUs where known), a runner service's with no type said by
+        // what it is, a machine named on the job with or without its CPUs.
+        let said = |more: serde_json::Value, cloud: &str| runs_view::machine_said(&job(1, 1, cloud, more));
+        assert_eq!(said(serde_json::json!({ "computer": "office" }), "machine"), "office · 4 CPU");
+        assert_eq!(said(serde_json::json!({ "computer": "office", "cpu": null }), "machine"), "office");
+        assert_eq!(said(serde_json::json!({}), "blacksmith"), "4 CPU");
+        assert_eq!(said(serde_json::json!({ "machine": "Box" }), "blacksmith"), "Box · 4 CPU");
+        assert_eq!(said(serde_json::json!({ "machine": "Box", "cpu": null }), "blacksmith"), "Box");
+        assert_eq!(said(serde_json::json!({ "cpu": null }), "blacksmith"), "");
+        // Opened in place: a runner service's job with no type, its machine not said again.
+        assert!(!runs_view::preview(&job(1, 1, "blacksmith", serde_json::json!({}))).contains(r#"<span class="faint">blacksmith</span>"#));
     }
 
     #[test]
@@ -14175,7 +14213,6 @@ mod rest_tests {
         let silent = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Unknown("AWS did not answer in time".into()))).collect(), asked_in: None, spot: None, on_demand: None,
             spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None, not_enabled: vec![] };
         d.aws_looks.insert("123456789012".into(), (now_ms(), silent));
-        assert!(d.provider_state(&v, "aws").contains("Not known"), "{}", d.provider_state(&v, "aws"));
         let facts = d.aws_account_said(Some(&v), true);
         d.provider_shown = "aws".into();
         assert!(!facts.is_empty() && d.provider_page(Some(&v)).contains(&facts), "{facts}");

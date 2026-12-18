@@ -33,7 +33,6 @@ pub(super) fn usage_page(v: &PlaneView, period: &str, by: &str) -> String {
     let Some(u) = v.status.as_ref().map(|s| &s["usage"][period]).filter(|u| u.is_object()) else {
         return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("ChartBar", false), "No usage yet", "Once jobs run, what they took and cost shows here.", ""))
     };
-    let _ = usage_figures;
     format!(r#"{bar}{}{}"#, tiles(u, period), breakdown(&jobs, u, period, by))
 }
 

@@ -217,6 +217,9 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(common::words(&shown("/?p=jobs&filter=status%3Acancelled&fragment=1")).contains("No jobs hold to that filter"));
     let page = common::words(&shown("/?p=runs&filter=nope%3A1&fragment=1"));
     assert!(page.contains("no key `nope` here (the keys: id, attempt, repo"), "{page}");
+    // Usage keeps its period and its grouping from its link, each switch keeping the other.
+    let page = shown("/?p=usage&by=queue&usage=week&fragment=1");
+    assert!(page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=week" class="on""#) && page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=day">"#), "{}", common::words(&page));
     let _ = child.kill();
     // An older control plane: its latest, said as that.
     // (Answering as 0.20.5 did, at its own address: this computer's key for it is made with that address.)
