@@ -9701,6 +9701,22 @@ fn convert_manifest_code(api: &str, host: Option<&str>, code: &str) -> Result<gi
 mod tests {
     use super::*;
 
+    /// A job's cost on GitHub's runner of its size: its arm machine's price for an arm label (GitHub's arm runners cost
+    /// less), x64's otherwise.
+    #[test]
+    fn a_jobs_github_cost_is_its_arches_price() {
+        let job = |label: &str| serde_json::json!({ "started_ms": 1_797_552_000_000u64, "ended_ms": 1_797_552_000_000u64 + 600_000, "cpu": 2, "label": label });
+        let (x64, arm) = (github_cost(&job("superci")).unwrap(), github_cost(&job("superci-arm64")).unwrap());
+        assert!(arm > 0.0 && arm < x64, "{arm} {x64}");
+    }
+
+    /// What a runner service gives free, in its words: minutes by plan, and nothing where use is only included.
+    #[test]
+    fn free_amounts_are_said_by_their_kind() {
+        assert_eq!(vendor_free(superci_core::catalog::named("gitlab")), "Your plan's included minutes");
+        assert_eq!(vendor_free(superci_core::catalog::named("aws")), "Nothing free");
+    }
+
     /// The jobs an off computer's runner holds, counted in words (one is seen end to end in `hosts_work`).
     #[test]
     fn the_jobs_waiting_for_an_off_computer_are_counted_in_words() {

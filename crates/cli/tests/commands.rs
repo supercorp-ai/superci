@@ -158,6 +158,10 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     let (code, wrong) = json(&home, &["accounts", "update", "cloudflare", "--plan=gold"]);
     assert!(code != 0 && wrong["error"].as_str().unwrap().contains("cloudflare's plans: workers-free, workers-paid"), "{wrong}");
     assert!(text(&["accounts", "update", "cloudflare", "--plan=none"]).contains("no plan said") && routing()["account_plan"].is_null());
+    // A plan with no fee of its own, set with a limit: both taken, the bill said with the limit.
+    let free = text(&["accounts", "update", "cloudflare", "--plan=workers-free", "--monthly-usd=40"]);
+    assert!(free.contains("workers-free has no fee of its own") && routing()["account_plan"]["cloudflare"] == "workers-free" && routing()["account_usd"]["cloudflare"].as_f64() == Some(40.0), "{free}");
+    let _ = text(&["accounts", "update", "cloudflare", "--plan=none", "--monthly-usd=none"]);
     assert!(text(&["accounts", "update", "aws", "--monthly-usd=80"]).contains("This month, estimated: $"));
 
     // The cache: what a repository keeps, how long an unused entry stays, and off.
@@ -1232,7 +1236,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     let before = routing();
     for (version, args, said) in [("0.15.3", &["limits", "update", "--monthly-usd=50", "--daily-usd=5"][..], "A limit for a day, and a budget in AWS itself, need a newer control plane"),
         ("0.14.0", &["limits", "update", "--monthly-usd=50"], "A limit for the whole CI or for a provider needs a newer control plane"),
-        ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane")] {
+        ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane"),
+        ("0.25.3", &["accounts", "update", "cloudflare", "--plan=workers-paid"], "An account's plan needs a newer control plane")] {
         *served.aws.old_version.lock().unwrap() = Some(version.into());
         let o = superci(&home, args);
         let e = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);

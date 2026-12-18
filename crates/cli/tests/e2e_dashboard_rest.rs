@@ -1421,3 +1421,24 @@ fn a_change_on_a_providers_page_comes_back_to_it() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// An account's plan from the dashboard: refused for an account this CI does not have, and for a plan its provider does
+/// not have (one with none to choose says so); taken for one it has, and taken back with none.
+#[test]
+fn an_accounts_plan_is_taken_only_for_an_account_and_plan_there_are() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    let routing = || served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or_default();
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "nowhere"), ("plan", "team")]);
+    assert!(status == 400 && said.contains("Which account?"), "{status} {said}");
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "aws"), ("plan", "team")]);
+    assert!(status == 400 && said.contains("aws has no plans to choose."), "{status} {said}");
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "gold")]);
+    assert!(status == 400 && said.contains("modal's plans: starter, team, enterprise."), "{status} {said}");
+    assert_eq!(sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "team")]).0, 303);
+    assert!(routing().contains(r#""account_plan":{"modal":"team"}"#), "{}", routing());
+    assert_eq!(sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "none")]).0, 303);
+    assert!(!routing().contains("account_plan\":{\"modal"), "{}", routing());
+    let _ = std::fs::remove_dir_all(&home);
+}
