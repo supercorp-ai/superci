@@ -579,6 +579,16 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     // (And by the calendar month, each account that spent: its bill at this pace, no plan said.)
     let month = text(&["usage", "retrieve", "--period=month"]);
     assert!(month.contains("cloudflare: This month, estimated: $") && month.contains("no plan said"), "{month}");
+    // (One that spent nothing this month, AWS's: no line of its own.)
+    {
+        let mut kept = served.store.0.lock().unwrap();
+        let k = kept.keys().find(|k| k.starts_with("job:")).unwrap().clone();
+        let mut j: serde_json::Value = serde_json::from_str(&kept[&k]).unwrap();
+        (j["job_id"], j["cloud"], j["usd_per_hour"], j["waiting_usd_per_hour"]) = (999_999.into(), "aws".into(), serde_json::Value::Null, serde_json::Value::Null);
+        kept.insert("job:999999".into(), j.to_string());
+    }
+    let month = text(&["usage", "retrieve", "--period=month"]);
+    assert!(month.contains("cloudflare: This month") && !month.contains("aws:"), "{month}");
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
 }

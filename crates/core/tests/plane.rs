@@ -11122,6 +11122,8 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
                 "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:05:00Z", "completed_at": "2026-12-14T10:06:00Z", "steps": [] } })));
     }
     assert_eq!(store.0.borrow().get("routename:acme%2Fapp/route-record/compile/").map(String::as_str), Some("Compile (linux)"));
+    // (Kept as long as the estimates it names: 30 days.)
+    assert_eq!(store.3.borrow().get("routename:acme%2Fapp/route-record/compile/").copied(), Some(1_790_000_000_000 + superci_core::estimate::KEPT_MS));
     assert_eq!(run(&config, labelled("queued", 2, "acme/app", None, "superci/route")).status, 202);
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:2"]).unwrap();
     // (Its runs and build's usually take 6 minutes side by side: either faster alone ends the run no sooner, so each

@@ -524,6 +524,33 @@ mod linux {
         eprintln!("{name}: {size} bytes in {count} pieces of {piece}, from {base}{}", if shared.index.sums.is_some() { ", each checked" } else { ", unchecked (an index without checksums)" });
         if let Err(e) = fuser::mount(Fs { shared, name }, at, &config) { stop(&format!("mount: {e}")) }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::{Read, Write};
+
+        /// A file of `n` bytes, served once a request.
+        fn serve(n: usize) -> String {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}/f", l.local_addr().unwrap());
+            std::thread::spawn(move || for mut c in l.incoming().flatten() {
+                let mut b = [0u8; 4096];
+                let _ = c.read(&mut b);
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").as_bytes());
+                let _ = c.write_all(&vec![7u8; n]);
+            });
+            at
+        }
+
+        #[test]
+        fn a_file_is_taken_up_to_its_most_and_refused_past_it() {
+            let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+            let source = super::Source::new("http://127.0.0.1/x");
+            assert_eq!(source.get(&agent, &serve(10), 10).map(|b| b.len()), Ok(10));
+            let url = serve(11);
+            assert_eq!(source.get(&agent, &url, 10), Err(format!("{url}: more than 10 bytes")));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1283,6 +1283,8 @@ mod tests {
         assert!(Price { amount: Some("x".into()), ..price.clone() }.nano_each().is_err());
         // (A GiB price for two: each one's, in GB.)
         assert_eq!(Price { meter: "data_sent_gib".into(), amount: Some("0.08".into()), quantity: Some(2), ..price.clone() }.nano_each(), Ok(37_252_903));
+        // (A CPU's hour for two: each one's, as said.)
+        assert_eq!(Price { meter: "cpu".into(), amount: Some("0.014".into()), quantity: Some(2), ..price.clone() }.nano_each(), Ok(7_000_000));
         assert!(!Price { per: "day".into(), ..price }.built_in());
         let fee = file.fees.iter().find(|f| f.built_in()).unwrap().clone();
         let tier: Tier = serde_json::from_value(json!({ "amount": "1" })).unwrap();

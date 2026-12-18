@@ -518,6 +518,8 @@ mod tests {
         // it has none such, or is no runner service.
         let at = |row: &str, cpu: u32, arch: &str| elsewhere(&Place { row: row.into(), cpu }, arch).map(|r| (r.name, r.ram_gb));
         assert_eq!((at("github", 2, "arm64").map(|r| r.0), at("github", 3, "arm64"), at("github", 7, "x64"), at("nowhere", 2, "x64")), (Some("GitHub".into()), None, None, None));
+        // (Its Linux one, never its Windows one of as many CPUs: Blacksmith's 2-CPU x64 has 8 GB on Linux, 7 on Windows.)
+        assert_eq!(at("blacksmith", 2, "x64").map(|r| r.1), Some(8));
     }
 
     #[test]
