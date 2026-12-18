@@ -211,7 +211,8 @@ ok "a folder that refuses stops it" "$(stops http://127.0.0.1:8004/locked /mnt/c
 start_at "http://127.0.0.1:8004/v2/nohot/blobs/sha256:$INDEX" s
 ok "a hot list the registry has not: files read as packed" "$(sums s | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
 ok "a hot list the registry has not: not used" "$(grep -c 'hot:' /mnt/s/log)" 0
-ok "a hot list the registry has not: unmounted, it ends" "$(finish s)" 0
+finish s > /mnt/s/ended
+ok "a hot list the registry has not: unmounted, it ends" "$(cat /mnt/s/ended)" 0
 
 echo "passed $pass, failed $fail"
 [ $fail = 0 ] || { for d in a b c d e f g hb hc hd i m n o q r s; do echo "--- $d"; tail -5 /mnt/$d/log 2>/dev/null; cat /mnt/$d/mounterr 2>/dev/null; done; }
