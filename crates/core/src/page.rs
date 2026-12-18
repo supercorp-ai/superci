@@ -463,6 +463,76 @@ max-height:calc(100dvh - 36px);overflow-y:auto;overscroll-behavior:contain;borde
 :root .dlg .dlg-signin{border:1px solid rgba(255,255,255,.1);border-radius:18px;background:rgba(255,255,255,.055)}
 :root .dlg :focus-visible{outline:2px solid rgba(96,174,255,.92);outline-offset:3px}"#;
 
+/// The design of December 2026 (near-black and white, Inter, quiet tonal controls), laid over the look above: its
+/// colours for both of the system's appearances, its type, the side rail and the shared controls. Pages take it as
+/// they are; each page's own parts follow it as they are redrawn.
+const LOOK: &str = r#":root{color-scheme:light;--bg:#fff;--bg-deep:#f7f7f8;--card:#f8f8f9;--card-2:#f4f4f5;--raised:#efeff1;--select:#e6e6e9;--pressed:#e5e5e8;
+--ink:#151518;--strong:#28282d;--muted:#45454c;--faint:#61616a;--rule:#e5e5e8;--rule-soft:#ececef;--stroke:#d7d7dc;--track:#dedee2;
+--blue:#2376ff;--accent:var(--ink);--accent-hover:var(--ink);--accent-soft:var(--card-2);--action:linear-gradient(#165ef6,#0746e2);
+--good:#08733d;--good-fill:#16945a;--good-soft:#e5f4eb;--bad:#b42e24;--bad-fill:#c5473c;--bad-soft:#fff0ee;--open:#b16a07;--open-ink:#925300;--open-soft:#fdf1df;
+--pick-last:#f4f4f5;--sk:#f0f0f2;--sk-hi:rgba(255,255,255,.7);--shadow:0 1px 2px #17172108;--pop:0 10px 38px #1919231a,0 2px 6px #1919230c;
+--sans:"Inter Variable",-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;--small:11.5px;--body:12.5px;--label:12px;
+--rail:clamp(190px,14.7vw,222px);--pad:clamp(24px,2.7vw,54px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#090909;--bg-deep:#070707;--card:#111112;--card-2:#171718;--raised:#1c1c1e;--select:#222224;--pressed:#29292c;
+--ink:#f5f5f6;--strong:#d6d6d9;--muted:#c0c0c4;--faint:#a3a3a9;--rule:#28282a;--rule-soft:#222224;--stroke:#303033;--track:#3d3d40;
+--blue:#2376ff;--accent:var(--ink);--accent-hover:var(--ink);--accent-soft:var(--raised);--action:linear-gradient(#1f63f0,#174cdb);
+--good:#73e499;--good-fill:#4cc777;--good-soft:#73e4991f;--bad:#ff8578;--bad-fill:#ff6b5c;--bad-soft:#ff857821;--open:#f8c681;--open-ink:#f8c681;--open-soft:#f8c6811f;
+--pick-last:#171718;--sk:#171718;--sk-hi:rgba(255,255,255,.05);--shadow:none;--pop:0 5px 22px #0009}
+html,body{background:var(--bg)}
+body{font:400 var(--body)/1.35 var(--sans);letter-spacing:-.2px;font-variant-numeric:tabular-nums;-moz-osx-font-smoothing:grayscale}
+h1,h2,h3{font-weight:625;letter-spacing:-.62px;line-height:1.2}b,strong{font-weight:560}small{font-size:var(--small)}
+a{color:var(--ink)}::selection{background:var(--blue);color:#fff}
+/* Blue is for data and what runs: charts, bars, progress; words and links stay neutral. */
+.spark .a{fill:var(--blue)}.split .c0,.split-item .c0,.vs-bar .you,.slim i,.step-bar i,.dot.accent,body.busy::before{background:var(--blue)}.ring.accent .on{stroke:var(--blue)}
+.spinner,.mini-spin,.progress li.now .tick,.button.secondary.working .mini-spin{border-top-color:var(--blue)}.lstep.running .ls{border-color:var(--blue);border-right-color:transparent}
+.jt-state.accent{color:var(--blue)}.jt-state.accent i{background:var(--blue)}.check input,.chk input{accent-color:var(--blue)}.pool.moved{box-shadow:none;background:var(--card-2)}
+.qsec-open,details.add-runner>summary,.use-steps a,.more-link,.gl-form .field small a,.or-gitlab a{color:var(--ink);font-weight:550}
+:focus-visible{outline:1.5px solid var(--ink);outline-offset:1px;border-radius:6px}
+.page-title{font-size:23px;letter-spacing:-.62px}h2{font-size:19px}.card-head h2,.card h2{font-size:15px;letter-spacing:-.3px}
+.layout{grid-template-columns:var(--rail) minmax(0,1fr)}
+.main{max-width:1510px;padding:20px var(--pad) 40px}
+.bar{padding:0 0 21px;min-height:36px}
+.side{padding:0 10px 14px;background:var(--bg-deep);border-right:1px solid var(--rule);font-size:13px;font-weight:455;letter-spacing:-.26px}
+.wordmark{display:flex;align-items:center;gap:7px;margin:21px 10px 25px;color:var(--ink)}
+.wordmark svg{width:20px;height:20px;fill:currentColor}.wordmark strong{font-size:19.5px;font-weight:635;letter-spacing:-1.05px}
+.brand-menu{margin:0 0 7px}
+.brand-menu>summary{height:35px;gap:11px;padding:0 11px;border-radius:7px;font-size:13.5px;font-weight:550;letter-spacing:-.26px}
+.brand-menu>summary .mark{width:17px;height:17px}.brand-menu>summary img.mark{border-radius:6px}
+.brand-menu.has>summary:hover,.brand-menu[open]>summary{background:var(--card-2)}
+.brand-menu>summary .chev{width:15px;height:15px;color:var(--faint);transform:none;fill:currentColor}
+.nav{gap:2px;margin-top:0}.nav.second{margin-top:10px}.nav.second::before{content:"";display:block;height:1px;margin:0 6px 10px;background:var(--rule)}
+.nav a{height:33px;gap:11px;padding:0 11px;border-radius:7px;color:var(--strong);font-size:13px;font-weight:455;letter-spacing:-.26px;white-space:nowrap}
+.nav a svg.ph{width:16px;height:16px;flex:0 0 16px;fill:currentColor;stroke:none;color:var(--muted)}
+.nav a:hover{color:var(--ink);background:var(--card-2)}
+.nav a[aria-current=true]{color:var(--ink);background:var(--select);box-shadow:none;font-weight:550}.nav a[aria-current=true] svg.ph{color:var(--ink)}
+.nav a .version{margin-left:auto;font-size:11px;color:var(--faint);font-weight:455}
+.side-foot{padding:16px 0 0;gap:8px}
+.side-update{border-radius:10px;background:var(--card);border-color:var(--rule);box-shadow:none;padding:11px}
+.side-update small a{color:var(--ink)}
+.card{gap:14px;padding:20px;border:1px solid var(--rule);border-radius:13px;background:var(--bg);box-shadow:none}
+.card.missing{border-color:var(--rule)}
+.button{height:30px;padding:0 12px;gap:7px;border-radius:8px;color:var(--bg);background:var(--ink);font-size:12.5px;font-weight:550;letter-spacing:-.2px;box-shadow:none;transition:background .14s,filter .14s}
+.button:hover{transform:none;background:var(--ink);filter:brightness(.9)}
+:root[data-theme=dark] .button{color:#0c0c0d;background:#f5f5f6}:root[data-theme=dark] .button:hover{filter:brightness(.88)}
+.button.primary,:root[data-theme=dark] .button.primary{color:#fff;background:var(--action);box-shadow:0 1px 3px #0e25872b,inset 0 1px 1px #ffffff38}
+.button.primary:hover{background:var(--action);filter:brightness(.94)}
+.button.secondary,:root[data-theme=dark] .button.secondary,.chip{height:28px;min-height:28px;padding:0 10px;border:1px solid var(--stroke);border-radius:8px;color:var(--ink);background:var(--card-2);font-size:12.5px;font-weight:500;box-shadow:none}
+:root:not([data-theme=dark]) .button.secondary,:root:not([data-theme=dark]) .chip{background:linear-gradient(#fff,#fafafa);box-shadow:0 1px 2px #17172108}
+.button.secondary:hover,.chip:hover,:root:not([data-theme=dark]) .button.secondary:hover,:root:not([data-theme=dark]) .chip:hover{background:var(--pressed);border-color:var(--stroke);filter:none}
+.button.danger,:root[data-theme=dark] .button.danger{height:28px;border-radius:8px;color:var(--bad);background:var(--card-2);border:1px solid var(--stroke)}
+.pill{height:20px;padding:0 8px;gap:5px;font-size:var(--small);font-weight:550;background:var(--card-2)}
+.tabs{padding:2px;gap:1px;border-radius:22px;border:1px solid var(--stroke);background:var(--card-2)}
+.tab{height:22px;display:inline-flex;align-items:center;padding:0 13px;border-radius:20px;font-size:var(--label);font-weight:455;color:var(--muted)}
+.tab:hover{background:var(--pressed);color:var(--ink)}
+.tab[aria-selected=true]{background:var(--bg);color:var(--ink);font-weight:580;box-shadow:0 1px 5px #0000001a}
+:root[data-theme=dark] .tab[aria-selected=true]{background:#fafafa;color:#0c0c0d}
+input[type=text],input[type=password],input[type=number],input[type=search],select,textarea{height:30px;border:1px solid var(--stroke);border-radius:8px;background:var(--card-2);color:var(--ink);font-size:12.5px}
+input::placeholder{color:var(--faint)}
+.menu-pop{border:1px solid var(--rule);border-radius:10px;background:var(--bg);box-shadow:var(--pop)}
+:root[data-theme=dark] .menu-pop{background:#1a1a1c;border-color:#3a3a3e}
+.menu-pop a{font-size:12.5px;border-radius:7px}.menu-pop a:hover{background:var(--card-2)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}"#;
+
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
 
@@ -475,9 +545,20 @@ macro_rules! mark_path { () => { "M4.31 12.77L4.58 12.25L4.56 11.66L4.40 11.34L3
 /// dashboard puts the picture of the workspace's organization in its place when it has one.
 const ICON: &str = concat!(r#"<link rel="icon" id="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310141c'/%3E%3Cpath fill='%23fff' transform='translate(4 4)' d='"#, mark_path!(), r#"'/%3E%3C/svg%3E">"#);
 
+/// Inter (latin, variable weight; SIL Open Font License, `fonts/Inter-LICENSE.txt`), carried in the program so pages
+/// load no font from elsewhere.
+fn font_face() -> &'static str {
+    static FACE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FACE.get_or_init(|| {
+        use base64::Engine;
+        let data = base64::engine::general_purpose::STANDARD.encode(include_bytes!("fonts/inter-latin.woff2"));
+        format!("@font-face{{font-family:\"Inter Variable\";font-style:normal;font-display:swap;font-weight:100 900;src:url(data:font/woff2;base64,{data}) format(\"woff2\");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}}")
+    })
+}
+
 pub fn document(status: u16, title: &str, body: &str, refresh_secs: Option<u32>) -> Response {
     let refresh = refresh_secs.map(|s| format!(r#"<meta http-equiv="refresh" content="{s}">"#)).unwrap_or_default();
-    let page = format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{refresh}<title>{}</title>{ICON}{THEME}<style>{STYLE}</style></head><body>{body}</body></html>"#, esc(title));
+    let page = format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{refresh}<title>{}</title>{ICON}{THEME}<style>{}{STYLE}{LOOK}</style></head><body>{body}</body></html>"#, esc(title), font_face());
     Response::new(status, "text/html; charset=utf-8", page).with_header("x-frame-options", "DENY").with_header("referrer-policy", "no-referrer")
 }
 
