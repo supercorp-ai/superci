@@ -572,6 +572,9 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     assert_eq!(json(&home, &["usage", "retrieve", "--period=week"]).1["usage"]["jobs"], 1);
     let said = text(&["usage", "retrieve", "--period=week"]);
     assert!(said.contains('1'), "{said}");
+    // (And by the calendar month, each account that spent: its bill at this pace, no plan said.)
+    let month = text(&["usage", "retrieve", "--period=month"]);
+    assert!(month.contains("cloudflare: This month, estimated: $") && month.contains("no plan said"), "{month}");
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
 }
