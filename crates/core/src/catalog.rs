@@ -190,7 +190,7 @@ pub struct Provider {
     /// Whether a job of a run from a computer can be carried there.
     pub carrier: bool,
     pub cap: Cap,
-    /// Its logo (its type and bytes), from its folder.
+    /// Its logo (its type and bytes), from its folder (every provider has one).
     pub logo: Option<(&'static str, &'static [u8])>,
     pub regions: &'static [Region],
     pub sources: &'static [Source],
@@ -335,8 +335,8 @@ mod tests {
         let (folders, currencies) = crate::providers_file::folders(std::path::Path::new(env!("SUPERCI_PROVIDERS_DIR")));
         let (all, c) = crate::providers_file::check_all(&folders, &currencies).unwrap();
         assert_eq!(crate::providers_file::rust(&all, &c), include_str!(concat!(env!("OUT_DIR"), "/providers.rs")));
-        // Each runner service but GitHub has its logo; each names its sources.
-        for p in RUNNER_SERVICES.iter() { assert_eq!(p.logo.is_some(), p.word != "github", "{}", p.word); assert!(!p.sources.is_empty() && p.website.starts_with("https://")) }
+        // Each has its logo, and names its sources.
+        for p in RUNNER_SERVICES.iter().chain(OTHERS.iter()) { assert!(p.logo.is_some() && !p.sources.is_empty() && p.website.starts_with("https://"), "{}", p.word) }
         assert_eq!((named("aws").kind, named("gitlab").kind, named("github").app, named("aws").regions.len()), (Kind::Cloud, Kind::CodeHost, None, 13));
     }
 

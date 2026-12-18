@@ -1,7 +1,8 @@
 # Providers
 
 Every provider SuperCI can send jobs to has a folder here: `providers/<id>/provider.json`, and its logo
-(`logo.svg` or `logo.png`) beside it. These files are SuperCI's one source for what each provider offers, its
+(`logo.svg` or `logo.png`, a square tile) beside it; the dashboard shows it. An SVG logo's `path` with
+`class="mark"` is also shown alone, in buttons. These files are SuperCI's one source for what each provider offers, its
 prices, billing rules, free amounts and limits, and where each was read. Core's build script checks them and builds
 them into the program as tables, so nothing is parsed while it runs. [`schema.json`](schema.json) says what a file
 may hold; editors check against it.

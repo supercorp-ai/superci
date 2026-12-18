@@ -427,7 +427,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     }
     if service && !f.limits.iter().any(|l| l.longest_job_minutes.is_some()) { return Err(at("a runner service says its longest_job_minutes in limits".into())) }
     if let Some(s) = f.sources.keys().find(|s| !used.contains(*s)) { return Err(at(format!("source {s:?} is named by no row"))) }
-    match folder.logo.as_deref() { None | Some("logo.svg") | Some("logo.png") => {} Some(l) => return Err(at(format!("{l}: a logo is logo.svg or logo.png"))) }
+    match folder.logo.as_deref() { Some("logo.svg") | Some("logo.png") => {} l => return Err(at(format!("{}: its logo is logo.svg or logo.png beside it", l.unwrap_or("no logo")))) }
     Ok(f)
 }
 
@@ -601,7 +601,7 @@ mod tests {
             (x["from"], x["source"]) = (json!("2026-12-01"), json!("pricing"));
             assert_eq!(spoiled(|f| f["free"] = json!([x.clone()])), "", "{kind}")
         }
-        assert_eq!(read(&Folder { logo: None, ..folder(&service()) }, &eur()).map(|_| ()), Ok(()));
+        assert!(read(&Folder { logo: None, ..folder(&service()) }, &eur()).unwrap_err().contains("no logo"));
         assert_eq!(read(&Folder { logo: Some("logo.png".into()), ..folder(&service()) }, &eur()).map(|_| ()), Ok(()));
     }
 
@@ -699,7 +699,7 @@ mod tests {
             (Box::new(|f| { f["limits"][0].as_object_mut().unwrap().remove("longest_job_minutes"); }), "longest_job_minutes"),
         ];
         for (i, (change, want)) in cases.iter().enumerate() { let got = spoiled(change); assert!(got.contains(want), "case {i}: {got:?} wants {want:?}") }
-        assert!(read(&Folder { logo: Some("logo.gif".into()), ..folder(&service()) }, &eur()).unwrap_err().contains("logo.svg or logo.png"));
+        assert!(read(&Folder { logo: Some("logo.gif".into()), ..folder(&service()) }, &eur()).unwrap_err().contains("logo.svg or logo.png beside it"));
         assert!(read(&Folder { name: "acme".into(), json: json!({ "id": "Acme" }).to_string(), logo: None }, &eur()).is_err());
         let mut upper = service();
         upper["id"] = json!("Acme");
@@ -748,17 +748,17 @@ mod tests {
         (host["type"], host["spend_cap"]) = (json!("code-host"), json!("provider-stops"));
         host["offerings"][0]["units_per_minute"] = json!(3);
         host["regions"][0]["country"] = json!("DE");
-        let mut all = vec![listed, vec![folder(&cloud), folder(&host), Folder { logo: Some("logo.png".into()), ..named("pngs") }, Folder { logo: None, ..named("plain") }]].concat();
+        let mut all = vec![listed, vec![folder(&cloud), folder(&host), Folder { logo: Some("logo.png".into()), ..named("pngs") }]].concat();
         all.sort_by(|a, b| a.name.cmp(&b.name));
         let (checked, c2) = check_all(&all, &currencies).unwrap();
         let rust = rust(&checked, &c2);
-        for part in ["pub static RUNNER_SERVICES: [Provider; 11]", "pub static OTHERS: [Provider; 2]", "pub static CURRENCIES: [(&str, &[Rate]); 1]", "Kind::Cloud", "Kind::CodeHost", "Cap::Budget", "Cap::Counted", "Cap::StopsItself",
+        for part in ["pub static RUNNER_SERVICES: [Provider; 10]", "pub static OTHERS: [Provider; 2]", "pub static CURRENCIES: [(&str, &[Rate]); 1]", "Kind::Cloud", "Kind::CodeHost", "Cap::Budget", "Cap::Counted", "Cap::StopsItself",
             "public: Some((4, 16))", "until_ms: Some(1827619200000)", "Free::Trial { minutes: 0, days: 30 }", "Free::Plan(&[(\"free\", 1)])", "Free::Credit { usd: 5000000000 }", "Free::Minutes(100)",
             "Free::Included(&[(Meter::Cpu, Per::Minute, 375000000000)])", "Free::None", "Resets::Never", "Resets::Month", "Holder::Organization", "notes: Some(\"n\")", "quote: Some(\"q\")", "country: Some(\"DE\")",
             "Sizes::Choose { cpu: &[2, 4, 6, 8], ram_gb_per_cpu: (2.0, 4.0) }", "ram_gb_per_cpu: (4.0, 4.0)", "factor: 0.5, factor_per_cpu: true", "factor: 3.0, factor_per_cpu: false", "factor: 1.0, factor_per_cpu: false",
             "nested_virt: Some(true)", "xcode: &[\"16\"]", "currency: \"EUR\"", "live: Some(\"acme-api\")", "repos: Some(Repos::Public)", "accounts_before_ms: Some(1767225600000)", "region: Some(\"eu\")",
             "Scope::Machine", "Scope::Job", "Basis::Measured", "boot_billed: Some(true)", "meter: Some(Meter::Machine)", "grace_ms: 15000", "concurrent_jobs: Some(4)",
-            "Rate { usd: 1080000000, from_ms: 1767225600000, until_ms: Some(1798761600000) }", "\"image/png\"", "\"image/svg+xml\"", "logo: None", "app: Some(\"acme-ci\")", "ubuntu: \"ubuntu24\""] {
+            "Rate { usd: 1080000000, from_ms: 1767225600000, until_ms: Some(1798761600000) }", "\"image/png\"", "\"image/svg+xml\"", "app: Some(\"acme-ci\")", "ubuntu: \"ubuntu24\""] {
             assert!(rust.contains(part), "{part}")
         }
         assert_eq!(c2, c);
