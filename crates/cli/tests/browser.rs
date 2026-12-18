@@ -3274,7 +3274,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     b.goto(&format!("{link}&p=provider&id=cloudflare"));
     b.click(".qsec.flat button.danger", "Remove");
     b.wait("document.getElementById('pool-remove-100').open");
-    b.click("#pool-remove-100 button.danger", "Stop 1 and remove");
+    b.click("#pool-remove-100 button.danger", "Stop 1 and disconnect");
     b.wait(&shows("Removed Cloudflare"));
     let asked = served.aws.asked.lock().unwrap().iter().map(|a| format!("{} {}", a["method"].as_str().unwrap_or_default(), a["url"].as_str().unwrap_or_default())).collect::<Vec<_>>();
     assert!(asked.iter().any(|a| a.starts_with("DELETE") && a.contains("/workers/scripts/superci-runners-testplane0001")) && asked.iter().any(|a| a.starts_with("DELETE") && a.contains("/containers/applications/app-runners")), "{asked:#?}");

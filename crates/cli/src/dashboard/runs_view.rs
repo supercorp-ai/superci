@@ -129,6 +129,8 @@ fn sample<'a>(jobs: &[&'a serde_json::Value]) -> Vec<&'a serde_json::Value> {
 pub(super) fn run_list(runs: &[serde_json::Value], jobs: &[serde_json::Value]) -> String {
     let rows = runs.iter().map(|r| {
         let (kind, word) = run_state(r);
+        // (Its tooltip says which job ended it last, and how long that one waited, where the run says so.)
+        let word = match super::run_last(r) { l if l.is_empty() => word.to_string(), l => format!("{word} · {l}") };
         let of = jobs_of(r, jobs);
         let repo = r["repo"].as_str().unwrap_or_default();
         let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
@@ -137,8 +139,8 @@ pub(super) fn run_list(runs: &[serde_json::Value], jobs: &[serde_json::Value]) -
         let branch = r["branch"].as_str().map(|b| format!(r#"{}<span>{}</span>"#, icon("GitBranch", false), esc(b))).unwrap_or_default();
         let id = format!("run-{}-{}-{}", repo.replace('/', "-"), r["id"].as_u64().unwrap_or_default(), r["attempt"].as_u64().unwrap_or(0));
         let open = if of.is_empty() { String::new() } else { format!(r#"<div class="rec-open">{}</div>"#, timeline(&sample(&of), of.len(), &run_page_link(r))) };
-        format!(r#"<details class="rec" id="{}" data-fold data-st="{kind}" data-find="{}"><summary class="rec-row" title="{word}"><span class="c-wf">{}<strong>{}</strong>{again}</span><span class="c-repo">{host}<span>{}</span></span><span class="c-br">{branch}</span><span class="c-jobs">{}</span><span class="c-prov">{}</span><span class="fig c-dur">{}</span><span class="fig c-cost">{}</span><span class="fig faint c-queued">{}</span></summary>{open}</details>"#,
-            esc(&id), esc(&format!("{title} {repo} {} {}", r["branch"].as_str().unwrap_or_default(), of.iter().map(|j| j["name"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(" ")).to_lowercase()), state_icon(kind), esc(&title), esc(repo), if of.is_empty() { format!(r#"<span class="jobs-n"><span>{}</span></span>"#, r["jobs"].as_u64().unwrap_or_default()) } else { checks(&of) }, providers(&of),
+        format!(r#"<details class="rec" id="{}" data-fold data-st="{kind}" data-find="{}"><summary class="rec-row" title="{}"><span class="c-wf">{}<strong>{}</strong>{again}</span><span class="c-repo">{host}<span>{}</span></span><span class="c-br">{branch}</span><span class="c-jobs">{}</span><span class="c-prov">{}</span><span class="fig c-dur">{}</span><span class="fig c-cost">{}</span><span class="fig faint c-queued">{}</span></summary>{open}</details>"#,
+            esc(&id), esc(&format!("{title} {repo} {} {}", r["branch"].as_str().unwrap_or_default(), of.iter().map(|j| j["name"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(" ")).to_lowercase()), esc(&word), state_icon(kind), esc(&title), esc(repo), if of.is_empty() { format!(r#"<span class="jobs-n"><span>{}</span></span>"#, r["jobs"].as_u64().unwrap_or_default()) } else { checks(&of) }, providers(&of),
             r["duration_ms"].as_u64().map(span).unwrap_or_default(), r["cost_usd"].as_f64().map(usd_fine).unwrap_or_else(|| "—".into()), ago(time_ms(&r["created_at"])))
     }).collect::<String>();
     format!(r#"<div class="rt"><div class="rt-head"><span>Workflow</span><span class="c-repo">Repository</span><span class="c-br">Branch</span><span class="c-jobs">Jobs</span><span class="c-prov">Providers</span><span class="fig c-dur">Duration</span><span class="fig c-cost">Est. cost</span><span class="fig c-queued">Queued</span></div>{rows}<p class="rt-none faint" hidden>No runs match.</p></div>"#)
