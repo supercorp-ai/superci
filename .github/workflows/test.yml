@@ -92,6 +92,22 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # What existing users would notice, beside the last release (crates/compat): where jobs run and on what, from its own
+  # core on crates.io. A difference not in crates/compat/intended.json fails here, on the pull request, before it is
+  # merged. (The CLI's commands and kept state against the released program are Coverage's: they need the full build.)
+  compat:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: compat
+      - run: cargo test --locked -p superci-compat
+
   # Where each Linux job runs: this Mac while it has room, else GitHub's own runners (Supercorp CI's order). A fork's
   # run goes to GitHub's alone. Only the jobs this event runs are listed: a listed job takes its room in the plan.
   superci:

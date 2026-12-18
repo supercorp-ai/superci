@@ -1,0 +1,15 @@
+[package]
+name = "superci-compat"
+description = "What existing users would notice: this build beside the last release, side by side"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# (The last release's own core, from crates.io, beside this one: what each makes of the same labels and workflows is
+# compared, and a difference fails unless `intended.json` says it is meant, and why. Moved to each release as it is
+# made: `released` here.)
+[dependencies]
+superci-core = { path = "../core" }
+released = { package = "superci-core", version = "=0.25.3" }
+serde_json.workspace = true

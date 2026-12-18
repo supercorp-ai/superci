@@ -2374,7 +2374,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-programs-cache",
  "superci-programs-layers",
  "superci-programs-planes",
@@ -2392,9 +2392,37 @@ version = "0.26.0"
 dependencies = [
  "getrandom 0.2.17",
  "serde_json",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-testkit",
  "ureq",
+]
+
+[[package]]
+name = "superci-compat"
+version = "0.26.0"
+dependencies = [
+ "serde_json",
+ "superci-core 0.25.3",
+ "superci-core 0.26.0",
+]
+
+[[package]]
+name = "superci-core"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25f57bca840cc870e9ee0b5ced56105b8cabb74c5d9618ec77e1f789fc836c83"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "hmac",
+ "p256",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -2434,7 +2462,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-net",
  "superci-testkit",
  "tar",
@@ -2502,7 +2530,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-testkit",
  "ureq",
  "zstd",
@@ -2518,7 +2546,7 @@ dependencies = [
  "js-sys",
  "libc",
  "serde_json",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2534,7 +2562,7 @@ dependencies = [
  "futures",
  "libc",
  "serde_json",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-testkit",
  "ureq",
 ]
@@ -2566,7 +2594,7 @@ dependencies = [
  "getrandom 0.2.17",
  "js-sys",
  "serde_json",
- "superci-core",
+ "superci-core 0.26.0",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2585,7 +2613,7 @@ dependencies = [
  "http",
  "libc",
  "serde_json",
- "superci-core",
+ "superci-core 0.26.0",
  "tokio",
  "url",
 ]

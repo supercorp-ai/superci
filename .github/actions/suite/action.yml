@@ -75,6 +75,13 @@ runs:
     - name: Public resolvers
       shell: bash
       run: bash .github/public-resolvers.sh
+    # (The last release's program, for the CLI's tests against it (crates/cli/tests/released_surface.rs): required
+    # here, so they never pass by skipping.)
+    - name: The last release's program
+      shell: bash
+      run: |
+        at=$(timeout 120 ./scripts/released-cli.sh)
+        { echo "SUPERCI_RELEASED_CLI=$at"; echo "SUPERCI_COMPAT_REQUIRED=1"; } >> "$GITHUB_ENV"
     # (The layer store's tests make EROFS files as the converter does, and serve them as root; containerd's own suites
     # are run against it with Go. No cache of its own: its restore once hung a part for its whole hour, and a step here
     # can have no timeout; the suites' modules are fetched as they are needed.)
