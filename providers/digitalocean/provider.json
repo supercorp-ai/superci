@@ -1,0 +1,386 @@
+{
+  "$schema": "../schema.json",
+  "id": "digitalocean",
+  "name": "DigitalOcean",
+  "type": "cloud",
+  "website": "https://www.digitalocean.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Droplets, one per job.",
+    "control_plane": "App Platform with a managed database."
+  },
+  "sources": {
+    "droplet-pricing": {
+      "url": "https://www.digitalocean.com/pricing/droplets",
+      "read_on": "2026-12-18",
+      "quote": "Basic Regular 2 vCPUs 4 GiB $0.03571/hr, $24/mo; Premium AMD s-2vcpu-4gb-amd $0.04167/hr, $28/mo; per-second billing from January 1, 2026, minimum 60 seconds or $0.01; Bundled Plans capped monthly, a public IPv4 included"
+    },
+    "droplet-pricing-docs": {
+      "url": "https://docs.digitalocean.com/products/droplets/details/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "Usage is capped at 672 hours (28 days) per month; still billed for bundled-plan CPU Droplets that are powered off; additional outbound transfer $0.01 per GiB, pooled across the team"
+    }
+  },
+  "offerings": [
+    {
+      "id": "s-2vcpu-4gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 80,
+      "source": "droplet-pricing",
+      "from": "2026-12-18",
+      "notes": "Basic, Regular CPU (shared); RAM in GiB."
+    },
+    {
+      "id": "s-4vcpu-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 160,
+      "source": "droplet-pricing",
+      "from": "2026-12-18",
+      "notes": "Basic, Regular CPU (shared); RAM in GiB."
+    },
+    {
+      "id": "s-8vcpu-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 320,
+      "source": "droplet-pricing",
+      "from": "2026-12-18",
+      "notes": "Basic, Regular CPU (shared); RAM in GiB."
+    },
+    {
+      "id": "s-2vcpu-4gb-amd",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 80,
+      "source": "droplet-pricing",
+      "from": "2026-12-18",
+      "notes": "Basic, Premium AMD (shared); RAM in GiB."
+    },
+    {
+      "id": "s-4vcpu-8gb-amd",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 160,
+      "source": "droplet-pricing",
+      "from": "2026-12-18",
+      "notes": "Basic, Premium AMD (shared); RAM in GiB."
+    },
+    {
+      "id": "s-8vcpu-16gb-amd",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 320,
+      "source": "droplet-pricing",
+      "from": "2026-12-18",
+      "notes": "Basic, Premium AMD (shared); RAM in GiB."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "s-2vcpu-4gb"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.03571",
+      "cap_per_month": "24",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Bundled plan; includes a public IPv4; the same in every datacenter (no regional prices shown)."
+    },
+    {
+      "where": {
+        "offering": "s-4vcpu-8gb"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.07143",
+      "cap_per_month": "48",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Bundled plan; includes a public IPv4; the same in every datacenter (no regional prices shown)."
+    },
+    {
+      "where": {
+        "offering": "s-8vcpu-16gb"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.14286",
+      "cap_per_month": "96",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Bundled plan; includes a public IPv4; the same in every datacenter (no regional prices shown)."
+    },
+    {
+      "where": {
+        "offering": "s-2vcpu-4gb-amd"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.04167",
+      "cap_per_month": "28",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Bundled plan; includes a public IPv4; the same in every datacenter (no regional prices shown)."
+    },
+    {
+      "where": {
+        "offering": "s-4vcpu-8gb-amd"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.08333",
+      "cap_per_month": "56",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Bundled plan; includes a public IPv4; the same in every datacenter (no regional prices shown)."
+    },
+    {
+      "where": {
+        "offering": "s-8vcpu-16gb-amd"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.16667",
+      "cap_per_month": "112",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Bundled plan; includes a public IPv4; the same in every datacenter (no regional prices shown)."
+    },
+    {
+      "where": {
+        "product": "v5-general-purpose"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.028",
+      "from": "2026-12-18",
+      "source": "droplet-pricing-docs",
+      "notes": "v5 Droplets: each resource priced, billed per second, no monthly cap; public IPv4 a separate line, introductory $0.00/hour."
+    },
+    {
+      "where": {
+        "product": "v5-shared"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.0158219",
+      "from": "2026-12-18",
+      "source": "droplet-pricing-docs",
+      "notes": "v5 Droplets: each resource priced, billed per second, no monthly cap."
+    },
+    {
+      "where": {
+        "product": "v5-general-purpose"
+      },
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.0040411",
+      "from": "2026-12-18",
+      "source": "droplet-pricing-docs",
+      "notes": "v5 Droplets' memory, one rate for shared and general purpose."
+    },
+    {
+      "where": {
+        "product": "v5-shared"
+      },
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.0040411",
+      "from": "2026-12-18",
+      "source": "droplet-pricing-docs",
+      "notes": "v5 Droplets' memory, one rate for shared and general purpose."
+    },
+    {
+      "where": {
+        "product": "v5-general-purpose"
+      },
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0",
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Introductory price, subject to change."
+    },
+    {
+      "where": {
+        "product": "v5-shared"
+      },
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0",
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Introductory price, subject to change."
+    },
+    {
+      "where": {
+        "storage": "snapshot"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.06",
+      "from": "2026-12-18",
+      "source": "droplet-pricing",
+      "notes": "Droplet snapshots."
+    },
+    {
+      "meter": "data_sent_gib",
+      "per": "each",
+      "amount": "0.01",
+      "notes": "Outbound transfer past the team's pooled allowance.",
+      "source": "droplet-pricing-docs",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1,
+      "minimum_seconds": 60,
+      "minimum_charge": "0.01",
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": true,
+      "from": "2026-01-01",
+      "source": "droplet-pricing-docs",
+      "notes": "Per second from 2026-01-01, at least 60 seconds or $0.01, whichever is higher; powered-off Droplets billed until destroyed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "4000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-2vcpu-4gb"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-4vcpu-8gb"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "6000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-8vcpu-16gb"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "4000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-2vcpu-4gb-amd"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-4vcpu-8gb-amd"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "6000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-8vcpu-16gb-amd"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    }
+  ]
+}

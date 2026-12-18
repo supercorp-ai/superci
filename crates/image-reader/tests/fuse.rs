@@ -1,9 +1,9 @@
 //! The reader where it runs: Linux with FUSE, recreated as a privileged container. A small image (a squashfs of
 //! random files) packed by the program built here, served from the container itself, shown by the reader and mounted
-//! as a machine mounts it; then read whole, with a changed piece, another index, a hot list, a small cache and a full
-//! disk (`reader.sh`). What the program does in there is measured as any test's, where something measures it (its
-//! settings carried into the container). Only where Docker runs Linux containers of this computer's own kind (or with
-//! a Linux build named by `IMAGE_READER_LINUX_BIN`); skipped elsewhere.
+//! as a machine mounts it; then read whole, with a changed piece, another index, a hot list, a small cache, a full
+//! disk, and from a container registry (`reader.sh`, `registry.py`). What the program does in there is measured as any
+//! test's, where something measures it (its settings carried into the container). Only where Docker runs Linux
+//! containers of this computer's own kind (or with a Linux build named by `IMAGE_READER_LINUX_BIN`); skipped elsewhere.
 use std::process::Command;
 
 fn program() -> String { std::env::var("IMAGE_READER_LINUX_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_image-reader").to_string()) }
@@ -50,6 +50,7 @@ fn an_image_is_shown_from_its_pieces_and_mounted_as_a_machine_mounts_it() {
     std::fs::write(t.join("hot.json"), "[3,1,0]").unwrap();
     std::fs::copy(program(), t.join("reader")).unwrap();
     std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reader.sh"), t.join("test.sh")).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/registry.py"), t.join("registry.py")).unwrap();
     // (Ubuntu's packages from the first of several mirrors that answers, as CI's other machines take them.)
     std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../layers/e2e/apt-mirrors.sh"), t.join("apt-mirrors.sh")).unwrap();
     // Packed there (squashfs-tools in the container), then read as on a machine.

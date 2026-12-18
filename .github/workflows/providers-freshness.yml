@@ -1,0 +1,34 @@
+name: Providers freshness
+
+# Whether each provider's pages still say what providers/ took from them, every week and when the registry changes
+# (scripts/providers-freshness.py): a page gone, a quoted price no longer on it, or a source read over 120 days ago.
+# Providers change their prices without SuperCI changing: a failed run lists the pages to read again. No sign-in: it
+# reads the providers' public pages only.
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - providers/**
+      - scripts/providers-freshness.py
+      - .github/workflows/providers-freshness.yml
+
+permissions:
+  contents: read
+
+jobs:
+  # Where it runs: the Mac while it has room, else GitHub's own runners (Supercorp CI's order); a fork's, GitHub's.
+  superci:
+    uses: ./.github/workflows/route.yml
+    with:
+      jobs: |
+        fresh: superci/arch=arm64
+
+  fresh:
+    needs: superci
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).fresh }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -I scripts/providers-freshness.py

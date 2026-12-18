@@ -285,6 +285,11 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     let disk = disks.join(&name);
     // (The kernel its VMs boot, the builder's too: beside it.)
     std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;
+    // (One maker of disks at a time: another, its x64 one made again with a newer image while the last is still being
+    // made, or one a host that restarted left running, waits for it, and takes the disk it made. Two builder VMs on one
+    // part fail: its VM refuses a file another holds. The lock beside the folder, where tidying never takes it.)
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(disks.with_extension("lock")).step().map_err(|e| e.to_string())?;
+    lock.lock().step().map_err(|e| e.to_string())?;
     crate::kernel::unpack(kernel, blobs, &crate::kernel::beside(&disk))?;
     if disk.exists() { return Ok(disk) }
     // (Sparse, four times the layers' size and 4 GB at least: what is not written takes no room.)
@@ -319,6 +324,16 @@ pub fn unbootable(disks: &Path, jobs: &Path) {
     std::fs::read_dir(disks).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "ext4") && !crate::kernel::beside(p).is_dir() && !used.iter().any(|u| Path::new(u) == p))
         .for_each(|p| { let _ = std::fs::remove_file(&p); });
+}
+
+/// Disks other than `wanted` (and their kernels), removed before it is made (but those a running job boots from): no
+/// new job boots them, and kept, they would hold the room it needs, so it is never made and they never go (`tidy` takes
+/// them only once it is). A computer short of room then has it for jobs of the image it has, or says what it needs.
+pub fn unwanted(disks: &Path, jobs: &Path, wanted: &str) {
+    let used = in_use(jobs);
+    std::fs::read_dir(disks).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ext4") && p.file_name().is_some_and(|n| n != wanted) && !used.iter().any(|u| Path::new(u) == p))
+        .for_each(|p| { let _ = std::fs::remove_file(&p); let _ = std::fs::remove_dir_all(crate::kernel::beside(&p)); });
 }
 
 /// What an image's disk leaves behind once a newer one is made: the other disks and their kernels (but those a running

@@ -8,6 +8,25 @@
     "prices-and-billing": {
       "url": "https://developers.cloudflare.com/containers/pricing/",
       "read_on": "2026-12-18"
+    },
+    "workers-pricing": {
+      "url": "https://developers.cloudflare.com/workers/platform/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "minimum charge of $5 USD per month for an account"
+    },
+    "containers-limits": {
+      "url": "https://developers.cloudflare.com/containers/platform-details/limits/",
+      "read_on": "2026-12-18",
+      "quote": "standard-4 4 12 GiB 20 GB … Concurrent vCPU 15,000"
+    },
+    "r2-pricing": {
+      "url": "https://developers.cloudflare.com/r2/pricing/",
+      "read_on": "2026-12-18"
+    },
+    "do-pricing": {
+      "url": "https://developers.cloudflare.com/durable-objects/platform/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "First 25 billion / month included + $0.001 / million rows"
     }
   },
   "offerings": [],
@@ -18,21 +37,23 @@
       "amount": "0.00002",
       "from": "2026-10-12",
       "source": "prices-and-billing",
-      "notes": "Active CPU time."
+      "basis": "used"
     },
     {
       "meter": "memory_gib",
       "per": "second",
       "amount": "0.0000025",
       "from": "2026-10-12",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "basis": "provisioned"
     },
     {
       "meter": "disk_gb",
       "per": "second",
       "amount": "0.00000007",
       "from": "2026-10-12",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "basis": "provisioned"
     },
     {
       "meter": "data_sent_gb",
@@ -40,7 +61,287 @@
       "amount": "0.025",
       "from": "2026-10-12",
       "source": "prices-and-billing",
-      "notes": "North America and Europe (1 TB included); Oceania, Korea and Taiwan $0.05, elsewhere $0.04 (500 GB included)."
+      "notes": "North America and Europe, and where no region is said."
+    },
+    {
+      "where": {
+        "product": "workers",
+        "usage": "beyond"
+      },
+      "meter": "request",
+      "per": "each",
+      "amount": "0.30",
+      "quantity": 1000000,
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Workers Standard."
+    },
+    {
+      "where": {
+        "product": "workers",
+        "usage": "beyond"
+      },
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.02",
+      "quantity": 1000,
+      "basis": "used",
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "$0.02 a million CPU milliseconds."
+    },
+    {
+      "where": {
+        "product": "durable-objects",
+        "usage": "beyond"
+      },
+      "meter": "request",
+      "per": "each",
+      "amount": "0.15",
+      "quantity": 1000000,
+      "from": "2026-12-18",
+      "source": "do-pricing"
+    },
+    {
+      "where": {
+        "product": "durable-objects",
+        "usage": "beyond"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "amount": "12.50",
+      "quantity": 1000000,
+      "basis": "provisioned",
+      "from": "2026-12-18",
+      "source": "do-pricing",
+      "notes": "Duration in GB-seconds, for the 128 MB each Durable Object is given."
+    },
+    {
+      "where": {
+        "product": "durable-objects",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.20",
+      "from": "2026-12-18",
+      "source": "do-pricing",
+      "notes": "Stored data, SQLite and key-value backends alike."
+    },
+    {
+      "where": {
+        "product": "r2",
+        "storage": "object"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.015",
+      "from": "2026-12-18",
+      "source": "r2-pricing",
+      "notes": "Standard storage. Subscriptions made before 2027-01-01 keep it until 2027-03-15."
+    },
+    {
+      "where": {
+        "product": "r2",
+        "accounts_from": "2027-01-01",
+        "storage": "object"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.0185",
+      "from": "2027-01-01",
+      "source": "r2-pricing",
+      "notes": "Standard storage, for subscriptions made on or after 2027-01-01."
+    },
+    {
+      "where": {
+        "product": "r2",
+        "storage": "object"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.0185",
+      "from": "2027-03-15",
+      "source": "r2-pricing",
+      "notes": "Standard storage, every pay-as-you-go subscription."
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.01",
+      "from": "2026-12-18",
+      "source": "r2-pricing",
+      "notes": "Infrequent Access storage.",
+      "minimum_days": 30
+    },
+    {
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-a"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "4.50",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-b"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.36",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object",
+        "operation": "class-a"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "9.00",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object",
+        "operation": "class-b"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.90",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object",
+        "operation": "retrieval"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.01",
+      "notes": "Data retrieval (processing); egress itself is free.",
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-sqlite",
+        "operation": "rows-read",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.001",
+      "quantity": 1000000,
+      "notes": "Rows read, past the 25 billion a month Workers Paid includes.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-sqlite",
+        "operation": "rows-written",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "1.00",
+      "quantity": 1000000,
+      "notes": "Rows written.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-kv",
+        "operation": "read",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.20",
+      "quantity": 1000000,
+      "notes": "Read request units.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-kv",
+        "operation": "write",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "1.00",
+      "quantity": 1000000,
+      "notes": "Write request units.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-kv",
+        "operation": "delete",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "1.00",
+      "quantity": 1000000,
+      "notes": "Delete requests.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "north-america-europe"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.025",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "region": "oceania-korea-taiwan"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.05",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "region": "elsewhere"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
     }
   ],
   "billing": [
@@ -81,6 +382,403 @@
       "notes": "Workers Paid includes these each month, for all of an account's containers.",
       "from": "2026-10-12",
       "source": "prices-and-billing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "10000000"
+        },
+        {
+          "meter": "cpu",
+          "per": "second",
+          "amount": "30000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "workers"
+      },
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "10 million requests and 30 million CPU milliseconds."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "second",
+          "amount": "400000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects"
+      },
+      "from": "2026-12-18",
+      "source": "do-pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "10"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "r2",
+        "storage": "object"
+      },
+      "from": "2026-12-18",
+      "source": "r2-pricing",
+      "notes": "Standard storage only."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-a"
+      },
+      "notes": "Standard storage only.",
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "10000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-b"
+      },
+      "notes": "Standard storage only.",
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-sqlite"
+      },
+      "notes": "Stored data.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv"
+      },
+      "notes": "Stored data.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "50000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-sqlite",
+        "operation": "rows-written"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv",
+        "operation": "read"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv",
+        "operation": "write"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv",
+        "operation": "delete"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "region": "north-america-europe"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Workers Paid's monthly amounts, with this region group's data sent."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "500"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "region": "oceania-korea-taiwan"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Workers Paid's monthly amounts, with this region group's data sent."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "500"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "region": "elsewhere"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Workers Paid's monthly amounts, with this region group's data sent."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "25000",
+          "quantity": 1000000
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-sqlite",
+        "operation": "rows-read"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18",
+      "notes": "25 billion rows read."
+    }
+  ],
+  "plans": [
+    {
+      "id": "workers-free",
+      "name": "Workers Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Containers are not on it."
+    },
+    {
+      "id": "workers-paid",
+      "name": "Workers Paid",
+      "from": "2026-12-18",
+      "source": "workers-pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "5",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "workers-paid"
+      },
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Its page calls it a minimum charge for an account; use is billed on top, past what the plan includes."
+    }
+  ],
+  "limits": [
+    {
+      "largest_cpus": 4,
+      "concurrent_cpus": 15000,
+      "from": "2026-12-18",
+      "source": "containers-limits",
+      "notes": "By default, an account; raised on request. standard-4 is the largest instance type.",
+      "largest_memory_gib": 12,
+      "largest_disk_gb": 20,
+      "concurrent_memory_gib": 61440,
+      "concurrent_disk_gb": 300000
+    }
+  ],
+  "regions": [
+    {
+      "id": "north-america-europe",
+      "name": "North America and Europe"
+    },
+    {
+      "id": "oceania-korea-taiwan",
+      "name": "Oceania, Korea and Taiwan"
+    },
+    {
+      "id": "elsewhere",
+      "name": "Everywhere else"
     }
   ]
 }

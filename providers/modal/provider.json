@@ -171,12 +171,22 @@
       "source": "prices-and-billing"
     },
     {
-      "meter": "data_sent_gb",
+      "meter": "data_sent_gib",
       "per": "each",
       "amount": "0.04",
       "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.09",
+      "from": "2026-12-18",
       "source": "prices-and-billing",
-      "notes": "A GiB."
+      "notes": "Volumes, a GiB."
     }
   ],
   "billing": [
@@ -184,7 +194,10 @@
       "increment_seconds": 1.0,
       "basis": "stated",
       "from": "2026-12-01",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "minimum_cpus": 0.25,
+      "minimum_memory_gib": 0.125,
+      "notes": "At least 0.125 cores (a core is two vCPUs) and 128 MiB a container."
     }
   ],
   "free": [
@@ -195,6 +208,84 @@
       "from": "2026-12-01",
       "source": "prices-and-billing",
       "notes": "Starter's; Team's is $100 a month."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "month",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1024"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "storage": "volume"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "1 TiB of Volumes, in GiB."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "1024"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "starter"
+      },
+      "notes": "Network egress.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "10240"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "team"
+      },
+      "notes": "Network egress.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "102400"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "enterprise"
+      },
+      "notes": "Network egress.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
     }
   ],
   "cpu_units": [
@@ -207,6 +298,107 @@
       "from": "2026-12-18",
       "source": "measured-cpus",
       "notes": "Modal bills a core as two vCPUs, but a job sees one CPU a core (two at least): SuperCI asks for as many cores as the CPUs a job asks for. Measured on sandboxes; Functions taken as the same."
+    }
+  ],
+  "plans": [
+    {
+      "id": "starter",
+      "name": "Starter",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Custom; volume discounts."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "starter"
+      },
+      "concurrent_jobs": 250,
+      "seats": 3,
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Containers at once.",
+      "concurrent_gpus": 10
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "concurrent_jobs": 10000,
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Containers at once; seats unlimited.",
+      "concurrent_gpus": 50
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "eligibility": "Early-stage startups, by application: free compute credits.",
+      "where": {
+        "program": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "kind": "education",
+      "eligibility": "Graduate students, labs and researchers: up to $10k of compute credits.",
+      "where": {
+        "program": "education"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    }
+  ],
+  "multipliers": [
+    {
+      "of": "price",
+      "factor": 1.15,
+      "up_to": 1.75,
+      "where": {
+        "class": "region-selected"
+      },
+      "notes": "Region selection: 1.15 to 1.75 times base prices, on every plan; the page gives no figure per region.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "of": "price",
+      "factor": 3,
+      "where": {
+        "class": "non-preemptible"
+      },
+      "notes": "On the CPU and memory list prices.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
     }
   ]
 }

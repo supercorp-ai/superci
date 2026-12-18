@@ -53,6 +53,11 @@ pub enum Holder { Organization, Account }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Free { None, Minutes(u32), Plan(&'static [(&'static str, u32)]), PlanCredit(&'static [(&'static str, Nano)]), Credit { usd: Nano }, Trial { minutes: u32, days: u32 }, Included(&'static [(Meter, Per, Nano)]) }
 
+impl Free {
+    /// Its credit in dollars, when it is one (none: 0).
+    pub fn credit_usd(self) -> f64 { if let Free::Credit { usd: n } = self { usd(n) } else { 0.0 } }
+}
+
 /// What a row is for; all it names must hold for what is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Where {
@@ -130,6 +135,14 @@ pub struct Source { pub id: &'static str, pub url: &'static str, pub read_on: &'
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Region { pub id: &'static str, pub name: &'static str, pub country: Option<&'static str> }
 
+/// A provider's plan (`providers/<word>/provider.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanRow { pub id: &'static str, pub name: &'static str, pub default: bool, pub from_ms: u64, pub until_ms: Option<u64> }
+
+/// A plan's own fee, a month (a yearly one's twelfth, `yearly`), in billionths of a dollar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanFee { pub plan: Option<&'static str>, pub usd_per_month: Nano, pub yearly: bool, pub at: Where, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
+
 /// What a machine has, as its provider says (none: not said).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Capabilities {
@@ -202,6 +215,8 @@ pub struct Provider {
     /// Its logo (its type and bytes), from its folder (every provider has one).
     pub logo: Option<(&'static str, &'static [u8])>,
     pub regions: &'static [Region],
+    pub plans: &'static [PlanRow],
+    pub fees: &'static [PlanFee],
     pub sources: &'static [Source],
     pub machines: &'static [Machine],
     pub prices: &'static [Price],
@@ -210,7 +225,13 @@ pub struct Provider {
     pub limits: &'static [Limits],
     /// What a unit of each CPU meter is, for a cloud priced by them.
     pub cpu_units: &'static [CpuUnit],
+    /// Its machine families' processors, where known (see `providers_file::Family`).
+    pub families: &'static [Family],
 }
+
+/// A machine family's processor (see `providers_file::Family`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Family { pub family: &'static str, pub threads_per_core: u32, pub model: Option<&'static str>, pub source: &'static str }
 
 /// A benchmark profile: a provider's machine by its label, and how it ran the standard workloads (superci-benchmarks):
 /// its speed against the baseline (GitHub's runner: 1), the spread of its times (standard deviation of log time), its
@@ -221,7 +242,25 @@ pub struct Speed { pub provider: &'static str, pub label: &'static str, pub cpu:
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Benchmarks { pub at: &'static str, pub baseline: &'static str, pub commit: &'static str, pub recent: u32 }
 
+/// A provider SuperCI cannot use yet (`"status": "coming"` in its file): listed with what SuperCI will do there, never
+/// sent a job or priced.
+#[derive(Debug)]
+pub struct Coming {
+    pub word: &'static str,
+    pub name: &'static str,
+    pub kind: Kind,
+    pub website: &'static str,
+    pub logo: Option<(&'static str, &'static [u8])>,
+    /// What SuperCI will do there: run jobs on its machines, keep a control plane there, or a code host's runners.
+    pub runners: Option<&'static str>,
+    pub control_plane: Option<&'static str>,
+    pub code_host: Option<&'static str>,
+}
+
 include!(concat!(env!("OUT_DIR"), "/providers.rs"));
+
+/// Any provider's logo, coming ones' too.
+pub fn logo(word: &str) -> Option<(&'static str, &'static [u8])> { provider(word).and_then(|p| p.logo).or_else(|| COMING.iter().find(|c| c.word == word).and_then(|c| c.logo)) }
 
 /// A provider's benchmarked machine nearest a size: the same architecture, its CPUs nearest (fewer before more).
 pub fn speed_of(provider: &str, arch: &str, cpu: u32) -> Option<&'static Speed> {
@@ -236,6 +275,39 @@ pub fn usd_per(word: &str, meter: Meter, c: &Ctx, per: Per, at_ms: u64) -> f64 {
 }
 
 /// A provider by its word.
+/// A month's bill for an account, estimated: what its machines cost so far this month, what they would come to by its
+/// end at the pace so far, and its plan's own fee for the month (when its plan is said and the plan has one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonthBill { pub spent_usd: f64, pub machines_usd: f64, pub fee: Option<(&'static str, f64)>, pub usd: f64 }
+
+/// The days of the month `now_ms` is in (UTC), and how many of them have gone by (to the millisecond).
+pub fn month_days(now_ms: u64) -> (f64, f64) {
+    let start = crate::plane::month_start_ms(now_ms);
+    let next = crate::plane::month_start_ms(start + 32 * 86_400_000);
+    ((next - start) as f64 / 86_400_000.0, (now_ms - start) as f64 / 86_400_000.0)
+}
+
+/// What an account of a provider (`word`) on a plan (none: not said) would pay this month, its machines having cost
+/// `spent_usd` so far. The pace is the month's so far: in its first day, a day's spend a day.
+pub fn month_bill(word: &str, plan: Option<&str>, spent_usd: f64, now_ms: u64) -> MonthBill {
+    let (days, gone) = month_days(now_ms);
+    let machines_usd = spent_usd * days / gone.max(1.0);
+    let fee = plan.and_then(|plan| fee_of(provider(word)?, plan, now_ms));
+    MonthBill { spent_usd, machines_usd, fee, usd: machines_usd + fee.map_or(0.0, |f| f.1) }
+}
+
+/// A plan's fee a month at a time, with its name: paid by the month or the year, the month's own fee, else a twelfth of
+/// the year's. None: no such plan, or no fee of its own then.
+fn fee_of(p: &'static Provider, plan: &str, now_ms: u64) -> Option<(&'static str, f64)> {
+    let name = p.plans.iter().find(|x| x.id == plan)?.name;
+    let now: Vec<&PlanFee> = p.fees.iter().filter(|f| f.plan == Some(plan) && f.from_ms <= now_ms && f.until_ms.is_none_or(|u| now_ms < u)).collect();
+    let f = now.iter().find(|f| !f.yearly).or(now.first())?;
+    Some((name, f.usd_per_month as f64 / 1e9))
+}
+
+/// A provider's plan, by its id.
+pub fn plan(word: &str, plan: &str) -> Option<&'static PlanRow> { provider(word)?.plans.iter().find(|p| p.id == plan) }
+
 pub fn provider(word: &str) -> Option<&'static Provider> { RUNNER_SERVICES.iter().chain(OTHERS.iter()).find(|p| p.word == word) }
 
 /// One of the providers the program names itself (aws, cloudflare, modal, gitlab, github): always there, as the build
@@ -295,8 +367,7 @@ impl Provider {
     /// The price a minute of its machine of an OS and arch with sizes to choose from (GitHub's larger runners), of
     /// the fewest CPUs at least `cpu` (more than any: its biggest).
     pub fn sized_usd(&'static self, os: &str, arch: &str, cpu: u32, at_ms: u64) -> Nano {
-        let Some(m) = self.machines.iter().find(|m| m.os == os && m.arch == arch && m.sizes != Sizes::One) else { return 0 };
-        let Sizes::Choose { cpu: cpus, .. } = m.sizes else { return 0 };
+        let Some((m, cpus)) = self.machines.iter().filter(|m| m.os == os && m.arch == arch).find_map(|m| match m.sizes { Sizes::Choose { cpu, .. } => Some((m, cpu)), Sizes::One => None }) else { return 0 };
         let size = cpus.iter().copied().find(|c| *c >= cpu).or(cpus.last().copied()).unwrap_or(m.cpu);
         self.machine_usd(m, size, at_ms)
     }
@@ -370,16 +441,50 @@ mod tests {
         let ids: Vec<&str> = all.iter().map(|(f, _)| f.id.as_str()).collect();
         let speeds = crate::providers_file::benchmarks_rust(&std::fs::read_to_string(dir.join("benchmarks.json")).unwrap(), &ids).unwrap();
         assert_eq!(crate::providers_file::rust(&all, &c) + &speeds, include_str!(concat!(env!("OUT_DIR"), "/providers.rs")));
+        // Coming providers: listed with their logos and what SuperCI will do there, never among those it uses.
+        // A month's bill: the pace so far, and the plan's own fee (by the month when it is paid either way).
+        // (Days since the epoch: 2026-02-15, 2026-12-01, -02 and -21.)
+        let day = |y: i32, m: u32, d: u32| match (y, m, d) { (2026, 2, 15) => 20_499, (2026, 12, 1) => 20_788, (2026, 12, 2) => 20_789, _ => 20_808u64 } * 86_400_000;
+        assert_eq!(month_days(day(2026, 2, 15)), (28.0, 14.0));
+        assert_eq!(month_days(day(2026, 12, 1) + 43_200_000), (31.0, 0.5));
+        let b = month_bill("groundbox", Some("starter"), 20.0, day(2026, 12, 21));
+        assert_eq!((b.machines_usd, b.fee, b.usd), (31.0, Some(("Starter", 20.0)), 51.0));
+        assert_eq!(month_bill("groundbox", Some("team"), 0.0, day(2026, 12, 21)).fee.map(|f| (f.1 * 100.0).round()), Some(16667.0));
+        assert_eq!((month_bill("aws", None, 2.0, day(2026, 12, 1) + 3_600_000).usd, month_bill("aws", Some("gold"), 0.0, day(2026, 12, 2)).fee), (62.0, None));
+        assert_eq!((plan("cloudflare", "workers-paid").map(|p| p.name), plan("aws", "free")), (Some("Workers Paid"), None));
+        // (No fee before its plan's fees begin, nor once they have ended; none for a provider there is not.)
+        assert_eq!((month_bill("groundbox", Some("starter"), 0.0, day(2026, 2, 15)).fee, month_bill("nowhere", Some("starter"), 0.0, day(2026, 12, 21)).fee, plan("nowhere", "x")), (None, None, None));
+        let gb = named("groundbox");
+        let ended: &'static [PlanFee] = Box::leak(gb.fees.iter().map(|f| PlanFee { until_ms: Some(day(2026, 12, 20)), ..*f }).collect::<Vec<_>>().into_boxed_slice());
+        let ended: &'static Provider = Box::leak(Box::new(Provider { fees: ended, ..*gb }));
+        assert_eq!((fee_of(ended, "starter", day(2026, 12, 2) + 86_400_000 * 17), fee_of(ended, "starter", day(2026, 12, 21))), (Some(("Starter", 20.0)), None));
+        assert_eq!((Free::Credit { usd: 30_000_000_000 }.credit_usd(), Free::Minutes(5).credit_usd()), (30.0, 0.0));
+        // Before any row is in effect, the first to be, whatever order they are listed in.
+        let row = |from_ms: u64| Limits { longest_job_minutes: Some(from_ms as u32), concurrent_jobs: None, concurrent_cpus: None, at: Where::default(), from_ms, until_ms: None, source: "" };
+        assert_eq!(pick(&[row(300), row(200), row(250)], &Ctx::default(), 100).map(|r| r.from_ms), Some(200));
+        // Machines of one size only for a price by CPUs (GitHub's larger runners, sized, left out); use included only
+        // where the free amount is of included use.
+        // (Its Linux x64 machines of one size alone: more CPUs than any, its biggest, not a Mac's.)
+        assert_eq!((named("github").by_cpu_usd(2, day(2026, 12, 21)), named("github").by_cpu_usd(3, day(2026, 12, 21))), (6_000_000, 6_000_000));
+        assert_eq!((named("blacksmith").included(Meter::Machine, day(2026, 12, 21)), named("aws").included(Meter::Gpu, day(2026, 12, 21))), (None, None));
+        assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.logo.is_some() && c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
+        assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none() && logo(c.word).is_some()));
+        assert_eq!((COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), logo("aws").map(|l| l.0)), (Some(("Google Cloud", Kind::Cloud)), Some("image/svg+xml")));
         // The benchmarks: GitHub's runner the baseline; a provider's machine nearest a size, fewer CPUs first.
         assert_eq!((BENCHMARKS.baseline, BENCHMARKS.commit.len()), ("github", 40));
         assert_eq!(speed_of("github", "x64", 4).map(|s| (s.label, s.speed)), Some(("ubuntu-24.04", 1.0)));
         assert_eq!([speed_of("blacksmith", "x64", 3).map(|s| s.cpu), speed_of("blacksmith", "x64", 64).map(|s| s.cpu), speed_of("blacksmith", "x64", 1).map(|s| s.cpu)], [Some(2), Some(4), Some(2)]);
-        // (SuperCI's own rows too, where measured: AWS spot at 4 CPUs; Modal's not yet, its machine showing 2.)
-        assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4).map(|s| s.cpu), speed_of("modal", "x64", 4)), (None, Some(4), None));
+        // (SuperCI's own rows too: AWS spot and Modal at 4 CPUs, Modal slower than GitHub's runner.)
+        assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4).map(|s| s.cpu), speed_of("modal", "x64", 4).map(|s| (s.cpu, s.speed < 1.0, s.failed))), (None, Some(4), Some((4, true, 0))));
         // What a CPU is: on Modal, one core a CPU as a job sees them (measured); elsewhere one unit a CPU. AWS's m8a
         // machines, a whole core each.
         let now = 1_797_552_000_000;
         assert_eq!((named("modal").units_for(Meter::Core, 4, &Ctx::product("sandbox"), now), named("cloudflare").units_for(Meter::Cpu, 4, &Ctx::default(), now)), (4.0, 4.0));
+        // (Two CPUs a unit: half as many units; a row for another meter is not this one's.)
+        static UNITS: [CpuUnit; 2] = [CpuUnit { meter: Meter::Core, cpus: 2.0, min_cpus: None, vcpus: None, threads_per_core: None, at: W, from_ms: 0, until_ms: None, source: "" },
+            CpuUnit { meter: Meter::Cpu, cpus: 4.0, min_cpus: None, vcpus: None, threads_per_core: None, at: W, from_ms: 0, until_ms: None, source: "" }];
+        let halved: &'static Provider = Box::leak(Box::new(Provider { cpu_units: &UNITS, ..*named("modal") }));
+        assert_eq!((halved.units_for(Meter::Core, 4, &Ctx::default(), now), halved.units_for(Meter::Cpu, 4, &Ctx::default(), now), halved.units_for(Meter::Gpu, 4, &Ctx::default(), now)), (2.0, 1.0, 4.0));
         let m8a = named("aws").machines.iter().find(|m| m.id == "m8a.xlarge").unwrap();
         assert_eq!((m8a.model, m8a.threads_per_core), (Some("AMD EPYC 9R45"), Some(1)));
         // The benchmarks say the processors a row's runs had: AWS's spot row, more than one family.
@@ -434,6 +539,9 @@ mod tests {
         assert_eq!([to_usd_by(10, "USD", &by, 0), to_usd_by(1_000, "EUR", &by, 50), to_usd_by(1_000, "EUR", &by, 150), to_usd_by(1_000, "GBP", &by, 0), to_usd(7, "USD", 0), to_usd(7, "XXX", 0)], [10, 1_100, 1_200, 0, 7, 0]);
         static LATE: [Rate; 1] = [Rate { usd: 2_000_000_000, from_ms: 100, until_ms: None }];
         assert_eq!(to_usd_by(1_000, "EUR", &[("EUR", &LATE)], 0), 2_000);
+        // (A rate that ended is not the one, at its end or after; the open one is.)
+        static GAP: [Rate; 2] = [Rate { usd: 1_000_000_000, from_ms: 0, until_ms: None }, Rate { usd: 1_500_000_000, from_ms: 50, until_ms: Some(100) }];
+        assert_eq!([to_usd_by(1_000, "EUR", &[("EUR", &GAP)], 60), to_usd_by(1_000, "EUR", &[("EUR", &GAP)], 100), to_usd_by(1_000, "EUR", &[("EUR", &GAP)], 150)], [1_500, 1_000, 1_000]);
     }
 
     #[test]
@@ -445,7 +553,7 @@ mod tests {
         assert_eq!((gh.machine_usd(ubuntu, 2, 0), gh.machine_usd(mac, 3, 0), gh.sized_usd("linux", "x64", 5, 0), gh.sized_usd("linux", "x64", 500, 0), gh.sized_usd("macos", "arm64", 2, 0)), (6_000_000, 62_000_000, 22_000_000, 252_000_000, 0));
         assert_eq!(gh.offering("gpu-linux-x64").map(|m| gh.machine_usd(m, 4, 0)), Some(52_000_000));
         let gl = named("gitlab");
-        assert_eq!((gl.by_cpu_usd(1, 0), gl.by_cpu_usd(16, 0), gl.by_cpu_usd(1000, 0), named("aws").by_cpu_usd(2, 0)), (10_000_000, 60_000_000, 240_000_000, 0));
+        assert_eq!((gl.by_cpu_usd(1, 0), gl.by_cpu_usd(16, 0), gl.by_cpu_usd(1000, 0), named("aws").by_cpu_usd(2, 0)), (10_000_000, 60_000_000, 120_000_000, 0));
         // Prices for meters, by the hour or as they are; a region's own.
         assert_eq!((usd_per("aws", Meter::DiskGb, &Ctx::region("us-east-1"), Per::Month, 0), usd_per("aws", Meter::DiskGb, &Ctx::region("moon-1"), Per::Month, 0)), (0.08, 0.096));
         assert!((usd_per("cloudflare", Meter::Cpu, &Ctx::default(), Per::Hour, 0) - 0.072).abs() < 1e-12);
@@ -455,11 +563,13 @@ mod tests {
         assert_eq!((gh.free(&Ctx::default(), 0), gh.free(&Ctx::machine(ubuntu), 0), gh.free(&Ctx { machine: gh.offering("gpu-linux-x64"), ..Ctx::default() }, 0)).2, Free::None);
         assert!(matches!(gh.free(&Ctx::machine(ubuntu), 0), Free::PlanCredit(_)));
         assert_eq!((named("cloudflare").included(Meter::Cpu, 0), named("cloudflare").included(Meter::Gpu, 0), named("aws").included(Meter::Cpu, 0)), (Some((Per::Minute, 375_000_000_000)), None, None));
-        assert_eq!((named("modal").free_row(&Ctx::default(), 0).map(|r| r.resets), named("aws").free_row(&Ctx::default(), 0)), (Some(Resets::Month), None));
+        // AWS's 100 GB sent free each month, the account's (shared with all it sends).
+        assert_eq!((named("modal").free_row(&Ctx::default(), 0).map(|r| r.resets), named("aws").free_row(&Ctx::default(), 0).map(|r| (r.resets, r.per)), named("aws").included(Meter::DataSentGb, 0)),
+            (Some(Resets::Month), Some((Resets::Month, Holder::Account)), Some((Per::Each, 100_000_000_000))));
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
-        static BARE: Provider = Provider { word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
-            machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[] };
+        static BARE: Provider = Provider { plans: &[], fees: &[], word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
+            machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[], families: &[] };
         assert_eq!((BARE.machine_usd(&M, 2, 0), BARE.billing(Meter::Machine, &Ctx::default(), 0).basis, BARE.sized_usd("linux", "x64", 2, 0)), (0, Basis::Assumed, 0));
         static ODD: Provider = Provider { word: "odd", machines: &[Machine { sizes: Sizes::Choose { cpu: &[], ram_gb_per_cpu: (1.0, 1.0) }, ..M }],
             prices: &[Price { per: Per::Hour, ..price(W, 120, 0, None) }, Price { meter: Meter::Unit, per: Per::Each, ..price(W, 10, 0, None) }], ..BARE };

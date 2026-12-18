@@ -3,6 +3,8 @@
 
   test-times.py merge OLD.json JUNIT.xml...   each test's time (seconds) from nextest's JUnit reports, over OLD's
   test-times.py e2e TIMES.json TESTS.txt BROWSER.txt   eight CLI shards, keeping Chrome on x64
+  test-times.py scale TIMES.json PARTS/ TOOK/   each part's tests' times scaled by how long the part took (TOOK/<n>.json,
+                                              {"seconds": S}) over what they said it would (PARTS/<n>.txt), halfway
   test-times.py deal TIMES.json TESTS.txt N [ARM [VM]]   TESTS (a line each: its program, a tab, its name) dealt into N parts,
                                               longest first, each to the part with the least time so far, every part
                                               with a test of each compatible program. ARM parts come last.
@@ -24,6 +26,29 @@ def merge(old_path, reports):
             name, t = case.get("name", ""), float(case.get("time", "0") or 0)
             if name: fresh[name] = max(fresh.get(name, 0.0), t)
     times.update({k: round(v, 1) for k, v in fresh.items()})
+    json.dump(dict(sorted(times.items())), sys.stdout, indent=0)
+
+def scale(times_path, parts_dir, took_dir):
+    """Coverage's parts run with no time for each test (libtest says none on stable Rust): each part's own time says
+    how far its tests' times were off. Each test's time is moved halfway to what would have made its part's prediction
+    right (the square root of the ratio: a part on a slow machine, or one test's bad run, moves it only so far), and a
+    test in several parts takes the mean of their ratios. Parts dealt by these times come closer each run."""
+    import glob, math, os
+    try: times = json.load(open(times_path))
+    except (OSError, ValueError): times = {}
+    ratios = {}
+    for f in sorted(glob.glob(os.path.join(took_dir, "*.json"))):
+        n = os.path.basename(f)[:-5]
+        try: took = float(json.load(open(f))["seconds"]); names = open(os.path.join(parts_dir, f"{n}.txt")).read().split()
+        except (OSError, ValueError, KeyError): continue
+        cost = costs(names, times)
+        predicted = sum(cost.values())
+        if took <= 0 or predicted <= 0: continue
+        for x in names: ratios.setdefault(x, []).append(took / predicted)
+    for x, rs in ratios.items():
+        base = costs([x], times)[x] if x in times else costs(list(ratios), times)[x]
+        times[x] = round(base * math.sqrt(sum(rs) / len(rs)), 1)
+    print(f"{len(ratios)} tests' times scaled by their parts' own", file=sys.stderr)
     json.dump(dict(sorted(times.items())), sys.stdout, indent=0)
 
 def costs(names, times):
@@ -119,5 +144,6 @@ def deal(times_path, tests_path, n, arm=0, vm=0):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["merge"]: merge(sys.argv[2], sys.argv[3:])
     elif sys.argv[1:2] == ["e2e"]: e2e(*sys.argv[2:])
+    elif sys.argv[1:2] == ["scale"]: scale(*sys.argv[2:5])
     elif sys.argv[1:2] == ["deal"]: deal(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:]))
     else: sys.exit(__doc__)

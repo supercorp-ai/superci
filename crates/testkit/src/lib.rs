@@ -429,6 +429,7 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
             if older("0.16.0") { o.remove("daily_limits"); }
             if older("0.20.5") { o.remove("region_label"); }
             if older("0.22.0") { o.remove("spend_choices"); }
+            if older("0.26.0") { o.remove("account_plans"); }
             v.to_string().into_bytes()
         }
         _ => res.body,

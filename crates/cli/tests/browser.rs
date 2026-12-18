@@ -3350,8 +3350,9 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
     // Its page: each part a line, none open.
     b.goto(&format!("{link}&p=queue&name=release"));
-    b.wait("document.querySelectorAll('details.qsec').length === 3");
-    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false]));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.id)"), serde_json::json!(["q-allow", "q-limits", "q-placement", "q-machine"]));
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false, false]));
     // Who may use it: a branch typed as a chip, the push event ticked; saved, and said on its line.
     b.click("#q-allow summary", "Who may use it");
     b.click(r#"#q-allow .seg-any label:has(input[name="branches-any"][value="only"])"#, "Only these");
@@ -16461,7 +16462,7 @@ mod commands_dashboard_in_browser {
             assert!(code == 0 && images["images"].as_array().is_some_and(|i| !i.is_empty()), "{name}: {images}");
             let (mut child, link) = common::dashboard(&home);
             // (Looked at in the background once signed in: shown when it is in.)
-            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("AWS account aws 111111111111") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
+            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("AWS account 111111111111") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
             for want in shown { assert!(page.contains(want), "{name}: no {want:?} in {page}") }
             // Looked at again when asked (on the page's next view).
             let before = served.aws.asked.lock().unwrap().len();

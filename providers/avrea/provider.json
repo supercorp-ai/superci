@@ -887,6 +887,63 @@
       "amount": "0.064",
       "from": "2026-12-18",
       "source": "prices"
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "basis": "provisioned",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Persistent Disk, prorated."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "hour",
+      "amount": "0.0007",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Past 25 GB a repository, on the hour's peak."
+    },
+    {
+      "where": {
+        "storage": "repository"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "3.50",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Git Mirroring, which Avrea CI needs for each repository."
+    },
+    {
+      "where": {
+        "storage": "repository"
+      },
+      "meter": "data_received_gb",
+      "per": "each",
+      "amount": "0.06",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Git Mirroring: pushes."
+    },
+    {
+      "where": {
+        "storage": "repository"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.15",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Git Mirroring: clones and fetches."
     }
   ],
   "billing": [
@@ -895,6 +952,18 @@
       "basis": "stated",
       "from": "2026-12-05",
       "source": "prices"
+    },
+    {
+      "increment_seconds": 60.0,
+      "minimum_seconds": 86400.0,
+      "basis": "stated",
+      "where": {
+        "os": "macos",
+        "class": "sandbox"
+      },
+      "notes": "A macOS sandbox is billed for reserved time: at least 24 hours, then the per-minute rate; how part minutes round is not said.",
+      "source": "prices",
+      "from": "2026-12-18"
     }
   ],
   "free": [
@@ -906,6 +975,22 @@
       "from": "2026-12-05",
       "source": "prices",
       "notes": "3,000 minutes of a 2-vCPU Linux x64 runner."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
     }
   ],
   "limits": [
@@ -915,6 +1000,53 @@
       "from": "2026-12-05",
       "source": "billing",
       "notes": "Without a payment method: 2 hours a job and 64 vCPUs at once; with one, 4 hours, and more vCPUs as use grows."
+    }
+  ],
+  "plans": [
+    {
+      "id": "pay-as-you-go",
+      "name": "Pay as you go",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Custom prices, included usage and concurrency."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "resource",
+      "name": "Static IP",
+      "amount": "100",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Each allocated IP."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "where": {
+        "program": "startup"
+      },
+      "eligibility": "Backed by a participating VC or accelerator; under $5M raised, under $5M ARR, under 3 years old. Free credits, amount not said.",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "kind": "open-source",
+      "where": {
+        "program": "open-source"
+      },
+      "eligibility": "Maintainers of public repositories apply for free credits; amount not said.",
+      "from": "2026-12-18",
+      "source": "prices"
     }
   ]
 }

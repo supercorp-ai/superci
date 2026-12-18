@@ -87,8 +87,7 @@
     },
     "on-demand-price-list": {
       "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
-      "read_on": "2026-12-18",
-      "quote": "US East (N. Virginia), Linux and Windows, as its price list published 2026-12-17"
+      "read_on": "2026-12-18"
     },
     "spot-prices": {
       "url": "https://aws.amazon.com/ec2/spot/pricing/",
@@ -98,6 +97,39 @@
       "url": "https://github.com/future-framework/superci-own-rows/actions/runs/50212217578",
       "read_on": "2026-12-18",
       "quote": "A 4-CPU m8a machine: AMD EPYC 9R45, 1 thread per core, 4 cores."
+    },
+    "cpu-options": {
+      "url": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cpu-options-supported-instances-values.html",
+      "read_on": "2026-12-18",
+      "quote": "Default threads per core"
+    },
+    "savings-plans": {
+      "url": "https://aws.amazon.com/savingsplans/compute-pricing/",
+      "read_on": "2026-12-18",
+      "quote": "reduce your costs by up to 66% … savings up to 72%"
+    },
+    "mac": {
+      "url": "https://aws.amazon.com/ec2/instance-types/mac/",
+      "read_on": "2026-12-18",
+      "quote": "Billing for EC2 Mac instances is per second with a 24-hour minimum allocation period"
+    },
+    "lambda-price-list": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSLambda/current/us-east-1/index.json",
+      "read_on": "2026-12-18"
+    },
+    "lambda-free": {
+      "url": "https://aws.amazon.com/lambda/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "The free tier includes one million requests and 400,000 GB-seconds per month."
+    },
+    "dynamodb-price-list": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonDynamoDB/current/us-east-1/index.json",
+      "read_on": "2026-12-18"
+    },
+    "on-demand-data-transfer": {
+      "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "read_on": "2026-12-18",
+      "quote": "AWS customers receive 100 GB of free data transfer out to the internet"
     }
   },
   "offerings": [
@@ -883,6 +915,125 @@
       "from": "2026-10-12",
       "source": "disk",
       "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "lambda",
+        "usage": "beyond"
+      },
+      "meter": "request",
+      "per": "each",
+      "amount": "0.20",
+      "quantity": 1000000,
+      "from": "2026-12-18",
+      "source": "lambda-price-list",
+      "notes": "x86 and Arm alike."
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "lambda",
+        "arch": "x64",
+        "usage": "beyond"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "tiers": [
+        {
+          "up_to": 6000000000,
+          "amount": "0.000166667"
+        },
+        {
+          "up_to": 15000000000,
+          "amount": "0.00015"
+        },
+        {
+          "amount": "0.000133334"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "lambda-price-list",
+      "notes": "Duration in GB-seconds a month; AWS's price for one has ten decimal places, so it is said for ten.",
+      "quantity": 10
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "lambda",
+        "arch": "arm64",
+        "usage": "beyond"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "tiers": [
+        {
+          "up_to": 7500000000,
+          "amount": "0.000133334"
+        },
+        {
+          "up_to": 18750000000,
+          "amount": "0.000120001"
+        },
+        {
+          "amount": "0.000106667"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "lambda-price-list",
+      "notes": "Duration in GB-seconds a month; AWS's price for one has ten decimal places, so it is said for ten.",
+      "quantity": 10
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "tiers": [
+        {
+          "up_to": 25,
+          "amount": "0"
+        },
+        {
+          "amount": "0.25"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "dynamodb-price-list",
+      "notes": "Standard table class; the first 25 GB-months free."
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb",
+        "operation": "read"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.125",
+      "quantity": 1000000,
+      "notes": "On-demand read request units, Standard table class.",
+      "source": "dynamodb-price-list",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb",
+        "operation": "write"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.625",
+      "quantity": 1000000,
+      "notes": "On-demand write request units, Standard table class.",
+      "source": "dynamodb-price-list",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -892,6 +1043,181 @@
       "basis": "stated",
       "from": "2026-10-12",
       "source": "on-demand-prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "macos"
+      },
+      "increment_seconds": 1.0,
+      "minimum_seconds": 86400.0,
+      "scope": "machine",
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "mac",
+      "notes": "Mac Dedicated Hosts: a 24-hour minimum allocation, then by the second."
+    }
+  ],
+  "families": [
+    {
+      "family": "c6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "second",
+          "amount": "400000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "lambda"
+      },
+      "from": "2026-12-18",
+      "source": "lambda-free"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "100"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "from": "2026-12-18",
+      "source": "on-demand-data-transfer",
+      "notes": "Each month, across all of an account's AWS services and regions (not China or GovCloud): shared with whatever else the account sends, so a job's own share of it is not known."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 66,
+      "eligibility": "Compute Savings Plans: a commitment of dollars an hour for 1 or 3 years.",
+      "from": "2026-12-18",
+      "source": "savings-plans"
+    },
+    {
+      "kind": "commitment",
+      "percent": 72,
+      "eligibility": "EC2 Instance Savings Plans: one instance family in one region, for 1 or 3 years.",
+      "from": "2026-12-18",
+      "source": "savings-plans"
+    },
+    {
+      "kind": "commitment",
+      "percent": 44,
+      "term_months": 36,
+      "where": {
+        "os": "macos"
+      },
+      "eligibility": "Mac Dedicated Hosts on Savings Plans.",
+      "from": "2026-12-18",
+      "source": "mac"
     }
   ]
 }

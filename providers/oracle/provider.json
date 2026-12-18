@@ -1,0 +1,321 @@
+{
+  "$schema": "../schema.json",
+  "id": "oracle",
+  "name": "Oracle Cloud",
+  "type": "cloud",
+  "website": "https://www.oracle.com/cloud/",
+  "status": "coming",
+  "coming": {
+    "runners": "Preemptible instances, one per job."
+  },
+  "sources": {
+    "price-list": {
+      "url": "https://www.oracle.com/cloud/price-list/",
+      "read_on": "2026-12-18",
+      "quote": "Compute - Standard - E4 - OCPU $0.025 OCPU per hour, Memory $0.0015 Gigabyte per hour; E5 $0.03 and $0.002; Ampere A1 OCPU $0.01, Memory $0.0015; A2 OCPU $0.014, Memory $0.002; Preemptible instances are priced at 50% of the price of regular instances; outbound data first 10 TB / Month free, then $0.0085 (North America, Europe, UK); 1 OCPU is the equivalent of 2 vCPUs for x86"
+    },
+    "price-list-api": {
+      "url": "https://apexapps.oracle.com/pls/apex/cetools/api/v1/products/?currencyCode=USD",
+      "read_on": "2026-12-18",
+      "quote": "B88327 Outbound Data Transfer - Originating in North America, Europe, and UK: 0 up to 10240, then 0.0085 per GB"
+    },
+    "compute-shapes": {
+      "url": "https://docs.oracle.com/en-us/iaas/Content/Compute/References/computeshapes.htm",
+      "read_on": "2026-12-18",
+      "quote": "billed at a per-second granularity with a one-minute minimum; 1 OCPU on Arm A1 = 1 vCPU; on A2 = 2 vCPUs; on x86 = 2 vCPUs"
+    },
+    "free-tier": {
+      "url": "https://www.oracle.com/cloud/free/",
+      "read_on": "2026-12-18",
+      "quote": "US$300 cloud credit, 30 days to use it; Always Free Ampere A1: 1,500 OCPU hours and 9,000 GB hours per month; 2 AMD VMs with 1/8 OCPU and 1 GB each"
+    }
+  },
+  "prices": [
+    {
+      "where": {
+        "product": "VM.Standard.E4.Flex",
+        "arch": "x64",
+        "capacity": "on-demand"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.025",
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "An OCPU: one AMD core, two vCPUs; memory chosen per OCPU (1 to 64 GB)."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E4.Flex",
+        "arch": "x64",
+        "capacity": "on-demand"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.0015",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E4.Flex",
+        "arch": "x64",
+        "capacity": "spot"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.0125",
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "Preemptible: 50% of the regular price, as the price list says (shapes that support it are in the docs)."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E4.Flex",
+        "arch": "x64",
+        "capacity": "spot"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.00075",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E5.Flex",
+        "arch": "x64",
+        "capacity": "on-demand"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "An OCPU: one AMD core, two vCPUs."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E5.Flex",
+        "arch": "x64",
+        "capacity": "on-demand"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E5.Flex",
+        "arch": "x64",
+        "capacity": "spot"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.015",
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "Preemptible: 50% of the regular price, as the price list says (shapes that support it are in the docs)."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.E5.Flex",
+        "arch": "x64",
+        "capacity": "spot"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.001",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A1.Flex",
+        "arch": "arm64",
+        "capacity": "on-demand"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.01",
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "An OCPU on Ampere A1 is one vCPU."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A1.Flex",
+        "arch": "arm64",
+        "capacity": "on-demand"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.0015",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A1.Flex",
+        "arch": "arm64",
+        "capacity": "spot"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.005",
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "Preemptible: 50% of the regular price, as the price list says (shapes that support it are in the docs)."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A1.Flex",
+        "arch": "arm64",
+        "capacity": "spot"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.00075",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A2.Flex",
+        "arch": "arm64",
+        "capacity": "on-demand"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.014",
+      "quantity": 2,
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "An OCPU on Ampere A2 is two vCPUs: the amount is for two."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A2.Flex",
+        "arch": "arm64",
+        "capacity": "on-demand"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A2.Flex",
+        "arch": "arm64",
+        "capacity": "spot"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.007",
+      "quantity": 2,
+      "from": "2026-12-18",
+      "source": "price-list",
+      "notes": "Preemptible: 50% of the regular price, as the price list says (shapes that support it are in the docs)."
+    },
+    {
+      "where": {
+        "product": "VM.Standard.A2.Flex",
+        "arch": "arm64",
+        "capacity": "spot"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.001",
+      "from": "2026-12-18",
+      "source": "price-list"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "tiers": [
+        {
+          "up_to": 10240,
+          "amount": "0"
+        },
+        {
+          "amount": "0.0085"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "price-list-api",
+      "notes": "Originating in North America, Europe and the UK (the price list says the first 10 TB a month are free); APAC, Japan, South America $0.025 and Middle East, Africa $0.05 beyond it."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.0255",
+      "from": "2026-12-18",
+      "source": "price-list-api",
+      "notes": "Block Volume storage (boot volumes too), per second with a 1-minute minimum; performance units extra ($0.0017 per GB a month each)."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1,
+      "minimum_seconds": 60,
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": false,
+      "from": "2026-12-18",
+      "source": "compute-shapes",
+      "notes": "Flexible VM shapes: per second, one minute the least. Stopping a standard-shape instance pauses its billing (docs.oracle.com/en-us/iaas/Content/Compute/Tasks/resource-billing-stopped-instances.htm, read 2026-12-18); volumes go on."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "300",
+      "valid_days": 30,
+      "per": "account",
+      "resets": "never",
+      "from": "2026-12-18",
+      "source": "free-tier",
+      "notes": "Free Tier sign-up, in select countries; after 30 days Always Free services continue."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "hour",
+          "amount": "1500"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "hour",
+          "amount": "9000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "VM.Standard.A1.Flex"
+      },
+      "from": "2026-12-18",
+      "source": "free-tier",
+      "notes": "Always Free Ampere A1: OCPU hours and GB hours a month, subject to capacity. The price list's A1 tiers say 3,000 and 18,000."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 15,
+      "eligibility": "Unused capacity reservations are priced at 85% of regular instances.",
+      "from": "2026-12-18",
+      "source": "price-list"
+    }
+  ]
+}

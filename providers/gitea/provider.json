@@ -1,0 +1,74 @@
+{
+  "$schema": "../schema.json",
+  "id": "gitea",
+  "name": "Gitea",
+  "type": "code-host",
+  "website": "https://about.gitea.com",
+  "status": "coming",
+  "coming": {
+    "code_host": "Gitea Actions, on your runners."
+  },
+  "notes": "Gitea itself is free, self-hosted software (MIT). Gitea Cloud (cloud.gitea.com) gives no public prices. Gitea Enterprise is a licence per user.",
+  "sources": {
+    "pricing": {
+      "url": "https://about.gitea.com/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Enterprise $19 (struck through) $9.5* /user/month; * For eligible non-profits and small orgs (≤50 users). 1-year commitment required with online payment"
+    }
+  },
+  "plans": [
+    {
+      "id": "open-source",
+      "name": "Gitea",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Free, self-hosted, MIT; unlimited users and repositories."
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "SAML SSO, audit logs, Kubernetes autoscaling runners among its features."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "name": "Enterprise user",
+      "amount": "19",
+      "per": "month",
+      "counted": "member",
+      "where": {
+        "plan": "enterprise"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "$19 a user a month, the list price; how users are counted and how it is billed are not said."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "nonprofit",
+      "percent": 50,
+      "term_months": 12,
+      "where": {
+        "plan": "enterprise"
+      },
+      "eligibility": "Eligible non-profits and small organisations of 50 users or fewer: $9.5 a user a month instead of $19, with a 1-year commitment paid online.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "education",
+      "percent": 100,
+      "where": {
+        "plan": "enterprise"
+      },
+      "eligibility": "Free Gitea Enterprise licences for eligible schools and institutions.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
+}

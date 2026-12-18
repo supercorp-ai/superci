@@ -207,6 +207,30 @@ mod tests {
     /// A time the tests ask about (2026-12-18).
     const T: u64 = 1_797_552_000_000;
 
+    /// A machine no longer offered is not picked once its end has come; it is before.
+    #[test]
+    fn a_machine_no_longer_offered_is_not_picked() {
+        let gh = super::vendor("github").unwrap();
+        let ending: &'static [Machine] = Box::leak(gh.machines.iter().map(|m| Machine { until_ms: Some(T + 1), ..*m }).collect::<Vec<_>>().into_boxed_slice());
+        let ending: &'static Vendor = Box::leak(Box::new(Vendor { machines: ending, ..*gh }));
+        assert!(ending.machine(&spec("superci"), false, T).is_some() && ending.machine(&spec("superci"), false, T + 1).is_none());
+    }
+
+    /// What is free, by each kind: minutes by plan (GitLab's), dollars by plan counted in minutes (none where its
+    /// standard machine costs nothing), and none where all it gives is use included in its prices (AWS's).
+    #[test]
+    fn free_amounts_are_said_and_counted_by_their_kind() {
+        let (gl, gh, aws) = (catalog::named("gitlab"), catalog::named("github"), catalog::named("aws"));
+        assert_eq!(gl.free_words(T), "the plan's included minutes");
+        let premium = plan_minutes(gl, gl.free(&Ctx::default(), T), "premium", T);
+        assert!(premium > 0 && plan_minutes(gl, gl.free(&Ctx::default(), T), "no-such-plan", T) == 0, "{premium}");
+        assert_eq!(gh.free_words(T), "the plan's included usage");
+        assert_eq!(aws.free_words(T), "none");
+        assert_eq!(plan_minutes(aws, aws.free(&Ctx::default(), T), "free", T), 0);
+        // (Dollars by plan where a minute costs nothing: no minutes.)
+        assert_eq!(plan_minutes(aws, Free::PlanCredit(&[("free", 1_000_000_000)]), "free", T), 0);
+    }
+
     /// Machines listed only by their label (newly listed sizes, systems, arches) are counted and priced when a job
     /// names them, but never picked for a size asked: the machines picked stay as they were.
     #[test]

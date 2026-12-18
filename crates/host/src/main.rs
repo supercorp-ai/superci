@@ -267,8 +267,11 @@ impl Give {
         if left.is_some() {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
         }
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut notes = vms.notes(self.macos_jobs, self.x64_jobs);
+        // (Too little disk for a further job: said where its people look, not in its log alone.)
+        if let Some(free) = free.filter(|f| *f < u64::from(self.job_disk_gb) + DISK_KEPT_GB) {
+            notes.push(format!("No further jobs: a job's disk is {} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, or lower --disk-gb.", self.job_disk_gb));
+        }
         #[cfg(target_os = "macos")]
         if short_of_memory() {
             room["jobs"] = 0.into();
@@ -730,9 +733,12 @@ fn disk(args: &Args) -> Result<()> {
     let kernel = said_kernel.as_deref().filter(|_| !x64).and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
     let kernel_digest = format!("sha256:{}", kernel.modules);
     let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _, _)| (d.as_str(), "home/runner/"))).chain([(kernel_digest.as_str(), "")]).collect();
-    // (Disks of an earlier version, which no job of this one can boot, give back their room first.)
+    // (Disks of an earlier version, which no job of this one can boot, give back their room first; and before a new
+    // disk is made, the disks of the images before it, which no new job boots.)
     image::unbootable(&folder.join("disks"), &top.join("jobs"));
-    if !folder.join("disks").join(image::disk_name(&parts, packages, boot)).exists() {
+    let wanted = image::disk_name(&parts, packages, boot);
+    if !folder.join("disks").join(&wanted).exists() {
+        image::unwanted(&folder.join("disks"), &top.join("jobs"), &wanted);
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
         let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);

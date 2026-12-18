@@ -356,6 +356,29 @@ pub fn ansi_html(s: &str) -> String {
 #[cfg(test)]
 mod tests {
 
+    /// Each row's estimate in a few words: a sure one without its range (and one whose range is the same in words), a
+    /// free one, a row's price a minute when its time is not known (free there too), and a row too small for it.
+    #[test]
+    fn estimates_are_said_in_a_few_words() {
+        let got = serde_json::json!({ "estimates": [
+            { "row": "office", "name": "office", "cpu": 2, "run_ms": 100_000, "low_ms": 90_000, "high_ms": 110_000, "usd": 0.0, "sure": "high", "why": "6 runs here" },
+            { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 100_000, "low_ms": 100_200, "high_ms": 100_400, "usd": 0.5, "sure": "some", "why": "2 runs here" },
+            { "row": "github", "name": "GitHub", "cpu": 4, "usd_per_minute": 0.0, "sure": "low", "why": "no runs of this job yet", "start_ms": 5000 },
+            { "row": "cloudflare", "name": "Cloudflare", "cpu": 4, "usd_per_minute": 0.002, "sure": "low", "fits": false, "needs_gb": 11.2, "why": "no runs of this job yet" } ] });
+        let said: Vec<String> = super::estimates(&got).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(said, ["1m 40s, free · 6 runs here", "1m 40s, $0.50 · 2 runs here", "free · starts in about 5.0 s · no runs of this job yet",
+            "$0.0020 a minute · too little memory: it needs about 12 GB · no runs of this job yet"]);
+        // (A cent is said in cents.)
+        let cent = serde_json::json!({ "estimates": [{ "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 60_000, "low_ms": 60_000, "high_ms": 60_000, "usd": 0.01, "sure": "some", "why": "1 run here" }] });
+        assert_eq!(super::estimates(&cent)[0]["text"], "1m 00s, $0.01 · 1 run here");
+        // (Not sure: its range; its failures here, none said when none failed.)
+        let ranged = serde_json::json!({ "estimates": [
+            { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "low_ms": 60_000, "high_ms": 120_000, "sure": "some", "failed": [1, 4], "why": "3 runs here" },
+            { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "low_ms": 60_000, "high_ms": 120_000, "sure": "high", "failed": [0, 4], "why": "4 runs here" }] });
+        let said: Vec<String> = super::estimates(&ranged).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(said, ["1m 30s (1m 00s–2m 00s) · failed 1 of 4 here · 3 runs here", "1m 30s · 4 runs here"]);
+    }
+
     /// A job with background steps, waits and a parallel group, shaped by the message GitHub handed its runner (as
     /// recorded): the group's row before its steps, each marked, waits naming the steps they wait for by name.
     #[test]

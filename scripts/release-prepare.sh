@@ -16,12 +16,13 @@ pinned=$(sed -n 's/^pub const IMAGE_RELEASE: &str = "\(.*\)";/\1/p' crates/core/
 grep -qx "$pinned" scripts/image-check.passed 2>/dev/null || { echo "The pinned image builds ($pinned) have not passed scripts/image-check.sh." >&2; exit 1; }
 # The version, and the CLI's pins of its own crates (exact: they are published together).
 sed -i.bak "s/^version = \"$was\"/version = \"$version\"/" Cargo.toml
-sed -i.bak "s/version = \"=$was\"/version = \"=$version\"/g" crates/cli/Cargo.toml
-rm -f Cargo.toml.bak crates/cli/Cargo.toml.bak
+sed -i.bak "s/version = \"=$was\"/version = \"=$version\"/g" crates/cli/Cargo.toml crates/core/Cargo.toml
+rm -f Cargo.toml.bak crates/cli/Cargo.toml.bak crates/core/Cargo.toml.bak
 # The changelog's entry dated, unless it is.
 grep -Eq "^## $version — " CHANGELOG.md || { sed -i.bak "s/^## $version\$/## $version — $(date -u +%Y-%m-%d)/" CHANGELOG.md && rm -f CHANGELOG.md.bak; }
 cargo update --workspace --offline >/dev/null 2>&1 || cargo update --workspace >/dev/null
 [ "$(grep -c "\"=$version\"" crates/cli/Cargo.toml)" = 4 ] || { echo "The CLI's pins were not all moved: see crates/cli/Cargo.toml." >&2; exit 1; }
+[ "$(grep -c "\"=$version\"" crates/core/Cargo.toml)" = 2 ] || { echo "Core's pins on superci-providers were not both moved: see crates/core/Cargo.toml." >&2; exit 1; }
 echo "This commit now carries $version ($was before). Next: commit, let Test and Coverage pass, merge into main, then run"
 echo "  gh workflow run publish.yml --ref main -f version=$version -f dry_run=true"
 echo "and, once that passed, the same without dry_run."

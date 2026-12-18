@@ -4,6 +4,7 @@
   "name": "Celesto",
   "type": "runner-service",
   "website": "https://celesto.ai",
+  "notes": "Stopped root disks are kept free for 30 days.",
   "github_app": "celesto-ci",
   "runs_from_a_computer": true,
   "spend_cap": "provider-stops",
@@ -12,6 +13,11 @@
       "url": "https://celesto.ai/ci",
       "read_on": "2026-12-18",
       "quote": "CI computers have a two-hour safety limit."
+    },
+    "pricing": {
+      "url": "https://celesto.ai/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Add $2.01 or more in Settings → Billing, in one-cent increments."
     }
   },
   "offerings": [
@@ -176,7 +182,43 @@
       ],
       "from": "2026-12-05",
       "source": "prices",
-      "notes": "Trial credit, given once; it expires after 30 days."
+      "notes": "Trial credit, given once; it expires after 30 days.",
+      "valid_days": 30
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "With paid or promotional credit; entries expire after 7 idle days."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache",
+        "trial": true
+      },
+      "notes": "Entries expire after 7 idle days.",
+      "source": "prices",
+      "from": "2026-12-18"
     }
   ],
   "limits": [
@@ -184,6 +226,48 @@
       "longest_job_minutes": 120,
       "from": "2026-12-05",
       "source": "prices"
+    },
+    {
+      "where": {
+        "trial": true
+      },
+      "named": [
+        {
+          "what": "retained sandboxes, stopped ones included",
+          "at_most": 10
+        }
+      ],
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "trial": false
+      },
+      "concurrent_jobs": 50,
+      "notes": "Running sandboxes, by default on paid accounts; higher by total payments, subject to host capacity.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "2.01",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Prepaid credit in one-cent steps; no maximum said."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "where": {
+        "program": "startup"
+      },
+      "eligibility": "A startup credit programme is linked; no terms given.",
+      "from": "2026-12-18",
+      "source": "pricing"
     }
   ]
 }

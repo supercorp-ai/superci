@@ -1,0 +1,199 @@
+{
+  "$schema": "../schema.json",
+  "id": "azuredevops",
+  "name": "Azure DevOps",
+  "type": "code-host",
+  "website": "https://azure.microsoft.com/products/devops",
+  "status": "coming",
+  "coming": {
+    "code_host": "Azure Pipelines, on your agents."
+  },
+  "notes": "Public projects are retired: none can be made, and existing ones become private in 2027, keeping their free parallel jobs until then. All charges come on the linked Azure subscription's monthly bill.",
+  "sources": {
+    "pricing": {
+      "url": "https://azure.microsoft.com/en-us/pricing/details/devops/azure-devops-services/",
+      "read_on": "2026-12-18",
+      "quote": "Basic: first 5 users free, then $6 per user per month; Basic + Test Plans $52; 1 free Microsoft-hosted parallel job with 1,800 minutes, $40 per extra; 1 free self-hosted parallel job, $15 per extra"
+    },
+    "parallel-jobs": {
+      "url": "https://learn.microsoft.com/en-us/azure/devops/pipelines/licensing/concurrent-jobs",
+      "read_on": "2026-12-18",
+      "quote": "Free tier: one free job up to 60 minutes each time, 1,800 minutes a month; paid tier: 360 minutes per job, no monthly limit; link an Azure subscription to receive the free grant"
+    }
+  },
+  "plans": [
+    {
+      "id": "free-tier",
+      "name": "Free tier",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "parallel-jobs",
+      "notes": "An organization with no parallel job bought."
+    },
+    {
+      "id": "paid-tier",
+      "name": "Paid tier",
+      "from": "2026-12-18",
+      "source": "parallel-jobs",
+      "notes": "A Microsoft-hosted parallel job bought: its time limits go."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "name": "Basic",
+      "amount": "6",
+      "per": "month",
+      "counted": "member",
+      "included": 5,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Users with Basic access; the first 5 free. Stakeholders are free and unlimited; Visual Studio subscribers are free and not counted among the 5; GitHub Enterprise cloud users managed with Entra ID get access at no cost. Azure Pipelines has no per-user charge."
+    },
+    {
+      "fee": "seat",
+      "name": "Basic + Test Plans",
+      "amount": "52",
+      "per": "month",
+      "counted": "member",
+      "where": {
+        "product": "test-plans"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "slot",
+      "name": "Microsoft-hosted parallel job",
+      "amount": "40",
+      "per": "month",
+      "counted": "purchased",
+      "included": 0,
+      "where": {
+        "runner": "hosted"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Unlimited minutes. The first bought removes the free job's limits and adds none: two at once need two bought. New organizations may have 25 at most (more on request)."
+    },
+    {
+      "fee": "slot",
+      "name": "Self-hosted parallel job",
+      "amount": "15",
+      "per": "month",
+      "counted": "purchased",
+      "included": 1,
+      "where": {
+        "runner": "self-hosted"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Unlimited minutes; any number of agents may be registered. One free, plus one for each active Visual Studio Enterprise subscriber in the organization."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "machine",
+      "per": "minute",
+      "tiers": [
+        {
+          "up_to": 1200,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.01"
+        }
+      ],
+      "where": {
+        "runner": "hosted",
+        "product": "per-minute-plan"
+      },
+      "from": "2026-12-18",
+      "source": "parallel-jobs",
+      "notes": "Only some earlier customers still on the per-minute plan: $0.05 a minute for the first 20 hours past the free tier, $0.01 after; one job at a time."
+    },
+    {
+      "where": {
+        "product": "artifacts",
+        "storage": "package"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "tiers": [
+        {
+          "up_to": 2,
+          "amount": "0"
+        },
+        {
+          "up_to": 10,
+          "amount": "2"
+        },
+        {
+          "up_to": 100,
+          "amount": "1"
+        },
+        {
+          "up_to": 1000,
+          "amount": "0.5"
+        },
+        {
+          "amount": "0.25"
+        }
+      ],
+      "notes": "Azure Artifacts, per organization; the page does not say whether each tier prices only its part.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "parallel-jobs",
+      "notes": "Parallel jobs are monthly; the per-minute plan's rounding is not said: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 1800,
+      "resets": "month",
+      "per": "organization",
+      "requires": [
+        "linked-subscription"
+      ],
+      "where": {
+        "plan": "free-tier",
+        "runner": "hosted"
+      },
+      "on_exceed": "refuse",
+      "from": "2026-12-18",
+      "source": "parallel-jobs",
+      "notes": "One Microsoft-hosted job at a time, 1,800 minutes (30 hours) a month, for private projects; given once billing links the organization to an Azure subscription. Past the minutes no hosted job runs until the month ends (the docs give no overage)."
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "free-tier",
+        "runner": "hosted"
+      },
+      "longest_job_minutes": 60,
+      "concurrent_jobs": 1,
+      "from": "2026-12-18",
+      "source": "parallel-jobs"
+    },
+    {
+      "where": {
+        "plan": "paid-tier",
+        "runner": "hosted"
+      },
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 25,
+      "from": "2026-12-18",
+      "source": "parallel-jobs",
+      "notes": "25 parallel jobs at most for new organizations (more on request, subject to capacity); jobs at once are the jobs bought."
+    }
+  ]
+}

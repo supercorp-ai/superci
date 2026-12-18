@@ -1,0 +1,577 @@
+{
+  "$schema": "../schema.json",
+  "id": "ubicloud",
+  "name": "Ubicloud",
+  "type": "runner-service",
+  "website": "https://www.ubicloud.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://www.ubicloud.com/docs/about/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time; 30 GB of free cache storage per repository, rising to 100 GB per repository when premium runners are enabled; $1.00 per 25 GB/month per repository"
+    },
+    "runner-types": {
+      "url": "https://www.ubicloud.com/docs/github-actions-integration/runner-types",
+      "read_on": "2026-12-18"
+    },
+    "labels": {
+      "url": "https://github.com/ubicloud/ubicloud/blob/main/config/github_runner_labels.yml",
+      "read_on": "2026-12-18"
+    }
+  },
+  "offerings": [
+    {
+      "id": "ubicloud-standard",
+      "label": "ubicloud-standard-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-ubuntu-2604",
+      "label": "ubicloud-standard-{cpu}-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-ubuntu-2204",
+      "label": "ubicloud-standard-{cpu}-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-premium",
+      "label": "ubicloud-premium-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-premium-ubuntu-2604",
+      "label": "ubicloud-premium-{cpu}-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-premium-ubuntu-2204",
+      "label": "ubicloud-premium-{cpu}-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-arm",
+      "label": "ubicloud-standard-{cpu}-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 3,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-arm-ubuntu-2604",
+      "label": "ubicloud-standard-{cpu}-arm-ubuntu-2604",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 3,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-arm-ubuntu-2204",
+      "label": "ubicloud-standard-{cpu}-arm-ubuntu-2204",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          30
+        ]
+      },
+      "ram_gb_per_cpu": 3,
+      "source": "labels",
+      "from": "2026-12-18"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00125",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 30
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01875",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium",
+        "cpu": 30
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2604",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2604",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2604",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2604",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2604",
+        "cpu": 30
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2204",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2204",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2204",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2204",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "ubicloud-premium-ubuntu-2204",
+        "cpu": 30
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00125",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 30
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01875",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "1",
+      "quantity": 25,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Cache beyond the included amount, bought per repository in steps of 25 GB ($0.04 a GB)."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "We calculate resource consumption at per minute granularity and bill monthly."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "2.5",
+      "resets": "month",
+      "per": "account",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Its page says both: a $2.5/month credit, \"equivalent to 1,250 minutes of Ubicloud runner time\", and \"1,250 free runner minutes each month\"."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "30"
+        }
+      ],
+      "resets": "month",
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "resets": "month",
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "offerings": [
+        "ubicloud-premium",
+        "ubicloud-premium-ubuntu-2604",
+        "ubicloud-premium-ubuntu-2204"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "100 GB per repository when premium runners are enabled for it, shared with standard runners it falls back to."
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "accounts_from": "2026-11-25"
+      },
+      "spend_alert_usd": "250",
+      "spend_limit_usd": "1000",
+      "spend_period": "month",
+      "spend_hard": false,
+      "spend_checked_minutes": 5,
+      "on_exceed": "refuse",
+      "notes": "Defaults on a new account's default project (new projects take its cutoff); both can be changed on the project's Billing page. Past the cutoff, requests to spend more (runner requests) are refused for the rest of the month; resources already running go on accruing.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ]
+}

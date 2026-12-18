@@ -151,6 +151,18 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     // The AWS account's own limit (no budget in AWS itself: nothing asked of AWS for it).
     let account = ok(&["accounts", "update", "aws", "--monthly-usd=80", "--daily-usd=8"]);
     assert_eq!((account["monthly_usd"].as_f64(), account["daily_usd"].as_f64(), account["aws_budget"].as_str()), (Some(80.0), Some(8.0), None), "{account}");
+    // An account's plan, for its month's bill: one of its provider's, said by its fee; none taken back.
+    let text = |args: &[&str]| { let o = superci(&home, args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned() };
+    let cf = text(&["accounts", "update", "cloudflare", "--plan=workers-paid"]);
+    assert!(cf.contains("Workers Paid plan $5.00") && routing()["account_plan"]["cloudflare"] == "workers-paid", "{cf}");
+    let (code, wrong) = json(&home, &["accounts", "update", "cloudflare", "--plan=gold"]);
+    assert!(code != 0 && wrong["error"].as_str().unwrap().contains("cloudflare's plans: workers-free, workers-paid"), "{wrong}");
+    assert!(text(&["accounts", "update", "cloudflare", "--plan=none"]).contains("no plan said") && routing()["account_plan"].is_null());
+    // A plan with no fee of its own, set with a limit: both taken, the bill said with the limit.
+    let free = text(&["accounts", "update", "cloudflare", "--plan=workers-free", "--monthly-usd=40"]);
+    assert!(free.contains("workers-free has no fee of its own") && routing()["account_plan"]["cloudflare"] == "workers-free" && routing()["account_usd"]["cloudflare"].as_f64() == Some(40.0), "{free}");
+    let _ = text(&["accounts", "update", "cloudflare", "--plan=none", "--monthly-usd=none"]);
+    assert!(text(&["accounts", "update", "aws", "--monthly-usd=80"]).contains("This month, estimated: $"));
 
     // The cache: what a repository keeps, how long an unused entry stays, and off.
     let cache = ok(&["caches", "update", "--size-gb=50", "--days=3"]);
@@ -564,6 +576,19 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     assert_eq!(json(&home, &["usage", "retrieve", "--period=week"]).1["usage"]["jobs"], 1);
     let said = text(&["usage", "retrieve", "--period=week"]);
     assert!(said.contains('1'), "{said}");
+    // (And by the calendar month, each account that spent: its bill at this pace, no plan said.)
+    let month = text(&["usage", "retrieve", "--period=month"]);
+    assert!(month.contains("cloudflare: This month, estimated: $") && month.contains("no plan said"), "{month}");
+    // (One that spent nothing this month, AWS's: no line of its own.)
+    {
+        let mut kept = served.store.0.lock().unwrap();
+        let k = kept.keys().find(|k| k.starts_with("job:")).unwrap().clone();
+        let mut j: serde_json::Value = serde_json::from_str(&kept[&k]).unwrap();
+        (j["job_id"], j["cloud"], j["usd_per_hour"], j["waiting_usd_per_hour"]) = (999_999.into(), "aws".into(), serde_json::Value::Null, serde_json::Value::Null);
+        kept.insert("job:999999".into(), j.to_string());
+    }
+    let month = text(&["usage", "retrieve", "--period=month"]);
+    assert!(month.contains("cloudflare: This month") && !month.contains("aws:"), "{month}");
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1221,7 +1246,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     let before = routing();
     for (version, args, said) in [("0.15.3", &["limits", "update", "--monthly-usd=50", "--daily-usd=5"][..], "A limit for a day, and a budget in AWS itself, need a newer control plane"),
         ("0.14.0", &["limits", "update", "--monthly-usd=50"], "A limit for the whole CI or for a provider needs a newer control plane"),
-        ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane")] {
+        ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane"),
+        ("0.25.3", &["accounts", "update", "cloudflare", "--plan=workers-paid"], "An account's plan needs a newer control plane")] {
         *served.aws.old_version.lock().unwrap() = Some(version.into());
         let o = superci(&home, args);
         let e = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
@@ -1231,6 +1257,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     // One that keeps them: taken.
     *served.aws.old_version.lock().unwrap() = Some("0.22.0".into());
     assert!(superci(&home, &["accounts", "update", "cloudflare", "--monthly-usd=free"]).status.success());
+    *served.aws.old_version.lock().unwrap() = Some("0.26.0".into());
+    assert!(superci(&home, &["accounts", "update", "cloudflare", "--plan=workers-paid"]).status.success());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -3633,5 +3661,17 @@ fn an_image_of_ones_own_moves_to_a_new_tag_in_one_write_and_an_unknown_name_is_r
     let said = ok(&["runner_images", "delete", "rust-ci"]);
     assert_eq!((said["said"].as_str(), images()), (Some("rust-ci is no longer an image here."), serde_json::Value::Null));
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A further account's plan, named by its provider's plans (a further Cloudflare account's, by Cloudflare's).
+#[test]
+fn a_further_accounts_plan_is_one_of_its_providers() {
+    let served = serve(|_| {});
+    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1, "routing": {}, "launchers": [], "accounts": [{ "name": "cf-two", "provider": "cloudflare", "cloud_id": "2" }], "runners": [{ "name": "cf-two", "account": "cf-two" }] }).to_string());
+    let home = common::signed_in(&served);
+    let o = superci(&home, &["accounts", "update", "cf-two", "--plan=workers-paid"]);
+    let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && said.contains("Workers Paid plan $5.00"), "{said}");
     let _ = std::fs::remove_dir_all(&home);
 }

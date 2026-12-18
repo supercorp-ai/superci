@@ -216,6 +216,34 @@
       "from": "2026-12-18"
     }
   ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "starter",
+      "name": "Starter",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Custom, a yearly contract: a pool sized for it, volume prices."
+    }
+  ],
   "prices": [
     {
       "where": {
@@ -396,6 +424,96 @@
       "amount": "0.045",
       "from": "2026-12-18",
       "source": "arm64"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2,
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0029",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Team's rate within its pool."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4,
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0058",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Team's rate within its pool."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8,
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0108",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Team's rate within its pool."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16,
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0204",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Team's rate within its pool."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32,
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0408",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Team's rate within its pool."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2,
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Team's rate within its pool."
     }
   ],
   "billing": [
@@ -415,6 +533,32 @@
       "from": "2026-12-01",
       "source": "plans",
       "notes": "Counted as 2-vCPU minutes on sizes up to 16 vCPUs; past them, $5 of credit given once."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "20",
+      "resets": "month",
+      "per": "organization",
+      "on_exceed": "bill",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "A usage pool; unused does not roll over; past it, the same rates up to the spend cap."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "240",
+      "resets": "month",
+      "per": "organization",
+      "on_exceed": "bill",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "A usage pool at Team's rates; past it, Starter's rates up to the spend cap."
     }
   ],
   "limits": [
@@ -458,7 +602,84 @@
       "concurrent_jobs": 4,
       "from": "2026-12-01",
       "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "plan": "starter"
+      },
+      "named": [
+        {
+          "what": "CI jobs at once when there's room",
+          "at_most": 60
+        }
+      ],
+      "source": "plans",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "named": [
+        {
+          "what": "CI jobs at once when there's room",
+          "at_most": 60
+        }
+      ],
+      "source": "plans",
+      "from": "2026-12-18"
     }
   ],
-  "notes": "Windows (2 and 4 vCPU) and macOS (6 and 12 vCPU) are priced on its pricing page, with no labels given."
+  "notes": "Windows (2 and 4 vCPU) and macOS (6 and 12 vCPU) are priced on its pricing page, with no labels given.",
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Its FAQ: Starter is $20 a month."
+    },
+    {
+      "fee": "plan",
+      "amount": "200",
+      "per": "year",
+      "billed": "yearly",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Two months free."
+    },
+    {
+      "fee": "plan",
+      "amount": "2000",
+      "per": "year",
+      "billed": "yearly",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Two months free."
+    }
+  ],
+  "multipliers": [
+    {
+      "of": "price",
+      "factor": 0.5,
+      "where": {
+        "class": "flex",
+        "os": "linux"
+      },
+      "notes": "\"Linux jobs that can wait run at half price\"; the page gives no wait or label.",
+      "source": "plans",
+      "from": "2026-12-18"
+    }
+  ]
 }

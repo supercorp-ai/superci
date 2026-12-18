@@ -732,8 +732,9 @@ pub fn needs_care(j: &Job, now: u64) -> bool {
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour> }
 
-/// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and the minutes the code
-/// host bills (each job rounded up); what they cost and what the code host's runners would have; each one's wait.
+/// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and their minutes, each
+/// job rounded up (as GitHub bills); what they cost and what the code host's runners would have (by its own rule:
+/// GitLab counts seconds); each one's wait.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Hour {
     /// Runs: each counted once, in the hour of its first job counted.
@@ -775,7 +776,9 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
     if let Some(start) = j.started_ms {
         let took = j.ended_ms.unwrap_or(if active(j) { now } else { start }).saturating_sub(start);
         let minutes = took.div_ceil(60_000).max(1);
-        (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, minutes as f64 * host_price);
+        // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
+        let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
+        (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
         h.waits.push(start.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)));
     }
     (j.at_ms / 3_600_000, h)
@@ -830,7 +833,7 @@ pub fn cloudflare_included_usd(at_ms: u64) -> f64 { let [cpu, memory, disk, _] =
 
 /// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
 pub fn modal_credits_usd(at_ms: u64) -> f64 {
-    match crate::catalog::named("modal").free(&Ctx::default(), at_ms) { crate::catalog::Free::Credit { usd } => crate::catalog::usd(usd), _ => 0.0 }
+    crate::catalog::named("modal").free(&Ctx::default(), at_ms).credit_usd()
 }
 
 /// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
@@ -1324,6 +1327,10 @@ pub struct Routing {
     pub daily_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_daily_usd: std::collections::BTreeMap<String, f64>,
+    /// Each account's plan with its provider, where said (`providers/<word>/provider.json`'s plans): a month's bill
+    /// is estimated with the plan's own fee. Read only for that: nothing is routed by it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_plan: std::collections::BTreeMap<String, String>,
     /// A budget in the AWS account itself for its monthly limit, made by the dashboard with its owner's sign-in (the
     /// control plane has no part in it and no permission for it): AWS emails at 80% and at 100% of the account's
     /// real bill. Kept here so the pages say it without asking AWS.
@@ -1698,8 +1705,8 @@ pub fn github_windows_usd_per_minute(cpu: u32, at_ms: u64) -> f64 { github_sized
 pub fn github_gpu_usd_per_minute(at_ms: u64) -> f64 { let gh = crate::catalog::named("github"); gh.offering("gpu-linux-x64").map_or(0.0, |m| crate::catalog::usd(gh.machine_usd(m, m.cpu, at_ms))) }
 
 /// GitLab.com's price per minute for its hosted runner of this many CPUs: compute minutes by the runner's size (one
-/// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32),
-/// each $10 for 1,000 bought beyond a plan's.
+/// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32, its
+/// largest, which a bigger job is counted as), each $10 for 1,000 bought beyond a plan's.
 pub fn gitlab_usd_per_minute(cpu: u32, at_ms: u64) -> f64 {
     crate::catalog::usd(crate::catalog::named("gitlab").by_cpu_usd(cpu, at_ms))
 }
@@ -3091,6 +3098,8 @@ impl<'a> ControlPlane<'a> {
             "daily_limits": true,
             // (And free only, for a runner and a cloud account, and a runner service's spend past its free amount.)
             "spend_choices": true,
+            // (It keeps an account's plan.)
+            "account_plans": true,
             // (And its settings kept and written through it, with their version: see `SETTINGS`.)
             "settings": true,
             "settings_version": self.settings_now().await.map(|(s, _)| s.version).unwrap_or(0),
@@ -3556,21 +3565,62 @@ impl<'a> ControlPlane<'a> {
     /// or its estimates not read.
     /// And what it took each row's time to be, to be checked as the job ends (see `estimate::check`); a job whose
     /// estimates missed by more than half more often than not lately follows the order, saying so.
-    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
+    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, spec: &Spec, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
         let Some(minute_usd) = queue.auto() else { return (places, None, BTreeMap::new()) };
         let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
         if crate::estimate::misses(self.store, &key).await.is_ok_and(|m| m.untrusted()) {
             return (places, Some("Auto: its estimates missed by more than half lately, so the order".into()), BTreeMap::new())
         }
-        let Ok(estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
+        let Ok(mut estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
+        self.busy(j, spec, &mut estimates, minute_usd).await;
         let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
         let pace = self.pace(j).await.unwrap_or_default();
         let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
         let predicted = if why.is_some() { crate::estimate::predicted(&rows, &estimates) } else { BTreeMap::new() };
         let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
-        let mut ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
-        ranked.sort_by_key(|p| j.failed_at.iter().any(|f| f == row(p)));
-        (ranked, why, predicted)
+        // (Those that failed it before last, each part in its rank.)
+        let (fresh, failed): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|i| !j.failed_at.contains(&rows[*i]));
+        (fresh.into_iter().chain(failed).filter_map(|i| each[i].take()).collect(), why, predicted)
+    }
+
+    /// What each computer row's room is worth to `j`'s run (see `estimate::busy_minutes`): its jobs not queued yet, as its
+    /// workflow's runs usually queue them, each taken to ask what `j` asks; a computer with room for them all after `j`
+    /// costs nothing. Not read is no fault: nothing added.
+    async fn busy(&self, j: &Job, spec: &Spec, estimates: &mut [crate::estimate::Estimate], minute_usd: f64) {
+        if j.run_id == 0 { return }
+        let now = self.clock.now_ms();
+        // (Its run's jobs to come, read once there is a computer row to weigh.)
+        let mut coming = None;
+        for e in estimates.iter_mut().filter(|e| self.config.records.provider_of(&e.row) == crate::hosts::PROVIDER) {
+            if coming.is_none() { let Ok(c) = self.coming(j).await else { return }; coming = Some(c) }
+            let coming = coming.as_deref().unwrap_or_default();
+            if coming.is_empty() { return }
+            let (Some(ends), Ok(mut hosts)) = (crate::estimate::ends_ms(e), crate::hosts::of_runner(self.store, &e.row).await) else { continue };
+            // (Its own room first: a computer with none for it is not weighed for this.)
+            if !crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)) { continue }
+            e.busy_usd = minute_usd * crate::estimate::busy_minutes(ends, &coming, || crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)));
+        }
+    }
+
+    /// When the jobs of `j`'s run not queued yet are expected to be (ms from now, soonest first), by its workflow's
+    /// shape and when its run began.
+    async fn coming(&self, j: &Job) -> Result<Vec<f64>> {
+        let attempt = j.attempt.unwrap_or(0);
+        let shape = crate::estimate::shape(self.store, &j.repo, workflow_of(j)).await?;
+        if shape.jobs.is_empty() { return Ok(vec![]) }
+        let ids: Vec<String> = self.store.list(&format!("runjob:{}:{}:", j.run_id, attempt)).await?.iter()
+            .filter_map(|(k, _)| k.splitn(4, ':').nth(3).map(|id| format!("job:{id}"))).collect();
+        let jobs: Vec<Job> = self.store.get_many(&ids).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()).collect();
+        let queued: Vec<&String> = jobs.iter().map(|o| &o.name).collect();
+        // (Its run began as its first job was queued, as its shape counts: the first of SuperCI's known, or as kept once
+        // one of its jobs ended.)
+        let first = jobs.iter().chain([j]).map(|o| o.queued_ms.unwrap_or(o.at_ms)).min().unwrap_or(j.at_ms);
+        let kept = get_json::<u64>(self.store, &format!("runstart:{}:{}", j.run_id, attempt)).await?;
+        let began = kept.map_or(first, |k| k.min(first));
+        let now = self.clock.now_ms() as f64;
+        let mut at: Vec<f64> = shape.jobs.iter().filter(|(n, _)| **n != j.name && !queued.contains(n)).map(|(_, p)| began as f64 + p.offset_ms - now).filter(|a| *a > -60_000.0).collect();
+        at.sort_by(f64::total_cmp);
+        Ok(at)
     }
 
     /// What `j`'s run still waits for besides it (see `estimate::Pace`): the jobs of SuperCI's in its attempt not ended
@@ -5112,7 +5162,7 @@ impl<'a> ControlPlane<'a> {
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                 Placement::Run(p, passed) => {
                     (job.computer_note, job.route_note) = (passed.computer, passed.route);
-                    let (p, why, predicted) = self.auto_order(&queue, job, p, |(c, _, _)| c.as_str()).await;
+                    let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
                     (job.auto_note, job.auto_predicted) = (why, predicted);
                     p
                 }
@@ -6982,7 +7032,9 @@ impl<'a> ControlPlane<'a> {
                         runner_name: Some(after.runner.clone()), conclusion: Some(conclusion), name: job.name.clone(), workflow: job.workflow.clone(), label: job.label.clone(), spec: Ok(Spec::default()), public: false, repo_id: None, branch: None, default_branch: None };
                     self.completed(plane_url, &ev).await?;
                     // (It teaches estimates, as a GitHub job that ends does: where it ran, and its time there.)
-                    if let Some(j) = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await? { self.learn_ended(&j, ev.conclusion.as_deref()).await }
+                    // (As it is now it has ended: its end and its machine's CPUs.)
+                    let ended = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await?.unwrap_or(job.clone());
+                    self.learn_ended(&ended, ev.conclusion.as_deref()).await;
                     // (The run it is a job of moves on: the jobs that needed it may start.)
                     if let Err(e) = self.advance_run(plane_url, job.run_id).await { let _ = self.store.put_until(&format!("run-error:{}", job.run_id), e, self.clock.now_ms() + 2 * 86_400_000).await; }
                 }
@@ -8164,7 +8216,7 @@ mod price_tests {
             (&[(2, 0.006), (4, 0.012), (8, 0.022), (16, 0.042), (32, 0.082), (64, 0.162), (u32::MAX, 0.252)], |c| github_usd_per_minute(c, false, 0)),
             (&[(2, 0.005), (4, 0.008), (8, 0.014), (16, 0.026), (32, 0.050), (u32::MAX, 0.098)], |c| github_usd_per_minute(c, true, 0)),
             (&[(2, 0.010), (4, 0.022), (8, 0.042), (16, 0.082), (32, 0.162), (64, 0.322), (u32::MAX, 0.552)], |c| github_windows_usd_per_minute(c, 0)),
-            (&[(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 24.0)], |c| gitlab_usd_per_minute(c, 0) / 0.01),
+            (&[(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 12.0)], |c| gitlab_usd_per_minute(c, 0) / 0.01),
         ];
         for (table, price) in tables {
             let mut first = 0;
@@ -8176,7 +8228,7 @@ mod price_tests {
         // As GitHub and GitLab list them.
         assert_eq!((github_usd_per_minute(2, false, 0), github_usd_per_minute(33, false, 0), github_usd_per_minute(65, false, 0)), (0.006, 0.162, 0.252));
         assert_eq!((github_usd_per_minute(3, true, 0), github_usd_per_minute(33, true, 0), github_windows_usd_per_minute(64, 0)), (0.008, 0.098, 0.322));
-        assert_eq!((gitlab_usd_per_minute(0, 0), gitlab_usd_per_minute(16, 0), gitlab_usd_per_minute(96, 0)), (0.01, 0.06, 0.24));
+        assert_eq!((gitlab_usd_per_minute(0, 0), gitlab_usd_per_minute(16, 0), gitlab_usd_per_minute(96, 0)), (0.01, 0.06, 0.12));
         assert_eq!(github_gpu_usd_per_minute(0), 0.052);
     }
 

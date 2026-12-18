@@ -1,0 +1,171 @@
+{
+  "$schema": "../schema.json",
+  "id": "flamewill",
+  "name": "FlameWill",
+  "type": "runner-service",
+  "website": "https://flamewill.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://flamewill.com/pricing.md",
+      "read_on": "2026-12-18",
+      "quote": "From $0.0009 a minute; prepaid from $10, credit never expires; setup at most 2 minutes billed, waiting never; each repository's first 25 GB of cache free, above it $0.25 a GB a month from 9 December 2026; storage $0.50 a GB a month"
+    },
+    "terms": {
+      "url": "https://flamewill.com/terms/",
+      "read_on": "2026-12-18",
+      "quote": "At least one minute for a job whose own steps ran; nothing for an attempt that failed because of our infrastructure; credit at least $10 and at most $1000 at a time, not refundable"
+    }
+  },
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0009",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "flamewill-2vcpu-8gb-ubuntu-2404, ARM64, 70 GB local NVMe."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0022",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "flamewill-4vcpu-16gb-ubuntu-2404, ARM64, 190 GB local NVMe."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0050",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "flamewill-8vcpu-32gb-ubuntu-2404, ARM64, 425 GB local NVMe."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0096",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "flamewill-16vcpu-64gb-ubuntu-2404, ARM64, 900 GB local NVMe."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.25",
+      "from": "2026-12-09",
+      "source": "pricing",
+      "notes": "Caches above each repository's first 25 GB, billed by the hour, an entry counted once wherever kept, deleted 7 days after saved. The same page's storage line puts these caches at the $0.50 storage price."
+    },
+    {
+      "where": {
+        "storage": "artifact"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Artifacts (flamewill/upload-artifact@v1, PRO by invitation), kept 7 days, billed by the hour; a GB is 2^30 bytes."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Sticky disks (flamewill/sticky-disk@v1), kept 7 days after their last save, billed by the hour."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "minimum_seconds": 60.0,
+      "scope": "job",
+      "boot_billed": true,
+      "boot_billed_up_to_seconds": 120.0,
+      "waiting_billed": false,
+      "cancelled_billed": true,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "terms",
+      "notes": "Whole minutes rounded up: the machine's setup (at most 2 minutes) plus the job's steps. Nothing for a job none of whose own steps ran (cancelled in the queue or while starting); a re-run is billed like any job.",
+      "provider_failures_billed": false
+    },
+    {
+      "meter": "storage_gb",
+      "increment_seconds": 3600.0,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "terms",
+      "notes": "Storage billed each hour for what is kept when read."
+    }
+  ],
+  "free": [
+    {
+      "kind": "none",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "No free tier or trial."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-09",
+      "source": "pricing",
+      "notes": "Each repository's first 25 GB of caches; npm, flamewill/checkout and flamewill/setup-docker-builder caches carry no storage charge."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "10",
+      "max_amount": "1000",
+      "refundable": false,
+      "from": "2026-12-18",
+      "source": "terms",
+      "notes": "Prepaid credit through Stripe; it never expires; no subscription."
+    }
+  ]
+}

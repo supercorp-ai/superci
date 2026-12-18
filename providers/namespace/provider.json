@@ -10,7 +10,8 @@
   "sources": {
     "plans": {
       "url": "https://namespace.so/pricing",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-18",
+      "quote": "While we account for a minimum of 1 minute, we always round the next 15 seconds down."
     },
     "billing": {
       "url": "https://namespace.so/docs/workspaces/billing-and-limits",
@@ -254,6 +255,27 @@
       "from": "2026-12-18"
     }
   ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "default": true,
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-05",
+      "source": "plans"
+    }
+  ],
   "prices": [
     {
       "meter": "unit",
@@ -284,6 +306,205 @@
       "from": "2026-12-05",
       "source": "plans",
       "notes": "$250 a month for 250,000."
+    },
+    {
+      "where": {
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "notes": "A prepaid unit minute.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "team",
+        "usage": "beyond"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.0015",
+      "notes": "Overage, billed in arrears.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "team",
+        "usage": "beyond"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "10",
+      "quantity": 1000,
+      "notes": "Docker builds past the plan's.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business",
+        "usage": "included"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "notes": "A prepaid unit minute.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business",
+        "usage": "beyond"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.0015",
+      "notes": "Overage, billed in arrears.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business",
+        "usage": "beyond"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "10",
+      "quantity": 1000,
+      "notes": "Docker builds past the plan's.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "developer"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "0.05",
+      "notes": "A Docker build, pay as you go.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "snapshot"
+      },
+      "meter": "storage_gb",
+      "per": "hour",
+      "amount": "0.002",
+      "notes": "Cache volume snapshots, a GB-hour.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "package",
+        "product": "registry"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Container Registry.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "artifact",
+        "product": "artifacts"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "GitHub Artifacts.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "turborepo"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Turborepo cache.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "gradle"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Gradle cache.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "bazel"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Bazel CAS storage.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "bazel"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.10",
+      "quantity": 1000,
+      "notes": "Bazel Action Cache hits; CAS reads included.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "bazel",
+        "usage": "beyond"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "100",
+      "quantity": 1000,
+      "notes": "$100 a TB past the included traffic (the greater of 100 GB or 2 GB per 1,000 Action Cache hits).",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gb",
+      "per": "day",
+      "amount": "0.0048",
+      "notes": "Cache volume storage, a GB-day.",
+      "source": "plans",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -304,6 +525,120 @@
       "resets": "never",
       "from": "2026-12-05",
       "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "build",
+          "per": "month",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "usage": "included"
+      },
+      "notes": "Docker builds.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "hour",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "storage": "snapshot"
+      },
+      "notes": "GB-hours of cache volume snapshots a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "build",
+          "per": "month",
+          "amount": "2500"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "usage": "included"
+      },
+      "notes": "Docker builds.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "hour",
+          "amount": "15000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "storage": "snapshot"
+      },
+      "notes": "GB-hours of cache volume snapshots a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "day",
+          "amount": "3000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "storage": "cache"
+      },
+      "notes": "GB-days of cache volume storage a month.",
+      "source": "plans",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "day",
+          "amount": "9000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "storage": "cache"
+      },
+      "notes": "GB-days of cache volume storage a month.",
+      "source": "plans",
+      "from": "2026-12-18"
     }
   ],
   "limits": [
@@ -331,6 +666,78 @@
       "concurrent_cpus": 160,
       "from": "2026-12-05",
       "source": "plans"
+    },
+    {
+      "where": {
+        "os": "macos"
+      },
+      "concurrent_cpus": 12,
+      "notes": "macOS vCPUs at once. The Developer plan's.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "plan": "team"
+      },
+      "concurrent_cpus": 24,
+      "notes": "macOS vCPUs at once.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "plan": "business"
+      },
+      "concurrent_cpus": 48,
+      "notes": "macOS vCPUs at once.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "notes": "Prepaid; includes 100,000 unit minutes and 1,000 Docker builds a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "fee": "plan",
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "business"
+      },
+      "notes": "Prepaid; includes 250,000 unit minutes and 2,500 Docker builds a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "volume",
+      "eligibility": "Ask sales for CI and Devbox volume discounts",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "open-source",
+      "where": {
+        "program": "open-source"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "eligibility": "Apply to the OSS program; no figure given"
     }
   ]
 }

@@ -4323,6 +4323,18 @@ impl Dashboard {
                     return Ok(message(409, "Update the control plane first", "A limit for a day, and a budget in AWS itself, need a newer control plane: update it on the Control plane page (or `superci planes update`), then set them."))
                 }
                 match field("action").as_str() {
+                    // An account's plan with its provider (none: not said), for its month's bill.
+                    "account_plan" => {
+                        let account = field("account");
+                        if !status.as_ref().is_some_and(|s| s["account_plans"] == true) { return Ok(message(409, "Update the control plane first", "An account's plan needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it.")) }
+                        if !["aws", "cloudflare", "modal"].contains(&account.as_str()) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "A plan is for one of this CI's accounts: aws, cloudflare, modal, or a further one's word.")) }
+                        let (provider, plan) = (account_provider(&records, &account).to_string(), field("plan"));
+                        if ["", "none"].contains(&plan.as_str()) { routing.account_plan.remove(&account); }
+                        else if superci_core::catalog::plan(&provider, &plan).is_none() {
+                            let plans = superci_core::catalog::provider(&provider).map(|p| p.plans.iter().map(|x| x.id).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                            return Ok(message(400, "No such plan", &esc(&if plans.is_empty() { format!("{provider} has no plans to choose.") } else { format!("{provider}'s plans: {plans}.") })))
+                        } else { routing.account_plan.insert(account, plan); }
+                    }
                     // The whole CI's limit for a month, and a cloud account's (its providers together).
                     "monthly_usd" => { routing.monthly_usd = usd(); if newer { routing.daily_usd = money("daily") } }
                     "account_usd" => {
@@ -5138,7 +5150,7 @@ mark();load()})();</script>"#;
         // (A Cloudflare account holds one: one found there, another CI's, takes it.)
         let taken: Vec<Plane> = self.planes.iter().chain(self.found.iter().filter(|p| matches!(p, Plane::Cloudflare { .. }))).cloned().collect();
         let rows = self.setup_actions(&taken).into_iter().map(|(cloud, what, action)| provider_row(cloud, &what, &action.unwrap_or_else(|| pill("good", "Has your control plane")))).collect::<String>();
-        format!("{rows}{}", more_clouds(&PLANE_SOON))
+        format!("{rows}{}", more_clouds(&soon(|c| c.control_plane)))
     }
 
     /// Each cloud a control plane can run in: what it would be there, and its one action (connect, or set up in an
@@ -5201,12 +5213,12 @@ mark();load()})();</script>"#;
         let panel = if self.show_setup {
             format!(r#"<a class="gate-back" href="/?p=overview&amp;new=0">← Back</a><div><h2>Where should your control plane live?</h2><p class="lede">It's the always-on part GitHub sends jobs to, with one of your providers: an AWS account, a Cloudflare account or a Modal workspace. Runners can come from other providers too.</p></div>
 <div class="picks">{}{}{}</div><p class="gate-foot">Nothing is created until you press Deploy.</p>"#,
-                format!("{}{}", pick("cloudflare", "A Worker with its own storage"), pick("aws", "A Lambda function with a table")), pick("modal", "A web endpoint with a Dict"), more_clouds(&PLANE_SOON))
+                format!("{}{}", pick("cloudflare", "A Worker with its own storage"), pick("aws", "A Lambda function with a table")), pick("modal", "A web endpoint with a Dict"), more_clouds(&soon(|c| c.control_plane)))
         } else {
             format!(r#"<div><h2>Where is your control plane?</h2><p class="lede">The always-on part GitHub sends jobs to. Runners can be on any cloud.</p></div>
 <div class="picks">{}{}{}</div>
 <div class="first"><div><strong>First time here?</strong><small>Set up a control plane in your own Cloudflare, AWS or Modal. About 5 minutes.</small></div><a class="button secondary" href="/?p=overview&amp;new=1">Set one up</a></div>"#,
-                format!("{}{}", pick("cloudflare", "Approve “Wrangler”, Cloudflare's login"), pick("aws", "Approve in AWS sign-in")), pick("modal", "Approve in Modal's sign-in"), more_clouds(&PLANE_SOON))
+                format!("{}{}", pick("cloudflare", "Approve “Wrangler”, Cloudflare's login"), pick("aws", "Approve in AWS sign-in")), pick("modal", "Approve in Modal's sign-in"), more_clouds(&soon(|c| c.control_plane)))
         };
         format!(r#"<div class="gate" data-gated>{outline}<div class="gate-front"><div class="gate-panel">{panel}</div></div></div>"#)
     }
@@ -5812,7 +5824,7 @@ impl Dashboard {
         // People's own computers: joined by a code; their page says how.
         let computers = provider_row("machine", "Your own Mac or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
         let rows = format!("{}{further_cf}{}{further_aws}{}{further}{services}{computers}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
-            provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&RUNNERS_SOON));
+            provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&soon(|c| c.runners)));
         format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><p class="note" style="margin-bottom:22px">Where runners come from: each account here starts a fresh one for every job. Which jobs go where is Routing.</p><div class="picks page">{rows}</div>"#)
     }
 
@@ -5837,7 +5849,7 @@ impl Dashboard {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
             let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}</div></section>"#,
                 row("github", "GitHub", "A private App in your organization: it registers runners and reads job events, never your code", &opens("gh-add", "Connect")), github_dialog(false, &v.plane.place()),
-                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &HOSTS_SOON));
+                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &soon(|c| c.code_host)));
             return format!(r#"{bar}{note}<div class="cards">{sources}</div>"#)
         }
         // Connected: a card for each App and each GitLab, as Providers shows its accounts; one button to connect another.
@@ -5908,7 +5920,7 @@ impl Dashboard {
         ].concat();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
-            more_rows("More code hosts", &HOSTS_SOON), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
+            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
         if !*lock(repos_manage()) { return format!("{note}{}{dialog}", repos_overview(v)) }
         format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
             if github.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h top">GitHub App</h2><div class="set-rows">{github}</div>"#) },
@@ -6826,7 +6838,7 @@ jobs:
                 _ => {}
             }
         }
-        setup.push_str(&more_clouds(&PLANE_SOON));
+        setup.push_str(&more_clouds(&soon(|c| c.control_plane)));
         let setup = format!(r#"<div class="picks page wide" style="margin-top:16px"><div class="qsecs"><details class="qsec"{}><summary><span class="qsec-main"><strong>Move it to another provider</strong><small>Set one up with another provider, then Move here: everything comes along</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><div class="picks page">{setup}</div></div></details></div></div>"#, if setting_up { " open" } else { "" });
 
         // How the last move ended, when something stayed behind; what the last delete did.
@@ -7249,11 +7261,8 @@ fn needs_text(needs: &[(&str, superci_core::permissions::Need)]) -> String {
 }
 
 /// Each provider and code host the dashboard names, as people call it.
-const PROVIDER_NAMES: [(&str, &str); 24] = [
-    ("aws", "AWS"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), ("googlecloud", "Google Cloud"), ("azure", "Azure"), ("hetzner", "Hetzner"),
-    ("digitalocean", "DigitalOcean"), ("flydotio", "Fly.io"), ("kubernetes", "Kubernetes"), ("vercel", "Vercel"), ("netlify", "Netlify"), ("deno", "Deno Deploy"),
-    ("github", "GitHub"), ("gitlab", "GitLab"), ("bitbucket", "Bitbucket"), ("forgejo", "Forgejo"), ("gitea", "Gitea"), ("azuredevops", "Azure DevOps"),
-    ("machine", "Your own computer"), ("render", "Render"), ("railway", "Railway"), ("scaleway", "Scaleway"), ("vultr", "Vultr"), ("akamai", "Akamai (Linode)"),
+const PROVIDER_NAMES: [(&str, &str); 6] = [
+    ("aws", "AWS"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), ("github", "GitHub"), ("gitlab", "GitLab"), ("machine", "Your own computer"),
 ];
 
 /// A name from a table of (id, name), or the id itself when the table has none for it.
@@ -7263,7 +7272,9 @@ mod search_view;
 
 fn named<'a>(table: &[(&str, &'static str)], id: &'a str) -> &'a str { table.iter().find(|(k, _)| *k == id).map_or(id, |(_, name)| *name) }
 
-fn provider_name(provider: &str) -> &str { superci_core::vendors::vendor(provider).map_or_else(|| named(&PROVIDER_NAMES, provider), |v| v.name) }
+fn provider_name(provider: &str) -> &str {
+    superci_core::vendors::vendor(provider).map(|v| v.name).or_else(|| superci_core::catalog::COMING.iter().find(|c| c.word == provider).map(|c| c.name)).unwrap_or_else(|| named(&PROVIDER_NAMES, provider))
+}
 
 
 
@@ -7284,13 +7295,6 @@ fn connect_action(cloud: &str) -> String {
 fn row_form(action: &str, fields: &str, label: &str) -> String {
     format!(r#"<form method="post" action="{action}">{fields}<button class="button primary sm">{label}</button></form>"#)
 }
-
-/// Where control planes can run, beyond the available ones.
-const PLANE_SOON: [(&str, &str); 9] = [
-    ("googlecloud", "Cloud Run with Firestore."), ("azure", "Azure Functions with Table Storage."),
-    ("vercel", "A Vercel Function with KV."), ("netlify", "Netlify Functions with Blobs."), ("deno", "Deno Deploy with KV."), ("flydotio", "A Fly Machine with a volume."),
-    ("render", "A web service with Key Value."), ("railway", "A service with a volume."), ("digitalocean", "App Platform with a managed database."),
-];
 
 /// The CI's runners of people's own computers (not deleted), by word.
 fn computer_runners(records: &Records) -> Vec<String> {
@@ -7352,13 +7356,6 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         esc(&command), esc(&format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>())))
 }
 
-/// Where runners can come from, beyond the available ones.
-const RUNNERS_SOON: [(&str, &str); 9] = [
-    ("googlecloud", "Compute Engine spot VMs, one per job."), ("azure", "Spot virtual machines, one per job."), ("hetzner", "Cloud servers by the hour, one per job."),
-    ("digitalocean", "Droplets, one per job."), ("flydotio", "Fly Machines, one per job."), ("scaleway", "Instances, one per job."), ("vultr", "Cloud compute, one per job."),
-    ("akamai", "Linode instances, one per job."), ("kubernetes", "Pods in your own cluster, one per job."),
-];
-
 /// One answer on the connect screen: a link to connecting that cloud, marked "Last used" if it is the one picked here last.
 fn pick(provider: &str, sub: &str, last: bool) -> String {
     format!(r#"<a class="pick{}" href="/connect/{provider}">{}<span><strong>My {}{}</strong><small>{}</small></span><span class="pick-end">{}</span></a>"#,
@@ -7374,10 +7371,13 @@ fn last_used_cookie(cloud: &str) -> String { format!("superci_last={cloud}; Path
 /// Clouds not available yet, folded into one row of the same list; it opens downward into a row for each, tagged "Soon".
 fn more_clouds(list: &[(&str, &str)]) -> String { more_rows("More providers", list) }
 
-/// Code hosts not available yet.
-const HOSTS_SOON: [(&str, &str); 4] = [
-    ("bitbucket", "Bitbucket Pipelines, on your runners."), ("forgejo", "Forgejo Actions, on your runners."), ("gitea", "Gitea Actions, on your runners."), ("azuredevops", "Azure Pipelines, on your agents."),
-];
+/// The providers coming (`"status": "coming"` in providers/), with what SuperCI will do at each that `what` says
+/// (its runners, a control plane there, a code host's runners): clouds first, then runner services.
+fn soon(what: impl Fn(&superci_core::catalog::Coming) -> Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+    let mut list: Vec<_> = superci_core::catalog::COMING.iter().filter_map(|c| what(c).map(|w| (c.kind != superci_core::catalog::Kind::Cloud, c.word, w))).collect();
+    list.sort();
+    list.into_iter().map(|(_, word, w)| (word, w)).collect()
+}
 
 fn more_rows(title: &str, list: &[(&str, &str)]) -> String {
     let first: Vec<&str> = list.iter().take(3).map(|(p, _)| provider_name(p)).collect();
@@ -10371,6 +10371,22 @@ fn convert_manifest_code(api: &str, host: Option<&str>, code: &str) -> Result<gi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job's cost on GitHub's runner of its size: its arm machine's price for an arm label (GitHub's arm runners cost
+    /// less), x64's otherwise.
+    #[test]
+    fn a_jobs_github_cost_is_its_arches_price() {
+        let job = |label: &str| serde_json::json!({ "started_ms": 1_797_552_000_000u64, "ended_ms": 1_797_552_000_000u64 + 600_000, "cpu": 2, "label": label });
+        let (x64, arm) = (github_cost(&job("superci")).unwrap(), github_cost(&job("superci-arm64")).unwrap());
+        assert!(arm > 0.0 && arm < x64, "{arm} {x64}");
+    }
+
+    /// What a runner service gives free, in its words: minutes by plan, and nothing where use is only included.
+    #[test]
+    fn free_amounts_are_said_by_their_kind() {
+        assert_eq!(vendor_free(superci_core::catalog::named("gitlab")), "Your plan's included minutes");
+        assert_eq!(vendor_free(superci_core::catalog::named("aws")), "Nothing free");
+    }
 
     /// The jobs an off computer's runner holds, counted in words (one is seen end to end in `hosts_work`).
     #[test]

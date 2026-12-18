@@ -1712,14 +1712,36 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     let folder = temp("roomless");
     let free = temp("roomless-free").join("free");
     std::fs::write(&free, "5").unwrap();
+    // (Joined first, so the running job below is one of the CI it serves: a job of a CI it does not is stopped.)
+    let (mut first, rx) = serving_with(&served, &folder, &["--disk-gb=1"], &[("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    let host = (0..200).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); std::fs::read_to_string(folder.join("host.json")).ok()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|j| j["joins"][0]["host"].as_str().map(str::to_string)) }).expect("joined");
+    let _ = first.kill();
+    let _ = first.wait();
+    // (And one its control plane gave it, taken: a job running that its control plane did not give is stopped.)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    served.store.0.lock().unwrap().insert(format!("hwork:{host}:a"), serde_json::json!({ "name": "a", "job": "job:1", "work": {}, "cpu": 1, "ram_gb": 1, "disk_gb": 1, "at_ms": now, "taken_ms": now, "counted_mb": 1024 }).to_string());
+    // (A disk of the image before, made and bootable, that no job boots: it goes before the new one is tried, as its
+    // room is what the new one needs; one a running job boots stays.)
+    for d in ["disks/older.ext4", "disks/running.ext4"] { std::fs::create_dir_all(folder.join("disks")).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
+    for d in ["disks/older.ext4.kernel", "disks/running.ext4.kernel", "jobs/a"] { std::fs::create_dir_all(folder.join(d)).unwrap() }
+    std::fs::write(folder.join("jobs/a/job.json"), serde_json::json!({ "disk": folder.join("disks/running.ext4"), "disk_gb": 1 }).to_string()).unwrap();
+    // (Running for real, its folder locked by its process: a folder with none is a job that ended, removed as the host
+    // starts, at the same time as the disk is looked at, and its disk with it. Longer than a loaded computer takes to get
+    // there; ended by the test.)
+    let mut job = locked_job_for(&folder.join("jobs/a"), "300");
+    std::fs::write(folder.join("jobs/a/state.json"), serde_json::json!({ "name": "a", "host": host, "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 4102444800000u64, "version": "0" }).to_string()).unwrap();
     let (reg, kit) = (registry(images(), None, ""), saying_kit("build: /dev/vda made"));
     // (Its builder VM a second long: its step is seen by its control plane meanwhile.)
     let ch = kit.join("cloud-hypervisor");
     std::fs::write(&ch, std::fs::read_to_string(&ch).unwrap().replacen("\n", "\nsleep 1\n", 1)).unwrap();
     let (mut child, rx) = serving_with(&served, &folder, &[&format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--disk-gb=1"],
         &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", free.to_str().unwrap()), ("SUPERCI_HOST_KVM", free.to_str().unwrap())]);
-    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
-    assert!(line_with(&rx, "The job image's disk was not made").contains("5 GB is free here. Free some room"));
+    let not_made = line_with(&rx, "The job image's disk was not made");
+    assert!(not_made.contains("5 GB is free here. Free some room"), "{not_made}");
+    let disks = || { let mut d: Vec<String> = std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); d.sort(); d };
+    assert_eq!(disks(), ["running.ext4", "running.ext4.kernel"], "{not_made}; jobs: {:?}", std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
     // (No more room than then: not tried again; its control plane told why it takes no jobs.)
     let told = (0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No jobs: ")) });
     assert!(told && !rx.try_iter().any(|l| l.contains("Making the job image's disk")));
@@ -1729,8 +1751,16 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); host().contains(r#""making":{"image":"Unpacking"#) }), "{}", host());
     line_with(&rx, "The job image's disk is made.");
     assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); !host().contains(r#""making""#) }), "{}", host());
+    // (Room for one more 1 GB disk and the 10 GB kept: nothing said of it; a GB less, said.)
+    for (gb, said) in [("11", false), ("10", true)] {
+        std::fs::write(&free, gb).unwrap();
+        let note = "No further jobs: a job's disk is 1 GB, with 10 GB kept free; 10 GB is free here. Free some room, or lower --disk-gb.";
+        assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); host().contains(&format!(r#""free_disk_gb":{gb}"#)) && host().contains(note) == said }), "{gb}: {}", host());
+    }
     let _ = child.kill();
     let _ = child.wait();
+    let _ = job.kill();
+    let _ = job.wait();
 }
 
 #[cfg(target_os = "linux")]
@@ -1817,7 +1847,8 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     // Fetched, kept, unpacked (an arm kernel, gzipped: uncompressed); the builder VM boots it (here it fails).
     let arm = deb(&[("./boot/vmlinuz-9.9-test", &gz(b"an arm kernel"))]);
     let folder = temp("kernel");
-    // (Disks an earlier version made, with no kernel beside them: removed first, but one a running job boots from.)
+    // (Disks an earlier version made, with no kernel beside them, and an earlier image's: removed first, but one a running
+    // job boots from.)
     let disks = folder.join("disks");
     std::fs::create_dir_all(disks.join("booted.ext4.kernel")).unwrap();
     std::fs::create_dir_all(folder.join("jobs/running")).unwrap();
@@ -1827,8 +1858,8 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     let [(k_at, at), pin] = ubuntu_of(same(&arm), same(&m));
     let (code, said) = disk(&reg, &[(k_at, format!("http://127.0.0.1:9 {at}")), pin], &folder, "reg.example/acme/app:1");
     assert!(code == Some(1) && said.contains("Getting GitHub's kernel: linux-image-unsigned-9.9-test_9.9.1_") && said.contains("the image's disk was not made"), "{said}");
-    assert!(!disks.join("old.ext4").exists() && ["running.ext4", "booted.ext4", "booted.ext4.kernel", "notes.txt"].iter().all(|f| disks.join(f).exists()));
-    std::fs::remove_dir_all(disks.join("booted.ext4.kernel")).unwrap();
+    // (And, as a new disk is made, the earlier image's disk that no job boots, with its kernel: its room is the new one's.)
+    assert!(["old.ext4", "booted.ext4", "booted.ext4.kernel"].iter().all(|f| !disks.join(f).exists()) && ["running.ext4", "notes.txt"].iter().all(|f| disks.join(f).exists()));
     let kernel = kernel_of(&folder).expect("its kernel");
     assert_eq!((std::fs::read(kernel.join("vmlinuz")).unwrap(), std::fs::read(kernel.join("modules/overlay.ko.zst")).unwrap()), (b"an arm kernel".to_vec(), b"overlay".to_vec()));
     // (Overlayfs; on arm the VM's clock too, PL031; and Rosetta's virtiofs where the kernel has it as a module (its

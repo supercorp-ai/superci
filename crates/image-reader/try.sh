@@ -21,6 +21,7 @@ mksquashfs "$t/tree" "$t/small.sqsh" -comp zstd -b 131072 -noappend -quiet -no-p
 echo '[3,1,0]' > "$t/hot.json"
 target/release/image-reader pack "$t/small.sqsh" "$t/out" --piece 1048576 --hot "$t/hot.json" --reader "$t/reader"
 cp crates/image-reader/tests/reader.sh "$t/test.sh"
+cp crates/image-reader/tests/registry.py "$t/registry.py"
 docker run --rm --privileged -v "$t:/t:ro" python:3.12-slim bash /t/test.sh
 [ "${1:-}" = "--start" ] || exit 0
 

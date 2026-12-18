@@ -1,0 +1,547 @@
+{
+  "$schema": "../schema.json",
+  "id": "deno",
+  "name": "Deno Deploy",
+  "type": "cloud",
+  "website": "https://deno.com/deploy",
+  "status": "coming",
+  "coming": {
+    "control_plane": "Deno Deploy with KV."
+  },
+  "notes": "Deno Deploy will be sunset in April 2027 (its pricing page's banner, 2026-12-18). Deno's post of 2026-10-09 says Deploy keeps operating for six months before shutting down, with migration support to Cloudflare Workers for paying customers; it gives no exact day and says nothing of KV.",
+  "sources": {
+    "pricing": {
+      "url": "https://deno.com/deploy/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Free $0, Pro $20/month, Builder $200/month; overage: requests $2/M, active CPU $0.10/hr, memory time $0.025/GiB-hr, KV reads $1/M, KV writes $2.50/M; banner: Deno Deploy will be sunset in April 2027"
+    },
+    "sunset": {
+      "url": "https://deno.com/blog/cloudflare",
+      "read_on": "2026-12-18",
+      "quote": "Posted 2026-10-09: Deno Deploy will continue operating for six months before shutting down"
+    }
+  },
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "builder",
+      "name": "Builder",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "sunset",
+      "notes": "Custom prices and amounts (pricing page). All plans end with Deno Deploy, about April 2027."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "name": "Pro",
+      "amount": "20",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "name": "Builder",
+      "amount": "200",
+      "per": "month",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "meter": "request",
+      "per": "each",
+      "amount": "2",
+      "quantity": 1000000,
+      "where": {
+        "usage": "beyond",
+        "product": "deploy"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Pro and Builder past their included amount; Free has no overage."
+    },
+    {
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.1",
+      "basis": "used",
+      "where": {
+        "usage": "beyond",
+        "product": "deploy"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Active CPU, Pro and Builder."
+    },
+    {
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.025",
+      "where": {
+        "usage": "beyond",
+        "product": "deploy"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Memory time, Pro and Builder."
+    },
+    {
+      "meter": "operation",
+      "per": "each",
+      "amount": "1",
+      "quantity": 1000000,
+      "where": {
+        "usage": "beyond",
+        "product": "kv-reads"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "meter": "operation",
+      "per": "each",
+      "amount": "2.5",
+      "quantity": 1000000,
+      "where": {
+        "usage": "beyond",
+        "product": "kv-writes"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "meter": "data_sent_gib",
+      "per": "each",
+      "amount": "0.20",
+      "where": {
+        "usage": "beyond",
+        "product": "deploy"
+      },
+      "notes": "Egress, Pro and Builder.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.08",
+      "where": {
+        "usage": "beyond",
+        "product": "deploy",
+        "storage": "image"
+      },
+      "notes": "Revision storage (each revision's built image and assets), Pro and Builder.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.75",
+      "where": {
+        "usage": "beyond",
+        "product": "kv",
+        "storage": "database"
+      },
+      "notes": "KV storage, Pro and Builder; the page says $0.75/GiB, not over what time.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Its page gives no rounding: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "cpu",
+          "per": "hour",
+          "amount": "10"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "150"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "product": "deploy"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "1M requests, 10 hours of active CPU and 150 GiB-hours of memory a month. Its page gives no overage for Free and does not say what happens past it."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "5000000"
+        },
+        {
+          "meter": "cpu",
+          "per": "hour",
+          "amount": "50"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "750"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "deploy"
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "25000000"
+        },
+        {
+          "meter": "cpu",
+          "per": "hour",
+          "amount": "500"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "7500"
+        }
+      ],
+      "where": {
+        "plan": "builder",
+        "product": "deploy"
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "product": "kv-reads"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "500000"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "product": "kv-writes"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "5000000"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "kv-reads"
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "2500000"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "kv-writes"
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "25000000"
+        }
+      ],
+      "where": {
+        "plan": "builder",
+        "product": "kv-reads"
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "12500000"
+        }
+      ],
+      "where": {
+        "plan": "builder",
+        "product": "kv-writes"
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "20"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "product": "deploy"
+      },
+      "resets": "month",
+      "notes": "Egress.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "10"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "product": "deploy",
+        "storage": "image"
+      },
+      "notes": "Revision storage.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "product": "kv",
+        "storage": "database"
+      },
+      "notes": "KV storage.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "200"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "deploy"
+      },
+      "resets": "month",
+      "notes": "Egress.",
+      "source": "pricing",
+      "on_exceed": "bill",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "50"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "deploy",
+        "storage": "image"
+      },
+      "notes": "Revision storage.",
+      "source": "pricing",
+      "on_exceed": "bill",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "kv",
+        "storage": "database"
+      },
+      "notes": "KV storage.",
+      "source": "pricing",
+      "on_exceed": "bill",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "2000"
+        }
+      ],
+      "where": {
+        "plan": "builder",
+        "product": "deploy"
+      },
+      "resets": "month",
+      "notes": "Egress.",
+      "source": "pricing",
+      "on_exceed": "bill",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "500"
+        }
+      ],
+      "where": {
+        "plan": "builder",
+        "product": "deploy",
+        "storage": "image"
+      },
+      "notes": "Revision storage.",
+      "source": "pricing",
+      "on_exceed": "bill",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "10"
+        }
+      ],
+      "where": {
+        "plan": "builder",
+        "product": "kv",
+        "storage": "database"
+      },
+      "notes": "KV storage.",
+      "source": "pricing",
+      "on_exceed": "bill",
+      "from": "2026-12-18"
+    }
+  ]
+}

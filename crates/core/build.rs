@@ -5,9 +5,7 @@
 //! crates.io in `embedded/`; in a copy of the repository built elsewhere (a coverage tool's isolated copy), under the
 //! root `SUPERCI_BUILT` names.
 
-#[path = "src/providers_file.rs"]
-#[allow(dead_code)]
-mod providers_file;
+use superci_providers as providers_file;
 
 use std::path::{Path, PathBuf};
 

@@ -1,0 +1,12 @@
+{
+  "$schema": "../schema.json",
+  "id": "forgejo",
+  "name": "Forgejo",
+  "type": "code-host",
+  "website": "https://forgejo.org",
+  "status": "coming",
+  "coming": {
+    "code_host": "Forgejo Actions, on your runners."
+  },
+  "notes": "Software only (recent versions GPL v3+, up to v8.0 MIT; forgejo.org/faq, 2026-12-18): no hosted plan and no price of its own. Codeberg and others host it on their own terms."
+}

@@ -1,0 +1,318 @@
+{
+  "$schema": "../schema.json",
+  "id": "homemade",
+  "name": "Homemade",
+  "type": "runner-service",
+  "website": "https://homemade.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://homemade.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Hobby $0, 25 computer-hours a month; Pro $20 a month with $20 of running time included; $20 a month for each member after you; Prices in US dollars, before VAT"
+    },
+    "github-actions": {
+      "url": "https://www.homemade.dev/integrations/github-actions.md",
+      "read_on": "2026-12-18",
+      "quote": "runs-on homemade- plus a size your plan offers: nano, tiny, small, medium or large; Ubuntu 24.04; a job is stopped after 6 hours"
+    }
+  },
+  "plans": [
+    {
+      "id": "hobby",
+      "name": "Hobby",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "tax": "excluded",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "seat",
+      "counted": "member",
+      "included": 1,
+      "tax": "excluded",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "You are free; each member invited to a Pro team adds a seat."
+    },
+    {
+      "fee": "addon",
+      "name": "Unlimited sleep",
+      "tax": "excluded",
+      "amount": "6",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Keeps sleeping computers forever."
+    },
+    {
+      "fee": "addon",
+      "name": "Custom domains",
+      "tax": "excluded",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Up to 5 domains per project, prorated."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0162",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "homemade-tiny: 2 vCPU, 4 GB, 20 GB disk (disk in the rate); per second while running; CI jobs too. Its pages name no architecture. Hobby too."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0324",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "homemade-small: 4 vCPU, 8 GB, 30 GB disk (disk in the rate); per second while running; CI jobs too. Its pages name no architecture. Pro."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0648",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "homemade-medium: 8 vCPU, 16 GB, 60 GB disk (disk in the rate); per second while running; CI jobs too. Its pages name no architecture. Pro."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.18",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "homemade-large: 16 vCPU, 32 GB, 100 GB disk (disk in the rate); per second while running; CI jobs too. Its pages name no architecture. Pro."
+    },
+    {
+      "where": {
+        "usage": "beyond"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.05",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "Egress past 1 TB a month per team."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.30",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "CI cache past 25 GB per repository."
+    },
+    {
+      "where": {
+        "state": "stopped",
+        "addon": "Unlimited sleep",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "tax": "excluded",
+      "notes": "Sleeping disk past the 200 GB the add-on includes. Without it sleep is free, kept 7 days on Hobby and 30 on Pro."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "size": "nano"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.012",
+      "tax": "excluded",
+      "notes": "homemade-nano: 0.5 vCPU, 1 GB, 10 GB disk (disk in the rate); per second while running. Hobby too.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "stopped_billed": false,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per second while running; sleeping computers cost nothing."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "hobby": 1500
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "25 computer-hours a calendar month, nano or tiny; a warning at 20 hours; then running computers sleep and new ones wait."
+    },
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "pro": "20"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "$20 of running time each month; past it, per second."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "1 TB of egress a month per team, Hobby and Pro."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "CI cache, every plan."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "200"
+        }
+      ],
+      "where": {
+        "state": "stopped",
+        "addon": "Unlimited sleep"
+      },
+      "notes": "Sleeping disk.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-18",
+      "source": "github-actions"
+    },
+    {
+      "concurrent_jobs": 1,
+      "largest_cpus": 2,
+      "largest_memory_gb": 4,
+      "where": {
+        "plan": "hobby"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "One computer at a time, nano or tiny, up to 10 GB disk; CI runners count toward it."
+    },
+    {
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "No cap on hours or computers at once; up to 100 GB disk."
+    }
+  ]
+}

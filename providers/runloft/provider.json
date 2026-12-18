@@ -1,0 +1,282 @@
+{
+  "$schema": "../schema.json",
+  "id": "runloft",
+  "name": "Runloft",
+  "type": "runner-service",
+  "website": "https://runloft.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://runloft.dev/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "runloft-ubuntu-24.04 2 vCPU 8 GB $0.003/min; -4cpu 4 vCPU 12 GB $0.006/min; arm64 20% below x64; Windows Server 2025 from $0.007/min; macOS 15 6 vCPU 24 GB $0.06/min; no plans, seat fees or concurrency tiers"
+    },
+    "billing": {
+      "url": "https://runloft.dev/docs/billing/",
+      "read_on": "2026-12-18",
+      "quote": "There is no minimum and no rounding to the minute; queue time is not billed; failed and cancelled jobs are billed for the seconds they ran; 3,000 Linux minutes per calendar month; top-ups in whole dollars from $5 to $10,000; credits do not expire"
+    },
+    "limits": {
+      "url": "https://runloft.dev/docs/limits/",
+      "read_on": "2026-12-18",
+      "quote": "Concurrent jobs 200; longest job 6 hours; monthly spend limit none by default"
+    }
+  },
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.003",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "runloft-ubuntu-24.04 (runloft-2cpu) 8 GB, -4cpu 12 GB."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Listed, not yet available. 4 GB a vCPU."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0024",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Listed, not yet available. runloft-ubuntu-24.04-arm[-{cpu}cpu]."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0048",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0096",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0192",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0384",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.007",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Listed, not yet available. Windows Server 2025, by request."
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.014",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.028",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.056",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.112",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 6
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.06",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Listed, not yet available. runloft-macos-15, Apple silicon, 24 GB; by request."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "cancelled_billed": true,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "GitHub's started_at to completed_at times the label's rate, with no minimum and no rounding to the minute; a job that never started is not billed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "os": "linux"
+      },
+      "on_exceed": "queue",
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "Each GitHub account or organization, calendar month (UTC), counted in 2-vCPU minutes; used before credit. With neither enough free minutes nor credit for a job's worst case (6 hours at its rate), it waits."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 200,
+      "longest_job_minutes": 360,
+      "on_exceed": "queue",
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Defaults; more on request. Windows and macOS off until requested."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "5",
+      "max_amount": "10000",
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "Whole dollars; credits do not expire."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "volume",
+      "eligibility": "Sustained use above about 1 million minutes a month, by asking sales.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
+}
