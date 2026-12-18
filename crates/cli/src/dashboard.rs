@@ -14340,6 +14340,28 @@ mod rest_tests {
         // A queue no longer there (deleted, or of another control plane): the default.
         *lock(routing_q()) = "gone".into();
         assert_eq!(cards(status), first);
+        // An Auto queue: said so in the picker and on its stage; its jobs to preview, one of each name and eight at
+        // most (another queue's not among them); the job picked by its link previewed; an on-demand job's machine on
+        // its own row.
+        let t = now_ms() - 600_000;
+        let job = |id: u64, queue: &str, name: &str| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": t + id, "started_ms": t + id + 1_000,
+            "ended_ms": t + id + 9_000, "cloud": "aws", "machine_id": "i-0", "machine_type": "m8a.xlarge", "cpu": 4, "name": name, "workflow": "ci", "queue": queue, "label": "acmeci" });
+        let mut jobs: Vec<serde_json::Value> = (1..=10).map(|i| job(i, "fast", &format!("t{i}"))).collect();
+        jobs.push(job(11, "fast", "t1"));
+        jobs.push(job(12, "release", "other"));
+        let mut od = job(13, "fast", "od");
+        (od["on_demand"], od["machine_type"]) = (true.into(), "c8a.large".into());
+        jobs.push(od);
+        let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand" }] },
+            "queues": [{ "name": "standard" }, { "name": "fast", "order": ["aws", "aws-on-demand"], "placement": "auto" }, { "name": "release", "order": ["aws"] }], "jobs": jobs });
+        *lock(routing_q()) = "fast".into();
+        *lock(routing_job()) = "5".into();
+        let fast = cards(status.clone());
+        let said = plain(&fast.replace('<', " <"));
+        assert!(said.contains("fast Auto · 2 runners") && fast.contains(r#"data-mode="auto""#) && said.contains("Preview · t5") && said.contains("Reading estimates"), "{said}");
+        assert_eq!(fast.matches(r#"<a href="/?p=routing&q=fast&job="#).count(), 8, "{said}");
+        assert!(!fast.contains("&job=12&") && !fast.contains(r#"&job=12""#) && fast.contains("c8a.large"), "{said}");
+        *lock(routing_job()) = String::new();
         *lock(routing_q()) = String::new();
     }
 
