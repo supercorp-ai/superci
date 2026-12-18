@@ -6963,14 +6963,16 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     // running on AWS a minute now), or the fastest where they ran; ended ones, and those never run (lint), not.
     let edit = |id: u64, f: &dyn Fn(&mut serde_json::Value)| { let k = format!("job:{id}"); let mut v: serde_json::Value = serde_json::from_str(&store.0.borrow()[&k]).unwrap(); f(&mut v); store.0.borrow_mut().insert(k, v.to_string()); };
     for id in [21, 22, 23] { edit(id, &|v| v["state"] = "done".into()) }
-    edit(20, &|v| { v["state"] = "running".into(); v["started_ms"] = (1_790_000_000_000u64 - 60_000).into() });
+    edit(20, &|v| { v["state"] = "running".into(); v["started_ms"] = (1_790_000_000_000u64 - 60_000).into(); v["cpu"] = 4.into() });
+    // (Its own row, AWS's 4 CPUs, slower than the rest: its time there, not the fastest anywhere.)
+    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/4".into(), serde_json::json!({ "n": 3, "mean": 260f64.ln(), "var": 0.0, "failed": 0, "wait_ms": 0.0, "last_ms": 1 }).to_string());
     let gh = store.0.borrow()["estimate:acme%2Fapp/CI/test/github/2"].clone();
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh.clone());
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws-on-demand/2".into(), gh);
     // (lint only ever failed, there, a long time: no time of its own to wait for.)
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/lint/aws/2".into(), serde_json::json!({ "n": 0, "mean": 10_000f64.ln(), "var": 0.0, "failed": 1, "wait_ms": 0.0, "last_ms": 1 }).to_string());
     let j = started(&auto, 25, "test");
-    assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 2m 20s for test anyway")), "{j}");
+    assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 3m 20s for test anyway")), "{j}");
     assert_eq!(j["auto_predicted"], serde_json::json!({ "aws": 190_936, "aws-on-demand": 190_936 }), "{j}");
     // As they end, its estimates are checked where they ran: 22 in its time, 25 in a fraction of it (a miss); a failed
     // one, and one Auto never placed (23, on-demand: learned under its own row), not.
