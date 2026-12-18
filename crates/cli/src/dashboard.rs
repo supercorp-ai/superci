@@ -8134,7 +8134,9 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
     let jobs = v.jobs();
     let latest = jobs.iter().filter(|j| j["started_ms"].is_u64() && j["cloud"].as_str().is_some_and(|c| (if c == "aws" && j["on_demand"] == true { AWS_ON_DEMAND } else { c }) == p.cloud))
         .max_by_key(|j| j["at_ms"].as_u64().unwrap_or_default()).map(runs_view::machine_said).filter(|m| !m.is_empty());
-    let shown = latest.as_deref().unwrap_or(what);
+    // (None run yet: what it offers, in short; the whole of it in the title.)
+    let short = if what.contains("any size") { "Any size".to_string() } else { what.split([':', '·']).next().unwrap_or_default().trim().trim_end_matches(',').to_string() };
+    let shown = latest.as_deref().unwrap_or(&short);
     format!(r#"<li class="pool step" draggable="true" data-cloud="{}" data-ready="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what" title="{4}">{7}</span><span class="step-state"><span class="for-manual">{state}</span><span class="est-track for-auto" data-est-bar><i></i><b></b></span></span><span class="fig step-est" data-est-finish>—</span><span class="fig step-est" data-est-cost>—</span><span class="step-pick" data-pick>{5}</span>{menu}</div><template data-big>{6}</template></li>"#,
         esc(&p.cloud), ready, logo(logo_key, 22), esc(name), esc(what), if ready { "" } else { "Busy" }, logo(logo_key, 49), esc(shown))
 }

@@ -53,17 +53,17 @@ pub fn logo(provider: &str, size: u32) -> String {
     let provider = same_logo(provider);
     let inner = size * 58 / 100;
     if let Some((kind, bytes)) = own_logo(provider) {
-        return format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes))
+        return format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes))
     }
     match provider {
-        "azure" => format!(r##"<span class="logo" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
+        "azure" => format!(r##"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
         p => match mark(p) {
             Some((path, color)) => {
                 // Black marks follow the theme's ink, so they stay visible on dark.
                 let fill = if ["#000000", "#181717", "#0B0D0E"].contains(&color) { "var(--ink)" } else { color };
-                format!(r##"<span class="logo" style="width:{size}px;height:{size}px;background:color-mix(in srgb,{fill} 12%,var(--card))"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="{path}" fill="{fill}"/></svg></span>"##)
+                format!(r##"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:color-mix(in srgb,{fill} 12%,var(--card))"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="{path}" fill="{fill}"/></svg></span>"##)
             }
-            None => format!(r#"<span class="logo" style="width:{size}px;height:{size}px;background:var(--card-2)"></span>"#),
+            None => format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:var(--card-2)"></span>"#),
         },
     }
 }

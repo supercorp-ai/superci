@@ -1152,7 +1152,37 @@ details.rel[open]::details-content,details.rec[open]::details-content,details.jr
 .chg-page{max-width:1010px;margin-inline:auto}
 .ub-note{margin:-4px 0 8px;font-size:12.5px}
 .slots.meter.open{background:var(--rule-soft,var(--rule))}
-.seg-measure>*,.seg-measure>label,.seg-measure>a{transition:none!important}"#;
+.seg-measure>*,.seg-measure>label,.seg-measure>a{transition:none!important}
+/* Route hero in light: the nodes stay dark tiles, as the design's; labels without the dark glow. */
+@media (prefers-color-scheme:light){
+.flow-node>.logo{background:#1b1b1e!important;box-shadow:inset 0 1px 2px #ffffff30,inset 0 -3px 5px #0006,0 6px 14px #0000002e,0 0 18px #0049ff40!important}
+.flow-node>.logo path[fill="var(--ink)"]{fill:#fff}
+.flow-node>span:last-child{text-shadow:0 0 6px #fff,0 0 2px #fff}
+.flow-core{box-shadow:inset 0 1px 3px #ffffff40,inset 0 -3px 5px #0004,0 6px 14px #0049ff40,0 0 20px #0049ff55!important}
+}
+@media (prefers-color-scheme:light){.flow-node>.logo:is([data-p=github],[data-p=gitlab]) img{filter:invert(1) hue-rotate(180deg)}}
+/* Phone: Usage's breakdown as name, jobs, cost; the changelog's releases without their indent. */
+@media (max-width:1000px){
+.ub-row{grid-template-columns:minmax(0,1fr) 50px 80px 16px!important;gap:12px}
+.ub-row>.ub-share,.ub-row>.fig:nth-of-type(4),.ub-row>.fig:nth-of-type(5){display:none!important}
+.ub-row>.fig:nth-of-type(3){display:block!important}
+}
+@media (max-width:640px){
+.rel>summary{grid-template-columns:56px minmax(0,1fr) 16px!important;gap:10px}
+.rel>summary .pill,.rel>summary .lim,.rel>summary .rel-date{display:none!important}
+.rel ul{padding:2px 14px 14px 32px!important}
+.rel .rel-do{margin:4px 14px 12px!important}
+.chg-page .plane-hero{flex-wrap:wrap}
+}
+@media (max-width:640px){.jl-head>span:nth-child(2),.jl-head>span:nth-child(3){display:none}}
+@media (max-width:1000px){.ub-row.ub-cols>span:nth-child(2){display:none!important}}
+.log-steps{grid-template-columns:minmax(0,1fr)}
+@media (max-width:640px){
+.stats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:14px}
+.jrow,.jrec>summary.jrow{grid-template-columns:minmax(0,1fr) 92px 64px!important}
+.jrow>.tl-bar,.jrow-head>.tl-bar,.jrow>.tl-head{display:none!important}
+}
+@media (max-width:640px){.jrow>.tl-scale{display:none!important}}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
