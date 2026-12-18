@@ -865,6 +865,7 @@ fn run_state(r: &serde_json::Value) -> (&'static str, &'static str) {
 
 /// Runs as a table, like the jobs': what the run is, how many jobs of it ran here, how long it took, what it cost,
 /// how it stands, and when. Each row opens the run's page here.
+#[cfg_attr(not(test), allow(dead_code))] // (The old runs table: its test goes with the new design's tests.)
 fn run_table(runs: &[serde_json::Value]) -> String {
     let rows = runs.iter().map(|r| {
         let (kind, word) = run_state(r);
@@ -8861,7 +8862,7 @@ impl Dashboard {
         let (got, more, next, older) = match list_page(v, &self.status_key, &format!("/{list}"), &page) { Ok(got) => got, Err(e) => return head(format!(r#"<p class="note bad-text" style="margin:10px 8px">The control plane did not answer: {}.</p>"#, esc(&e.to_string()))) };
         let jobs: Vec<serde_json::Value> = got.iter().map(|j| with_hosts(v, j)).collect();
         let f = superci_core::filter::parse(&filter, fields, now_ms()).unwrap_or_default();
-        let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { run_table(&runs) } }
+        let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { runs_view::run_list(&runs, &jobs) } }
             else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
         let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
         let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(next.as_str().map_or_else(|| next.to_string(), str::to_string).as_bytes()).collect::<String>()) } else { String::new() };
@@ -8882,7 +8883,7 @@ fn runs_card(v: Option<&PlaneView>, form: &str) -> String {
     // (As for jobs: one whose status is not read never gets here.)
     let body = match v {
         _ if runs.is_empty() => empty_state(&icon("play"), "No runs yet", "A workflow's jobs that ran here show up together, with how long the run took and what it cost.", ""),
-        _ => format!(r#"{}<p class="note" style="margin:10px 8px 0">A run's time is from its first job queued here to its last one over. Jobs of it on other runners are not counted.</p>"#, run_table(&runs)),
+        _ => format!(r#"{}<p class="note" style="margin:10px 8px 0">A run's time is from its first job queued here to its last one over. Jobs of it on other runners are not counted.</p>"#, runs_view::run_list(&runs, &jobs)),
     };
     format!(r#"<section class="card"><div class="card-head"><h2>Recent runs</h2>{form}</div>{body}</section>"#)
 }
