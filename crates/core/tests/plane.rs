@@ -6961,6 +6961,8 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     let gh = store.0.borrow()["estimate:acme%2Fapp/CI/test/github/2"].clone();
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh.clone());
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws-on-demand/2".into(), gh);
+    // (lint only ever failed, there, a long time: no time of its own to wait for.)
+    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/lint/aws/2".into(), serde_json::json!({ "n": 0, "mean": 10_000f64.ln(), "var": 0.0, "failed": 1, "wait_ms": 0.0, "last_ms": 1 }).to_string());
     let j = started(&auto, 25, "test");
     assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 2m 20s for test anyway")), "{j}");
     assert_eq!(j["auto_predicted"], serde_json::json!({ "aws": 190_936, "aws-on-demand": 190_936 }), "{j}");
@@ -7958,6 +7960,8 @@ fn what_a_machine_sent_to_the_internet_is_added_to_its_jobs_cost_once_cloudwatch
         let j = job(&store, 7);
         assert_eq!(j["sent_gb"].as_f64(), said, "{j}");
         assert!((j["cost_usd"].as_f64().unwrap() - (before + charged * superci_core::aws::data_out_usd_per_gb(0))).abs() < 1e-9, "{j}");
+        // (AWS's list price for a GB sent out to the internet.)
+        assert_eq!(superci_core::aws::data_out_usd_per_gb(0), 0.09);
         // (How much of it was its own is on its record, and the notes are gone with the cost settled.)
         assert_eq!(j["sent_own_gb"].as_f64().map(|gb| (gb * 10.0).round() / 10.0), (!own.is_empty()).then_some(2.0 - charged), "{j}");
         assert!(!store.0.borrow().keys().any(|k| k.starts_with("sent-own:")));

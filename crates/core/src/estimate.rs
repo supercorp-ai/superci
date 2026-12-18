@@ -204,7 +204,8 @@ pub async fn seen(store: &dyn Store, job: &str, rows: &[Row], peak_mb: Option<u6
         if s.n == 0 { continue }
         for r in rows { if r.place != *p { if let Some(x) = pair(store, &r.place, p).await? { pairs.push((r.place.clone(), p.clone(), x)) } } }
     }
-    let waits = mine.iter().filter(|(_, s)| s.n + s.failed > 0).map(|(p, s)| (p.clone(), s.wait_ms)).collect();
+    // (A summary is kept only once a run ended: each has one.)
+    let waits = mine.iter().map(|(p, s)| (p.clone(), s.wait_ms)).collect();
     Ok(Seen { job: mine, pairs, waits, peak_mb })
 }
 
@@ -271,7 +272,7 @@ fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> 
     let start_ms = seen.waits.iter().find(|(p, _)| *p == r.place).map(|(_, w)| w.round() as u64)
         .or_else(|| r.provider.as_deref().and_then(|pv| crate::catalog::speed_of(pv, &r.arch, r.place.cpu)).and_then(|s| s.queue_ms));
     let needs_gb = peak_mb.map(|p| (p + MEMORY_MARGIN_MB) as f64 / 1024.0);
-    let failed = seen.job.iter().find(|(p, _)| *p == r.place).map(|(_, s)| (s.failed, s.n + s.failed)).filter(|(_, all)| *all > 0);
+    let failed = seen.job.iter().find(|(p, _)| *p == r.place).map(|(_, s)| (s.failed, s.n + s.failed));
     Estimate {
         row: r.place.row.clone(), name: r.name.clone(), cpu: r.place.cpu,
         run_ms, low_ms: timed.then(|| round_ms((mean - sd).exp())), high_ms: timed.then(|| round_ms((mean + sd).exp())),

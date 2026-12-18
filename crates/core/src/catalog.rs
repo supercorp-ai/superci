@@ -464,7 +464,8 @@ mod tests {
         assert_eq!(pick(&[row(300), row(200), row(250)], &Ctx::default(), 100).map(|r| r.from_ms), Some(200));
         // Machines of one size only for a price by CPUs (GitHub's larger runners, sized, left out); use included only
         // where the free amount is of included use.
-        assert!(named("github").by_cpu_usd(2, day(2026, 12, 21)) > 0);
+        // (Its Linux x64 machines of one size alone: more CPUs than any, its biggest, not a Mac's.)
+        assert_eq!((named("github").by_cpu_usd(2, day(2026, 12, 21)), named("github").by_cpu_usd(3, day(2026, 12, 21))), (6_000_000, 6_000_000));
         assert_eq!((named("blacksmith").included(Meter::Machine, day(2026, 12, 21)), named("aws").included(Meter::Gpu, day(2026, 12, 21))), (None, None));
         assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.logo.is_some() && c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
         assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none() && logo(c.word).is_some()));

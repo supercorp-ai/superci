@@ -32,5 +32,9 @@
   { "id": "crates/vm-init/src/main.rs:113:56-113:57:BinaryOperator:^", "reason": "IFF_UP and IFF_RUNNING are different bits: or and xor give the same value" },
   { "id": "crates/vm-init/src/main.rs:120:43-120:44:BinaryOperator:^", "reason": "RTF_UP and RTF_GATEWAY are different bits: or and xor give the same value" },
   { "id": "crates/core/src/catalog.rs:125:24-125:25:BinaryOperator:>=", "reason": "a row beginning at the very moment asked for is taken by the branch before (from <= at_ms) unless it has ended, and a row ends after it begins: never reaches this one" },
-  { "id": "crates/core/src/estimate.rs:365:34-365:35:BinaryOperator:<=", "reason": "a job coming at the very moment the other ends waits 0 minutes either way; the room it would take is only asked for by jobs after it, which come at or after that end and are left out" }
+  { "id": "crates/core/src/estimate.rs:365:34-365:35:BinaryOperator:<=", "reason": "a job coming at the very moment the other ends waits 0 minutes either way; the room it would take is only asked for by jobs after it, which come at or after that end and are left out" },
+  {"id": "crates/core/src/catalog.rs:125:93-125:94:BinaryOperator:<=", "reason": "two rows coming of what is asked for that name as much and begin the same day: the registry refuses a second row for the same thing from the same day, so a tie never reaches this"},
+  {"id": "crates/core/src/estimate.rs:101:32-101:33:BinaryOperator:<=", "reason": "the row a job ended on is never one of the others it is paired with (the loop leaves it out), so the two are never equal"},
+  {"id": "crates/core/src/plane.rs:3622:165-3622:166:BinaryOperator:>=", "reason": "a job expected exactly a minute ago, to the millisecond, taken as still to come or not: a millisecond the fixed minute of grace cannot tell apart"},
+  {"id": "crates/core/src/plane.rs:3697:21-3697:22:BinaryOperator:>=", "reason": "a job of no run (0) looked up among the route keys kept for run 0: none are, as a route job always has its run"}
 ]
