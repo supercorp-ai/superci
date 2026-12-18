@@ -13,7 +13,8 @@
     },
     "sizes": {
       "url": "https://docs.github.com/en/actions/reference/runners/github-hosted-runners",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-18",
+      "quote": "free and unlimited on public repositories"
     },
     "larger-runners": {
       "url": "https://docs.github.com/en/actions/reference/runners/larger-runners",
@@ -649,6 +650,94 @@
       "amount": "0.102",
       "from": "2026-01-01",
       "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-26.04",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-24.04",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-24.04-arm",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-26.04-arm",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "windows-2025",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "macos-15",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-slim",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "windows-arm64",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
     }
   ],
   "billing": [
@@ -681,7 +770,7 @@
         "pro": "18",
         "team": "18"
       },
-      "notes": "Free in public repositories. Its page gives no day for the change from minutes to dollars; the amounts are the same ($12 is 2,000 minutes at $0.006)."
+      "notes": "Its page gives no day for the change from minutes to dollars; the amounts are the same ($12 is 2,000 minutes at $0.006). Standard runners in public repositories cost nothing (their price rows)."
     }
   ],
   "limits": [

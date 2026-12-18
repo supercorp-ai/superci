@@ -97,8 +97,8 @@
         "offering": "celesto-micro"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.00025",
+      "per": "hour",
+      "amount": "0.015",
       "from": "2026-12-05",
       "source": "prices"
     },
@@ -107,8 +107,8 @@
         "offering": "celesto-small"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.000333",
+      "per": "hour",
+      "amount": "0.02",
       "from": "2026-12-05",
       "source": "prices"
     },
@@ -117,8 +117,8 @@
         "offering": "celesto-standard"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.0005",
+      "per": "hour",
+      "amount": "0.03",
       "from": "2026-12-05",
       "source": "prices"
     },
@@ -127,19 +127,18 @@
         "offering": "celesto-memory"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.000667",
+      "per": "hour",
+      "amount": "0.04",
       "from": "2026-12-05",
-      "source": "prices",
-      "notes": "$0.04 an hour."
+      "source": "prices"
     },
     {
       "where": {
         "offering": "celesto-large"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.001333",
+      "per": "hour",
+      "amount": "0.08",
       "from": "2026-12-05",
       "source": "prices"
     },
@@ -148,8 +147,8 @@
         "offering": "celesto-xl"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.002667",
+      "per": "hour",
+      "amount": "0.16",
       "from": "2026-12-05",
       "source": "prices"
     }
