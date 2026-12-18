@@ -7,5 +7,498 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://depot.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Developer $20 a month with 2,000 GitHub Actions minutes, Startup $200 a month with 20,000; base 2-vCPU Linux runner $0.006 / minute"
+    },
+    "runner-types": {
+      "url": "https://depot.dev/docs/github-actions/runner-types",
+      "read_on": "2026-12-18",
+      "quote": "Billed minutes equals the minutes multiplier times the elapsed minutes"
+    }
+  },
+  "offerings": [
+    {
+      "id": "depot-ubuntu-24.04",
+      "label": "depot-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "aliases": [
+        "depot-ubuntu-latest"
+      ],
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-24.04-sized",
+      "label": "depot-ubuntu-24.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-24.04-arm",
+      "label": "depot-ubuntu-24.04-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-24.04-arm-sized",
+      "label": "depot-ubuntu-24.04-arm-{cpu}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04",
+      "label": "depot-ubuntu-22.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04-sized",
+      "label": "depot-ubuntu-22.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04-arm",
+      "label": "depot-ubuntu-22.04-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04-arm-sized",
+      "label": "depot-ubuntu-22.04-arm-{cpu}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2025",
+      "label": "depot-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 2.0,
+      "aliases": [
+        "depot-windows-latest"
+      ],
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2025-sized",
+      "label": "depot-windows-2025-{cpu}",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2022",
+      "label": "depot-windows-2022",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 2.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2022-sized",
+      "label": "depot-windows-2022-{cpu}",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.096",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.192",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.096",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.192",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "Its table gives Windows a 2x minutes multiplier at 2 CPUs (4x at 4, and so on) beside this price."
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.128",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.256",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "depot-macos-27 (depot-macos-latest) and depot-macos-26: M4, 8 CPUs, 20 GB; no minutes multiplier listed."
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 7
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "depot-macos-15: M2, 7 CPUs, 17 GB; no minutes multiplier listed."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "developer": 2000,
+        "startup": 20000
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Minutes included in the Developer ($20 a month) and Startup ($200 a month) plans, counted at each runner's minutes multiplier (a 2-CPU Linux minute is 1). Business is custom."
+    }
+  ]
 }
