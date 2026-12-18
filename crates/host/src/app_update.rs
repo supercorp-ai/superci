@@ -55,6 +55,17 @@ fn swap(a: &Path, b: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether the app is not to be updated: `no-app-updates` in SuperCI's folder, unless the app asked for one update
+/// anyway (`app-update-once`, its Update Now; taken away once tried).
+pub fn opted_out(data: &Path) -> bool {
+    data.join("no-app-updates").exists() && !asked_once(data)
+}
+
+/// Whether the app asked for one update though updates are off (`app-update-once`).
+pub fn asked_once(data: &Path) -> bool {
+    data.join("app-update-once").exists()
+}
+
 impl Installation {
     pub fn find(exe: &Path, folder: &Path) -> Option<Self> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -66,7 +77,7 @@ impl Installation {
         if exe != data.join("bin/superci-host")
             || !crate::service::serves(home, folder)
             || unsafe { libc::getuid() } == 0
-            || data.join("no-app-updates").exists()
+            || opted_out(&data)
         {
             return None;
         }
@@ -143,7 +154,7 @@ impl Installation {
             {
                 return Err("could not unpack SuperCI for Mac".into());
             }
-            if self.data.join("no-app-updates").exists() {
+            if opted_out(&self.data) {
                 return Ok(());
             }
             self.install(&stage.join("SuperCI.app"), target)

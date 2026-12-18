@@ -1,0 +1,337 @@
+// The settings pages: Resources (what this Mac gives all jobs together, and what that makes room for), Images &
+// cache, Workspaces (the CIs it is in, adding and leaving), General (login, the app's updates, the background host).
+// Resources and Images & cache edit one draft of superci-host serve's settings, saved from either.
+import AppKit
+import ServiceManagement
+import SwiftUI
+
+private func number(_ b: Binding<Int>, step: Int) -> Binding<Double> { Binding(get: { Double(b.wrappedValue) }, set: { b.wrappedValue = Int(($0 / Double(step)).rounded()) * step }) }
+
+struct ResourcesPage: View {
+    @ObservedObject var model: MenuModel
+    @ObservedObject var w: WindowModel
+    private let mac = Resources.machine
+    private var freeGB: Int? { model.fresh ? model.status?.room?.free_disk_gb : nil }
+
+    var body: some View {
+        PageFrame(title: "Resources") {
+            Button { w.advanced = true } label: { Label("Advanced limits", systemImage: "gauge.with.dots.needle.33percent") }.buttonStyle(SoftButton())
+        } content: {
+            let plan = w.draft.capacity(freeGB: freeGB), peak = plan.peak
+            hero(peak)
+            VStack(spacing: 14) {
+                slider("CPU", "cpu", $w.draft.total.cpus, 1...max(1, mac.cpus), "cores")
+                slider("Memory", "memorychip", $w.draft.total.memoryGB, 2...max(2, mac.memoryGB), "GB")
+                slider("Job disks", "internaldrive", $w.draft.totalDiskGB, 14...max(w.draft.totalDiskGB, min(16000, max(100, (freeGB ?? 990) - 10))), "GB", step: 10)
+            }.padding(.top, 16)
+            warnings(plan, peak).padding(.top, 10)
+            Divider().padding(.top, 14)
+            HStack {
+                Text("Capacity by job type").font(.system(size: 14, weight: .semibold))
+                Image(systemName: "info.circle").foregroundStyle(.secondary).help("Each row is another use of the same room: jobs of one kind at once.")
+                Spacer()
+                Text("Max. at once").font(.system(size: 12)).foregroundStyle(.secondary)
+            }.padding(.top, 14).padding(.bottom, 4)
+            capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), linux: true)
+            capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), linux: true)
+            capacityRow("macOS", "100 GB disk", min(w.draft.macosJobs, w.draft.totalDiskGB / 100), linux: false)
+        } foot: {
+            SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
+        }
+        .sheet(isPresented: $w.advanced) { advanced }
+    }
+
+    /// What stays free for this Mac at peak Linux load, beside the notebook.
+    func hero(_ peak: Resources) -> some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.hero)
+            DotField().clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Kept free at peak Linux load").font(.system(size: 12)).foregroundStyle(.secondary)
+                    (Text("\(max(0, mac.cpus - peak.cpus)) cores") + Text("  ·  ").foregroundColor(.secondary) + Text("\(max(0, mac.memoryGB - peak.memoryGB)) GB RAM"))
+                        .font(.system(size: 19, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
+                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM\(freeGB.map { " · \($0) GB free" } ?? "")").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Notebook().frame(width: 136, height: 80)
+            }.padding(.leading, 18).padding(.trailing, 16)
+        }
+        .frame(height: 92)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+        .animation(.quick, value: peak)
+    }
+
+    func slider(_ name: String, _ symbol: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, _ unit: String, step: Int = 1) -> some View {
+        HStack(spacing: 12) {
+            Label(name, systemImage: symbol).frame(width: 96, alignment: .leading)
+            // (No step given the slider: it would draw a tick for each; the value rounds to its step instead.)
+            Slider(value: number(value, step: step), in: Double(range.lowerBound)...Double(range.upperBound)).tint(superBlue)
+            HStack(spacing: 4) {
+                TextField(name, value: value, format: .number.grouping(.never)).textFieldStyle(.plain).multilineTextAlignment(.trailing).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                Text(unit).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 9).frame(width: 84, height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.card))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.line))
+        }
+    }
+
+    /// What is wrong with the numbers, or worth knowing about them.
+    @ViewBuilder func warnings(_ plan: Capacity, _ peak: Resources) -> some View {
+        let d = w.draft
+        VStack(alignment: .leading, spacing: 5) {
+            if !(14...16000).contains(d.totalDiskGB) {
+                warn("Choose between 14 and 16,000 GB for job disks.")
+            } else if !d.valid {
+                warn("Raise the total or lower the per-job limit in Advanced limits.")
+            } else {
+                if plan.slots == 0 { warn("Free at least \(d.linuxDiskGB + 10) GB to start a Linux job.") }
+                if plan.slots > 0 && plan.githubJobs(publicRepo: true) == 0 {
+                    if mac.cpus >= 4 && mac.memoryGB >= 16 {
+                        Button("Allow public jobs at 4 CPUs and 16 GB") { w.draft.allowPublicJob(on: mac) }.buttonStyle(.link)
+                            .help("Raises the total and per-job limits as needed. Review them before saving.")
+                    } else { warn("Public jobs need more than this Mac has.") }
+                }
+                if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB { warn("Using all CPUs or memory can slow down this Mac and its jobs.") }
+                if d.macosJobs > 0 && d.totalDiskGB < 100 { warn("A macOS job needs 100 GB of the job disks.") }
+            }
+        }.font(.system(size: 12))
+    }
+    func warn(_ s: String) -> some View { Label(s, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warn) }
+
+    /// A kind of job, its size, and how many fit at once (a square each).
+    func capacityRow(_ name: String, _ size: String, _ n: Int, linux: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: linux ? "terminal" : "apple.logo").frame(width: 16).foregroundStyle(.secondary)
+            Text(name).frame(width: 140, alignment: .leading)
+            Text(size).foregroundStyle(.secondary)
+            Spacer()
+            HStack(spacing: 3) { ForEach(0..<min(n, 8), id: \.self) { _ in RoundedRectangle(cornerRadius: 2.5).fill(superBlue).frame(width: 11, height: 11) } }
+            Text(n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.system(size: 12.5, weight: .semibold)).monospacedDigit().frame(width: 52, alignment: .trailing)
+        }
+        .padding(.vertical, 6)
+        .animation(.quick, value: n)
+    }
+
+    /// Advanced limits: jobs at once, and each job's CPUs, memory and Linux disk.
+    var advanced: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Advanced limits").font(.system(size: 15, weight: .semibold)).padding(.bottom, 4)
+            Text("Per-job limits, inside the totals.").foregroundStyle(.secondary).padding(.bottom, 14)
+            Card {
+                VStack(spacing: 10) {
+                    Stepper("Jobs at once: \(w.draft.jobs)", value: $w.draft.jobs, in: 1...16)
+                    Divider()
+                    Stepper("CPUs per job: \(w.draft.cpus)", value: $w.draft.cpus, in: 1...max(1, mac.cpus))
+                    Divider()
+                    Stepper("Memory per job: \(w.draft.memoryGB) GB", value: $w.draft.memoryGB, in: 2...max(2, mac.memoryGB))
+                    Divider()
+                    Stepper("Linux disk per job: \(w.draft.diskGB) GB", value: $w.draft.diskGB, in: 14...1000)
+                }.monospacedDigit()
+            }
+            HStack { Spacer(); Button("Done") { w.advanced = false }.buttonStyle(SoftButton(primary: true)).keyboardShortcut(.defaultAction) }.padding(.top, 14)
+        }
+        .padding(20).frame(width: 380)
+    }
+}
+
+struct ImagesPage: View {
+    @ObservedObject var model: MenuModel
+    @ObservedObject var w: WindowModel
+
+    var body: some View {
+        PageFrame(title: "Images & cache") {
+            EmptyView()
+        } content: {
+            let s = model.fresh ? model.status : nil
+            Card {
+                row("Linux image", w.draft.slim ? "Fewer tools · About 3 GB" : "GitHub tools · About 32 GB", s?.image) {
+                    Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110)
+                }
+                Divider().padding(.vertical, 10)
+                row("Run x64 Linux jobs", "Rosetta · Another image, built for x64", w.draft.x64Jobs ? s?.x64_image : nil) {
+                    Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                }
+                Divider().padding(.vertical, 10)
+                row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
+                    Picker("", selection: $w.draft.macosJobs) { Text("Off").tag(0); Text("1").tag(1); Text("2").tag(2) }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                }
+            }
+            SectionHead("Caches & artifacts")
+            HStack(spacing: 8) {
+                Picker("", selection: $w.draft.cacheGB) {
+                    Text("Automatic").tag(0)
+                    ForEach([10, 25, 50, 100, 250], id: \.self) { Text("\($0)").tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+                Text("GB").foregroundStyle(.secondary)
+            }
+            Text("Automatic uses up to half the free disk, leaving at least 30 GB free.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 8)
+        } foot: {
+            SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
+        }
+    }
+
+    /// A setting's row: what it is, what it takes, how its image stands (being made, made, or why not), its control.
+    func row<C: View>(_ title: String, _ sub: String, _ image: Making?, @ViewBuilder control: () -> C) -> some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 3) {
+                RowText(title: title, sub: sub)
+                switch image?.state {
+                case "making": HStack(spacing: 6) { Spinner(size: 11); Text(image?.said.flatMap { $0.isEmpty ? nil : $0 } ?? "Preparing the image…").lineLimit(1) }.font(.system(size: 11.5)).foregroundStyle(.secondary)
+                case "failed": Label(inApp(image?.said ?? "Not made"), systemImage: "exclamationmark.circle").font(.system(size: 11.5)).foregroundStyle(Color.warn).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                default: EmptyView()
+                }
+            }
+            Spacer(minLength: 16)
+            control()
+        }
+    }
+}
+
+struct WorkspacesPage: View {
+    @ObservedObject var model: MenuModel
+    @ObservedObject var w: WindowModel
+    let act: MenuActions
+
+    var body: some View {
+        PageFrame(title: "Workspaces") {
+            Button(action: act.join) { Label("Add workspace", systemImage: "powerplug") }.buttonStyle(SoftButton())
+        } content: {
+            let cis = model.fresh ? model.status?.joins ?? [] : []
+            if cis.isEmpty {
+                Card {
+                    RowText(title: model.joined ? "No workspace answers yet" : "Not in a workspace", sub: model.joined ? "The host lists them once it runs." : "Pair this Mac to take a workspace's jobs.")
+                }
+            }
+            VStack(spacing: 10) {
+                ForEach(Array(cis.enumerated()), id: \.offset) { _, ci in
+                    Card {
+                        HStack(spacing: 9) {
+                            ProviderTile(provider: planeProvider(ci.plane))
+                            Text(ci.runner).font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            Dot(color: ci.state != "off" ? .good : .warn)
+                            Text(ci.state != "off" ? "Connected" : "Can't reach it").foregroundStyle(ci.state != "off" ? Color.good : Color.warn)
+                        }
+                        Text([HostProgram.machineName, planeProvider(ci.plane)].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary).padding(.top, 6)
+                        HStack(spacing: 6) {
+                            Text(ci.plane).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(ci.plane, forType: .string) } label: { Image(systemName: "doc.on.doc") }
+                                .buttonStyle(.plain).foregroundStyle(.secondary).help("Copy its address")
+                        }.padding(.top, 6)
+                    }
+                }
+            }
+            if !cis.isEmpty {
+                Text("All workspaces share this Mac's limits and pause state.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
+            }
+            if HostProgram.joined {
+                Divider().padding(.vertical, 16)
+                Button(cis.count > 1 ? "Leave all workspaces…" : "Leave workspace…") { w.leaving = true }.buttonStyle(SoftButton()).foregroundStyle(Color.bad)
+            }
+            if !w.said.isEmpty { Text(w.said).font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 8) }
+        }
+        .confirmationDialog("Leave \((model.status?.joins ?? []).count > 1 ? "every workspace" : "this workspace")?", isPresented: $w.leaving) {
+            Button("Leave", role: .destructive) {
+                let (ok, out) = HostProgram.run(["delete", "--confirm"])
+                w.said = ok ? "This Mac left. Its images and caches were removed." : out
+            }
+        } message: {
+            Text("Its jobs stop and this Mac's key, images and caches are removed.")
+        }
+    }
+}
+
+struct GeneralPage: View {
+    @ObservedObject var model: MenuModel
+    @ObservedObject var w: WindowModel
+    let act: MenuActions
+
+    var body: some View {
+        PageFrame(title: "General") {
+            Card {
+                HStack {
+                    RowText(title: "Open SuperCI at login")
+                    Spacer()
+                    Toggle("", isOn: $w.atLogin).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                        .onChange(of: w.atLogin) { _, on in
+                            do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { w.said = error.localizedDescription }
+                        }
+                }
+            }
+            SectionHead("Software Update")
+            Card {
+                update
+                Divider().padding(.vertical, 12)
+                HStack {
+                    RowText(title: "Automatic app updates", sub: "Install the host's version when this Mac is idle.")
+                    Spacer()
+                    Toggle("", isOn: Binding(get: { w.autoUpdate }, set: { setAuto($0) })).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                }
+            }
+            SectionHead("Background Service")
+            Card {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 7) {
+                            Text("SuperCI Host\(model.fresh ? model.status?.version.map { " " + $0 } ?? "" : "")").font(.system(size: 13, weight: .semibold))
+                            Dot(color: model.fresh ? .good : .warn)
+                            Text(model.fresh ? "Running" : "Stopped").font(.system(size: 12, weight: .medium)).foregroundStyle(model.fresh ? Color.good : Color.warn)
+                        }
+                        Text("Updates itself with your control plane.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !model.fresh && model.joined { Button(action: act.start) { Label("Start", systemImage: "play.fill") }.buttonStyle(SoftButton(primary: true)) }
+                    Button(action: act.showLog) { Label("Show log", systemImage: "terminal") }.buttonStyle(SoftButton())
+                }
+            }
+            HStack {
+                Text(w.said.isEmpty ? "The host keeps running when you quit." : w.said).font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer()
+                Button(action: act.quit) { Label("Quit SuperCI", systemImage: "power") }.buttonStyle(SoftButton())
+            }.padding(.top, 16)
+        }
+    }
+
+    /// The app against the host: up to date, a newer one installed (restart it), or one the host runs (it installs
+    /// when idle, or once on asking when automatic updates are off; asking can be taken back).
+    @ViewBuilder var update: some View {
+        let state = AppVersion.state(host: model.fresh ? model.status?.version : nil)
+        HStack(spacing: 11) {
+            AppTile(size: 34)
+            switch state {
+            case .restart(let v):
+                RowText(title: "SuperCI \(v) installed", sub: "Restart the app. Jobs keep running.")
+                Spacer()
+                Button("Restart SuperCI") { AppVersion.relaunch() }.buttonStyle(SoftButton(primary: true))
+            case .available(let v):
+                RowText(title: "SuperCI \(v) available", sub: w.autoUpdate ? "Installs when this Mac is idle." : w.updateAsked ? "Queued · installs when this Mac is idle." : "Automatic updates are off.")
+                Spacer()
+                if !w.autoUpdate {
+                    if w.updateAsked { Button("Cancel") { ask(false) }.buttonStyle(SoftButton()) }
+                    else { Button("Update Now") { ask(true) }.buttonStyle(SoftButton(primary: true)) }
+                }
+            case .current:
+                RowText(title: "SuperCI \(AppVersion.running ?? "")", sub: "Up to date.")
+                Spacer()
+            }
+        }
+        .animation(.quick, value: state)
+    }
+
+    func setAuto(_ on: Bool) {
+        do {
+            if on { try? FileManager.default.removeItem(at: AppVersion.optOut); ask(false) }
+            else { try FileManager.default.createDirectory(at: superciHome, withIntermediateDirectories: true); try Data().write(to: AppVersion.optOut, options: .atomic) }
+            w.autoUpdate = on
+        } catch { w.said = error.localizedDescription }
+    }
+
+    /// Asks the host to install the app once though automatic updates are off (`app-update-once`), or takes it back.
+    func ask(_ yes: Bool) {
+        if yes { try? FileManager.default.createDirectory(at: superciHome, withIntermediateDirectories: true); FileManager.default.createFile(atPath: AppVersion.once.path, contents: Data()) }
+        else { try? FileManager.default.removeItem(at: AppVersion.once) }
+        w.updateAsked = FileManager.default.fileExists(atPath: AppVersion.once.path)
+    }
+}

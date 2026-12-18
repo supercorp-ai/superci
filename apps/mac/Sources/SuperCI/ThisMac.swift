@@ -1,0 +1,171 @@
+// This Mac: the machine, what running jobs take of what it gives them, its jobs (or the last one finished), what the
+// host has to say, and the workspaces it is in.
+import AppKit
+import SwiftUI
+
+struct ThisMacPage: View {
+    @ObservedObject var model: MenuModel
+    @ObservedObject var w: WindowModel
+    let act: MenuActions
+
+    private let mac = Resources.machine
+
+    var body: some View {
+        PageFrame(title: nil) {
+            hero
+            if model.joined, model.fresh, let s = model.status {
+                if let r = s.room { allocated(r, s.running ?? []).padding(.top, 12) }
+                notes(s)
+                SectionHead(title: (s.running ?? []).isEmpty ? "Last job" : "Active jobs") {
+                    Button { w.page = .recent } label: { HStack(spacing: 5) { Text("Recent jobs"); Image(systemName: "arrow.right") } }.buttonStyle(QuietButton())
+                }
+                active(s)
+                Divider().padding(.top, 12)
+                SectionHead(title: "Workspaces") {
+                    Button(action: act.join) { HStack(spacing: 5) { Image(systemName: "powerplug"); Text("Add workspace") } }.buttonStyle(QuietButton())
+                }
+                ForEach(Array((s.joins ?? []).enumerated()), id: \.offset) { _, ci in workspaceRow(ci) }
+            } else {
+                notServing.padding(.top, 14)
+            }
+        }
+    }
+
+    /// The machine, its cores and memory, the notebook on its dots.
+    var hero: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.hero)
+            DotField().clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(macModel).font(.system(size: 19, weight: .semibold)).tracking(-0.3)
+                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Notebook().frame(width: 136, height: 80)
+            }.padding(.leading, 18).padding(.trailing, 16)
+        }
+        .frame(height: 92)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+    }
+
+    /// What running jobs take of what this Mac gives them, and the room left.
+    func allocated(_ r: Room, _ running: [Job]) -> some View {
+        let cpu = running.reduce(0) { $0 + $1.cpu }, ram = running.reduce(0) { $0 + $1.memory_mb } / 1024
+        let saved = Settings.saved
+        let disk = running.reduce(0) { $0 + ($1.os == "macos" ? 100 : saved.linuxDiskGB) }
+        let free = r.linuxCount
+        return Card {
+            HStack {
+                Text("Allocated to jobs").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button { w.page = .resources } label: { HStack(spacing: 5) { Image(systemName: "gauge.with.dots.needle.33percent"); Text("Edit limits") } }.buttonStyle(QuietButton())
+            }.padding(.bottom, 12)
+            HStack(spacing: 18) {
+                Meter(name: "CPU", used: cpu, all: r.cpus)
+                Meter(name: "RAM", used: ram, all: r.memory_mb / 1024, unit: " GB")
+                Meter(name: "Job disks", used: disk, all: saved.totalDiskGB, unit: " GB")
+            }
+            HStack {
+                Text(free == 0 ? "No free slots" : "Room for \(free) more")
+                Spacer()
+                if let f = r.free_disk_gb { Text("\(f) GB free") }
+            }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 14)
+        }
+    }
+
+    /// What the host says needs looking at (not pausing: the sidebar says that).
+    @ViewBuilder func notes(_ s: Status) -> some View {
+        let notes = (s.room?.notes ?? []).filter { !$0.hasPrefix("Paused") }
+        ForEach(notes, id: \.self) { n in
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(Color.warn)
+                Text(inApp(n)).fixedSize(horizontal: false, vertical: true)
+            }.font(.system(size: 12)).padding(.top, 10)
+        }
+    }
+
+    /// The jobs running here, or the last one finished.
+    @ViewBuilder func active(_ s: Status) -> some View {
+        let running = s.running ?? []
+        if running.isEmpty {
+            if let last = model.lastFinished ?? w.jobs.first(where: { $0.result != .unknown }) {
+                jobRow(icon: AnyView(ResultMark(result: last.result)), title: last.name, sub: last.source ?? "Last job", spec: last.allocation.map { $0.components(separatedBy: " · ").prefix(2).joined(separator: " · ") } ?? "",
+                       time: last.seconds.map(took) ?? last.result.rawValue) { NSWorkspace.shared.open(last.id) }
+            } else {
+                Text(s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary).padding(.vertical, 6)
+            }
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { t in
+                VStack(spacing: 0) {
+                    ForEach(Array(running.enumerated()), id: \.offset) { i, j in
+                        if i > 0 { Divider() }
+                        jobRow(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.repo ?? j.runner ?? "",
+                               spec: "\(j.os == "macos" ? "macOS" : "Linux") · \(j.cpu) CPU · \(j.memory_mb / 1024) GB", time: j.started_ms.map { since($0, now: t.date) } ?? "") { w.page = .recent }
+                    }
+                }
+            }
+        }
+    }
+
+    func jobRow(icon: AnyView, title: String, sub: String, spec: String, time: String, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack(spacing: 11) {
+                icon.frame(width: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(sub).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 12)
+                Text(spec).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                Text(time).font(.system(size: 12.5, weight: .semibold)).monospacedDigit().frame(minWidth: 52, alignment: .trailing)
+                Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary)
+            }.padding(.vertical, 9).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    /// A workspace this Mac is in: its control plane's provider, its runner there, whether it answers.
+    func workspaceRow(_ ci: CI) -> some View {
+        Button { w.page = .workspaces } label: {
+            HStack(spacing: 10) {
+                ProviderTile(provider: planeProvider(ci.plane))
+                Text(ci.runner).font(.system(size: 13, weight: .semibold))
+                Text(planeProvider(ci.plane) ?? "").foregroundStyle(.secondary)
+                Spacer()
+                Dot(color: ci.state != "off" ? .good : .warn)
+                Text(ci.state != "off" ? "Connected" : "Can't reach it").foregroundStyle(.secondary)
+                Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary)
+            }.padding(.vertical, 6).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    /// Not serving: not paired yet (pair it), being approved (its code), or paired but the host stopped (start it).
+    @ViewBuilder var notServing: some View {
+        if let code = model.joining?.code {
+            Card {
+                RowText(title: "Approve this Mac on your dashboard", sub: "Providers → Your computers, or superci hosts approve.")
+                HStack {
+                    Text(code).font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    Spacer()
+                    Button("Copy", action: act.copyCode).buttonStyle(SoftButton())
+                }.padding(.top, 10)
+            }
+        } else if model.joined {
+            Card {
+                HStack {
+                    RowText(title: "The host is stopped", sub: "This Mac takes no jobs until it runs.")
+                    Spacer()
+                    Button(action: act.start) { Label("Start", systemImage: "play.fill") }.buttonStyle(SoftButton(primary: true))
+                }
+            }
+        } else {
+            Card {
+                HStack {
+                    RowText(title: "Pair this Mac with a workspace", sub: "Its jobs then run here, in clean VMs.")
+                    Spacer()
+                    Button(action: act.join) { HStack(spacing: 5) { Text("Pair this Mac"); Image(systemName: "arrow.right") } }.buttonStyle(SoftButton(primary: true))
+                }
+            }
+        }
+    }
+}

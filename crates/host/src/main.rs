@@ -1108,13 +1108,22 @@ fn serve(args: &Args) -> Result<()> {
         tried.retain(|_, at| at.elapsed() <= retry());
         if let (Some(version), Some(exe)) = (newest(versions.iter()).filter(|v| !tried.contains_key(*v)).cloned(), exe.as_ref()) {
             #[cfg(target_os = "macos")]
+            // (The app's Update Now, `app-update-once`: tried at the next quiet moment, past the hour's backoff, then
+            // taken away whatever came of it.)
+            let data = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".superci"));
+            let once = data.as_deref().is_some_and(app_update::asked_once);
             if version == env!("CARGO_PKG_VERSION") && vms.quiet() && vms.running.is_empty()
-                && menu_check.is_none_or(|t| t.elapsed() >= retry()) {
+                && (once || menu_check.is_none_or(|t| t.elapsed() >= retry())) && menu_task.as_ref().is_none_or(|t| t.is_finished()) {
                 menu_check = Some(std::time::Instant::now());
-                if let Some(app) = app_update::Installation::find(exe, &folder) {
+                let found = app_update::Installation::find(exe, &folder);
+                if let Some(app) = found {
                     menu_task = Some(std::thread::spawn(move || {
                         if let Err(e) = app.update() { println!("SuperCI for Mac could not update: {e}") }
+                        if let Some(d) = data.filter(|_| once) { let _ = std::fs::remove_file(d.join("app-update-once")); }
                     }));
+                } else if let Some(d) = data.filter(|_| once) {
+                    println!("SuperCI for Mac cannot update itself here (not in Applications, or installed twice).");
+                    let _ = std::fs::remove_file(d.join("app-update-once"));
                 }
             }
             #[cfg(target_os = "macos")]
