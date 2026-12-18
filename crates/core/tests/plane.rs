@@ -6854,6 +6854,16 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     store.0.borrow_mut().insert("estimatemiss:acme%2Fapp/CI/test/".into(), serde_json::json!({ "n": 4, "share": 0.75 }).to_string());
     let j = started(&auto, 26, "test");
     assert_eq!((j["on_demand"].as_bool(), j["auto_note"].as_str()), (Some(true), Some("Auto: its estimates missed by more than half lately, so the order")), "{j}");
+    // With Auto off, what it would have done is kept for the month as jobs succeed: 26, on-demand, stays (23's run there
+    // took half the time: worth its price at 5 cents a minute). Runner services, which reach a SuperCI job only through
+    // a route job, not weighed. (Kept by queue, and shown with the status.)
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(event(26, "test", "superci/cpu=2", "completed", "success", 200)));
+    let (key, kept) = store.0.borrow().iter().find(|(k, _)| k.starts_with("autowould:")).map(|(k, v)| (k.clone(), serde_json::from_str::<serde_json::Value>(v).unwrap())).unwrap();
+    let w = &kept["standard"];
+    assert_eq!((key.as_str(), w.clone()), ("autowould:2026-09", serde_json::json!({ "jobs": 1, "moved": 0, "usd": 0.0, "minutes": 0.0 })), "{kept}");
+    let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!(status["auto_would"], kept, "{status}");
 }
 
 /// Each kind of row a job may have, with the machine it would get there: your computers (free), Cloudflare's and

@@ -2272,6 +2272,16 @@ pub fn queue_now(name: &str, status: &Value) -> String {
     [(n("running"), "running"), (n("waiting"), "waiting")].iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(", ")
 }
 
+/// What Auto would have done with a queue's jobs this month, where it is not on (the status's `auto_would`), in a line.
+pub fn auto_would_said(status: &Value, queue: &str) -> Option<String> {
+    let w = &status["auto_would"][queue];
+    let jobs = w["jobs"].as_u64().filter(|n| *n > 0)?;
+    let (moved, usd, minutes) = (w["moved"].as_u64().unwrap_or(0), w["usd"].as_f64().unwrap_or(0.0), w["minutes"].as_f64().unwrap_or(0.0));
+    if moved == 0 { return Some(format!("With Auto this month: the same rows for its {jobs} jobs weighed.")) }
+    let less = |v: f64, unit: &dyn Fn(f64) -> String| if v >= 0.0 { format!("{} less", unit(v)) } else { format!("{} more", unit(-v)) };
+    Some(format!("With Auto this month: {moved} of its {jobs} jobs weighed on other rows, {} and {}.", less(usd, &|u| format!("${u:.2}")), less(minutes, &|m| format!("{m:.0} minutes"))))
+}
+
 /// A queue as `superci queues retrieve` says it (`label`: the CI's).
 fn queue_lines(q: &superci_core::plane::Queue, default: &str, status: &Value, label: &str) -> Vec<String> {
     let mut said = vec![format!("{}{}: `runs-on: {label}/queue={}`{}.", q.name, if q.name == default { " (the default)" } else { "" }, q.name, if q.name == default { format!(" or `runs-on: {label}`") } else { String::new() })];
@@ -2291,6 +2301,7 @@ fn queue_lines(q: &superci_core::plane::Queue, default: &str, status: &Value, la
         Some(m) => format!("Placement: auto, where a job would come to least in money and minutes, a minute at {}.", superci_core::plane::dollars(m)),
         None => "Placement: the order, the first runner with room.".into(),
     });
+    if q.auto().is_none() { said.extend(auto_would_said(status, &q.name)) }
     if !q.pins.is_empty() { said.push(format!("Pinned here, and run nowhere else: {}.", q.pins.join(", "))) }
     said.push(format!("Who may use it: {}; forks' pull requests {}.", if who.is_empty() { "any run this CI takes".to_string() } else { who.join("; ") }, if a.forks { "allowed" } else { "refused" }));
     said
@@ -2458,6 +2469,12 @@ mod tests {
         let auto = Queue { placement: Some("auto".into()), ..release.clone() };
         assert!(queue_lines(&auto, "standard", &status, "acmeci").contains(&"Placement: auto, where a job would come to least in money and minutes, a minute at $0.05.".to_string()));
         assert!(queue_line(&auto, "standard", &status).starts_with("release          aws → modal  · auto  · 2 running"));
+        // What Auto would have done this month, where it is not on.
+        let would = json!({ "auto_would": { "release": { "jobs": 12, "moved": 5, "usd": 0.4, "minutes": -3.2 }, "standard": { "jobs": 2, "moved": 0, "usd": 0.0, "minutes": 0.0 } } });
+        assert!(queue_lines(&release, "standard", &would, "acmeci").contains(&"With Auto this month: 5 of its 12 jobs weighed on other rows, $0.40 less and 3 minutes more.".to_string()));
+        assert_eq!((auto_would_said(&would, "standard").as_deref(), auto_would_said(&would, "nope")), (Some("With Auto this month: the same rows for its 2 jobs weighed."), None));
+        assert_eq!(auto_would_said(&json!({ "auto_would": { "q": { "jobs": 1, "moved": 1, "usd": -0.01, "minutes": 2.0 } } }), "q").as_deref(), Some("With Auto this month: 1 of its 1 jobs weighed on other rows, $0.01 more and 2 minutes less."));
+        assert!(!queue_lines(&auto, "standard", &would, "acmeci").iter().any(|l| l.starts_with("With Auto")));
         assert!(queue_lines(&Queue { minute_usd: Some(0.5), ..auto }, "standard", &status, "acmeci").contains(&"Placement: auto, where a job would come to least in money and minutes, a minute at $0.50.".to_string()));
         assert_eq!(queue_lines(&empty, "standard", &json!({}), "acmeci")[..2], ["standard (the default): `runs-on: acmeci/queue=standard` or `runs-on: acmeci`.".to_string(), "Runners, in order: none yet (its jobs fail until one is added: `superci runners order aws --queue=standard`).".into()]);
         // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.

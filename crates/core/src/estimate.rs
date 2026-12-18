@@ -309,6 +309,25 @@ pub async fn check(store: &dyn Store, job: &str, predicted_ms: u64, took_ms: u64
 /// How Auto's estimates of a job have held lately.
 pub async fn misses(store: &dyn Store, job: &str) -> Result<Misses> { Ok(get_json::<Misses>(store, &misses_key(job)).await?.unwrap_or_default()) }
 
+/// What Auto would have done with a queue's jobs this month, where it is not on (`autowould:<YYYY-MM>`, by queue):
+/// the jobs weighed, those it would have run elsewhere, and what they would have cost and taken less (dollars, minutes;
+/// below nothing: more).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Would { pub jobs: u32, pub moved: u32, pub usd: f64, pub minutes: f64 }
+
+/// Where a job that ran on `row` would have gone with Auto, and what that changes (see `Would`): None when its row's
+/// estimate, or any other's, is not known.
+pub fn would(row: &str, estimates: &[Estimate], minute_usd: f64) -> Option<(bool, f64, f64)> {
+    let here = estimates.iter().find(|e| e.row == row)?;
+    let sum = in_all(here, minute_usd, 0)?;
+    let best = estimates.iter().filter_map(|e| Some((e, in_all(e, minute_usd, 0)?))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if best.1 >= sum { return Some((false, 0.0, 0.0)) }
+    let ends = |e: &Estimate| (e.start_ms.unwrap_or(0) + e.run_ms.unwrap_or(0)) as f64 / 60_000.0;
+    // (Its money as Auto counts it: free minutes the month's pace leaves, as good as free.)
+    let usd = |e: &Estimate| e.usd.unwrap_or(0.0) * e.worth;
+    Some((true, usd(here) - usd(best.0), ends(here) - ends(best.0)))
+}
+
 /// Auto's price of a minute of waiting when its queue sets none (dollars): leaning cheaper.
 pub const MINUTE_USD: f64 = 0.05;
 
@@ -539,6 +558,12 @@ mod tests {
         assert_eq!(w.jobs.keys().collect::<Vec<_>>(), ["a", "b"]);
         w.add("b", 0, 1, KEPT_MS + 2);
         assert_eq!(w.jobs.keys().collect::<Vec<_>>(), ["b"]);
+        // What Auto would have done with a job that ran on GitHub's row: Blacksmith, 2 minutes sooner for 3 cents more
+        // (free minutes worth half: 1.5); with nothing known of another row, or of its own, nothing said.
+        assert_eq!(would("github", &[slow.clone(), fast.clone()], 0.0), Some((false, 0.0, 0.0)));
+        let (moved, usd, sooner) = would("github", &[slow.clone(), Estimate { worth: 0.5, ..fast.clone() }], 0.05).unwrap();
+        assert!(moved && (usd + 0.015).abs() < 1e-12 && (sooner - (305.0 - 181.0) / 60.0).abs() < 1e-12);
+        assert_eq!((would("nope", &[slow.clone()], 0.05), would("github", &[Estimate { usd: None, ..slow.clone() }], 0.05)), (None, None));
         // Its estimates checked: a miss is more than half off either way; past ten, each moves the share a tenth.
         let mut m = Misses::default();
         for (p, took) in [(100, 151), (100, 49), (100, 150), (100, 50)] { m.add(p, took) }

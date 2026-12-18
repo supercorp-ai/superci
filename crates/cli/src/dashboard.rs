@@ -5421,7 +5421,12 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
         number("max_minutes", "Longest job (minutes)", q.max_minutes.map(|n| n.to_string()), "Empty: the CI's.", false)));
     // How its jobs pick a runner: the order, or Auto.
     let minute = q.minute_usd.unwrap_or(superci_core::estimate::MINUTE_USD);
-    let placed_said = match q.auto() { Some(m) => format!("Auto: least money and minutes, a minute at {}", superci_core::plane::dollars(m)), None => "The order: the first runner with room".into() };
+    let would = v.status.as_ref().and_then(|s| crate::commands::auto_would_said(s, &q.name));
+    let placed_said = match (q.auto(), would) {
+        (Some(m), _) => format!("Auto: least money and minutes, a minute at {}", superci_core::plane::dollars(m)),
+        (None, Some(w)) => format!("The order: the first runner with room. {w}"),
+        (None, None) => "The order: the first runner with room".into(),
+    };
     let placement = section("placement", "Placement", &esc(&placed_said), format!(r#"<div class="field"><span>Runner</span><span class="seg-any"><label><input type="radio" name="placement" value="order"{}> Follow the order</label><label><input type="radio" name="placement" value="auto"{}> Auto</label></span><small>Auto: of the runners its order allows, the one where a job would come to least, its machine's cost and the minutes it waits for it. Each job says why.</small></div><label class="field"><span>A minute of waiting is worth</span><span class="money">$<input type="number" name="minute_usd" min="0" step="0.01" value="{}"></span><small>0 for the cheapest, whatever the wait.</small></label>"#,
         if q.auto().is_none() { " checked" } else { "" }, if q.auto().is_some() { " checked" } else { "" }, minute));
     // Who may use it: each rule any, or only the values chosen.
@@ -13140,7 +13145,7 @@ mod rest_tests {
             { "name": "release", "order": ["aws-on-demand"], "machine": { "cpu": 8, "arch": "arm64", "os": "linux", "spot": false, "families": ["m8g"], "region": "eu-north-1" }, "max_cpu": 16, "max_jobs": 2, "max_minutes": 30, "daily_usd": 20.5, "monthly_usd": 200.0, "pins": ["acme/eu-*"],
               "allow": { "events": ["push", "merge_group", "deployment"], "branches": ["main"], "forks": true } },
             { "name": "deploy", "was": ["ship", "out"], "machine": { "os": "windows", "arch": "x64" }, "allow": { "repos": ["acme/app"] } }],
-            "queue_spend": { "release": 12.25 }, "jobs": [
+            "queue_spend": { "release": 12.25 }, "auto_would": { "release": { "jobs": 12, "moved": 5, "usd": 0.4, "minutes": 18.0 } }, "jobs": [
                 { "job_id": 9, "repo": "acme/app", "name": "deploy", "workflow": "Release", "state": "done", "cloud": "aws", "queue": "release", "at_ms": 1 },
                 { "job_id": 10, "repo": "acme/app", "name": "deploy", "workflow": "Release", "state": "done", "cloud": "aws", "queue": "release", "at_ms": 2 },
                 { "job_id": 11, "repo": "acme/web", "name": "ship", "state": "done", "cloud": "aws", "queue": "ship", "at_ms": 3 }] });
@@ -13157,7 +13162,7 @@ mod rest_tests {
         let raw = html("release", None);
         assert!(release.contains("Make default") && release.contains("Delete") && release.contains("Limits$12.25 of $200.00 this month · $0.00 of $20.50 today · 2 at once · up to 16 CPUs · up to 30 minutes a job")
             && release.contains("branches main · events push, merge_group, deployment · forks' pull requests allowed · pinned here: acme/eu-*") && release.contains("merge_group runs test code not merged yet.") && release.contains("Release"), "{release}");
-        assert!(release.contains("PlacementThe order: the first runner with room") && raw.contains(r#"<input type="radio" name="placement" value="order" checked>"#) && raw.contains(r#"name="minute_usd" min="0" step="0.01" value="0.05""#), "{raw}");
+        assert!(release.contains("PlacementThe order: the first runner with room. With Auto this month: 5 of its 12 jobs weighed on other rows, $0.40 less and 18 minutes less.") && raw.contains(r#"<input type="radio" name="placement" value="order" checked>"#) && raw.contains(r#"name="minute_usd" min="0" step="0.01" value="0.05""#), "{raw}");
         assert!(raw.matches(r#"<details class="qsec""#).count() == 4 && raw.matches(r#"onsubmit="superciQueueSave(this)""#).count() == 4 && raw.contains(r#"value="20.50""#) && raw.contains(r#"value="200""#), "{raw}");
         assert!(raw.contains(r#"<option value="8" selected>8</option>"#) && raw.contains(r#"<option value="arm64" selected>arm64</option>"#) && raw.contains(r#"<input type="checkbox" name="nospot" checked>"#)
             && raw.contains(r#"<input type="hidden" name="family" value="m8g">"#) && raw.contains(r#"<option value="eu-north-1" selected>Europe (Stockholm) (eu-north-1)</option>"#) && raw.contains(r#"<option value="us-east-1">"#)

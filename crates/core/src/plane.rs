@@ -3097,6 +3097,8 @@ impl<'a> ControlPlane<'a> {
             "spend_today": day_spend,
             // The same by queue (what each queue's limits are held to).
             "queue_spend": queue_month,
+            // (What Auto would have done with each queue's jobs this month, where it is not on.)
+            "auto_would": get_json::<serde_json::Value>(self.store, &format!("autowould:{}", label_rows::month_of(now))).await?.unwrap_or_default(),
             "queue_spend_today": queue_today,
             // Modal Functions preempted this month (UTC), and jobs run again for it (see `MODAL_FUNCTIONS`).
             "preempted": self.preempted(now).await,
@@ -3588,12 +3590,30 @@ impl<'a> ControlPlane<'a> {
         Ok(pace)
     }
 
+    /// What Auto would have done with a job of a queue it is not on, that ran on `row` and succeeded, added to this
+    /// month's (see `estimate::Would`): from the estimates before its own run is learned. Not kept is no fault.
+    async fn tally_would(&self, j: &Job, row: &str) {
+        let Ok(queue) = self.config.queue_for(Some(j.queue.as_str()).filter(|q| !q.is_empty())) else { return };
+        if queue.auto().is_some() { return }
+        let Ok(mut estimates) = self.estimates(j).await else { return };
+        // (A job SuperCI started reaches a runner service only through a route job: not one of its rows here.)
+        estimates.retain(|e| crate::vendors::vendor(&e.row).is_none());
+        let Some((moved, usd, minutes)) = crate::estimate::would(row, &estimates, queue.minute_usd.unwrap_or(crate::estimate::MINUTE_USD)) else { return };
+        let now = self.clock.now_ms();
+        let key = format!("autowould:{}", label_rows::month_of(now));
+        let Ok(mut all) = get_json::<BTreeMap<String, crate::estimate::Would>>(self.store, &key).await.map(Option::unwrap_or_default) else { return };
+        let w = all.entry(queue.name.clone()).or_default();
+        (w.jobs, w.moved, w.usd, w.minutes) = (w.jobs + 1, w.moved + u32::from(moved), w.usd + usd, w.minutes + minutes);
+        let _ = self.store.put_until(&key, crate::io::json(&all), now + 62 * 86_400_000).await;
+    }
+
     /// A run from a computer's job that ended, learned for its estimates (see `keep_record` for GitHub's): a success or
     /// a failure, on a machine of SuperCI's that began it.
     async fn learn_ended(&self, j: &Job, conclusion: Option<&str>) {
         let ok = match conclusion { Some("success") => true, Some("failure") => false, _ => return };
         let (Some(cpu), Some(began), Some(ended)) = (j.cpu, j.started_ms, j.ended_ms) else { return };
         let row = if j.cloud == "aws" && j.on_demand { AWS_ON_DEMAND.to_string() } else { j.cloud.clone() };
+        if ok { self.tally_would(j, &row).await }
         let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
         let _ = crate::estimate::learn(self.store, &key, &crate::estimate::Place { row, cpu }, ok, ended.saturating_sub(began), began.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)), self.clock.now_ms()).await;
     }
@@ -3632,6 +3652,7 @@ impl<'a> ControlPlane<'a> {
         // (AWS's first account's on-demand machines are its runner's word with `on_demand`: their own row here.)
         if at.row == "aws" && job.as_ref().is_some_and(|j| j.on_demand) { at.row = AWS_ON_DEMAND.into() }
         let key = crate::estimate::job_key(&r.repo, &r.workflow, &r.name);
+        if let Some(j) = job.as_ref().filter(|_| ok) { self.tally_would(j, &at.row).await }
         // (Auto's estimate where it ran, checked against its time: a success's alone.)
         if let Some(predicted) = job.as_ref().and_then(|j| j.auto_predicted.get(&at.row)).filter(|_| ok) {
             let _ = crate::estimate::check(self.store, &key, *predicted, r.ended_ms.saturating_sub(r.started_ms), now).await;
