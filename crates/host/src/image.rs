@@ -285,10 +285,10 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     let disk = disks.join(&name);
     // (The kernel its VMs boot, the builder's too: beside it.)
     std::fs::create_dir_all(disks).step().map_err(|e| e.to_string())?;
-    // (One maker of a disk at a time: another, its x64 one made again with a newer image while the last is still being
+    // (One maker of disks at a time: another, its x64 one made again with a newer image while the last is still being
     // made, or one a host that restarted left running, waits for it, and takes the disk it made. Two builder VMs on one
-    // part fail: its VM refuses a file another holds.)
-    let lock = std::fs::OpenOptions::new().create(true).append(true).open(disk.with_extension("lock")).step().map_err(|e| e.to_string())?;
+    // part fail: its VM refuses a file another holds. The lock beside the folder, where tidying never takes it.)
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(disks.with_extension("lock")).step().map_err(|e| e.to_string())?;
     lock.lock().step().map_err(|e| e.to_string())?;
     crate::kernel::unpack(kernel, blobs, &crate::kernel::beside(&disk))?;
     if disk.exists() { return Ok(disk) }
