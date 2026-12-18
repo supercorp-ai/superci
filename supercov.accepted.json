@@ -30,5 +30,7 @@
   { "id": "crates/net/src/vhost.rs:85:133-85:134:BinaryOperator:^", "reason": "different protocol feature bits: or and xor give the same value" },
   { "id": "crates/net/src/vhost.rs:115:71-115:72:BinaryOperator:^", "reason": "IN and EDGE_TRIGGERED are different bits: or and xor give the same value" },
   { "id": "crates/vm-init/src/main.rs:113:56-113:57:BinaryOperator:^", "reason": "IFF_UP and IFF_RUNNING are different bits: or and xor give the same value" },
-  { "id": "crates/vm-init/src/main.rs:120:43-120:44:BinaryOperator:^", "reason": "RTF_UP and RTF_GATEWAY are different bits: or and xor give the same value" }
+  { "id": "crates/vm-init/src/main.rs:120:43-120:44:BinaryOperator:^", "reason": "RTF_UP and RTF_GATEWAY are different bits: or and xor give the same value" },
+  { "id": "crates/core/src/catalog.rs:125:24-125:25:BinaryOperator:>=", "reason": "a row beginning at the very moment asked for is taken by the branch before (from <= at_ms) unless it has ended, and a row ends after it begins: never reaches this one" },
+  { "id": "crates/core/src/estimate.rs:365:34-365:35:BinaryOperator:<=", "reason": "a job coming at the very moment the other ends waits 0 minutes either way; the room it would take is only asked for by jobs after it, which come at or after that end and are left out" }
 ]

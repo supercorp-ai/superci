@@ -364,6 +364,9 @@ mod tests {
         let said: Vec<String> = super::estimates(&got).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
         assert_eq!(said, ["1m 40s, free · 6 runs here", "1m 40s, $0.50 · 2 runs here", "free · starts in about 5.0 s · no runs of this job yet",
             "$0.0020 a minute · too little memory: it needs about 12 GB · no runs of this job yet"]);
+        // (A cent is said in cents.)
+        let cent = serde_json::json!({ "estimates": [{ "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 60_000, "low_ms": 60_000, "high_ms": 60_000, "usd": 0.01, "sure": "some", "why": "1 run here" }] });
+        assert_eq!(super::estimates(&cent)[0]["text"], "1m 00s, $0.01 · 1 run here");
     }
 
     /// A job with background steps, waits and a parallel group, shaped by the message GitHub handed its runner (as

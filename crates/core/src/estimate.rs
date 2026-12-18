@@ -471,6 +471,16 @@ mod tests {
     /// A job's times are kept by row; once it has run well on two, what each took makes a pair of them (a failed run
     /// makes none). What is under its name and not a row's is passed over; with no rows asked, no pairs are read.
     #[test]
+    fn a_runs_shape_averages_each_jobs_offset_and_time() {
+        use futures::executor::block_on as run;
+        let store = Mem::default();
+        run(shape_add(&store, "acme/app", "ci.yml", "test", 10_000, 60_000, 1)).unwrap();
+        run(shape_add(&store, "acme/app", "ci.yml", "test", 20_000, 80_000, 2)).unwrap();
+        let p = &run(shape(&store, "acme/app", "ci.yml")).unwrap().jobs["test"];
+        assert_eq!((p.n, p.offset_ms, p.took_ms, p.last_ms), (2, 15_000.0, 70_000.0, 2));
+    }
+
+    #[test]
     fn what_a_job_took_is_learned_by_row_and_by_pairs_of_rows() {
         use futures::executor::block_on as run;
         let store = Mem::default();
@@ -498,6 +508,10 @@ mod tests {
     fn a_summary_keeps_the_log_mean_and_weighs_the_newest_past_its_window() {
         let s = ran(&[100, 100, 100]);
         assert_eq!(s.n, 3);
+        // (Two rows' ratios: their mean and how far they spread.)
+        let mut p = Pair::default();
+        for x in [0.0, 1.0, 2.0] { p.add(x) }
+        assert!((p.mean - 1.0).abs() < 1e-12 && (p.var - 2.0 / 3.0).abs() < 1e-12, "{p:?}");
         assert!((s.seconds() - 100.0).abs() < 1e-9 && s.var.abs() < 1e-12);
         let mut s = ran(&[60; 40]);
         s.add(true, 120_000, 0, 99);
@@ -663,5 +677,6 @@ mod tests {
         // (Four minutes: the slow one a minute late, at 5 cents; the fast one in time, at 3.)
         assert_eq!(ranked(&rows, &[slow.clone(), fast.clone()], 0.05, &Pace { ms: 240_000, job: "test".into() }).0, [1, 0, 2]);
         assert_eq!((money(0.0), money(0.004), minutes(59_400), minutes(61_000)), ("$0.00".into(), "$0.004".into(), "59 s".into(), "1m 01s".into()));
+        assert_eq!(minutes(59_600), "1m 00s");
     }
 }

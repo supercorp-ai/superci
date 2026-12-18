@@ -479,6 +479,11 @@ mod tests {
         // machines, a whole core each.
         let now = 1_797_552_000_000;
         assert_eq!((named("modal").units_for(Meter::Core, 4, &Ctx::product("sandbox"), now), named("cloudflare").units_for(Meter::Cpu, 4, &Ctx::default(), now)), (4.0, 4.0));
+        // (Two CPUs a unit: half as many units; a row for another meter is not this one's.)
+        static UNITS: [CpuUnit; 2] = [CpuUnit { meter: Meter::Core, cpus: 2.0, min_cpus: None, vcpus: None, threads_per_core: None, at: W, from_ms: 0, until_ms: None, source: "" },
+            CpuUnit { meter: Meter::Cpu, cpus: 4.0, min_cpus: None, vcpus: None, threads_per_core: None, at: W, from_ms: 0, until_ms: None, source: "" }];
+        let halved: &'static Provider = Box::leak(Box::new(Provider { cpu_units: &UNITS, ..*named("modal") }));
+        assert_eq!((halved.units_for(Meter::Core, 4, &Ctx::default(), now), halved.units_for(Meter::Cpu, 4, &Ctx::default(), now), halved.units_for(Meter::Gpu, 4, &Ctx::default(), now)), (2.0, 1.0, 4.0));
         let m8a = named("aws").machines.iter().find(|m| m.id == "m8a.xlarge").unwrap();
         assert_eq!((m8a.model, m8a.threads_per_core), (Some("AMD EPYC 9R45"), Some(1)));
         // The benchmarks say the processors a row's runs had: AWS's spot row, more than one family.
@@ -533,6 +538,9 @@ mod tests {
         assert_eq!([to_usd_by(10, "USD", &by, 0), to_usd_by(1_000, "EUR", &by, 50), to_usd_by(1_000, "EUR", &by, 150), to_usd_by(1_000, "GBP", &by, 0), to_usd(7, "USD", 0), to_usd(7, "XXX", 0)], [10, 1_100, 1_200, 0, 7, 0]);
         static LATE: [Rate; 1] = [Rate { usd: 2_000_000_000, from_ms: 100, until_ms: None }];
         assert_eq!(to_usd_by(1_000, "EUR", &[("EUR", &LATE)], 0), 2_000);
+        // (A rate that ended is not the one, at its end or after; the open one is.)
+        static GAP: [Rate; 2] = [Rate { usd: 1_000_000_000, from_ms: 0, until_ms: None }, Rate { usd: 1_500_000_000, from_ms: 50, until_ms: Some(100) }];
+        assert_eq!([to_usd_by(1_000, "EUR", &[("EUR", &GAP)], 60), to_usd_by(1_000, "EUR", &[("EUR", &GAP)], 100), to_usd_by(1_000, "EUR", &[("EUR", &GAP)], 150)], [1_500, 1_000, 1_000]);
     }
 
     #[test]

@@ -2503,6 +2503,7 @@ mod tests {
         let would = json!({ "auto_would": { "release": { "jobs": 12, "moved": 5, "usd": 0.4, "minutes": -3.2 }, "standard": { "jobs": 2, "moved": 0, "usd": 0.0, "minutes": 0.0 } } });
         assert!(queue_lines(&release, "standard", &would, "acmeci").contains(&"With Auto this month: 5 of its 12 jobs weighed on other rows, $0.40 less and 3 minutes more.".to_string()));
         assert_eq!((auto_would_said(&would, "standard").as_deref(), auto_would_said(&would, "nope")), (Some("With Auto this month: the same rows for its 2 jobs weighed."), None));
+        assert_eq!(auto_would_said(&json!({ "auto_would": { "q": { "jobs": 0, "moved": 0 } } }), "q"), None);
         assert_eq!(auto_would_said(&json!({ "auto_would": { "q": { "jobs": 1, "moved": 1, "usd": -0.01, "minutes": 2.0 } } }), "q").as_deref(), Some("With Auto this month: 1 of its 1 jobs weighed on other rows, $0.01 more and 2 minutes less."));
         assert!(!queue_lines(&auto, "standard", &would, "acmeci").iter().any(|l| l.starts_with("With Auto")));
         assert!(queue_lines(&Queue { minute_usd: Some(0.5), ..auto }, "standard", &status, "acmeci").contains(&"Placement: auto, where a job would come to least in money and minutes, a minute at $0.50.".to_string()));
