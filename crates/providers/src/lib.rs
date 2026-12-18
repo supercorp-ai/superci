@@ -1281,6 +1281,8 @@ mod tests {
         for k in ["state", "size", "account", "addon"] { assert!(!named(k).built_in(), "{k}") }
         let price = file.prices.iter().find(|p| p.built_in()).unwrap().clone();
         assert!(Price { amount: Some("x".into()), ..price.clone() }.nano_each().is_err());
+        // (A GiB price for two: each one's, in GB.)
+        assert_eq!(Price { meter: "data_sent_gib".into(), amount: Some("0.08".into()), quantity: Some(2), ..price.clone() }.nano_each(), Ok(37_252_903));
         assert!(!Price { per: "day".into(), ..price }.built_in());
         let fee = file.fees.iter().find(|f| f.built_in()).unwrap().clone();
         let tier: Tier = serde_json::from_value(json!({ "amount": "1" })).unwrap();
@@ -1381,6 +1383,11 @@ mod tests {
             (Box::new(|f| f["discounts"][0]["percent"] = json!(0)), "percent is above 0"),
             (Box::new(|f| f["multipliers"][1]["where"]["os"] = json!("bsd")), "os"),
             (Box::new(|f| f["families"] = json!([{ "family": "", "threads_per_core": 2, "source": "pricing" }])), "lowercase letters and digits"),
+            // (At each bound: as many as allowed, the same as the one before, the same as factor.)
+            (Box::new(|f| f["offerings"][1]["cpu"] = json!({ "choices": [2, 2] })), "cpu is a number"),
+            (Box::new(|f| f["prices"].as_array_mut().unwrap().push(json!({ "meter": "start", "per": "each", "tiers": [{ "up_to": 1, "amount": "1" }, { "up_to": 1, "amount": "2" }, { "amount": "3" }], "from": "2026-12-01", "source": "pricing" }))), "tiers: each an amount"),
+            (Box::new(|f| f["fees"][2]["max"] = json!(1)), ""),
+            (Box::new(|f| f["multipliers"][0]["up_to"] = json!(1.15)), "above factor"),
         ];
         for (i, (change, says)) in cases.iter().enumerate() {
             let mut f = nuanced();
@@ -1784,6 +1791,7 @@ mod tests {
         assert!(cpus.contains("cpu_models: &[\"AMD EPYC 9R45\"], threads_per_core: Some(1) }") && rust.contains("cpu_models: &[], threads_per_core: None }"), "{cpus}");
         assert!(no_spread.contains("spread: None"), "{no_spread}");
         assert!(benchmarks_rust(&file(vec![], json!({})), &["acme"]).unwrap().contains("pub static SPEEDS: [Speed; 0]"));
+        assert!(benchmarks_rust(&file(vec![profile(json!({ "failed": 4 }))], json!({})), &["acme"]).is_ok());
         for (f, said) in [
             (String::from("{"), "benchmarks.json: EOF"),
             (file(vec![], json!({ "schema": 2 })), "benchmarks.json: schema 2 (this SuperCI reads 1)"),
