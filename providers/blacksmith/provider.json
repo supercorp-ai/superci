@@ -4,6 +4,7 @@
   "name": "Blacksmith",
   "type": "runner-service",
   "website": "https://www.blacksmith.sh",
+  "notes": "Spend limits (docs.blacksmith.sh/blacksmith-administration/spend-limits, read 2026-12-18): a team may set its own, which either block new jobs (a blocked job \"bills no runner minutes\") or only notify; spend is counted when a job finishes. None is set by default, so past the free minutes only SuperCI's counting stops jobs (spend_cap superci-counts).",
   "github_app": "blacksmith-sh",
   "runs_from_a_computer": true,
   "spend_cap": "superci-counts",
