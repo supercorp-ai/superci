@@ -287,13 +287,17 @@ pub fn month_days(now_ms: u64) -> (f64, f64) {
 pub fn month_bill(word: &str, plan: Option<&str>, spent_usd: f64, now_ms: u64) -> MonthBill {
     let (days, gone) = month_days(now_ms);
     let machines_usd = spent_usd * days / gone.max(1.0);
-    let fee = plan.and_then(|plan| { let p = provider(word)?;
-        let name = p.plans.iter().find(|x| x.id == plan)?.name;
-        // (A plan paid by the month or the year: the month's own fee, else a twelfth of the year's.)
-        let now: Vec<&PlanFee> = p.fees.iter().filter(|f| f.plan == Some(plan) && f.from_ms <= now_ms && f.until_ms.is_none_or(|u| now_ms < u)).collect();
-        let f = now.iter().find(|f| !f.yearly).or(now.first())?;
-        Some((name, f.usd_per_month as f64 / 1e9)) });
+    let fee = plan.and_then(|plan| fee_of(provider(word)?, plan, now_ms));
     MonthBill { spent_usd, machines_usd, fee, usd: machines_usd + fee.map_or(0.0, |f| f.1) }
+}
+
+/// A plan's fee a month at a time, with its name: paid by the month or the year, the month's own fee, else a twelfth of
+/// the year's. None: no such plan, or no fee of its own then.
+fn fee_of(p: &'static Provider, plan: &str, now_ms: u64) -> Option<(&'static str, f64)> {
+    let name = p.plans.iter().find(|x| x.id == plan)?.name;
+    let now: Vec<&PlanFee> = p.fees.iter().filter(|f| f.plan == Some(plan) && f.from_ms <= now_ms && f.until_ms.is_none_or(|u| now_ms < u)).collect();
+    let f = now.iter().find(|f| !f.yearly).or(now.first())?;
+    Some((name, f.usd_per_month as f64 / 1e9))
 }
 
 /// A provider's plan, by its id.
@@ -358,8 +362,7 @@ impl Provider {
     /// The price a minute of its machine of an OS and arch with sizes to choose from (GitHub's larger runners), of
     /// the fewest CPUs at least `cpu` (more than any: its biggest).
     pub fn sized_usd(&'static self, os: &str, arch: &str, cpu: u32, at_ms: u64) -> Nano {
-        let Some(m) = self.machines.iter().find(|m| m.os == os && m.arch == arch && m.sizes != Sizes::One) else { return 0 };
-        let Sizes::Choose { cpu: cpus, .. } = m.sizes else { return 0 };
+        let Some((m, cpus)) = self.machines.iter().filter(|m| m.os == os && m.arch == arch).find_map(|m| match m.sizes { Sizes::Choose { cpu, .. } => Some((m, cpu)), Sizes::One => None }) else { return 0 };
         let size = cpus.iter().copied().find(|c| *c >= cpu).or(cpus.last().copied()).unwrap_or(m.cpu);
         self.machine_usd(m, size, at_ms)
     }
@@ -444,6 +447,19 @@ mod tests {
         assert_eq!(month_bill("groundbox", Some("team"), 0.0, day(2026, 12, 21)).fee.map(|f| (f.1 * 100.0).round()), Some(16667.0));
         assert_eq!((month_bill("aws", None, 2.0, day(2026, 12, 1) + 3_600_000).usd, month_bill("aws", Some("gold"), 0.0, day(2026, 12, 2)).fee), (62.0, None));
         assert_eq!((plan("cloudflare", "workers-paid").map(|p| p.name), plan("aws", "free")), (Some("Workers Paid"), None));
+        // (No fee before its plan's fees begin, nor once they have ended; none for a provider there is not.)
+        assert_eq!((month_bill("groundbox", Some("starter"), 0.0, day(2026, 2, 15)).fee, month_bill("nowhere", Some("starter"), 0.0, day(2026, 12, 21)).fee, plan("nowhere", "x")), (None, None, None));
+        let gb = named("groundbox");
+        let ended: &'static [PlanFee] = Box::leak(gb.fees.iter().map(|f| PlanFee { until_ms: Some(day(2026, 12, 20)), ..*f }).collect::<Vec<_>>().into_boxed_slice());
+        let ended: &'static Provider = Box::leak(Box::new(Provider { fees: ended, ..*gb }));
+        assert_eq!((fee_of(ended, "starter", day(2026, 12, 2) + 86_400_000 * 17), fee_of(ended, "starter", day(2026, 12, 21))), (Some(("Starter", 20.0)), None));
+        // Before any row is in effect, the first to be, whatever order they are listed in.
+        let row = |from_ms: u64| Limits { longest_job_minutes: Some(from_ms as u32), concurrent_jobs: None, concurrent_cpus: None, at: Where::default(), from_ms, until_ms: None, source: "" };
+        assert_eq!(pick(&[row(300), row(200), row(250)], &Ctx::default(), 100).map(|r| r.from_ms), Some(200));
+        // Machines of one size only for a price by CPUs (GitHub's larger runners, sized, left out); use included only
+        // where the free amount is of included use.
+        assert!(named("github").by_cpu_usd(2, day(2026, 12, 21)) > 0);
+        assert_eq!((named("blacksmith").included(Meter::Machine, day(2026, 12, 21)), named("aws").included(Meter::Gpu, day(2026, 12, 21))), (None, None));
         assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.logo.is_some() && c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
         assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none() && logo(c.word).is_some()));
         assert_eq!((COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), logo("aws").map(|l| l.0)), (Some(("Google Cloud", Kind::Cloud)), Some("image/svg+xml")));
