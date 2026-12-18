@@ -391,6 +391,17 @@ impl Price {
     }
 }
 
+impl Fee {
+    /// Whether the program's tables take it: a plan's own fee in dollars, by the month or the year, one amount, on
+    /// nothing the tables cannot tell (seats, addons and resources are counted by what is had: not built in).
+    pub fn built_in(&self) -> bool {
+        self.fee == "plan" && self.currency.as_deref().is_none_or(|c| c == "USD") && ["month", "year"].contains(&self.per.as_str()) && self.amount.is_some()
+            && self.tiers.is_empty() && self.at.built_in() && self.min.is_none() && self.included.is_none()
+    }
+    /// Its amount a month, in billionths of a dollar (a year's, a twelfth).
+    pub fn usd_per_month(&self) -> u64 { nano(self.amount.as_deref().unwrap_or("0")).unwrap_or(0) / if self.per == "year" { 12 } else { 1 } }
+}
+
 impl Billing {
     /// Whether the program's tables take it (they round up, a job or a machine at a time).
     pub fn built_in(&self) -> bool {
@@ -1098,9 +1109,13 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
         let families = list(&f.families, |x| format!("Family {{ family: {}, threads_per_core: {}, model: {}, source: {} }}", s(&x.family), x.threads_per_core, opt(&x.model), s(&x.source)));
         let sources = f.sources.iter().map(|(id, x)| format!("Source {{ id: {}, url: {}, read_on: {}, quote: {} }}", s(id), s(&x.url), s(&x.read_on), opt(&x.quote))).collect::<Vec<_>>().join(", ");
         let regions = list(&f.regions, |r| format!("Region {{ id: {}, name: {}, country: {} }}", s(&r.id), s(&r.name), opt(&r.country)));
+        let plans = list(&f.plans, |x| format!("PlanRow {{ id: {}, name: {}, default: {}, from_ms: {}, until_ms: {} }}", s(&x.id), s(&x.name), x.default, day_ms(&x.from).unwrap_or(0), day(&x.until)));
+        let fees: Vec<&Fee> = f.fees.iter().filter(|x| x.built_in()).collect();
+        let fees = list(&fees, |x| format!("PlanFee {{ plan: {}, usd_per_month: {}, yearly: {}, at: {}, from_ms: {}, until_ms: {}, source: {} }}",
+            opt(&x.at.plan), x.usd_per_month(), x.per == "year", where_rust(&x.at), day_ms(&x.from).unwrap_or(0), day(&x.until), s(&x.source)));
         let logo = logo_rust(&f.id, logo);
         let cap = match f.spend_cap.as_deref() { Some("provider-budget") => "Cap::Budget", Some("superci-counts") => "Cap::Counted", _ => "Cap::StopsItself" };
-        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}],\n        families: &[{families}] }}",
+        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        plans: &[{plans}],\n        fees: &[{fees}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}],\n        families: &[{families}] }}",
             s(&f.id), s(&f.name), camel(&f.kind), s(&f.website), opt(&f.notes), opt(&f.github_app), f.runs_from_a_computer)
     };
     let (coming, live): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.0.is_coming());

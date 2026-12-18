@@ -130,6 +130,14 @@ pub struct Source { pub id: &'static str, pub url: &'static str, pub read_on: &'
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Region { pub id: &'static str, pub name: &'static str, pub country: Option<&'static str> }
 
+/// A provider's plan (`providers/<word>/provider.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanRow { pub id: &'static str, pub name: &'static str, pub default: bool, pub from_ms: u64, pub until_ms: Option<u64> }
+
+/// A plan's own fee, a month (a yearly one's twelfth, `yearly`), in billionths of a dollar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanFee { pub plan: Option<&'static str>, pub usd_per_month: Nano, pub yearly: bool, pub at: Where, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
+
 /// What a machine has, as its provider says (none: not said).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Capabilities {
@@ -202,6 +210,8 @@ pub struct Provider {
     /// Its logo (its type and bytes), from its folder (every provider has one).
     pub logo: Option<(&'static str, &'static [u8])>,
     pub regions: &'static [Region],
+    pub plans: &'static [PlanRow],
+    pub fees: &'static [PlanFee],
     pub sources: &'static [Source],
     pub machines: &'static [Machine],
     pub prices: &'static [Price],
@@ -260,6 +270,35 @@ pub fn usd_per(word: &str, meter: Meter, c: &Ctx, per: Per, at_ms: u64) -> f64 {
 }
 
 /// A provider by its word.
+/// A month's bill for an account, estimated: what its machines cost so far this month, what they would come to by its
+/// end at the pace so far, and its plan's own fee for the month (when its plan is said and the plan has one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonthBill { pub spent_usd: f64, pub machines_usd: f64, pub fee: Option<(&'static str, f64)>, pub usd: f64 }
+
+/// The days of the month `now_ms` is in (UTC), and how many of them have gone by (to the millisecond).
+pub fn month_days(now_ms: u64) -> (f64, f64) {
+    let start = crate::plane::month_start_ms(now_ms);
+    let next = crate::plane::month_start_ms(start + 32 * 86_400_000);
+    ((next - start) as f64 / 86_400_000.0, (now_ms - start) as f64 / 86_400_000.0)
+}
+
+/// What an account of a provider (`word`) on a plan (none: not said) would pay this month, its machines having cost
+/// `spent_usd` so far. The pace is the month's so far: in its first day, a day's spend a day.
+pub fn month_bill(word: &str, plan: Option<&str>, spent_usd: f64, now_ms: u64) -> MonthBill {
+    let (days, gone) = month_days(now_ms);
+    let machines_usd = spent_usd * days / gone.max(1.0);
+    let fee = plan.and_then(|plan| { let p = provider(word)?;
+        let name = p.plans.iter().find(|x| x.id == plan)?.name;
+        // (A plan paid by the month or the year: the month's own fee, else a twelfth of the year's.)
+        let now: Vec<&PlanFee> = p.fees.iter().filter(|f| f.plan == Some(plan) && f.from_ms <= now_ms && f.until_ms.is_none_or(|u| now_ms < u)).collect();
+        let f = now.iter().find(|f| !f.yearly).or(now.first())?;
+        Some((name, f.usd_per_month as f64 / 1e9)) });
+    MonthBill { spent_usd, machines_usd, fee, usd: machines_usd + fee.map_or(0.0, |f| f.1) }
+}
+
+/// A provider's plan, by its id.
+pub fn plan(word: &str, plan: &str) -> Option<&'static PlanRow> { provider(word)?.plans.iter().find(|p| p.id == plan) }
+
 pub fn provider(word: &str) -> Option<&'static Provider> { RUNNER_SERVICES.iter().chain(OTHERS.iter()).find(|p| p.word == word) }
 
 /// One of the providers the program names itself (aws, cloudflare, modal, gitlab, github): always there, as the build
@@ -395,6 +434,16 @@ mod tests {
         let speeds = crate::providers_file::benchmarks_rust(&std::fs::read_to_string(dir.join("benchmarks.json")).unwrap(), &ids).unwrap();
         assert_eq!(crate::providers_file::rust(&all, &c) + &speeds, include_str!(concat!(env!("OUT_DIR"), "/providers.rs")));
         // Coming providers: listed with their logos and what SuperCI will do there, never among those it uses.
+        // A month's bill: the pace so far, and the plan's own fee (by the month when it is paid either way).
+        // (Days since the epoch: 2026-02-15, 2026-12-01, -02 and -21.)
+        let day = |y: i32, m: u32, d: u32| match (y, m, d) { (2026, 2, 15) => 20_499, (2026, 12, 1) => 20_788, (2026, 12, 2) => 20_789, _ => 20_808u64 } * 86_400_000;
+        assert_eq!(month_days(day(2026, 2, 15)), (28.0, 14.0));
+        assert_eq!(month_days(day(2026, 12, 1) + 43_200_000), (31.0, 0.5));
+        let b = month_bill("groundbox", Some("starter"), 20.0, day(2026, 12, 21));
+        assert_eq!((b.machines_usd, b.fee, b.usd), (31.0, Some(("Starter", 20.0)), 51.0));
+        assert_eq!(month_bill("groundbox", Some("team"), 0.0, day(2026, 12, 21)).fee.map(|f| (f.1 * 100.0).round()), Some(16667.0));
+        assert_eq!((month_bill("aws", None, 2.0, day(2026, 12, 1) + 3_600_000).usd, month_bill("aws", Some("gold"), 0.0, day(2026, 12, 2)).fee), (62.0, None));
+        assert_eq!((plan("cloudflare", "workers-paid").map(|p| p.name), plan("aws", "free")), (Some("Workers Paid"), None));
         assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.logo.is_some() && c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
         assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none() && logo(c.word).is_some()));
         assert_eq!((COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), logo("aws").map(|l| l.0)), (Some(("Google Cloud", Kind::Cloud)), Some("image/svg+xml")));
@@ -488,7 +537,7 @@ mod tests {
             (Some(Resets::Month), Some((Resets::Month, Holder::Account)), Some((Per::Each, 100_000_000_000))));
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
-        static BARE: Provider = Provider { word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
+        static BARE: Provider = Provider { plans: &[], fees: &[], word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
             machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[], families: &[] };
         assert_eq!((BARE.machine_usd(&M, 2, 0), BARE.billing(Meter::Machine, &Ctx::default(), 0).basis, BARE.sized_usd("linux", "x64", 2, 0)), (0, Basis::Assumed, 0));
         static ODD: Provider = Provider { word: "odd", machines: &[Machine { sizes: Sizes::Choose { cpu: &[], ram_gb_per_cpu: (1.0, 1.0) }, ..M }],

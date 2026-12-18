@@ -1324,6 +1324,10 @@ pub struct Routing {
     pub daily_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_daily_usd: std::collections::BTreeMap<String, f64>,
+    /// Each account's plan with its provider, where said (`providers/<word>/provider.json`'s plans): a month's bill
+    /// is estimated with the plan's own fee. Read only for that: nothing is routed by it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_plan: std::collections::BTreeMap<String, String>,
     /// A budget in the AWS account itself for its monthly limit, made by the dashboard with its owner's sign-in (the
     /// control plane has no part in it and no permission for it): AWS emails at 80% and at 100% of the account's
     /// real bill. Kept here so the pages say it without asking AWS.
@@ -3091,6 +3095,8 @@ impl<'a> ControlPlane<'a> {
             "daily_limits": true,
             // (And free only, for a runner and a cloud account, and a runner service's spend past its free amount.)
             "spend_choices": true,
+            // (It keeps an account's plan.)
+            "account_plans": true,
             // (And its settings kept and written through it, with their version: see `SETTINGS`.)
             "settings": true,
             "settings_version": self.settings_now().await.map(|(s, _)| s.version).unwrap_or(0),

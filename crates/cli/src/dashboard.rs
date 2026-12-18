@@ -4318,6 +4318,18 @@ impl Dashboard {
                     return Ok(message(409, "Update the control plane first", "A limit for a day, and a budget in AWS itself, need a newer control plane: update it on the Control plane page (or `superci planes update`), then set them."))
                 }
                 match field("action").as_str() {
+                    // An account's plan with its provider (none: not said), for its month's bill.
+                    "account_plan" => {
+                        let account = field("account");
+                        if !status.as_ref().is_some_and(|s| s["account_plans"] == true) { return Ok(message(409, "Update the control plane first", "An account's plan needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it.")) }
+                        if !["aws", "cloudflare", "modal"].contains(&account.as_str()) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "A plan is for one of this CI's accounts: aws, cloudflare, modal, or a further one's word.")) }
+                        let (provider, plan) = (account_provider(&records, &account).to_string(), field("plan"));
+                        if ["", "none"].contains(&plan.as_str()) { routing.account_plan.remove(&account); }
+                        else if superci_core::catalog::plan(&provider, &plan).is_none() {
+                            let plans = superci_core::catalog::provider(&provider).map(|p| p.plans.iter().map(|x| x.id).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                            return Ok(message(400, "No such plan", &esc(&if plans.is_empty() { format!("{provider} has no plans to choose.") } else { format!("{provider}'s plans: {plans}.") })))
+                        } else { routing.account_plan.insert(account, plan); }
+                    }
                     // The whole CI's limit for a month, and a cloud account's (its providers together).
                     "monthly_usd" => { routing.monthly_usd = usd(); if newer { routing.daily_usd = money("daily") } }
                     "account_usd" => {

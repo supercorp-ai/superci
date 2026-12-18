@@ -151,6 +151,14 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     // The AWS account's own limit (no budget in AWS itself: nothing asked of AWS for it).
     let account = ok(&["accounts", "update", "aws", "--monthly-usd=80", "--daily-usd=8"]);
     assert_eq!((account["monthly_usd"].as_f64(), account["daily_usd"].as_f64(), account["aws_budget"].as_str()), (Some(80.0), Some(8.0), None), "{account}");
+    // An account's plan, for its month's bill: one of its provider's, said by its fee; none taken back.
+    let text = |args: &[&str]| { let o = superci(&home, args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned() };
+    let cf = text(&["accounts", "update", "cloudflare", "--plan=workers-paid"]);
+    assert!(cf.contains("Workers Paid plan $5.00") && routing()["account_plan"]["cloudflare"] == "workers-paid", "{cf}");
+    let (code, wrong) = json(&home, &["accounts", "update", "cloudflare", "--plan=gold"]);
+    assert!(code != 0 && wrong["error"].as_str().unwrap().contains("cloudflare's plans: workers-free, workers-paid"), "{wrong}");
+    assert!(text(&["accounts", "update", "cloudflare", "--plan=none"]).contains("no plan said") && routing()["account_plan"].is_null());
+    assert!(text(&["accounts", "update", "aws", "--monthly-usd=80"]).contains("This month, estimated: $"));
 
     // The cache: what a repository keeps, how long an unused entry stays, and off.
     let cache = ok(&["caches", "update", "--size-gb=50", "--days=3"]);

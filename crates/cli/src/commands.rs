@@ -58,8 +58,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "What GitHub says of the events it sent your control plane lately: for a job that never got a machine.\n\nlist      The newest hundred: when, what (a job queued, begun, ended), and how it was answered. A job that is in no\n          line was never sent by GitHub; the control plane finds such jobs by asking, within a few minutes.\nretrieve  One of them, with the job it was about, the address it was sent to and what was answered."),
     ("projects", "  superci projects list [--gitlab=ID]\n  superci projects update PROJECT_ID --enabled=true|false [--gitlab=ID]\n  superci projects update --all --enabled=true [--gitlab=ID]",
         "The projects a GitLab connection's token reaches (on GitHub, repositories are chosen where the App is installed).\n\nlist      Each with its id and whether its jobs come here.\nupdate    --enabled=true: the project's jobs with `tags: [superci]` run here from then on."),
-    ("accounts", "  superci accounts list\n  superci accounts retrieve aws [--account=ID]\n  superci accounts update ACCOUNT [--monthly-usd=N|free|none] [--daily-usd=N|none]\n                                  [--aws-budget=none|emails|stops|lift] [--email=ADDRESS]",
-        "list      The cloud accounts signed in to: each cloud, its account, and who is signed in.\nupdate    The most an account (aws, cloudflare, modal, or a further one by its word) may spend on machines in a month\n          and in a day (UTC), its runners together (`none` lifts one). At a limit, jobs go to the providers of other accounts in the\n          order. The whole CI's limits are `superci limits update`.\n          --aws-budget: a budget in the AWS account itself for the monthly limit, made with your sign-in (the\n          control plane gets no permission for it). AWS counts the account's real bill, all of it and hours late.\n          emails: AWS writes to --email at 80% and at 100%. stops: that, and at 100% AWS refuses new machines to\n          the control plane until the next month. lift: takes that refusal off now. none: removes all of it.\nretrieve  What an AWS account allows of what SuperCI does there: the regions, spot and on-demand machines, how many\n          vCPUs it may run at once, and whether the image jobs run on is published there. It is asked with reads and\n          dry runs only: nothing is made, started or changed. An account in an AWS organization can be held to some\n          regions or kept from spot by the organization's policies, which nothing inside the account lifts; this\n          says so, with the policy and whose it is. --account: which, when signed in to several."),
+    ("accounts", "  superci accounts list\n  superci accounts retrieve aws [--account=ID]\n  superci accounts update ACCOUNT [--monthly-usd=N|free|none] [--daily-usd=N|none] [--plan=ID|none]\n                                  [--aws-budget=none|emails|stops|lift] [--email=ADDRESS]",
+        "list      The cloud accounts signed in to: each cloud, its account, and who is signed in.\nupdate    The most an account (aws, cloudflare, modal, or a further one by its word) may spend on machines in a month\n          and in a day (UTC), its runners together (`none` lifts one). At a limit, jobs go to the providers of other accounts in the\n          order. The whole CI's limits are `superci limits update`.\n          --plan: the account's plan with its provider (its id, as in the provider's file), so its month's bill\n          is estimated with the plan's own fee; nothing is routed by it.\n          --aws-budget: a budget in the AWS account itself for the monthly limit, made with your sign-in (the\n          control plane gets no permission for it). AWS counts the account's real bill, all of it and hours late.\n          emails: AWS writes to --email at 80% and at 100%. stops: that, and at 100% AWS refuses new machines to\n          the control plane until the next month. lift: takes that refusal off now. none: removes all of it.\nretrieve  What an AWS account allows of what SuperCI does there: the regions, spot and on-demand machines, how many\n          vCPUs it may run at once, and whether the image jobs run on is published there. It is asked with reads and\n          dry runs only: nothing is made, started or changed. An account in an AWS organization can be held to some\n          regions or kept from spot by the organization's policies, which nothing inside the account lifts; this\n          says so, with the policy and whose it is. --account: which, when signed in to several."),
     ("usage", "  superci usage retrieve [--period=day|week|month]",
         "What jobs used in the last 24 hours (day, unless given), 7 days or 30 days: how many ran, their machines' minutes and\nthe minutes GitHub or GitLab would bill (each job rounded up to a minute), what they cost, and what the code host's\nown runners of the same sizes would have charged."),
     ("artifacts", "  superci artifacts list --run=ID\n  superci artifacts retrieve NAME --run=ID [--out=DIR]",
@@ -163,7 +163,7 @@ pub struct Args { pub words: Vec<String>, flags: HashMap<String, Vec<String>> }
 
 /// Flags that stand alone; every other flag takes the word after it.
 const SWITCHES: [&str; 16] = ["default", "json", "confirm", "dry-run", "no-browser", "all", "only-here", "stop-jobs", "help", "version", "add", "runs", "quiet", "detach", "tests", "clear-caches"];
-const VALUES: [&str; 81] = ["placement", "minute-usd", "nested-virt", "runner", "routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
+const VALUES: [&str; 82] = ["plan", "placement", "minute-usd", "nested-virt", "runner", "routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
 
 impl Args {
     pub fn parse(raw: &[String]) -> Result<Args> {
@@ -664,6 +664,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 format!("{:.1} machine minutes; {} minutes as GitHub or GitLab bills them (each job rounded up).", f("machine_minutes"), n("billed_minutes")),
                 format!("Spent ${spent:.2}; the same jobs on the code host's own runners: ${theirs:.2}{}.", if theirs > spent { format!(" (${:.2} saved, {:.0}% less)", theirs - spent, (1.0 - spent / theirs) * 100.0) } else { String::new() })];
             if let Some(m) = u["wait_median_ms"].as_u64() { said.push(format!("Median wait for a machine: {} s.", (m + 500) / 1000)) }
+            // (This calendar month's bill, by account: what spent anything.)
+            if period == "month" {
+                let mut accounts: Vec<String> = v.status.as_ref().and_then(|s| s["spend"].as_object()).map(|m| m.keys().map(|place| v.records().account_of(place).to_string()).collect()).unwrap_or_default();
+                accounts.sort(); accounts.dedup();
+                said.extend(accounts.iter().filter(|a| v.spend_account(a) > 0.0).map(|a| format!("{a}: {}", bill_line(&v, a))));
+            }
             Ok(Done { said, data: json!({ "period": period, "usage": u }) })
         }
         ("artifacts", operation @ ("list" | "retrieve")) => {
@@ -1128,7 +1134,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("accounts", "update") => {
             let account = w(2);
             if account.is_empty() { return usage("Say which: `superci accounts update aws --monthly-usd=200` (or cloudflare, modal, or a further account's word).") }
-            if !["monthly-usd", "daily-usd", "aws-budget"].iter().any(|f| args.has(f)) { return usage("Say what to change: `superci accounts update aws --monthly-usd=200` (see `superci help accounts`).") }
+            if !["monthly-usd", "daily-usd", "aws-budget", "plan"].iter().any(|f| args.has(f)) { return usage("Say what to change: `superci accounts update aws --monthly-usd=200` (see `superci help accounts`).") }
             let free = args.get("monthly-usd") == Some("free");
             let budget = args.get("aws-budget");
             if account != "aws" && (budget.is_some() || args.has("email")) { return usage("--aws-budget and --email are for aws: a budget in the account itself is AWS's.") }
@@ -1138,6 +1144,16 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             in_use(&d)?;
             let seen = view(&mut d)?;
             if account != "aws" && !CLOUDS.contains(&account) && !seen.records().accounts.iter().any(|a| a.name == account) { return usage(format!("{account} is not an account of this CI.")) }
+            // (Its plan, for the month's bill: set alone, before any limit.)
+            if let Some(plan) = args.get("plan") {
+                let name = superci_core::catalog::plan(&provider_word(&seen, account), plan).map_or("no plan said", |p| p.name);
+                apply!(d, args, format!("note {account}'s plan: {name}"), "/routing", &[field("action", "account_plan"), field("account", account), field("plan", plan)]);
+                if !["monthly-usd", "daily-usd", "aws-budget"].iter().any(|f| args.has(f)) {
+                    let v = view(&mut d)?;
+                    return Ok(Done { said: vec![bill_line(&v, account)], data: json!({ "ok": true, "cloud": account, "plan": v.routing().account_plan.get(account) }) })
+                }
+            }
+            let seen = if args.has("plan") { view(&mut d)? } else { seen };
             let now = seen.routing();
             let month = if free { String::new() } else { given_dollars(args, "monthly-usd", now.account_usd.get(account).copied())? };
             let day = given_dollars(args, "daily-usd", now.account_daily_usd.get(account).copied())?;
@@ -1154,10 +1170,10 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let routing = v.routing();
             let (spent, cap, today, day_cap) = (v.spend_account(account), routing.account_usd.get(account).copied(), v.spend_today_account(account), routing.account_daily_usd.get(account).copied());
             if account != "aws" {
-                return Ok(Done { said: vec![month_line(&whose, spent, cap), day_line(today, day_cap)], data: json!({ "ok": true, "cloud": account, "monthly_usd": cap, "spent_usd": spent, "daily_usd": day_cap, "spent_today_usd": today }) })
+                return Ok(Done { said: vec![month_line(&whose, spent, cap), day_line(today, day_cap), bill_line(&v, account)], data: json!({ "ok": true, "cloud": account, "monthly_usd": cap, "spent_usd": spent, "daily_usd": day_cap, "spent_today_usd": today }) })
             }
             let said_budget = match &routing.aws_budget { None => "No budget in AWS itself.", Some(b) if b.stop => "In AWS itself: emails at 80% and 100% of the month's limit, and no new machines at 100%.", Some(_) => "In AWS itself: emails at 80% and 100% of the month's limit." };
-            Ok(Done { said: vec![month_line("The AWS account", spent, cap), day_line(today, day_cap), said_budget.to_string()],
+            Ok(Done { said: vec![month_line("The AWS account", spent, cap), day_line(today, day_cap), bill_line(&v, account), said_budget.to_string()],
                 data: json!({ "ok": true, "cloud": "aws", "monthly_usd": cap, "spent_usd": spent, "daily_usd": day_cap, "spent_today_usd": today, "aws_budget": routing.aws_budget.as_ref().map(|b| if b.stop { "stops" } else { "emails" }) }) })
         }
         ("accounts", "retrieve") => {
@@ -1933,6 +1949,20 @@ fn day_line(spent: f64, cap: Option<f64>) -> String {
 }
 
 /// What was spent on machines this month and the limit it counts against, in a line.
+/// An account's provider: its own record's, else the account's word (aws, cloudflare, modal).
+fn provider_word(v: &PlaneView, account: &str) -> String { v.records().accounts.iter().find(|a| a.name == account).map_or(account.to_string(), |a| a.provider.clone()) }
+
+/// An account's month, estimated: its machines at this month's pace so far, and its plan's own fee when said.
+fn bill_line(v: &PlaneView, account: &str) -> String {
+    let plan = v.routing().account_plan.get(account).cloned();
+    let b = superci_core::catalog::month_bill(&provider_word(v, account), plan.as_deref(), v.spend_account(account), now_ms());
+    match (b.fee, plan) {
+        (Some((name, fee)), _) => format!("This month, estimated: ${:.2} (machines ${:.2} at this pace, {name} plan ${fee:.2}).", b.usd, b.machines_usd),
+        (None, Some(p)) => format!("This month, estimated: ${:.2} for machines at this pace ({p} has no fee of its own).", b.machines_usd),
+        (None, None) => format!("This month, estimated: ${:.2} for machines at this pace (no plan said: `--plan=ID` adds its fee).", b.machines_usd),
+    }
+}
+
 fn month_line(whose: &str, spent: f64, cap: Option<f64>) -> String {
     match cap { Some(cap) => format!("{whose} spent ${spent:.2} on machines this month, of {} allowed.", superci_core::plane::dollars(cap)), None => format!("{whose} spent ${spent:.2} on machines this month; no limit is set.") }
 }
