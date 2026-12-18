@@ -202,6 +202,16 @@ ok "from a registry: nothing failed" "$(stat_of r failed)" 0
 finish r > /dev/null
 ok "a registry that does not say where a token is had stops it" "$(stops "http://127.0.0.1:8004/v2/norealm/blobs/sha256:$INDEX" /mnt/c/file /mnt/c/cache | grep -c '^1 .*not told where a token is had')" 1
 ok "an index the registry has not stops it" "$(stops "http://127.0.0.1:8004/v2/r/blobs/sha256:$(printf '0%.0s' $(seq 64))" /mnt/c/file /mnt/c/cache | grep -c '^1 .*404 Not Found')" 1
+# (Each way a token is not had stops it, said; a registry refusing even a fresh one, and a folder refusing, too.)
+for case in "emptyrealm:not told where a token is had" "deadrealm:a token: " "failrealm:a token: 500" "junkrealm:a token: expected" "bare:a token: none in the answer" "refuses:refused with a fresh token"; do
+  ok "a registry, ${case#*:}: it stops" "$(stops "http://127.0.0.1:8004/v2/${case%%:*}/blobs/sha256:$INDEX" /mnt/c/file /mnt/c/cache | grep -c "^1 .*${case#*:}")" 1
+done
+ok "a folder that refuses stops it" "$(stops http://127.0.0.1:8004/locked /mnt/c/file /mnt/c/cache | grep -c '^1 .*401')" 1
+# (A hot list the registry has not: the image read as packed without it.)
+start_at "http://127.0.0.1:8004/v2/nohot/blobs/sha256:$INDEX" s
+ok "a hot list the registry has not: files read as packed" "$(sums s | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
+ok "a hot list the registry has not: not used" "$(grep -c 'hot:' /mnt/s/log)" 0
+finish s > /dev/null
 
 echo "passed $pass, failed $fail"
-[ $fail = 0 ] || { for d in a b c d e f g hb hc hd i m n o q r; do echo "--- $d"; tail -5 /mnt/$d/log 2>/dev/null; cat /mnt/$d/mounterr 2>/dev/null; done; }
+[ $fail = 0 ] || { for d in a b c d e f g hb hc hd i m n o q r s; do echo "--- $d"; tail -5 /mnt/$d/log 2>/dev/null; cat /mnt/$d/mounterr 2>/dev/null; done; }
