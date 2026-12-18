@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "vercel",
+  "name": "Vercel",
+  "type": "cloud",
+  "website": "https://vercel.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "A Vercel Function with KV."
+  }
+}

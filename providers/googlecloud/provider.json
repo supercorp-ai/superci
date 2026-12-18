@@ -1,0 +1,12 @@
+{
+  "$schema": "../schema.json",
+  "id": "googlecloud",
+  "name": "Google Cloud",
+  "type": "cloud",
+  "website": "https://cloud.google.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Compute Engine spot VMs, one per job.",
+    "control_plane": "Cloud Run with Firestore."
+  }
+}

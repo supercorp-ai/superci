@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "azuredevops",
+  "name": "Azure DevOps",
+  "type": "code-host",
+  "website": "https://azure.microsoft.com/products/devops",
+  "status": "coming",
+  "coming": {
+    "code_host": "Azure Pipelines, on your agents."
+  }
+}

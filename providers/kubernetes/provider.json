@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "kubernetes",
+  "name": "Kubernetes",
+  "type": "cloud",
+  "website": "https://kubernetes.io",
+  "status": "coming",
+  "coming": {
+    "runners": "Pods in your own cluster, one per job."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "$schema": "../schema.json",
+  "id": "flydotio",
+  "name": "Fly.io",
+  "type": "cloud",
+  "website": "https://fly.io",
+  "status": "coming",
+  "coming": {
+    "runners": "Fly Machines, one per job.",
+    "control_plane": "A Fly Machine with a volume."
+  }
+}

@@ -227,7 +227,25 @@ pub struct Speed { pub provider: &'static str, pub label: &'static str, pub cpu:
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Benchmarks { pub at: &'static str, pub baseline: &'static str, pub commit: &'static str, pub recent: u32 }
 
+/// A provider SuperCI cannot use yet (`"status": "coming"` in its file): listed with what SuperCI will do there, never
+/// sent a job or priced.
+#[derive(Debug)]
+pub struct Coming {
+    pub word: &'static str,
+    pub name: &'static str,
+    pub kind: Kind,
+    pub website: &'static str,
+    pub logo: Option<(&'static str, &'static [u8])>,
+    /// What SuperCI will do there: run jobs on its machines, keep a control plane there, or a code host's runners.
+    pub runners: Option<&'static str>,
+    pub control_plane: Option<&'static str>,
+    pub code_host: Option<&'static str>,
+}
+
 include!(concat!(env!("OUT_DIR"), "/providers.rs"));
+
+/// Any provider's logo, coming ones' too.
+pub fn logo(word: &str) -> Option<(&'static str, &'static [u8])> { provider(word).and_then(|p| p.logo).or_else(|| COMING.iter().find(|c| c.word == word).and_then(|c| c.logo)) }
 
 /// A provider's benchmarked machine nearest a size: the same architecture, its CPUs nearest (fewer before more).
 pub fn speed_of(provider: &str, arch: &str, cpu: u32) -> Option<&'static Speed> {
@@ -376,6 +394,10 @@ mod tests {
         let ids: Vec<&str> = all.iter().map(|(f, _)| f.id.as_str()).collect();
         let speeds = crate::providers_file::benchmarks_rust(&std::fs::read_to_string(dir.join("benchmarks.json")).unwrap(), &ids).unwrap();
         assert_eq!(crate::providers_file::rust(&all, &c) + &speeds, include_str!(concat!(env!("OUT_DIR"), "/providers.rs")));
+        // Coming providers: listed with their logos and what SuperCI will do there, never among those it uses.
+        assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.logo.is_some() && c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
+        assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none() && logo(c.word).is_some()));
+        assert_eq!((COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), logo("aws").map(|l| l.0)), (Some(("Google Cloud", Kind::Cloud)), Some("image/svg+xml")));
         // The benchmarks: GitHub's runner the baseline; a provider's machine nearest a size, fewer CPUs first.
         assert_eq!((BENCHMARKS.baseline, BENCHMARKS.commit.len()), ("github", 40));
         assert_eq!(speed_of("github", "x64", 4).map(|s| (s.label, s.speed)), Some(("ubuntu-24.04", 1.0)));

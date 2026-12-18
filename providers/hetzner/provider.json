@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "hetzner",
+  "name": "Hetzner",
+  "type": "cloud",
+  "website": "https://www.hetzner.com/cloud",
+  "status": "coming",
+  "coming": {
+    "runners": "Cloud servers by the hour, one per job."
+  }
+}

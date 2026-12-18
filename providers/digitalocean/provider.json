@@ -1,0 +1,12 @@
+{
+  "$schema": "../schema.json",
+  "id": "digitalocean",
+  "name": "DigitalOcean",
+  "type": "cloud",
+  "website": "https://www.digitalocean.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Droplets, one per job.",
+    "control_plane": "App Platform with a managed database."
+  }
+}

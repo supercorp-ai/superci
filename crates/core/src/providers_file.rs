@@ -40,6 +40,11 @@ pub struct File {
     #[serde(rename = "type")] pub kind: String,
     pub website: String,
     #[serde(default)] pub notes: Option<String>,
+    /// `coming`: not one SuperCI can use yet. It is listed (the dashboard's "Soon" rows, the site's upcoming
+    /// providers), with what SuperCI will do there (`coming`), and its facts are kept here as for any other; SuperCI
+    /// never sends it a job, prices one, or counts it (it is not built into the program's tables).
+    #[serde(default)] pub status: Option<String>,
+    #[serde(default)] pub coming: Option<Coming>,
     /// Its GitHub App's slug (`github.com/apps/<slug>`), as the provider's own page links it: SuperCI checks it is
     /// installed before sending jobs, and links it.
     #[serde(default)] pub github_app: Option<String>,
@@ -49,16 +54,31 @@ pub struct File {
     #[serde(default)] pub spend_cap: Option<String>,
     #[serde(default)] pub regions: Vec<Region>,
     /// Where each row was read, by an id rows name.
-    pub sources: BTreeMap<String, Source>,
+    #[serde(default)] pub sources: BTreeMap<String, Source>,
     #[serde(default)] pub offerings: Vec<Offering>,
     #[serde(default)] pub prices: Vec<Price>,
-    pub billing: Vec<Billing>,
+    #[serde(default)] pub billing: Vec<Billing>,
     #[serde(default)] pub free: Vec<Free>,
     #[serde(default)] pub limits: Vec<Limits>,
     /// What a unit of a CPU meter is, for a cloud priced by them (see `CpuUnit`).
     #[serde(default)] pub cpu_units: Vec<CpuUnit>,
     /// What a cloud's machine families' processors are, for those it picks among by name (AWS's `c7i`, `m8a`).
     #[serde(default)] pub families: Vec<Family>,
+}
+
+/// What SuperCI will do at a provider that is coming, each a short line (the dashboard's): its runners (jobs on its
+/// machines), a control plane there, or the CI's own runners for a code host.
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Coming {
+    #[serde(default)] pub runners: Option<String>,
+    #[serde(default)] pub control_plane: Option<String>,
+    #[serde(default)] pub code_host: Option<String>,
+}
+
+impl File {
+    /// Not one SuperCI can use yet (see `status`).
+    pub fn is_coming(&self) -> bool { self.status.as_deref() == Some("coming") }
 }
 
 /// What one unit of a CPU meter (Modal's `core`, Cloudflare's `cpu`) is: the CPUs a job sees for it (SuperCI's `cpu`,
@@ -353,12 +373,20 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     one_of("type", &f.kind, &KINDS).map_err(at)?;
     if !f.website.starts_with("https://") { return Err(at("its website is an https address".into())) }
     if let Some(c) = &f.spend_cap { one_of("spend_cap", c, &SPEND_CAPS).map_err(at)?; }
+    if let Some(s) = &f.status { one_of("status", s, &["coming"]).map_err(at)?; }
+    let coming = f.is_coming();
+    match &f.coming {
+        _ if !coming && f.coming.is_some() => return Err(at("coming says what SuperCI will do at a provider whose status is coming".into())),
+        Some(c) if [&c.runners, &c.control_plane, &c.code_host].iter().any(|x| x.as_deref().is_some_and(|x| x.is_empty() || x.len() > 80)) => return Err(at("each of coming's lines is short (1 to 80 letters)".into())),
+        Some(Coming { runners: None, control_plane: None, code_host: None }) | None if coming => return Err(at("a provider that is coming says what SuperCI will do there (coming: runners, control_plane or code_host)".into())),
+        _ => {}
+    }
     let service = f.kind == "runner-service";
-    if service && (f.spend_cap.is_none() || f.offerings.is_empty() || (f.github_app.is_none() && f.id != "github")) {
+    if service && !coming && (f.spend_cap.is_none() || f.offerings.is_empty() || (f.github_app.is_none() && f.id != "github")) {
         return Err(at("a runner service says its github_app, spend_cap and offerings".into()))
     }
     if f.github_app.as_deref().is_some_and(|a| !word(a)) { return Err(at("github_app is the App's slug, as in github.com/apps/<slug>".into())) }
-    if f.sources.is_empty() { return Err(at("it names its sources".into())) }
+    if f.sources.is_empty() && !(coming && f.offerings.is_empty() && f.prices.is_empty() && f.billing.is_empty()) { return Err(at("it names its sources".into())) }
     for (id, s) in &f.sources {
         if !word(id) || !s.url.starts_with("https://") { return Err(at(format!("source {id:?}: an id of lowercase letters, digits and -, and an https address"))) }
         day_ms(&s.read_on).map_err(|e| at(format!("source {id}: {e}")))?;
@@ -444,7 +472,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         }
     }
     // Billing: a rule for all, at least.
-    if !f.billing.iter().any(|b| b.meter.is_none() && b.at == Where::default()) { return Err(at("a billing row for all its meters, with no where".into())) }
+    if !f.billing.iter().any(|b| b.meter.is_none() && b.at == Where::default()) && !(coming && f.prices.is_empty()) { return Err(at("a billing row for all its meters, with no where".into())) }
     for b in &f.billing {
         let on = |e: String| at(format!("billing from {}: {e}", b.from));
         if let Some(m) = &b.meter { one_of("meter", m, &METERS).map_err(on)?; }
@@ -503,7 +531,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if o.processor.threads_per_core == Some(0) { return Err(at(format!("offering {}: threads_per_core is above 0", o.id))) }
         if let Some(s) = &o.processor.source { source(s).map_err(|e| at(format!("offering {}: {e}", o.id)))?; }
     }
-    if service && !f.limits.iter().any(|l| l.longest_job_minutes.is_some()) { return Err(at("a runner service says its longest_job_minutes in limits".into())) }
+    if service && !coming && !f.limits.iter().any(|l| l.longest_job_minutes.is_some()) { return Err(at("a runner service says its longest_job_minutes in limits".into())) }
     if let Some(s) = f.sources.keys().find(|s| !used.contains(*s)) { return Err(at(format!("source {s:?} is named by no row"))) }
     match folder.logo.as_deref() { Some("logo.svg") | Some("logo.png") => {} l => return Err(at(format!("{}: its logo is logo.svg or logo.png beside it", l.unwrap_or("no logo")))) }
     Ok(f)
@@ -535,6 +563,11 @@ pub fn check_all(folders: &[Folder], currencies: &str) -> Result<(Vec<(File, Opt
 }
 
 fn s(x: &str) -> String { format!("{x:?}") }
+/// A provider's logo as Rust: its type and its file's bytes, built in.
+fn logo_rust(id: &str, logo: &Option<String>) -> String {
+    logo.as_deref().map_or("None".into(), |l| format!("Some(({}, include_bytes!(concat!(env!(\"SUPERCI_PROVIDERS_DIR\"), \"/{id}/{l}\"))))",
+        s(if l.ends_with(".svg") { "image/svg+xml" } else { "image/png" })))
+}
 fn opt(x: &Option<String>) -> String { x.as_deref().map_or("None".into(), |x| format!("Some({x:?})")) }
 fn opt_n<T: std::fmt::Display>(x: Option<T>) -> String { x.map_or("None".into(), |x| format!("Some({x})")) }
 fn day(x: &Option<String>) -> String { opt_n(x.as_deref().map(|d| day_ms(d).unwrap_or(0))) }
@@ -592,17 +625,22 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
         let families = list(&f.families, |x| format!("Family {{ family: {}, threads_per_core: {}, model: {}, source: {} }}", s(&x.family), x.threads_per_core, opt(&x.model), s(&x.source)));
         let sources = f.sources.iter().map(|(id, x)| format!("Source {{ id: {}, url: {}, read_on: {}, quote: {} }}", s(id), s(&x.url), s(&x.read_on), opt(&x.quote))).collect::<Vec<_>>().join(", ");
         let regions = list(&f.regions, |r| format!("Region {{ id: {}, name: {}, country: {} }}", s(&r.id), s(&r.name), opt(&r.country)));
-        let logo = logo.as_deref().map_or("None".into(), |l| format!("Some(({}, include_bytes!(concat!(env!(\"SUPERCI_PROVIDERS_DIR\"), \"/{}/{l}\"))))",
-            s(if l.ends_with(".svg") { "image/svg+xml" } else { "image/png" }), f.id));
+        let logo = logo_rust(&f.id, logo);
         let cap = match f.spend_cap.as_deref() { Some("provider-budget") => "Cap::Budget", Some("superci-counts") => "Cap::Counted", _ => "Cap::StopsItself" };
         format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}],\n        families: &[{families}] }}",
             s(&f.id), s(&f.name), camel(&f.kind), s(&f.website), opt(&f.notes), opt(&f.github_app), f.runs_from_a_computer)
     };
-    let (services, others): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.0.kind == "runner-service");
+    let (coming, live): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.0.is_coming());
+    let (services, others): (Vec<_>, Vec<_>) = live.into_iter().partition(|p| p.0.kind == "runner-service");
+    let soon = list(&coming, |(f, logo)| {
+        let c = f.coming.clone().unwrap_or_default();
+        format!("Coming {{ word: {}, name: {}, kind: Kind::{}, website: {}, logo: {}, runners: {}, control_plane: {}, code_host: {} }}", s(&f.id), s(&f.name), camel(&f.kind), s(&f.website),
+            logo_rust(&f.id, logo), opt(&c.runners), opt(&c.control_plane), opt(&c.code_host))
+    });
     let join = |ps: &[&(File, Option<String>)]| ps.iter().map(|p| one(p)).collect::<Vec<_>>().join(",\n    ");
     let rates = currencies.currencies.iter().map(|(code, rs)| format!("({code:?}, &[{}])", list(rs, |r| format!("Rate {{ usd: {}, from_ms: {}, until_ms: {} }}", nano(&r.usd).unwrap_or(0), day_ms(&r.from).unwrap_or(0), day(&r.until))))).collect::<Vec<_>>().join(", ");
-    format!("// Written by Core's build script from providers/: change those.\npub static RUNNER_SERVICES: [Provider; {}] = [\n    {}\n];\npub static OTHERS: [Provider; {}] = [\n    {}\n];\npub static CURRENCIES: [(&str, &[Rate]); {}] = [{rates}];\n",
-        services.len(), join(&services), others.len(), join(&others), currencies.currencies.len())
+    format!("// Written by Core's build script from providers/: change those.\npub static RUNNER_SERVICES: [Provider; {}] = [\n    {}\n];\npub static OTHERS: [Provider; {}] = [\n    {}\n];\npub static COMING: [Coming; {}] = [{soon}];\npub static CURRENCIES: [(&str, &[Rate]); {}] = [{rates}];\n",
+        services.len(), join(&services), others.len(), join(&others), coming.len(), currencies.currencies.len())
 }
 
 /// What the benchmarks measured (`providers/benchmarks.json`: superci-benchmarks' `data/routing.json` at a commit of
@@ -685,6 +723,28 @@ mod tests {
     fn folder(f: &Value) -> Folder { Folder { name: f["id"].as_str().unwrap_or("x").into(), json: f.to_string(), logo: Some("logo.svg".into()) } }
     fn said(f: &Value) -> String { read(&Folder { name: "acme".into(), ..folder(f) }, &eur()).err().unwrap_or_default() }
     fn spoiled(change: impl Fn(&mut Value)) -> String { let mut f = service(); change(&mut f); said(&f) }
+
+    #[test]
+    fn a_provider_coming_says_what_superci_will_do_there_and_needs_no_rows() {
+        let soon = |c: Value| json!({ "id": "acme", "name": "Acme", "type": "runner-service", "website": "https://acme.example", "status": "coming", "coming": c });
+        // Bare: a name, a website, what SuperCI will do; no sources, billing, App or limits.
+        assert_eq!(said(&soon(json!({ "runners": "Jobs sent to it by its labels." }))), "");
+        // With rows, they are checked as anyone's.
+        let mut priced = service(); priced["status"] = "coming".into(); priced["coming"] = json!({ "runners": "Jobs." }); priced.as_object_mut().unwrap().remove("github_app");
+        assert_eq!(said(&priced), "");
+        priced["prices"][0]["source"] = "nowhere".into();
+        assert!(said(&priced).contains("none of its sources"), "{}", said(&priced));
+        for (c, why) in [(json!({}), "says what SuperCI will do there"), (Value::Null, "says what SuperCI will do there"), (json!({ "runners": "" }), "short"), (json!({ "runners": "x".repeat(81) }), "short")] {
+            assert!(said(&soon(c.clone())).contains(why), "{c}: {}", said(&soon(c.clone())))
+        }
+        assert!(said(&json!({ "id": "acme", "name": "Acme", "type": "cloud", "website": "https://acme.example", "status": "soon", "coming": { "runners": "x" } })).contains("status"));
+        assert!(spoiled(|f| f["coming"] = json!({ "runners": "x" })).contains("whose status is coming"));
+        // Built apart from the providers SuperCI uses: in COMING alone, with its logo.
+        let all = vec![(serde_json::from_value::<File>(soon(json!({ "control_plane": "A function." }))).unwrap(), Some("logo.svg".to_string()))];
+        let rust = rust(&all, &Currencies { schema: None, currencies: BTreeMap::new() });
+        assert!(rust.contains("RUNNER_SERVICES: [Provider; 0]") && rust.contains("OTHERS: [Provider; 0]") && rust.contains(r#"COMING: [Coming; 1] = [Coming { word: "acme", name: "Acme", kind: Kind::RunnerService"#)
+            && rust.contains(r#"runners: None, control_plane: Some("A function."), code_host: None }"#) && rust.contains("/acme/logo.svg"), "{rust}");
+    }
 
     #[test]
     fn amounts_and_days_are_read_exactly() {

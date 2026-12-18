@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "checklane",
+  "name": "Checklane",
+  "type": "runner-service",
+  "website": "https://checklane.sh",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

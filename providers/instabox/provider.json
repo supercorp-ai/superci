@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "instabox",
+  "name": "InstaBox",
+  "type": "runner-service",
+  "website": "https://instabox.sh",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

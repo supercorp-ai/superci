@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "netlify",
+  "name": "Netlify",
+  "type": "cloud",
+  "website": "https://www.netlify.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "Netlify Functions with Blobs."
+  }
+}

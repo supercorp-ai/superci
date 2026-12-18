@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "bitbucket",
+  "name": "Bitbucket",
+  "type": "code-host",
+  "website": "https://bitbucket.org",
+  "status": "coming",
+  "coming": {
+    "code_host": "Bitbucket Pipelines, on your runners."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "latchkey",
+  "name": "Latchkey",
+  "type": "runner-service",
+  "website": "https://latchkey.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

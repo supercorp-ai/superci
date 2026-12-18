@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "render",
+  "name": "Render",
+  "type": "cloud",
+  "website": "https://render.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "A web service with Key Value."
+  }
+}

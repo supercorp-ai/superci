@@ -34,6 +34,14 @@ may hold; editors check against it.
 Each value is written once. A price change is a new row with its day; a mistake is put right in place, and git keeps
 what was there. Each SuperCI release carries the files as they were when it was built.
 
+## Coming providers
+
+A provider SuperCI cannot use yet has a folder too, with `"status": "coming"` and `coming`: a short line for what
+SuperCI will do there (`runners`, `control_plane` or `code_host`). It needs only its name, type, website and logo; prices,
+offerings and limits may be kept as for any other, with their sources, and are checked the same way. SuperCI never sends
+it a job or prices one: it is not built into the program's tables, only listed (the dashboard's "Soon" rows, the site's
+upcoming providers). When SuperCI supports it, the status goes and the rest of its file is filled in.
+
 ## Changing a provider, or adding one
 
 Change or add the folder, then run

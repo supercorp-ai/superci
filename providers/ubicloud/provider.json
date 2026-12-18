@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "ubicloud",
+  "name": "Ubicloud",
+  "type": "runner-service",
+  "website": "https://www.ubicloud.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

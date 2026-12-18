@@ -1,0 +1,12 @@
+{
+  "$schema": "../schema.json",
+  "id": "azure",
+  "name": "Azure",
+  "type": "cloud",
+  "website": "https://azure.microsoft.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Spot virtual machines, one per job.",
+    "control_plane": "Azure Functions with Table Storage."
+  }
+}

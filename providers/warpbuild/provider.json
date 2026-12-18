@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "warpbuild",
+  "name": "WarpBuild",
+  "type": "runner-service",
+  "website": "https://www.warpbuild.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "runson",
+  "name": "RunsOn",
+  "type": "runner-service",
+  "website": "https://runs-on.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

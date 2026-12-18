@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "forgejo",
+  "name": "Forgejo",
+  "type": "code-host",
+  "website": "https://forgejo.org",
+  "status": "coming",
+  "coming": {
+    "code_host": "Forgejo Actions, on your runners."
+  }
+}

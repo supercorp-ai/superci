@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "deno",
+  "name": "Deno Deploy",
+  "type": "cloud",
+  "website": "https://deno.com/deploy",
+  "status": "coming",
+  "coming": {
+    "control_plane": "Deno Deploy with KV."
+  }
+}

@@ -9,9 +9,7 @@
     "id",
     "name",
     "type",
-    "website",
-    "sources",
-    "billing"
+    "website"
   ],
   "properties": {
     "$schema": {
@@ -38,6 +36,38 @@
     },
     "notes": {
       "type": "string"
+    },
+    "status": {
+      "enum": [
+        "coming"
+      ],
+      "description": "coming: not one SuperCI can use yet. Listed (the dashboard's Soon rows, the site's upcoming providers) with what SuperCI will do there; never sent a job or priced by SuperCI. Its facts (prices, offerings) may be kept here as for any other, with their sources."
+    },
+    "coming": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "What SuperCI will do at a provider that is coming, each a short line.",
+      "properties": {
+        "runners": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Its runners: jobs on its machines."
+        },
+        "control_plane": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "A control plane there."
+        },
+        "code_host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "The CI's own runners, for a code host."
+        }
+      }
     },
     "github_app": {
       "$ref": "#/$defs/id",
@@ -820,5 +850,26 @@
         }
       }
     }
+  },
+  "if": {
+    "properties": {
+      "status": {
+        "const": "coming"
+      }
+    },
+    "required": [
+      "status"
+    ]
+  },
+  "then": {
+    "required": [
+      "coming"
+    ]
+  },
+  "else": {
+    "required": [
+      "sources",
+      "billing"
+    ]
   }
 }

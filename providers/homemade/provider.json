@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "homemade",
+  "name": "Homemade",
+  "type": "runner-service",
+  "website": "https://homemade.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

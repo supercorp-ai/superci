@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "starsling",
+  "name": "StarSling",
+  "type": "runner-service",
+  "website": "https://starsling.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

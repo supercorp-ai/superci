@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "gitea",
+  "name": "Gitea",
+  "type": "code-host",
+  "website": "https://about.gitea.com",
+  "status": "coming",
+  "coming": {
+    "code_host": "Gitea Actions, on your runners."
+  }
+}

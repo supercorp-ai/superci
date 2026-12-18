@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "flamewill",
+  "name": "FlameWill",
+  "type": "runner-service",
+  "website": "https://flamewill.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

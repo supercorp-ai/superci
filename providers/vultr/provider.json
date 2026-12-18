@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "vultr",
+  "name": "Vultr",
+  "type": "cloud",
+  "website": "https://www.vultr.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Cloud compute, one per job."
+  }
+}

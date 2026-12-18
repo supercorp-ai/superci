@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "shipfox",
+  "name": "Shipfox",
+  "type": "runner-service",
+  "website": "https://shipfox.io",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  }
+}

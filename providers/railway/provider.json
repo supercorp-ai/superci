@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema.json",
+  "id": "railway",
+  "name": "Railway",
+  "type": "cloud",
+  "website": "https://railway.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "A service with a volume."
+  }
+}
