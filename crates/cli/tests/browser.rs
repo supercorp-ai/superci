@@ -12847,7 +12847,10 @@ mod gitlab_in_browser {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             std::thread::sleep(std::time::Duration::from_secs(4));
-            if words(&part(&link, "/?p=jobs&fragment=1").1).contains("test 2") { break }
+            // (The run's page is drawn from the control plane's latest reading, which may come a few seconds
+            // after the jobs list, asked of it directly, shows the job.)
+            if words(&part(&link, "/?p=jobs&fragment=1").1).contains("test 2")
+                && words(&part(&link, &format!("/?p=run&repo=acme/app&id={pipeline}&attempt=0&fragment=1")).1).contains("Jobs on SuperCI 2") { break }
             assert!(std::time::Instant::now() < end, "the running job not shown");
         }
         let (_, page) = part(&link, &format!("/?p=run&repo=acme/app&id={pipeline}&attempt=0&fragment=1"));
