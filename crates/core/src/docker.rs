@@ -122,6 +122,9 @@ const FULL_IMAGE: &str = r#"full_image() {
     sudo mount -t squashfs -o loop,ro $img/file/* $img/lower || { why="it could not be mounted"; return 1; }
     dev=$(findmnt -n -o SOURCE $img/lower 2>/dev/null); [ -n "$dev" ] && echo 4096 | sudo tee /sys/block/${dev##*/}/queue/read_ahead_kb >/dev/null 2>&1
     sudo mount -t overlay overlay -o lowerdir=$img/lower,upperdir=$img/up,workdir=$img/work $root || { why="its writable layer could not be made"; return 1; }
+    # (Its top root's and its home not writable by others, as on GitHub's runners: tools that keep a cache under it
+    # (SWC, Go, Nix) refuse one whose parents another user could replace.)
+    sudo chown 0:0 $root && sudo chmod 755 $root && { [ ! -d $root/home/runner ] || sudo chmod go-w $root/home/runner; }
     sudo mount -t proc proc $root/proc && sudo mount --rbind /sys $root/sys && sudo mount --rbind /dev $root/dev || { why="it could not be set up"; return 1; }
     sudo mkdir -p $root/var/lib/docker $root/opt/actions-runner
     sudo mount --bind $img/docker $root/var/lib/docker && sudo mount --bind ${SUPERCI_RUNNER_DIR:-/home/runner} $root/opt/actions-runner || { why="it could not be set up"; return 1; }
@@ -163,6 +166,9 @@ elif [ -n "$SUPERCI_CHECK" ]; then echo "$SUPERCI_CHECK" | base64 -d > /tmp/supe
 unset SUPERCI_CHECK
 printf '%s' "$SUPERCI_DOCKER" | sudo tee /usr/local/bin/docker >/dev/null && sudo chmod 755 /usr/local/bin/docker
 unset SUPERCI_DOCKER
+# (/ and the runner's home not writable by others, as on GitHub's runners: Cloudflare's / belongs to a user the image
+# does not have, and the home is open to all.)
+sudo chown 0:0 / >/dev/null 2>&1; sudo chmod go-w / /home/runner >/dev/null 2>&1 || :
 # (UTF-8 as on GitHub's runners, whose machines set it: a container starts with no locale, and Ruby, Python and
 # others then read files as ASCII. A step's own LANG or LC_ALL still wins.)
 export LANG="${LANG:-C.UTF-8}"

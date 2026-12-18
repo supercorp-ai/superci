@@ -10230,6 +10230,35 @@ fn a_failing_runner_that_takes_a_job_waiting_for_room_fails_it_and_its_own_job_g
     assert_eq!((job(&store, 2)["state"].as_str(), job(&store, 1)["fail_pending"].as_str()), (Some("failed"), Some("nowhere to run it")));
 }
 
+#[test]
+fn a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_job_a_machine() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
+    // Job 1's machine is up, its runner idle; job 2 waits for room. GitHub gives job 2 to job 1's runner, and says
+    // only that it ended (its beginning not told).
+    store.0.borrow_mut().insert("job:1".into(), serde_json::json!({ "job_id": 1, "run_id": 3, "repo": "acme/app", "state": "launched", "at_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": false,
+        "machine_id": "i-1", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-1", "label": "superci" }).to_string());
+    store.0.borrow_mut().insert("runner:r-1".into(), "1".into());
+    store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" }).to_string());
+    block_on(plane.handle(job_event("completed", 2, "acme/app", Some("r-1"))));
+    // Job 2 ran on job 1's machine and is over; job 1, still queued, has a machine asked for again.
+    assert_eq!((job(&store, 2)["state"].as_str(), job(&store, 2)["machine_id"].as_str()), (Some("done"), Some("i-1")), "{}", job(&store, 2));
+    let one = job(&store, 1);
+    assert!(["launching", "launched"].contains(&one["state"].as_str().unwrap()) && one["machine_id"] != "i-1", "{one}");
+    // A job that began on its own (told), or ran on its own runner: nothing moved.
+    store.0.borrow_mut().insert("job:5".into(), serde_json::json!({ "job_id": 5, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": true,
+        "machine_id": "i-5", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-5", "label": "superci" }).to_string());
+    store.0.borrow_mut().insert("runner:r-5".into(), "5".into());
+    store.0.borrow_mut().insert("job:6".into(), serde_json::json!({ "job_id": 6, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" }).to_string());
+    block_on(plane.handle(job_event("completed", 6, "acme/app", Some("r-5"))));
+    assert_eq!((job(&store, 5)["machine_id"].as_str(), job(&store, 6)["state"].as_str()), (Some("i-5"), Some("cancelled")));
+}
+
 /// GitLab answering for a token as told, one answer a call (`None`: the connection dropped); the rest of GitLab is
 /// `FakeClouds`'.
 #[derive(Default)]
@@ -11515,6 +11544,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         launchers_and_failing_runners_start_where_they_can_and_say_what_they_could_not,
         a_runs_repository_environment_and_signing_key_are_read_as_they_are_or_said,
         a_failing_runner_that_takes_a_job_waiting_for_room_fails_it_and_its_own_job_gets_a_failing_runner_again,
+        a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_job_a_machine,
         spot_pools_near_the_cheapest_in_any_region_are_asked_before_a_dearer_type_in_the_first,
         what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_status_says_the_newest_ten,
         the_newest_jobs_are_read_from_one_record_made_once_from_the_index,

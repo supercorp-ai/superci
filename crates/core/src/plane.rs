@@ -6996,6 +6996,14 @@ impl<'a> ControlPlane<'a> {
     async fn completed(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
         let (job_id, runner) = (ev.job_id, ev.runner_name.as_deref());
         if let Some(name) = runner.filter(|r| failing_runner(r)) { return self.failed_by_runner(name, job_id).await }
+        // A job still waiting for room that ran on another job's runner, its beginning never told (GitHub's events
+        // come in no set order, and a short job can end first): it takes that runner's machine now, as `started` does,
+        // so the job the runner was started for gets a machine again rather than being left queued with none.
+        if let Some(j) = self.by_runner(runner).await?.filter(|j| j.job_id != job_id) {
+            if get_json::<Job>(self.store, &format!("job:{job_id}")).await?.is_some_and(|o| o.state == "waiting" && !o.seen_in_progress) && !j.seen_in_progress {
+                self.started(plane_url, job_id, runner).await?;
+            }
+        }
         // (Only with a runner of this control plane's: with none, it is none below.)
         let mut on_anothers = None;
         if let (Some(name), Some(mut j)) = (runner, self.by_runner(runner).await?) {
