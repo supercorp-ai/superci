@@ -135,6 +135,12 @@
       "items": {
         "$ref": "#/$defs/limits"
       }
+    },
+    "cpu_units": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/cpu_unit"
+      }
     }
   },
   "$defs": {
@@ -448,6 +454,24 @@
         "by_label_only": {
           "type": "boolean",
           "description": "A job goes there only by naming its label: SuperCI never picks it for a size asked. Machines newly listed start so, until routing chooses among them."
+        },
+        "processor": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Its processor, where known: its model, and threads per physical core (1: each CPU a whole core; 2: pairs of hyperthreads).",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "threads_per_core": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "source": {
+              "type": "string",
+              "description": "Where it was read or measured, when not the offering's own source."
+            }
+          }
         }
       }
     },
@@ -711,6 +735,56 @@
         "source": {
           "type": "string",
           "description": "One of the file's sources, by its id."
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "cpu_unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "meter",
+        "cpus",
+        "from",
+        "source"
+      ],
+      "description": "What one unit of a CPU meter is: the CPUs a job sees for it (as nproc says), at least min_cpus; what the provider calls it in vCPUs; threads a physical core gives a job. Read from the provider, or measured (a source that is a job's run).",
+      "properties": {
+        "meter": {
+          "enum": [
+            "cpu",
+            "core"
+          ]
+        },
+        "cpus": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "min_cpus": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vcpus": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "threads_per_core": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "from": {
+          "$ref": "#/$defs/day"
+        },
+        "until": {
+          "$ref": "#/$defs/day"
+        },
+        "source": {
+          "type": "string"
         },
         "notes": {
           "type": "string"

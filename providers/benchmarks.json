@@ -3,7 +3,7 @@
   "at": "2026-12-18T02:16:57Z",
   "baseline": "github",
   "recent": 20,
-  "commit": "406dfb28c51b2b7b4963728894f0cb41a6aa57c0",
+  "commit": "a9c0f1a4fb688a915e31f55f98659bc234d2a3bd",
   "profiles": [
     {
       "profile": "avrea",
@@ -18,7 +18,11 @@
       "samples": 4,
       "queue_ms": 5000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 4585PX 16-Core Processor"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "blacksmith",
@@ -33,7 +37,12 @@
       "samples": 4,
       "queue_ms": 8000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC",
+        "Intel(R) Xeon(R) Processor"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "blacksmith-2",
@@ -48,7 +57,11 @@
       "samples": 4,
       "queue_ms": 8000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "celesto",
@@ -63,7 +76,11 @@
       "samples": 4,
       "queue_ms": 7500,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "celesto-memory",
@@ -78,7 +95,11 @@
       "samples": 4,
       "queue_ms": 8000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "github",
@@ -93,7 +114,14 @@
       "samples": 4,
       "queue_ms": 2000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 9V45 96-Core Processor",
+        "AMD EPYC 9V74 80-Core Processor",
+        "INTEL(R) XEON(R) PLATINUM 8573C",
+        "Intel(R) Xeon(R) 6975P-C"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "groundbox",
@@ -108,7 +136,11 @@
       "samples": 4,
       "queue_ms": 5000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "groundbox-2",
@@ -123,7 +155,11 @@
       "samples": 4,
       "queue_ms": 6000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "superci-aws",
@@ -138,7 +174,12 @@
       "samples": 4,
       "queue_ms": 18000,
       "failed": 0,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 9R14",
+        "Intel(R) Xeon(R) Platinum 8488C"
+      ],
+      "threads_per_core": null
     },
     {
       "profile": "superci-modal",
@@ -153,7 +194,9 @@
       "samples": 0,
       "queue_ms": 8000,
       "failed": 4,
-      "attempts": 4
+      "attempts": 4,
+      "cpu_models": [],
+      "threads_per_core": null
     }
   ]
 }

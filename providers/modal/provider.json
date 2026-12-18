@@ -8,6 +8,11 @@
     "prices-and-billing": {
       "url": "https://modal.com/pricing",
       "read_on": "2026-12-18"
+    },
+    "measured-cpus": {
+      "url": "https://github.com/future-framework/superci-own-rows/actions/runs/50212217578",
+      "read_on": "2026-12-18",
+      "quote": "Asked for 1, 2 and 4 cores, a sandbox showed 2, 2 and 4 CPUs (nproc), one thread a core; work in parallel scaled with them, not past them."
     }
   },
   "offerings": [],
@@ -190,6 +195,18 @@
       "from": "2026-12-01",
       "source": "prices-and-billing",
       "notes": "Starter's; Team's is $100 a month."
+    }
+  ],
+  "cpu_units": [
+    {
+      "meter": "core",
+      "cpus": 1,
+      "min_cpus": 2,
+      "vcpus": 2,
+      "threads_per_core": 1,
+      "from": "2026-12-18",
+      "source": "measured-cpus",
+      "notes": "Modal bills a core as two vCPUs, but a job sees one CPU a core (two at least): SuperCI asks for as many cores as the CPUs a job asks for. Measured on sandboxes; Functions taken as the same."
     }
   ]
 }

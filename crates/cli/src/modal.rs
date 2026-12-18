@@ -865,8 +865,8 @@ except Exception as e:
     say("probe dict left:", e)
 image = modal.Image.from_registry("ghcr.io/actions/actions-runner:latest").env({"RUNNER_ALLOW_RUNASROOT": "1"})
 t0 = time.time()
-# As the control plane starts one for a 1-CPU job: half a physical core, held to what it asks for.
-sb = modal.Sandbox.create("/home/runner/run.sh", "--jitconfig", os.environ["JIT"], app=app, image=image, workdir="/home/runner", cpu=(0.5, 0.5), memory=(2048, 2048), timeout=180)
+# As the control plane starts one for a 1-CPU job: one core (a job sees one CPU a core), held to what it asks for.
+sb = modal.Sandbox.create("/home/runner/run.sh", "--jitconfig", os.environ["JIT"], app=app, image=image, workdir="/home/runner", cpu=(1.0, 1.0), memory=(2048, 2048), timeout=180)
 say("BOUND started", sb.object_id)
 try:
     sb.wait(raise_on_termination=False)

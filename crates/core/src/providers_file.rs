@@ -18,7 +18,7 @@ pub const OSES: [&str; 3] = ["linux", "windows", "macos"];
 pub const ARCHES: [&str; 2] = ["x64", "arm64"];
 pub const IMAGES: [&str; 3] = ["ubuntu22", "ubuntu24", "ubuntu26"];
 /// What a price is counted by: a machine's time; the provider's own unit (GitLab's compute minutes, by each machine's
-/// `units_per_minute`); vCPUs, physical cores (Modal's: two vCPUs), memory (GB or GiB), disk, GPUs or public IPv4 addresses over time; data sent.
+/// `units_per_minute`); vCPUs, physical cores (Modal's: one CPU a job sees, two vCPUs as Modal bills them; see `CpuUnit`), memory (GB or GiB), disk, GPUs or public IPv4 addresses over time; data sent.
 pub const METERS: [&str; 10] = ["machine", "unit", "cpu", "core", "memory_gb", "memory_gib", "disk_gb", "gpu", "ipv4", "data_sent_gb"];
 /// Each what of a meter a price is for: once (a GB sent), or a second, minute, hour or month of it.
 pub const PERS: [&str; 5] = ["each", "second", "minute", "hour", "month"];
@@ -55,6 +55,37 @@ pub struct File {
     pub billing: Vec<Billing>,
     #[serde(default)] pub free: Vec<Free>,
     #[serde(default)] pub limits: Vec<Limits>,
+    /// What a unit of a CPU meter is, for a cloud priced by them (see `CpuUnit`).
+    #[serde(default)] pub cpu_units: Vec<CpuUnit>,
+}
+
+/// What one unit of a CPU meter (Modal's `core`, Cloudflare's `cpu`) is: the CPUs a job sees for it (SuperCI's `cpu`,
+/// as `nproc` says, the same everywhere), at least `min_cpus` whatever is asked; what the provider calls it in vCPUs;
+/// the threads a physical core gives a job. Read from the provider, or measured (a source that is a job's run).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CpuUnit {
+    pub meter: String,
+    pub cpus: f64,
+    #[serde(default)] pub min_cpus: Option<u32>,
+    #[serde(default)] pub vcpus: Option<f64>,
+    #[serde(default)] pub threads_per_core: Option<u32>,
+    #[serde(default, rename = "where")] pub at: Where,
+    pub from: String,
+    #[serde(default)] pub until: Option<String>,
+    pub source: String,
+    #[serde(default)] pub notes: Option<String>,
+}
+
+/// What a machine's processor is, where known: its model, and threads per physical core (1: each CPU a whole core;
+/// 2: pairs of hyperthreads).
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Processor {
+    #[serde(default)] pub model: Option<String>,
+    #[serde(default)] pub threads_per_core: Option<u32>,
+    /// Where it was read or measured, when not the offering's own source.
+    #[serde(default)] pub source: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -114,6 +145,8 @@ pub struct Offering {
     #[serde(default)] pub gpu: Option<String>,
     #[serde(default)] pub units_per_minute: Option<Units>,
     #[serde(default)] pub capabilities: Capabilities,
+    /// Its processor, where known.
+    #[serde(default)] pub processor: Processor,
     /// The machine the same label is in a public repository, when bigger (GitHub's Linux labels).
     #[serde(default)] pub in_public_repos: Option<Size>,
     /// A job goes there only by naming its label: SuperCI never picks it for a size asked (machines newly listed
@@ -436,6 +469,19 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         source(&l.source).map_err(on)?;
         days(&l.from, &l.until).map_err(on)?;
     }
+    for u in &f.cpu_units {
+        let on = |e: String| at(format!("cpu_units from {}: {e}", u.from));
+        if !["cpu", "core"].contains(&u.meter.as_str()) { return Err(on("meter is cpu or core".into())) }
+        let pos = |x: f64| x > 0.0 && x.is_finite();
+        if !pos(u.cpus) || u.vcpus.is_some_and(|v| !pos(v)) || u.min_cpus == Some(0) || u.threads_per_core == Some(0) { return Err(on("cpus, vcpus, min_cpus and threads_per_core are above 0".into())) }
+        check_where(&u.at).map_err(on)?;
+        source(&u.source).map_err(on)?;
+        days(&u.from, &u.until).map_err(on)?;
+    }
+    for o in &f.offerings {
+        if o.processor.threads_per_core == Some(0) { return Err(at(format!("offering {}: threads_per_core is above 0", o.id))) }
+        if let Some(s) = &o.processor.source { source(s).map_err(|e| at(format!("offering {}: {e}", o.id)))?; }
+    }
     if service && !f.limits.iter().any(|l| l.longest_job_minutes.is_some()) { return Err(at("a runner service says its longest_job_minutes in limits".into())) }
     if let Some(s) = f.sources.keys().find(|s| !used.contains(*s)) { return Err(at(format!("source {s:?} is named by no row"))) }
     match folder.logo.as_deref() { Some("logo.svg") | Some("logo.png") => {} l => return Err(at(format!("{}: its logo is logo.svg or logo.png beside it", l.unwrap_or("no logo")))) }
@@ -491,11 +537,12 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
             let (units, per_cpu) = match o.units_per_minute { Some(Units::PerCpu { per_cpu }) => (per_cpu, true), Some(Units::One(u)) => (u, false), None => (1.0, false) };
             let c = &o.capabilities;
             format!("Machine {{ id: {}, label: {}, aliases: &[{}], os: {}, arch: {}, ubuntu: {}, cpu: {}, ram_gb: {ram}, sizes: {}, disk_gb: {}, gpu: {}, factor: {units:?}, factor_per_cpu: {per_cpu}, \
-                caps: Capabilities {{ nested_virt: {}, docker: {}, sudo: {}, ipv6: {}, fixed_outbound_address: {}, macos: {}, xcode: &[{}] }}, public: {}, by_label_only: {}, from_ms: {}, until_ms: {} }}",
+                caps: Capabilities {{ nested_virt: {}, docker: {}, sudo: {}, ipv6: {}, fixed_outbound_address: {}, macos: {}, xcode: &[{}] }}, public: {}, by_label_only: {}, from_ms: {}, until_ms: {}, model: {}, threads_per_core: {} }}",
                 s(&o.id), s(o.label.as_deref().unwrap_or("")), list(&o.aliases, |a| s(a)), s(&o.os), s(&o.arch), s(o.image.as_deref().unwrap_or("")), sizes[0],
                 if matches!(o.cpu, Amount::One(_)) { "Sizes::One".to_string() } else { format!("Sizes::Choose {{ cpu: &[{}], ram_gb_per_cpu: ({lo:?}, {hi:?}) }}", list(&sizes, |c| c.to_string())) },
                 opt_n(o.disk_gb), opt(&o.gpu), opt_n(c.nested_virt), opt_n(c.docker), opt_n(c.sudo), opt_n(c.ipv6), opt_n(c.fixed_outbound_address), opt(&c.macos), list(&c.xcode, |x| s(x)),
-                o.in_public_repos.map_or("None".into(), |p| format!("Some(({}, {}))", p.cpu, p.ram_gb)), o.by_label_only, day_ms(&o.from).unwrap_or(0), day(&o.until))
+                o.in_public_repos.map_or("None".into(), |p| format!("Some(({}, {}))", p.cpu, p.ram_gb)), o.by_label_only, day_ms(&o.from).unwrap_or(0), day(&o.until),
+                opt(&o.processor.model), opt_n(o.processor.threads_per_core))
         });
         let prices = list(&f.prices, |p| format!("Price {{ at: {}, meter: Meter::{}, per: Per::{}, amount: {}, currency: {}, live: {}, from_ms: {}, until_ms: {}, source: {} }}",
             where_rust(&p.at), camel(&p.meter), camel(&p.per), p.amount.as_deref().map_or(0, |a| nano(a).unwrap_or(0)), s(p.currency.as_deref().unwrap_or("USD")), opt(&p.live),
@@ -519,12 +566,14 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
         });
         let limits = list(&f.limits, |l| format!("Limits {{ longest_job_minutes: {}, concurrent_jobs: {}, concurrent_cpus: {}, at: {}, from_ms: {}, until_ms: {}, source: {} }}",
             opt_n(l.longest_job_minutes), opt_n(l.concurrent_jobs), opt_n(l.concurrent_cpus), where_rust(&l.at), day_ms(&l.from).unwrap_or(0), day(&l.until), s(&l.source)));
+        let cpu_units = list(&f.cpu_units, |u| format!("CpuUnit {{ meter: Meter::{}, cpus: {:?}, min_cpus: {}, vcpus: {}, threads_per_core: {}, at: {}, from_ms: {}, until_ms: {}, source: {} }}",
+            camel(&u.meter), u.cpus, opt_n(u.min_cpus), u.vcpus.map_or("None".into(), |v| format!("Some({v:?})")), opt_n(u.threads_per_core), where_rust(&u.at), day_ms(&u.from).unwrap_or(0), day(&u.until), s(&u.source)));
         let sources = f.sources.iter().map(|(id, x)| format!("Source {{ id: {}, url: {}, read_on: {}, quote: {} }}", s(id), s(&x.url), s(&x.read_on), opt(&x.quote))).collect::<Vec<_>>().join(", ");
         let regions = list(&f.regions, |r| format!("Region {{ id: {}, name: {}, country: {} }}", s(&r.id), s(&r.name), opt(&r.country)));
         let logo = logo.as_deref().map_or("None".into(), |l| format!("Some(({}, include_bytes!(concat!(env!(\"SUPERCI_PROVIDERS_DIR\"), \"/{}/{l}\"))))",
             s(if l.ends_with(".svg") { "image/svg+xml" } else { "image/png" }), f.id));
         let cap = match f.spend_cap.as_deref() { Some("provider-budget") => "Cap::Budget", Some("superci-counts") => "Cap::Counted", _ => "Cap::StopsItself" };
-        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}] }}",
+        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}] }}",
             s(&f.id), s(&f.name), camel(&f.kind), s(&f.website), opt(&f.notes), opt(&f.github_app), f.runs_from_a_computer)
     };
     let (services, others): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.0.kind == "runner-service");
@@ -545,6 +594,8 @@ pub struct Benchmarks { pub schema: u32, pub at: String, pub baseline: String, p
 pub struct Profile {
     pub profile: String, pub provider: String, pub label: String, pub cores: u32, pub ram_gib: u32, pub arch: String,
     pub speed: Option<f64>, pub workloads: u32, pub spread: Option<f64>, pub samples: u32, pub queue_ms: Option<u64>, pub failed: u32, pub attempts: u32,
+    /// The processors its recent runs had, and threads per physical core when they all said the same.
+    #[serde(default)] pub cpu_models: Vec<String>, #[serde(default)] pub threads_per_core: Option<u32>,
 }
 
 /// The benchmarks' file checked (its providers among `ids`) and written as Rust statics.
@@ -559,8 +610,8 @@ pub fn benchmarks_rust(text: &str, ids: &[&str]) -> Result<String, String> {
         if p.samples > p.attempts || p.failed > p.attempts { return Err(format!("benchmarks.json: {} has more samples or failures than attempts", p.profile)) }
         let Some(speed) = p.speed else { continue };
         if !(speed > 0.0 && speed.is_finite()) { return Err(format!("benchmarks.json: {}'s speed is above 0", p.profile)) }
-        rows.push(format!("Speed {{ provider: {}, label: {}, cpu: {}, ram_gb: {}, arch: {}, speed: {speed:?}, workloads: {}, spread: {}, samples: {}, queue_ms: {}, failed: {}, attempts: {} }}",
-            s(&p.provider), s(&p.label), p.cores, p.ram_gib, s(&p.arch), p.workloads, p.spread.map_or("None".into(), |x| format!("Some({x:?})")), p.samples, opt_n(p.queue_ms), p.failed, p.attempts));
+        rows.push(format!("Speed {{ provider: {}, label: {}, cpu: {}, ram_gb: {}, arch: {}, speed: {speed:?}, workloads: {}, spread: {}, samples: {}, queue_ms: {}, failed: {}, attempts: {}, cpu_models: &[{}], threads_per_core: {} }}",
+            s(&p.provider), s(&p.label), p.cores, p.ram_gib, s(&p.arch), p.workloads, p.spread.map_or("None".into(), |x| format!("Some({x:?})")), p.samples, opt_n(p.queue_ms), p.failed, p.attempts, list(&p.cpu_models, |m| s(m)), opt_n(p.threads_per_core)));
     }
     Ok(format!("pub static SPEEDS: [Speed; {}] = [
     {}
@@ -631,6 +682,13 @@ mod tests {
         let f = read(&folder(&service()), &eur()).unwrap();
         assert_eq!((f.id.as_str(), f.offerings.len(), f.prices.len()), ("acme", 2, 3));
         // A cloud needs no app, offerings or limits; GitHub no app; a code host's Linux machines no image.
+        // A CPU unit and a processor, whole: built in.
+        let mut whole = service();
+        whole["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "min_cpus": 2, "vcpus": 2, "threads_per_core": 1, "where": { "product": "sandbox" }, "from": "2026-12-01", "source": "pricing", "notes": "measured" }]);
+        whole["offerings"][0]["processor"] = json!({ "model": "AMD EPYC 9R45", "threads_per_core": 1, "source": "pricing" });
+        let read_whole = read(&folder(&whole), &eur()).unwrap();
+        let built = rust(&[(read_whole, None)], &Currencies { schema: None, currencies: BTreeMap::new() });
+        assert!(built.contains("cpu_units: &[CpuUnit { meter: Meter::Core, cpus: 1.0, min_cpus: Some(2), vcpus: Some(2.0), threads_per_core: Some(1),") && built.contains("model: Some(\"AMD EPYC 9R45\"), threads_per_core: Some(1) }"), "{built}");
         let cloud = spoiled(|f| { f["type"] = json!("cloud"); for k in ["github_app", "spend_cap", "limits"] { f.as_object_mut().unwrap().remove(k); } f["offerings"][0].as_object_mut().unwrap().remove("image"); });
         assert_eq!(cloud, "");
         let mut github = service();
@@ -749,6 +807,19 @@ mod tests {
             (Box::new(|f| f["limits"][0]["source"] = json!("nowhere")), "is none of its sources"),
             (Box::new(|f| f["limits"][0]["from"] = json!("then")), "is not a day"),
             (Box::new(|f| { f["limits"][0].as_object_mut().unwrap().remove("longest_job_minutes"); }), "longest_job_minutes"),
+            // What a CPU unit is, and a machine's processor.
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "gpu", "cpus": 1, "from": "2026-12-01", "source": "pricing" }])), "meter is cpu or core"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 0, "from": "2026-12-01", "source": "pricing" }])), "above 0"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "vcpus": -2, "from": "2026-12-01", "source": "pricing" }])), "above 0"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "min_cpus": 0, "from": "2026-12-01", "source": "pricing" }])), "above 0"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "threads_per_core": 0, "from": "2026-12-01", "source": "pricing" }])), "above 0"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "where": { "repos": "secret" }, "from": "2026-12-01", "source": "pricing" }])), "where: repos"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "from": "2026-12-01", "source": "nowhere" }])), "is none of its sources"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "from": "later" }])), "source"),
+            (Box::new(|f| f["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "from": "later", "source": "pricing" }])), "is not a day"),
+            (Box::new(|f| f["offerings"][0]["processor"] = json!({ "threads_per_core": 0 })), "threads_per_core is above 0"),
+            (Box::new(|f| f["offerings"][0]["processor"] = json!({ "threads_per_core": 2, "source": "nowhere" })), "is none of its sources"),
+            (Box::new(|f| f["offerings"][0]["processor"] = json!({ "cores": 2 })), "unknown field"),
         ];
         for (i, (change, want)) in cases.iter().enumerate() { let got = spoiled(change); assert!(got.contains(want), "case {i}: {got:?} wants {want:?}") }
         assert!(read(&Folder { logo: Some("logo.gif".into()), ..folder(&service()) }, &eur()).unwrap_err().contains("logo.svg or logo.png beside it"));
@@ -844,6 +915,8 @@ mod tests {
         assert!(rust.contains("pub static SPEEDS: [Speed; 1]") && rust.contains("speed: 1.5, workloads: 4, spread: Some(0.1), samples: 4, queue_ms: Some(5000)"), "{rust}");
         assert!(rust.contains(&format!("pub static BENCHMARKS: Benchmarks = Benchmarks {{ at: \"2026-12-15T21:26:22Z\", baseline: \"github\", commit: \"{commit}\", recent: 20 }}")), "{rust}");
         let no_spread = benchmarks_rust(&file(vec![profile(json!({ "spread": null }))], json!({})), &["acme"]).unwrap();
+        let cpus = benchmarks_rust(&file(vec![profile(json!({ "cpu_models": ["AMD EPYC 9R45"], "threads_per_core": 1 }))], json!({})), &["acme"]).unwrap();
+        assert!(cpus.contains("cpu_models: &[\"AMD EPYC 9R45\"], threads_per_core: Some(1) }") && rust.contains("cpu_models: &[], threads_per_core: None }"), "{cpus}");
         assert!(no_spread.contains("spread: None"), "{no_spread}");
         for (f, said) in [
             (String::from("{"), "benchmarks.json: EOF"),

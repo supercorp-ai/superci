@@ -1882,6 +1882,10 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap()["gpu"], "T4", "any GPU: the least costly");
     let price = job(&store, 1)["usd_per_hour"].as_f64().unwrap();
     assert!((price - superci_core::plane::modal_usd_per_hour(2, 8, 0) - 0.54).abs() < 1e-6, "{price}");
+    // A 2-CPU sandbox: two of Modal's cores (a job sees one CPU a core), priced as two, and 8 GiB.
+    let body = serde_json::from_str::<serde_json::Value>(&launch.2).unwrap();
+    assert_eq!((body["cpu"].as_u64(), body["cores"].as_f64()), (Some(2), Some(2.0)), "{body}");
+    assert!((superci_core::plane::modal_usd_per_hour(2, 8, 0) - (2.0 * 0.00003942 + 8.0 * 0.00000667) * 3600.0).abs() < 1e-9);
 }
 
 #[test]

@@ -853,8 +853,8 @@ pub fn cloudflare_waiting_usd_per_hour(size: Size, at_ms: u64) -> f64 {
 /// so this one is SuperCI's).
 pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 
-/// A Modal sandbox of `cpu` vCPUs (half as many of Modal's physical cores) and `ram_gb`, per hour, at Modal's sandbox
-/// rates (held to its size, it is billed exactly that).
+/// A Modal sandbox of `cpu` CPUs (as a job sees them: so many of Modal's cores, see `modal_cores`) and `ram_gb`, per
+/// hour, at Modal's sandbox rates (held to its size, it is billed exactly that).
 pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
     modal_product_usd_per_hour("sandbox", cpu, ram_gb, at_ms)
 }
@@ -862,10 +862,16 @@ pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
 pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
     modal_product_usd_per_hour("functions", cpu, ram_gb, at_ms)
 }
-/// A Modal sandbox's or Function's CPUs (half as many physical cores) and memory, per hour.
+/// A Modal sandbox's or Function's CPUs (its cores) and memory, per hour.
 fn modal_product_usd_per_hour(product: &str, cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
     let c = Ctx::product(product);
-    cpu as f64 / 2.0 * rate("modal", Meter::Core, &c, Per::Hour, at_ms) + ram_gb as f64 * rate("modal", Meter::MemoryGib, &c, Per::Hour, at_ms)
+    modal_cores(product, cpu, at_ms) * rate("modal", Meter::Core, &c, Per::Hour, at_ms) + ram_gb as f64 * rate("modal", Meter::MemoryGib, &c, Per::Hour, at_ms)
+}
+
+/// The cores Modal is asked for so that a job sees `cpu` CPUs, from what its provider file says a core is (measured:
+/// one CPU a core; Modal bills one as two vCPUs).
+pub fn modal_cores(product: &str, cpu: u32, at_ms: u64) -> f64 {
+    crate::catalog::named("modal").units_for(Meter::Core, cpu, &Ctx::product(product), at_ms)
 }
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
@@ -5463,7 +5469,7 @@ impl<'a> ControlPlane<'a> {
                                                 let function = self.config.records.modal_function(&place);
                         job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_price(size, function, now) });
                         if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
-                        let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
+                        let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "cores": modal_cores(if function { "functions" } else { "sandbox" }, size.cpu, now), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
                         // As a Function: with the link it says a preemption with.
                         job.notice = function.then(|| crate::crypto::random_token(18));
                         if let Some(t) = &job.notice { body["function"] = true.into(); body["notice"] = format!("{plane_url}/interrupted?runner={name}&t={t}").into() }

@@ -93,6 +93,11 @@
     "spot-prices": {
       "url": "https://aws.amazon.com/ec2/spot/pricing/",
       "read_on": "2026-10-12"
+    },
+    "measured-cpus": {
+      "url": "https://github.com/future-framework/superci-own-rows/actions/runs/50212217578",
+      "read_on": "2026-12-18",
+      "quote": "A 4-CPU m8a machine: AMD EPYC 9R45, 1 thread per core, 4 cores."
     }
   },
   "offerings": [
@@ -103,7 +108,12 @@
       "cpu": 2,
       "ram_gb": 8,
       "source": "on-demand-price-list",
-      "from": "2026-10-12"
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.large-windows",
@@ -113,7 +123,12 @@
       "ram_gb": 8,
       "source": "on-demand-price-list",
       "from": "2026-10-12",
-      "notes": "Its Windows licence included."
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.xlarge",
@@ -122,7 +137,12 @@
       "cpu": 4,
       "ram_gb": 16,
       "source": "on-demand-price-list",
-      "from": "2026-10-12"
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.xlarge-windows",
@@ -132,7 +152,12 @@
       "ram_gb": 16,
       "source": "on-demand-price-list",
       "from": "2026-10-12",
-      "notes": "Its Windows licence included."
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.2xlarge",
@@ -141,7 +166,12 @@
       "cpu": 8,
       "ram_gb": 32,
       "source": "on-demand-price-list",
-      "from": "2026-10-12"
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.2xlarge-windows",
@@ -151,7 +181,12 @@
       "ram_gb": 32,
       "source": "on-demand-price-list",
       "from": "2026-10-12",
-      "notes": "Its Windows licence included."
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.4xlarge",
@@ -160,7 +195,12 @@
       "cpu": 16,
       "ram_gb": 64,
       "source": "on-demand-price-list",
-      "from": "2026-10-12"
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.4xlarge-windows",
@@ -170,7 +210,12 @@
       "ram_gb": 64,
       "source": "on-demand-price-list",
       "from": "2026-10-12",
-      "notes": "Its Windows licence included."
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.8xlarge",
@@ -179,7 +224,12 @@
       "cpu": 32,
       "ram_gb": 128,
       "source": "on-demand-price-list",
-      "from": "2026-10-12"
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8a.8xlarge-windows",
@@ -189,7 +239,12 @@
       "ram_gb": 128,
       "source": "on-demand-price-list",
       "from": "2026-10-12",
-      "notes": "Its Windows licence included."
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
     },
     {
       "id": "m8g.large",

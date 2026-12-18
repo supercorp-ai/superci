@@ -152,7 +152,13 @@ pub struct Machine {
     pub factor: f64, pub factor_per_cpu: bool, pub caps: Capabilities, pub public: Option<(u32, u32)>,
     /// Reached only by naming its label, never picked for a size asked.
     pub by_label_only: bool, pub from_ms: u64, pub until_ms: Option<u64>,
+    /// Its processor's model, and threads per physical core, where known (see `providers_file::Processor`).
+    pub model: Option<&'static str>, pub threads_per_core: Option<u32>,
 }
+
+/// What one unit of a CPU meter is (see `providers_file::CpuUnit`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CpuUnit { pub meter: Meter, pub cpus: f64, pub min_cpus: Option<u32>, pub vcpus: Option<f64>, pub threads_per_core: Option<u32>, pub at: Where, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Price { pub at: Where, pub meter: Meter, pub per: Per, pub amount: Nano, pub currency: &'static str, pub live: Option<&'static str>, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
@@ -178,7 +184,7 @@ pub struct Limits { pub longest_job_minutes: Option<u32>, pub concurrent_jobs: O
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rate { pub usd: Nano, pub from_ms: u64, pub until_ms: Option<u64> }
 
-dated!(Price, Billing, FreeRow, Limits);
+dated!(Price, Billing, FreeRow, Limits, CpuUnit);
 
 #[derive(Debug, PartialEq)]
 pub struct Provider {
@@ -202,13 +208,15 @@ pub struct Provider {
     pub billing: &'static [Billing],
     pub free: &'static [FreeRow],
     pub limits: &'static [Limits],
+    /// What a unit of each CPU meter is, for a cloud priced by them.
+    pub cpu_units: &'static [CpuUnit],
 }
 
 /// A benchmark profile: a provider's machine by its label, and how it ran the standard workloads (superci-benchmarks):
 /// its speed against the baseline (GitHub's runner: 1), the spread of its times (standard deviation of log time), its
 /// median wait for a machine, and its recent failures.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Speed { pub provider: &'static str, pub label: &'static str, pub cpu: u32, pub ram_gb: u32, pub arch: &'static str, pub speed: f64, pub workloads: u32, pub spread: Option<f64>, pub samples: u32, pub queue_ms: Option<u64>, pub failed: u32, pub attempts: u32 }
+pub struct Speed { pub provider: &'static str, pub label: &'static str, pub cpu: u32, pub ram_gb: u32, pub arch: &'static str, pub speed: f64, pub workloads: u32, pub spread: Option<f64>, pub samples: u32, pub queue_ms: Option<u64>, pub failed: u32, pub attempts: u32, pub cpu_models: &'static [&'static str], pub threads_per_core: Option<u32> }
 /// Which benchmarks the speeds are: when the latest round ran, its baseline, and the benchmarks' commit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Benchmarks { pub at: &'static str, pub baseline: &'static str, pub commit: &'static str, pub recent: u32 }
@@ -311,6 +319,11 @@ impl Provider {
     /// The free amount's row at a time, for how it resets and whose it is.
     pub fn free_row(&'static self, c: &Ctx, at_ms: u64) -> Option<&'static FreeRow> { pick(self.free.iter(), c, at_ms) }
     /// The longest a job may run there at a time, in minutes (none said: none).
+    /// How many units of a CPU meter give a job `cpu` CPUs, as it sees them, at a time (none said: one a CPU).
+    pub fn units_for(&'static self, meter: Meter, cpu: u32, c: &Ctx, at_ms: u64) -> f64 {
+        let per = pick(self.cpu_units.iter().filter(|u| u.meter == meter), c, at_ms).map_or(1.0, |u| u.cpus);
+        cpu as f64 / per
+    }
     pub fn longest_min(&'static self, at_ms: u64) -> u32 { pick(self.limits.iter().filter(|l| l.longest_job_minutes.is_some()), &Ctx::default(), at_ms).and_then(|l| l.longest_job_minutes).unwrap_or(0) }
     /// Usage of a meter included each month (what of it, how much), when its free amount includes some.
     pub fn included(&'static self, meter: Meter, at_ms: u64) -> Option<(Per, Nano)> {
@@ -341,7 +354,7 @@ mod tests {
     const W: Where = Where { offering: None, os: None, arch: None, cpu: None, region: None, plan: None, repos: None, gpu: None, product: None, capacity: None, accounts_from_ms: None, accounts_before_ms: None };
     const CAPS: Capabilities = Capabilities { nested_virt: None, docker: None, sudo: None, ipv6: None, fixed_outbound_address: None, macos: None, xcode: &[] };
     const M: Machine = Machine { id: "m", label: "m-2", aliases: &["m-old"], os: "linux", arch: "x64", ubuntu: "ubuntu24", cpu: 2, ram_gb: 8, sizes: Sizes::One, disk_gb: None, gpu: None,
-        factor: 1.0, factor_per_cpu: false, caps: CAPS, public: None, by_label_only: false, from_ms: 0, until_ms: Some(1000) };
+        factor: 1.0, factor_per_cpu: false, caps: CAPS, public: None, by_label_only: false, from_ms: 0, until_ms: Some(1000), model: None, threads_per_core: None };
     const ANY: Machine = Machine { id: "any", label: "any-{cpu}x{ram_gb}", sizes: Sizes::Choose { cpu: &[2, 4, 8], ram_gb_per_cpu: (2.0, 4.0) }, factor: 0.5, factor_per_cpu: true, gpu: Some("t4"), until_ms: None, ..M };
     const fn price(at: Where, amount: Nano, from_ms: u64, until_ms: Option<u64>) -> Price { Price { at, meter: Meter::Machine, per: Per::Minute, amount, currency: "USD", live: None, from_ms, until_ms, source: "s" } }
 
@@ -363,6 +376,14 @@ mod tests {
         assert_eq!([speed_of("blacksmith", "x64", 3).map(|s| s.cpu), speed_of("blacksmith", "x64", 64).map(|s| s.cpu), speed_of("blacksmith", "x64", 1).map(|s| s.cpu)], [Some(2), Some(4), Some(2)]);
         // (SuperCI's own rows too, where measured: AWS spot at 4 CPUs; Modal's not yet, its machine showing 2.)
         assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4).map(|s| s.cpu), speed_of("modal", "x64", 4)), (None, Some(4), None));
+        // What a CPU is: on Modal, one core a CPU as a job sees them (measured); elsewhere one unit a CPU. AWS's m8a
+        // machines, a whole core each.
+        let now = 1_797_552_000_000;
+        assert_eq!((named("modal").units_for(Meter::Core, 4, &Ctx::product("sandbox"), now), named("cloudflare").units_for(Meter::Cpu, 4, &Ctx::default(), now)), (4.0, 4.0));
+        let m8a = named("aws").machines.iter().find(|m| m.id == "m8a.xlarge").unwrap();
+        assert_eq!((m8a.model, m8a.threads_per_core), (Some("AMD EPYC 9R45"), Some(1)));
+        // The benchmarks say the processors a row's runs had: AWS's spot row, more than one family.
+        assert!(speed_of("aws", "x64", 4).is_some_and(|s| s.cpu_models.len() > 1 && s.threads_per_core.is_none()));
         // Each has its logo, and names its sources.
         for p in RUNNER_SERVICES.iter().chain(OTHERS.iter()) { assert!(p.logo.is_some() && !p.sources.is_empty() && p.website.starts_with("https://"), "{}", p.word) }
         assert_eq!((named("aws").kind, named("gitlab").kind, named("github").app, named("aws").regions.len()), (Kind::Cloud, Kind::CodeHost, None, 13));
@@ -438,7 +459,7 @@ mod tests {
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
         static BARE: Provider = Provider { word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
-            machines: &[M], prices: &[], billing: &[], free: &[], limits: &[] };
+            machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[] };
         assert_eq!((BARE.machine_usd(&M, 2, 0), BARE.billing(Meter::Machine, &Ctx::default(), 0).basis, BARE.sized_usd("linux", "x64", 2, 0)), (0, Basis::Assumed, 0));
         static ODD: Provider = Provider { word: "odd", machines: &[Machine { sizes: Sizes::Choose { cpu: &[], ram_gb_per_cpu: (1.0, 1.0) }, ..M }],
             prices: &[Price { per: Per::Hour, ..price(W, 120, 0, None) }, Price { meter: Meter::Unit, per: Per::Each, ..price(W, 10, 0, None) }], ..BARE };
