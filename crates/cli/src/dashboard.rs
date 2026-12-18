@@ -3108,7 +3108,7 @@ impl Dashboard {
                     wait_online(&url);
                     Ok(Plane::Modal { workspace: session.workspace.clone(), url, plane_id, label })
                 });
-                Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { "/?p=planes" }))
+                Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { DEPLOYMENTS }))
             }
             // An AWS control plane whose AWS runners were removed: its role gets the machines' policy again, its network
             // is made, and it starts machines again.
@@ -3440,7 +3440,7 @@ impl Dashboard {
                     wait_online(&deployed.url);
                     Ok(Plane::Cloudflare { account_id, account_name, script, url: deployed.url, plane_id: deployed.plane_id, label })
                 });
-                Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { "/?p=planes" }))
+                Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { DEPLOYMENTS }))
             }
             ("POST", "/plane/aws") => {
                 if self.deploy_running() { return Ok(Response::redirect("/?p=plane")) }
@@ -3478,7 +3478,7 @@ impl Dashboard {
                     wait_online(&deployed.url);
                     Ok(Plane::Aws { account_id, region, url: deployed.url, plane_id, label })
                 });
-                Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { "/?p=planes" }))
+                Ok(Response::redirect(if self.planes.is_empty() { "/?p=plane" } else { DEPLOYMENTS }))
             }
             // The image jobs run on (or the kind named), copied into a region of the account in hand that lacks it (see
             // `aws::copy_image_into`).
@@ -3500,7 +3500,7 @@ impl Dashboard {
                 if field("newer") == "1" {
                     if let Some(b) = self.aws_behind.get_mut(&account).and_then(|b| b.iter_mut().find(|b| b.0 == region)) { b.3 = true }
                     if let Some((at, _)) = self.aws_looks.get_mut(&account) { *at = 0 }
-                    return Ok(Response::redirect("/?p=planes#aws-account"))
+                    return Ok(Response::redirect("/?p=provider&id=aws#aws-account"))
                 }
                 let copying = self.aws_copying.entry(account.clone()).or_default();
                 if !copying.contains(&region) { copying.push(region) }
@@ -3541,7 +3541,7 @@ impl Dashboard {
             // GitHub's App and GitLab's webhooks at itself. Until that switch nothing changes for jobs; after it, none is
             // lost; nothing is removed from the old one.
             ("POST", "/plane/move") => {
-                if lock(&self.moving).as_ref().is_some_and(|m| m.result.is_none()) { return Ok(Response::redirect("/?p=planes")) }
+                if lock(&self.moving).as_ref().is_some_and(|m| m.result.is_none()) { return Ok(Response::redirect(DEPLOYMENTS)) }
                 let to = self.planes.iter().find(|p| p.plane_id() == field("plane")).cloned().ok_or("That control plane is not known here")?;
                 let key = self.status_key.clone();
                 // A switch that did not finish (the old one passes jobs on meanwhile): finish it.
@@ -3550,11 +3550,11 @@ impl Dashboard {
                         cloudflare::plane_post(to.url(), &key, "/move/claim", &serde_json::json!({ "from": old.url() }))
                             .map_err(|e| format!("The new control plane could not take GitHub over yet ({e}). Jobs still reach it through the old one; try again in a minute."))?;
                         if let Some(m) = lock(&self.moving).as_mut() { m.result = Some(Ok(vec![])); m.ended_ms = now_ms() }
-                        return Ok(Response::redirect("/?p=planes"))
+                        return Ok(Response::redirect(DEPLOYMENTS))
                     }
                 }
                 let from = self.plane()?;
-                if to.plane_id() == from.plane_id() { return Ok(Response::redirect("/?p=planes")) }
+                if to.plane_id() == from.plane_id() { return Ok(Response::redirect(DEPLOYMENTS)) }
                 let (from_view, to_view) = (view::plane_view(&from, Some(&key)), view::plane_view(&to, Some(&key)));
                 // Only to a control plane that serves nothing yet, or back to the one this one moved from: a move
                 // replaces the target's GitHub App and settings, and one that has its own is another CI.
@@ -3595,7 +3595,7 @@ impl Dashboard {
                     let m = m.as_mut().expect("a move under way");
                     (m.result, m.ended_ms) = (Some(result), now_ms());
                 });
-                Ok(Response::redirect("/?p=planes"))
+                Ok(Response::redirect(DEPLOYMENTS))
             }
             // Deleting a control plane not in use (never the one in use; never one a move is under way to).
             ("POST", "/plane/delete") => {
@@ -3615,12 +3615,12 @@ impl Dashboard {
                 if running > 0 { return Ok(message(409, &format!("{running} job{} still running there", if running == 1 { " is" } else { "s are" }), "Delete it when they finish.")) }
                 let left = self.delete_plane(&plane, &status)?;
                 self.flash = Some(format!("Deleted {}.{}", plane.place(), left.iter().map(|l| format!(" Left: {l}")).collect::<String>()));
-                Ok(Response::redirect("/?p=planes"))
+                Ok(Response::redirect(DEPLOYMENTS))
             }
             // A CI found in the signed-in clouds, taken as this workspace's: only while it has none (a workspace looks
             // after one CI; another is a workspace of its own). Its key is written into it as for any control plane.
             ("POST", "/plane/join") => match self.join(&field("plane")) {
-                Ok(said) => { self.flash = Some(said); Ok(Response::redirect("/?p=planes")) }
+                Ok(said) => { self.flash = Some(said); Ok(Response::redirect(DEPLOYMENTS)) }
                 Err((status, title)) => Ok(message(status, &title, "Nothing has changed.")),
             },
             // Stopping SuperCI: GitHub and GitLab stop sending jobs, then the control plane is deleted with what was
@@ -4291,7 +4291,7 @@ impl Dashboard {
                 let _ = cloudflare::plane_post(plane.url(), &self.status_key, "/permissions/given", &serde_json::json!({ "cloud": "aws" }));
                 lock(&self.aws_missing).insert(id, (Ok(vec![]), now_ms()));
                 self.views = None;
-                Ok(Response::redirect("/?p=planes#permissions"))
+                Ok(Response::redirect("/?p=planes&inspect=permissions#permissions"))
             }
             ("POST", "/routing") => {
                 let plane = self.plane()?;
@@ -5671,7 +5671,10 @@ impl Dashboard {
         let st = v.status.clone().unwrap_or_default();
         let facts = match provider.as_str() {
             // (A further AWS account: what AWS allows is asked of the one signed in alone.)
-            "aws" => if word == "aws" { self.aws_account_said(Some(v), true) } else { String::new() },
+            "aws" => if word == "aws" { self.aws_account_said(Some(v), true) } else {
+                // (A further account: which one, and its regions.)
+                format!(r#"<div class="qsecs">{}</div>"#, folded_fact("Account", &esc(sub.trim_start_matches("Account ")), "", ""))
+            },
             "cloudflare" => {
                 let at = st["cloudflare_location"].as_str().unwrap_or("enam");
                 let place = CF_LOCATIONS.iter().find(|(k, _)| *k == at).map_or(at.to_string(), |(_, n)| n.to_string());
@@ -6889,7 +6892,8 @@ jobs:
     /// Moving the control plane, as its own page: from where to where, what moves (and what needs a sign-in first,
     /// what stays), then Move.
     fn move_page(&self, views: &[PlaneView]) -> String {
-        let crumb = format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=planes">{}Control plane</a></div>"#, superci_core::icons::icon("ArrowLeft", false));
+        // (Back to Deployments, where Move here was.)
+        let crumb = format!(r#"<div class="bar crumbs"><a class="crumb" href="{DEPLOYMENTS}">{}Deployments</a></div>"#, superci_core::icons::icon("ArrowLeft", false));
         let to_id = lock(&MOVE_TO).clone();
         let used = view::in_use(views);
         let (Some(from), Some(to)) = (views.get(used), views.iter().enumerate().find(|(i, v)| *i != used && v.plane.plane_id() == to_id).map(|(_, v)| v)) else {
@@ -7452,6 +7456,10 @@ fn skeleton(section: &str, title: &str) -> String {
 fn empty_state(icon_svg: &str, title: &str, text: &str, action: &str) -> String {
     format!(r#"<div class="empty-state"><span class="tile">{icon_svg}</span><h3>{}</h3><p>{}</p><div class="actions">{action}</div></div>"#, esc(title), esc(text))
 }
+
+/// Where moving, deleting and joining a control plane come back to: the Deployments page they were started on, where
+/// a move's progress and what it ended with are said.
+const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
@@ -9039,14 +9047,14 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
         if ["failed", "swept"].contains(&state(j).as_str()) { hour.1 += 1 } else { hour.0 += 1 }
     }
     let jobs_spark = spark(&hours.iter().enumerate().map(|(i, (ok, bad))| (*ok as f64, *bad as f64, format!("{}: {ok} ran{}", hour_name(i), if *bad > 0 { format!(", {bad} did not") } else { String::new() }))).collect::<Vec<_>>());
-    let jobs_kpi = kpi(day.len().to_string(), if day.len() == 1 { "job" } else { "jobs" }, jobs_spark,
+    let jobs_kpi = kpi(day.len().to_string(), if day.len() == 1 { "Job" } else { "Jobs" }, jobs_spark,
         if failed.is_empty() { format!("{ran} ran") } else { format!(r#"{ran} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, failed.len()) });
     // The wait, hour by hour: each hour's median.
     let mut per_hour: Vec<Vec<u64>> = vec![vec![]; 24];
     for j in &day { if let (Some(st), Some(at)) = (j["started_ms"].as_u64(), j["at_ms"].as_u64()) { per_hour[slot(j)].push(st.saturating_sub(at)) } }
     let wait_spark = spark(&per_hour.iter_mut().enumerate().map(|(i, w)| { w.sort(); let m = w.get(w.len() / 2).copied().unwrap_or(0); (m as f64, 0.0, if w.is_empty() { format!("{}: no jobs", hour_name(i)) } else { format!("{}: {} s median", hour_name(i), (m + 500) / 1000) }) }).collect::<Vec<_>>());
     let wait_kpi = kpi(median.map(wait_words).unwrap_or_else(|| "—".into()),
-        "median wait for a machine", wait_spark, if waits.is_empty() { "From queued to running".into() } else { format!("Fastest {} s · slowest {} s", waits[0] / 1000, waits[waits.len() - 1] / 1000) });
+        "Median wait", wait_spark, if waits.is_empty() { "From queued to running".into() } else { format!("Fastest {} s · slowest {} s", waits[0] / 1000, waits[waits.len() - 1] / 1000) });
     // What it cost, and what GitHub would have charged for the same jobs.
     let top = spent.max(github).max(0.000_001);
     let compare = format!(r#"<div class="vs"><div><span>Yours</span><span class="vs-bar"><i class="you" style="width:{:.0}%"></i></span><span class="mono">{}</span></div><div><span>GitHub</span><span class="vs-bar"><i class="them" style="width:{:.0}%"></i></span><span class="mono">{}</span></div></div>"#,
@@ -9062,7 +9070,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     let spend_spark = spark(&spend_hours.iter().enumerate().map(|(i, c)| (*c, 0.0, format!("{}: {}", hour_name(i), usd(*c)))).collect::<Vec<_>>());
     // Estimated only while some of it is (a job still running, or a cost its cloud has not settled yet).
     let settled = day.iter().filter(|j| job_cost(j).is_some_and(|c| c > 0.0)).all(|j| j["cost_from"].is_string());
-    let spend_kpi = kpi(usd(spent), if settled { "spent" } else { "spent, estimated" }, spend_spark, versus);
+    let spend_kpi = kpi(usd(spent), if settled { "Spent" } else { "Est. spend" }, spend_spark, versus);
 
     // No jobs at all yet: the page as it will be, with nothing in it.
     if jobs.is_empty() { return overview_empty_cards(&v.label()) }
@@ -9204,7 +9212,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     let s = |i: usize, k: &str| steps[i][k].as_f64().unwrap_or(0.0);
     // Jobs: those that ran and those that did not.
     let jobs_spark = spark((0..count).map(|i| (s(i, "ran"), s(i, "not_ran"), format!("{}: {} ran{}", step_name(i), s(i, "ran"), if s(i, "not_ran") > 0.0 { format!(", {} did not", s(i, "not_ran")) } else { String::new() }))).collect());
-    let jobs_kpi = kpi(n("jobs").to_string(), if n("jobs") == 1 { "job" } else { "jobs" }, jobs_spark,
+    let jobs_kpi = kpi(n("jobs").to_string(), if n("jobs") == 1 { "Job" } else { "Jobs" }, jobs_spark,
         if n("jobs") == 0 { format!("No jobs in the last {}", match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, n("ran"), n("not_ran")) });
     // Runs, from a control plane that counts them (0.19.6 and newer): their number, with their jobs beside it.
     let jobs_kpi = if u["runs"].is_u64() && n("runs") > 0 {
@@ -9241,25 +9249,22 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     if n("jobs") == 0 { figures.replace(r#"<div class="kpi">"#, r#"<div class="kpi is-empty">"#) } else { figures }
 }
 
-/// Overview's cards before any job has run: the same shapes with nothing in them yet, so the page already shows what
-/// it will say (the day's three figures, then the latest jobs).
+/// Overview's cards before any job has run: the page as it will be, with nothing in it yet (its four figures at
+/// nothing, then where the latest runs will be).
 fn overview_empty_cards(label: &str) -> String {
-    let spark = r#"<svg class="spark" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" y1="35.5" x2="240" y2="35.5"/></svg>"#;
-    let kpi = |big: &str, caption: &str, sub: &str| format!(r#"<div class="kpi is-empty"><div class="kpi-num">{big}</div><div class="kpi-cap">{caption}</div>{spark}<div class="kpi-sub">{sub}</div></div>"#);
     let snippet = format!(r#"<pre class="snippet empty-snippet">jobs:
   test:
     <span class="hl">runs-on: {}</span></pre>"#, esc(label));
-    format!(r#"<section class="card big jobs-card"><div class="card-head"><h2>Usage</h2><span class="card-sub"></span>{}</div><div class="kpis four">{}{}{}{}</div></section><section class="card big jobs-card"><div class="card-head"><h2>Latest</h2></div>{}</section>"#,
-        usage_switch("day"), kpi("0", "jobs", "Hour by hour, once jobs run"), kpi("0 min", "machine minutes", "Beside what GitHub or GitLab would bill"), kpi("—", "median wait for a machine", "From queued to running"), kpi("$0.00", "spent", "Beside what GitHub or GitLab would charge"),
+    format!(r#"<section class="ov-figures">{}</section><section class="ov-runs"><div class="sec-head"><h2>Recent runs</h2></div>{}</section>"#,
+        usage_figures(&serde_json::json!({ "jobs": 0, "steps": [] }), "day", &[]),
         empty_state(&icon("play"), "No jobs yet", "Every job with your label shows up here, with the machine it ran on, how long it took and what it cost:", &snippet))
 }
 
 /// Overview's cards while the control plane is being read: the same shapes, empty.
 fn overview_skeleton_cards() -> String {
-    let period = usage_shown();
     let kpi = r#"<div class="kpi"><span class="sk fig"></span><span class="sk w60 thin"></span><span class="sk spark-sk"></span><span class="sk w40 thin"></span></div>"#;
-    format!(r#"<section class="card big jobs-card"><div class="card-head"><h2>Usage</h2><span class="card-sub">{LOADING}</span>{}</div><div class="kpis four">{}</div></section><section class="card big jobs-card"><div class="card-head"><h2>Latest</h2></div><div class="rows">{}</div></section>"#,
-        usage_switch(&period), kpi.repeat(4), SK_ROWS.repeat(5))
+    format!(r#"<section class="ov-figures"><div class="card-head"><span class="card-sub">{LOADING}</span></div><div class="kpis four">{}</div></section><section class="ov-runs"><div class="sec-head"><h2>Recent runs</h2></div><div class="rows">{}</div></section>"#,
+        kpi.repeat(4), SK_ROWS.repeat(5))
 }
 
 /// The loader, inside the first card of a page that is still reading its control plane.
@@ -10934,8 +10939,8 @@ mod tests {
         // Deploying is the first step of Set up; the steps after it wait, and the page below is as it will be, empty.
         assert!(html.contains("No SuperCI in your Cloudflare account yet") && html.contains(r#"<a class="button primary" href="/?p=plane">Set up control plane</a>"#) && !html.contains(r#"action="/plane/cloudflare""#));
         assert!(html.contains(r#"<section class="card" id="setup">"#) && html.matches(r#"<div class="then-step">"#).count() == 3 && html.contains("<h3>Connect GitHub or GitLab</h3>"));
-        assert!(html.contains(r#"<div class="kpi is-empty"><div class="kpi-num">0</div><div class="kpi-cap">jobs</div>"#) && html.contains("<h2>Latest</h2>") && html.contains("No jobs yet"));
-        assert!(html.find(r#"id="setup""#).unwrap() < html.find("<h2>Latest</h2>").unwrap());
+        assert!(html.contains(r#"<div class="kpi is-empty"><div class="kpi-num">0</div><div class="kpi-cap">Jobs</div>"#) && html.contains("<h2>Recent runs</h2>") && html.contains("No jobs yet"));
+        assert!(html.find(r#"id="setup""#).unwrap() < html.find("<h2>Recent runs</h2>").unwrap());
         // Where it goes is chosen on "Set up a control plane": a row per cloud, the account picked in the row.
         let plane = d.render("plane", &[], None);
         assert!(plane.contains(r#"action="/plane/cloudflare""#) && plane.contains(r#"<select name="account" aria-label="Account"><option value="a1">Acme Inc.</option>"#) && plane.contains("Domas&#39;s Account") && plane.contains("More providers"));
@@ -11700,7 +11705,7 @@ mod tests {
         let html = d.render("overview", &[view], None);
         preview("overview-spend", &html);
         // $0.013 + $0.040 + $0.01 = $0.06; GitHub: 6 min × $0.012 + 9 min × $0.012 = $0.18 (65% less).
-        assert!(html.contains(r#"<div class="kpi-num">$0.06</div><div class="kpi-cap">spent, estimated</div>"#) && html.contains("<span>65% less</span><span class=\"gh-pop\"")
+        assert!(html.contains(r#"<div class="kpi-num">$0.06</div><div class="kpi-cap">Est. spend</div>"#) && html.contains("<span>65% less</span><span class=\"gh-pop\"")
             && html.contains(r#"<span class="mono">$0.18</span>"#), "{}", &html[html.find("kpis").unwrap()..][..2500]);
     }
 
@@ -12425,7 +12430,7 @@ mod tests {
         assert!(!html.contains("plane-chip") && !html.contains("superci.acme.workers.dev") && !html.contains("runs-on: superci") && !html.contains("Copy"));
         // (Jobs of no run, as here: listed as jobs; see the next test for runs.)
         // Three figures (no "did not run" headline, no count in the footer); All jobs as a button.
-        assert!(!html.contains("jobs did not run") && html.contains(r#"<div class="kpi-num">6</div><div class="kpi-cap">jobs</div>"#) && html.contains(r#"<div class="kpi-sub">3 ran<span class="sep">·</span><span class="bad-text">2 did not</span>"#)
+        assert!(!html.contains("jobs did not run") && html.contains(r#"<div class="kpi-num">6</div><div class="kpi-cap">Jobs</div>"#) && html.contains(r#"<div class="kpi-sub">3 ran<span class="sep">·</span><span class="bad-text">2 did not</span>"#)
             && html.matches(r#"<svg class="spark""#).count() == 3 && html.contains("<h2>Recent jobs</h2>") && html.contains(">9 s</div>"), "{html}");
         assert!(html.contains(r#"<a class="button secondary sm" href="/?p=jobs">All jobs</a>"#) && !html.contains("jobs in the last day</span>"));
         assert!(html.contains("this hour: ") && html.contains(r#"class="vs""#) && !html.contains(r#"class="ring"#));
@@ -12468,7 +12473,7 @@ mod tests {
         // A control plane that does not count runs yet: jobs, as before; an hour of jobs that ran and one that did not, one
         // bar on the other.
         let older = d.render("overview", &[view(false)], None);
-        assert!(older.contains(r#"<div class="kpi-num">3</div><div class="kpi-cap">jobs</div>"#));
+        assert!(older.contains(r#"<div class="kpi-num">3</div><div class="kpi-cap">Jobs</div>"#));
         assert!(older.contains(r#"<title>an hour ago: 1 ran, 1 did not</title>"#) && older.contains(r#"<rect class="b" x="221.5" y="12.5" "#), "{older}");
         // Runs is the page in the sidebar, its Runs tab first.
         assert!(Dashboard::sidebar("overview").contains(r#"<a href="/?p=runs" aria-current="false">"#) && Dashboard::sidebar("overview").contains("<span>Runs</span>"));
@@ -12605,7 +12610,7 @@ mod tests {
         assert!(d.move_dialog(0, &from, &to).contains("Cloudflare runners") && d.move_dialog(0, &from, &to).contains(r#"<button class="button primary sm">Move</button>"#));
         // No jobs yet: the page as it will be, with nothing in it (the day's figures at zero, then the latest jobs).
         let html = d.render("overview", &[from], None);
-        assert!(html.contains("No jobs yet") && html.contains(r#"<div class="kpi-num">$0.00</div>"#) && html.contains("<h2>Latest</h2>") && !html.contains("$-0"));
+        assert!(html.contains("No jobs yet") && html.contains(r#"<div class="kpi-num">$0.00</div>"#) && html.contains("<h2>Recent runs</h2>") && !html.contains("$-0"));
         assert_eq!(usd(-0.0), "$0.00");
     }
 
@@ -12657,7 +12662,7 @@ mod tests {
     fn pages_wait_in_the_shape_of_what_is_coming() {
         preview("skeleton", &String::from_utf8(Dashboard::page("overview").body).unwrap().split(r#"id="live">"#).nth(1).unwrap().split("</main>").next().unwrap().to_string());
         let page = String::from_utf8(Dashboard::page("overview").body).unwrap();
-        assert!(page.contains("<h2>Usage</h2>") && page.contains("Reading your control plane") && page.contains(r#"aria-label="Period""#) && page.contains(r#"<div class="kpis four">"#));
+        assert!(page.contains(r#"<section class="ov-figures">"#) && page.contains("Reading your control plane") && page.contains(r#"<div class="kpis four">"#), "{page}");
     }
 
     #[test]
