@@ -10,17 +10,19 @@ kept back and written last, after a marker: with the file system's tables, which
 one run of pieces, the hot list (the first piece, with the superblock, too). Folders the copy leaves out that a
 machine mounts on (/proc, /tmp, …) are made, empty.
 """
-import io, json, os, shutil, struct, subprocess, sys, tarfile, tempfile, threading, urllib.request
+import hashlib, http.client, io, json, os, shutil, struct, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 
 repo, tag, hot_file, out, hot_out = sys.argv[1:6]
 piece = int(sys.argv[6]) if len(sys.argv) > 6 else 4 << 20
 host, name = repo.split("/", 1)
 
 
-def get(url, accept=None):
+def get(url, accept=None, rng=0):
     token = json.load(urllib.request.urlopen(f"https://{host}/token?scope=repository:{name}:pull&service={host}", timeout=60))["token"]
-    headers = {"Authorization": f"Bearer {token}", **({"Accept": accept} if accept else {})}
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600)
+    headers = {"Authorization": f"Bearer {token}", **({"Accept": accept} if accept else {}), **({"Range": f"bytes={rng}-"} if rng else {})}
+    r = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
+    if rng and r.status != 206: raise OSError(f"asked from byte {rng}, given {r.status}")
+    return r
 
 
 manifest = json.load(get(f"https://{host}/v2/{name}/manifests/{tag}", "application/vnd.oci.image.manifest.v1+json"))
@@ -36,13 +38,28 @@ seen, later, later_links, held = set(), {}, [], 0
 folder = lambda l: l.get("annotations", {}).get("dev.superci.folder", "/")
 layers = sorted(manifest["layers"], key=lambda l: (folder(l) != "/", folder(l).count("/"), folder(l)))
 for n, layer in enumerate(layers):
-    blob = get(f"https://{host}/v2/{name}/blobs/{layer['digest']}")
     gz = subprocess.Popen([shutil.which("pigz") or "gzip", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    # (The blob into pigz from a thread of its own, its output read here.)
-    def feed(src=blob, dst=gz.stdin):
-        while chunk := src.read(1 << 20): dst.write(chunk)
-        dst.close()
-    threading.Thread(target=feed, daemon=True).start()
+    # (The blob into pigz from a thread of its own, its output read here. A download cut short, as big layers' are at
+    # times, goes on from where it stopped; what came is checked against the layer's size and digest.)
+    failed = []
+    def feed(layer=layer, dst=gz.stdin, failed=failed):
+        url, size, done, sha, tries = f"https://{host}/v2/{name}/blobs/{layer['digest']}", layer["size"], 0, hashlib.sha256(), 0
+        try:
+            while done < size:
+                try:
+                    with get(url, rng=done) as src:
+                        while chunk := src.read(1 << 20): dst.write(chunk); sha.update(chunk); done += len(chunk)
+                except (OSError, http.client.HTTPException) as e:
+                    if isinstance(e, BrokenPipeError): raise
+                    print(f"layer {layer['digest'][7:19]}: cut at {done} of {size} ({e})", flush=True)
+                if done < size:
+                    tries += 1
+                    if tries > 8: raise RuntimeError(f"cut at {done} of {size} bytes, eight times")
+                    time.sleep(2 * tries)
+            if done != size or "sha256:" + sha.hexdigest() != layer["digest"]: raise RuntimeError(f"{done} bytes not its digest")
+        except Exception as e: failed.append(e)
+        finally: dst.close()
+    feeder = threading.Thread(target=feed, daemon=True); feeder.start()
     files = 0
     with tarfile.open(fileobj=gz.stdout, mode="r|", encoding="utf-8", errors="surrogateescape") as src:
         for m in src:
@@ -63,6 +80,8 @@ for n, layer in enumerate(layers):
                 m.linkname = m.linkname.removeprefix("./").lstrip("/")
                 if m.linkname in later: later_links.append(m); continue
             to.addfile(m, src.extractfile(m) if m.isreg() else None)
+    feeder.join()
+    if failed: sys.exit(f"layer {n}: {failed[0]}")
     if gz.wait() != 0: sys.exit(f"layer {n}: pigz failed")
     print(f"layer {n} ({folder(layer)}): {files} entries", flush=True)
 
