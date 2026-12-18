@@ -4699,7 +4699,7 @@ document.addEventListener('submit',function(e){var f=e.target,act=f.getAttribute
 window.addEventListener('popstate',function(){nav=true;current();document.body.classList.add('busy');load()});
 window.addEventListener('pageshow',function(e){if(e.persisted)load()});
 mark();load()})();</script>"#;
-        document(200, &called_now(), &format!(r#"<div class="layout">{}<main class="main" id="live">{skeleton}</main></div>{PAGE_JS}{script}"#, Self::sidebar(section)), None)
+        document(200, &called_now(), &format!(r#"<div class="layout">{}<main class="main" id="live">{skeleton}</main></div>{PAGE_JS}{}{script}"#, Self::sidebar(section), search_view::SEARCH_JS), None)
     }
 
     /// The live part of a page: control planes (and a pending Modal sign-in) asked now, in parallel, without holding
@@ -5067,7 +5067,7 @@ mark();load()})();</script>"#;
         *lock(side()) = card.clone();
         let name = self.called_as(current);
         *lock(called()) = name.clone();
-        let html = format!(r#"{html}<div data-called="{}" hidden></div>"#, esc(&name));
+        let html = format!(r#"{html}<div data-called="{}" hidden></div>{}"#, esc(&name), search_view::index(current));
         let html = if card.is_empty() { html } else { format!(r#"{html}<div data-side hidden>{card}</div>"#) };
         if waiting || settling { format!(r#"<div data-refresh="{}"></div>{html}"#, if settling { 2 } else { 5 }) } else { html }
     }
@@ -5085,7 +5085,7 @@ mark();load()})();</script>"#;
         let foot = format!(r#"<div class="side-foot"><div id="side-update">{}</div><nav class="nav">{}{}{}</nav></div>"#, lock(side()), link("planes", "Control plane", "HardDrives", ""), link("settings", "Settings", "GearSix", ""), link("changes", "Changelog", "ClockCounterClockwise", &version));
         // SuperCI's name, then the workspace's: the switcher between workspaces (its rows come with each page's live
         // part, see `workspaces_menu`).
-        format!(r#"<aside class="side"><div class="wordmark">{MARK}<strong>SuperCI</strong></div><details class="menu brand brand-menu"><summary>{}<span>{}</span>{}</summary><div class="menu-pop" id="side-switch"></div></details>{nav}{foot}</aside>{}"#, brand_mark(&lock(pictured())), esc(&called_now()), icon("ArrowsLeftRight", false).replace(r#"class="ph""#, r#"class="ph chev""#), new_workspace_dialog())
+        format!(r#"<aside class="side"><div class="wordmark">{MARK}<strong>SuperCI</strong></div><details class="menu brand brand-menu"><summary>{}<span>{}</span>{}</summary><div class="menu-pop" id="side-switch"></div></details>{}{nav}{foot}</aside>{}"#, brand_mark(&lock(pictured())), esc(&called_now()), icon("ArrowsLeftRight", false).replace(r#"class="ph""#, r#"class="ph chev""#), search_view::dialog(), new_workspace_dialog())
     }
 
     /// Where a control plane runs: reachable from Settings to add another. The connect screen's list: a row per cloud with
@@ -6943,6 +6943,7 @@ const PROVIDER_NAMES: [(&str, &str); 24] = [
 /// A name from a table of (id, name), or the id itself when the table has none for it.
 mod runs_view;
 mod usage_view;
+mod search_view;
 
 fn named<'a>(table: &[(&str, &'static str)], id: &'a str) -> &'a str { table.iter().find(|(k, _)| *k == id).map_or(id, |(_, name)| *name) }
 

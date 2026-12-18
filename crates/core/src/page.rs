@@ -738,7 +738,22 @@ a.ub-row:hover{background:var(--card-2);border-radius:8px}
 .ub-share{height:6px;border-radius:3px;background:var(--track);overflow:hidden}.ub-share i{display:block;height:100%;border-radius:3px;background:var(--blue)}
 .ub-row>svg.ph{width:15px;height:15px;fill:currentColor;color:var(--faint)}
 .ub-foot{display:flex;justify-content:space-between;align-items:center;margin-top:14px;font-size:var(--small)}
-@media (max-width:1000px){.ub-row{grid-template-columns:minmax(0,1fr) 60px 90px 18px}.ub-share,.ub-row .fig:nth-of-type(2),.ub-row .fig:nth-of-type(3){display:none}}"#;
+@media (max-width:1000px){.ub-row{grid-template-columns:minmax(0,1fr) 60px 90px 18px}.ub-share,.ub-row .fig:nth-of-type(2),.ub-row .fig:nth-of-type(3){display:none}}
+/* Search: a line in the rail, a dialog of rows by kind. */
+.side-search{display:flex;align-items:center;gap:10px;width:100%;height:34px;margin:2px 0 6px;padding:0 10px;border:0;border-radius:9px;background:none;color:var(--muted);font:inherit;font-size:13px;cursor:pointer;text-align:left}
+.side-search:hover{background:var(--card-2);color:var(--ink)}.side-search svg.ph{width:16px;height:16px;fill:currentColor}.side-search span{flex:1}
+.side-search kbd,.search-box kbd{font:inherit;font-size:11px;color:var(--faint)}
+.search-dlg{width:min(620px,94vw);padding:0;backdrop-filter:none;margin-top:12vh;border:1px solid var(--rule);border-radius:14px;background:var(--card);box-shadow:0 24px 70px #0000004d}
+.search-box{display:flex;align-items:center;gap:10px;height:50px;padding:0 16px;border-bottom:1px solid var(--rule)}
+.search-box svg.ph{width:18px;height:18px;fill:var(--faint)}
+.search-box input,.search-box input[type=search],.search-box input:focus{flex:1;height:100%;border:0;background:none;outline:none;padding:0;color:var(--ink);font:inherit;font-size:14.5px;box-shadow:none}
+.search-list{max-height:min(420px,60vh);overflow:auto;padding:6px}
+.search-kind{padding:10px 10px 4px;color:var(--faint);font-size:var(--small)}
+.search-row{display:flex;align-items:baseline;gap:10px;padding:8px 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:13px}
+.search-row strong{font-weight:540;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%}.search-row small{color:var(--muted);font-size:var(--small);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.search-row.on,.search-row:hover{background:var(--select)}
+.search-dlg .search-box input{border:0!important;box-shadow:none!important;background:none!important;outline:0!important}.search-dlg .search-box input::-webkit-search-cancel-button{display:none}
+.search-none{padding:22px;text-align:center;color:var(--muted)}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
