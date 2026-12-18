@@ -6978,6 +6978,11 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     end(23, "success", 100);
     assert_eq!(misses(), serde_json::json!({ "n": 2, "share": 0.5 }));
     assert!(store.0.borrow().contains_key("estimate:acme%2Fapp/CI/test/aws-on-demand/2"));
+    // (Each kept for its time from now: a job's estimates and their checks 30 days, its run's beginning as long as jobs.)
+    let until = |k: &str| store.3.borrow().get(k).copied();
+    let now = 1_790_000_000_000u64;
+    assert_eq!((until("estimate:acme%2Fapp/CI/test/aws/2"), until("estimatemiss:acme%2Fapp/CI/test/"), until("runstart:3:1")),
+        (Some(now + superci_core::estimate::KEPT_MS), Some(now + superci_core::estimate::KEPT_MS), Some(now + superci_core::plane::JOB_KEPT_MS)));
     // Missing more often than not, over four checked: the order, saying why.
     store.0.borrow_mut().insert("estimatemiss:acme%2Fapp/CI/test/".into(), serde_json::json!({ "n": 4, "share": 0.75 }).to_string());
     let j = started(&auto, 26, "test");
@@ -6990,6 +6995,8 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     let (key, kept) = store.0.borrow().iter().find(|(k, _)| k.starts_with("autowould:")).map(|(k, v)| (k.clone(), serde_json::from_str::<serde_json::Value>(v).unwrap())).unwrap();
     let w = &kept["standard"];
     assert_eq!((key.as_str(), w["jobs"].as_u64(), w["moved"].as_u64()), ("autowould:2026-09", Some(1), Some(1)), "{kept}");
+    // (Kept two months: the month's and the next's page show it.)
+    assert_eq!(store.3.borrow().get(&key).copied(), Some(1_790_000_000_000 + 62 * 86_400_000));
     assert!(w["usd"].as_f64().is_some_and(|u| u > 0.004 && u < 0.005) && w["minutes"].as_f64().is_some_and(|m| m >= 0.0), "{kept}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!(status["auto_would"], kept, "{status}");

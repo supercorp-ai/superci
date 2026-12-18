@@ -479,6 +479,12 @@ mod tests {
         run(shape_add(&store, "acme/app", "ci.yml", "test", 20_000, 80_000, 2)).unwrap();
         let p = &run(shape(&store, "acme/app", "ci.yml")).unwrap().jobs["test"];
         assert_eq!((p.n, p.offset_ms, p.took_ms, p.last_ms), (2, 15_000.0, 70_000.0, 2));
+        // (build's run waits for what runs beside it, test, to its end; less deploy, queued past nine tenths of build's time,
+        // which comes after it anyway.)
+        let part = |offset_ms: f64, took_ms: f64| Part { offset_ms, took_ms, n: 1, last_ms: 0 };
+        let s = Shape { jobs: [("build".to_string(), part(0.0, 100_000.0)), ("test".into(), part(50_000.0, 100_000.0)), ("deploy".into(), part(95_000.0, 10_000.0))].into() };
+        assert_eq!(s.budget("build"), Some(Pace { ms: 145_000, job: "test".into() }));
+        assert_eq!((s.budget("nope"), Shape { jobs: [("build".to_string(), part(0.0, 1.0))].into() }.budget("build")), (None, Some(Pace::default())));
     }
 
     #[test]
@@ -617,6 +623,12 @@ mod tests {
         let carried = 100f64.ln() - 0.5f64.sqrt().ln();
         let (m, v) = ((2.0 * 30f64.ln() + 0.5 * carried) / 2.5, (2.0 * 0.15f64.powi(2) + 0.5 * (g + 0.35f64.powi(2))) / 2.5);
         assert!(spread(&e[3], m, v) && e[3].sure == Sure::Some, "{:?}", e[3]);
+        // (Where it only failed: none of its own there, the pair's word instead; and only failures anywhere: no runs yet.)
+        let failed = { let mut s = Summary::default(); s.add(false, 1, 0, 1); s };
+        let e = estimate(&rows, &seen(Some(failed.clone())), at);
+        assert!(spread(&e[2], 50f64.ln(), g + 0.01) && e[2].why.starts_with("from 3 runs on ") && e[2].failed == Some((1, 1)), "{:?}", e[2]);
+        let e = estimate(&rows, &Seen { job: vec![(mac.place.clone(), failed)], pairs: vec![], waits: vec![], peak_mb: None }, at);
+        assert!(e.iter().all(|e| e.run_ms.is_none() && e.why == "no runs of this job yet"), "{e:?}");
         // (One own run and only the CPUs' guess: not sure.)
         let e = estimate(&rows, &Seen { job: vec![(gh.place.clone(), gh_runs.clone()), (mac2.place.clone(), ran(&[30]))], pairs: vec![], waits: vec![], peak_mb: None }, at);
         assert_eq!(e[3].sure, Sure::Low);

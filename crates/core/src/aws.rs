@@ -1856,6 +1856,8 @@ mod tests {
         assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", false, true, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", true, false, "us-east-1", T),
             listed_usd_per_hour("g4dn.2xlarge", false, true, "us-east-1", T)], [Some(0.24344), Some(0.0723), Some(0.42744), Some(0.2467)]);
         assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "eu-north-1", T), listed_usd_per_hour("m8g.large", true, false, "us-east-1", T), listed_usd_per_hour("x9.huge", false, false, "us-east-1", T)], [None, None, None]);
+        // (Over a dollar an hour: the whole of it.)
+        assert_eq!(listed_usd_per_hour("m8a.8xlarge", false, false, "us-east-1", T), Some(1.94752));
         let spot = crate::catalog::named("aws").prices.iter().find(|p| p.at.capacity == Some("spot")).unwrap();
         assert_eq!(spot.live, Some("aws-spot"));
     }
