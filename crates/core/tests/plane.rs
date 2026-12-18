@@ -1882,6 +1882,7 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap()["gpu"], "T4", "any GPU: the least costly");
     let price = job(&store, 1)["usd_per_hour"].as_f64().unwrap();
     assert!((price - superci_core::plane::modal_usd_per_hour(2, 8, 0) - 0.54).abs() < 1e-6, "{price}");
+    assert!(job(&store, 1)["waiting_usd_per_hour"].is_null(), "Modal bills no waiting apart: {}", job(&store, 1));
     // A 2-CPU sandbox: two of Modal's cores (a job sees one CPU a core), priced as two, and 8 GiB.
     let body = serde_json::from_str::<serde_json::Value>(&launch.2).unwrap();
     assert_eq!((body["cpu"].as_u64(), body["cores"].as_f64()), (Some(2), Some(2.0)), "{body}");
@@ -6965,14 +6966,15 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     for id in [21, 22, 23] { edit(id, &|v| v["state"] = "done".into()) }
     edit(20, &|v| { v["state"] = "running".into(); v["started_ms"] = (1_790_000_000_000u64 - 60_000).into(); v["cpu"] = 4.into() });
     // (Its own row, AWS's 4 CPUs, slower than the rest: its time there, not the fastest anywhere.)
-    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/4".into(), serde_json::json!({ "n": 3, "mean": 260f64.ln(), "var": 0.0, "failed": 0, "wait_ms": 0.0, "last_ms": 1 }).to_string());
+    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/4".into(), serde_json::json!({ "n": 3, "mean": 290f64.ln(), "var": 0.0, "failed": 0, "wait_ms": 0.0, "last_ms": 1 }).to_string());
     let gh = store.0.borrow()["estimate:acme%2Fapp/CI/test/github/2"].clone();
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh.clone());
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws-on-demand/2".into(), gh);
     // (lint only ever failed, there, a long time: no time of its own to wait for.)
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/lint/aws/2".into(), serde_json::json!({ "n": 0, "mean": 10_000f64.ln(), "var": 0.0, "failed": 1, "wait_ms": 0.0, "last_ms": 1 }).to_string());
     let j = started(&auto, 25, "test");
-    assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 3m 20s for test anyway")), "{j}");
+    // (Longer than its workflow's runs usually leave it, 3m 20s: what the test job running says, from its own row.)
+    assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 3m 50s for test anyway")), "{j}");
     assert_eq!(j["auto_predicted"], serde_json::json!({ "aws": 190_936, "aws-on-demand": 190_936 }), "{j}");
     // As they end, its estimates are checked where they ran: 22 in its time, 25 in a fraction of it (a miss); a failed
     // one, and one Auto never placed (23, on-demand: learned under its own row), not.
@@ -7003,6 +7005,8 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     let (key, kept) = store.0.borrow().iter().find(|(k, _)| k.starts_with("autowould:")).map(|(k, v)| (k.clone(), serde_json::from_str::<serde_json::Value>(v).unwrap())).unwrap();
     let w = &kept["standard"];
     assert_eq!((key.as_str(), w["jobs"].as_u64(), w["moved"].as_u64()), ("autowould:2026-09", Some(1), Some(1)), "{kept}");
+    // (The minutes sooner and the dollars less it would have been: on-demand's 2m 57s against spot's.)
+    assert!((w["minutes"].as_f64().unwrap() - 0.4721).abs() < 1e-3 && (w["usd"].as_f64().unwrap() - 0.004412).abs() < 1e-5, "{kept}");
     // (Kept two months: the month's and the next's page show it.)
     assert_eq!(store.3.borrow().get(&key).copied(), Some(1_790_000_000_000 + 62 * 86_400_000));
     assert!(w["usd"].as_f64().is_some_and(|u| u > 0.004 && u < 0.005) && w["minutes"].as_f64().is_some_and(|m| m >= 0.0), "{kept}");
@@ -11103,6 +11107,9 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     let out = serde_json::from_str::<serde_json::Value>(done["outputs"]["runs-on"]["value"].as_str().unwrap_or("null")).unwrap();
     // (lint, never run: the order.)
     assert_eq!(out, serde_json::json!({ "build": "superci/cpu=4", "lint": "blacksmith-4vcpu-ubuntu-2404", "compile": "blacksmith-2vcpu-ubuntu-2404" }));
+    // (What each label went to, kept 30 days: a job of its run learns its name by it.)
+    let routed: Vec<u64> = store.3.borrow().iter().filter(|(k, _)| k.starts_with("routed:")).map(|(_, u)| *u).collect();
+    assert!(!routed.is_empty() && routed.iter().all(|u| *u == 1_790_000_000_000 + superci_core::estimate::KEPT_MS), "{routed:?}");
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:1"]).unwrap();
     assert_eq!((r["routes"][0]["note"].as_str(), r["routes"][1].get("note")),
         (Some("Auto: Cloudflare · 4 CPU (1m 18s, $0.008) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.47 more in all at $1.00 a minute"), None), "{r}");
