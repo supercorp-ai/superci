@@ -421,6 +421,8 @@ jobs:
       - uses: actions/checkout@v6
         if: needs.tested.outputs.by == ''
       - uses: actions/download-artifact@v4
+        # (A download that stalls fails in minutes, never holds the queue for hours.)
+        timeout-minutes: 10
         if: needs.tested.outputs.by == ''
         with:
           pattern: coverage-shard-*
@@ -432,12 +434,15 @@ jobs:
       # Each test's time, scaled by how long its part took, for the next run's parts (Coverage times no test on its
       # own: see `.github/test-times.py scale`). Kept under a newer key than this run's own: the next run restores it.
       - uses: actions/download-artifact@v4
+        # (A download that stalls fails in minutes, never holds the queue for hours.)
+        timeout-minutes: 10
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
         with:
           pattern: coverage-took-*
           path: took
           merge-multiple: true
       - uses: actions/download-artifact@v4
+        timeout-minutes: 10
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
         with:
           name: coverage-parts
@@ -528,6 +533,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        # (A download that stalls fails in minutes, never holds the queue for hours.)
+        timeout-minutes: 10
         with:
           name: coverage
           path: .supercov/runs
@@ -580,10 +587,13 @@ jobs:
           programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
       - uses: actions/download-artifact@v4
+        # (A download that stalls fails in minutes, never holds the queue for hours.)
+        timeout-minutes: 10
         with:
           name: coverage
           path: .supercov/runs
       - uses: actions/download-artifact@v4
+        timeout-minutes: 10
         with:
           name: mutation-owners
           path: ${{ runner.temp }}
@@ -631,10 +641,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
+        # (A download that stalls fails in minutes, never holds the queue for hours.)
+        timeout-minutes: 10
         with:
           name: mutation-owners
           path: ${{ runner.temp }}
       - uses: actions/download-artifact@v4
+        timeout-minutes: 10
         with:
           pattern: mutants-*
           path: share
