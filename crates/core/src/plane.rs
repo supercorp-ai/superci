@@ -3496,27 +3496,28 @@ impl<'a> ControlPlane<'a> {
             let provider = records.provider_of(word);
             let row = if let Some(v) = crate::vendors::vendor(word) {
                 // (GitHub's own in a public repository: free, at the size it has there.)
-                let (m, cost) = match (j.public && v.word == "github", v.machine(&spec, false, now)) {
-                    (true, _) => { let Some(m) = v.carrier_machine(&spec, true, now) else { continue }; (m, Cost::Free) }
-                    (false, Some(m)) => (*m, Cost::Service(v, m)),
+                // (Its free minutes, as this month's pace uses them: Auto's worth of its price.)
+                let (m, cost, worth) = match (j.public && v.word == "github", v.machine(&spec, false, now)) {
+                    (true, _) => { let Some(m) = v.carrier_machine(&spec, true, now) else { continue }; (m, Cost::Free, 1.0) }
+                    (false, Some(m)) => (*m, Cost::Service(v, m), self.vendor_worth(&j.repo, v).await?),
                     (false, None) => continue,
                 };
-                Row { place: Place { row: word.clone(), cpu: m.cpu }, name: v.name.into(), provider: Some(v.word.into()), arch: m.arch.into(), ram_gb: m.ram_gb, cost }
+                Row { place: Place { row: word.clone(), cpu: m.cpu }, name: v.name.into(), provider: Some(v.word.into()), arch: m.arch.into(), ram_gb: m.ram_gb, cost, worth }
             } else if provider == "aws" {
                 if !aws && (word == "aws" || word == AWS_ON_DEMAND) { continue }
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
                 let spot = word != AWS_ON_DEMAND && spec.spot != Some(false);
                 let cost = crate::aws::standard_instance(spec.arch(), size.cpu).and_then(|i| crate::aws::listed_usd_per_hour(i, spec.os() == "windows", spot, "us-east-1", now))
                     .map_or(Cost::Unknown, |usd| Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 60_000 });
-                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost }
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost, worth: 1.0 }
             } else if provider == crate::hosts::PROVIDER {
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
-                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free }
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0 }
             } else {
                 // (Cloudflare's containers, or Modal's.)
                 let Ok(size) = capacity_of(provider).fit(&spec) else { continue };
                 let usd = if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_usd_per_hour(size.cpu, size.ram_gb, now) };
-                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 } }
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0 }
             };
             rows.push(row);
         }
@@ -3541,11 +3542,33 @@ impl<'a> ControlPlane<'a> {
         let Some(minute_usd) = queue.auto() else { return (places, None) };
         let Ok(estimates) = self.estimates(j).await else { return (places, None) };
         let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
-        let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd);
+        let pace = self.pace(j).await.unwrap_or_default();
+        let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
         let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
         let mut ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
         ranked.sort_by_key(|p| j.failed_at.iter().any(|f| f == row(p)));
         (ranked, why)
+    }
+
+    /// What `j`'s run still waits for besides it (see `estimate::Pace`): the jobs of SuperCI's in its attempt not ended
+    /// yet, each by its typical time (on its runner, once it has one; else the fastest where it ran) less what it has
+    /// run. None known: nothing.
+    async fn pace(&self, j: &Job) -> Result<crate::estimate::Pace> {
+        let mut pace = crate::estimate::Pace::default();
+        if j.run_id == 0 { return Ok(pace) }
+        let names: Vec<String> = self.store.list(&format!("runjob:{}:{}:", j.run_id, j.attempt.unwrap_or(0))).await?.iter()
+            .filter_map(|(k, _)| k.splitn(4, ':').nth(3).filter(|id| *id != j.job_id.to_string()).map(|id| format!("job:{id}"))).collect();
+        let now = self.clock.now_ms();
+        for o in self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()) {
+            if !(active(&o) || o.state == "waiting") { continue }
+            let all = crate::estimate::summaries(self.store, &crate::estimate::job_key(&o.repo, &o.workflow, &o.name)).await?;
+            let mine = all.iter().filter(|(_, s)| s.n > 0);
+            let here = mine.clone().find(|(p, _)| p.row == o.cloud && o.cpu == Some(p.cpu));
+            let Some(secs) = here.map(|(_, s)| s.seconds()).or_else(|| mine.map(|(_, s)| s.seconds()).min_by(f64::total_cmp)) else { continue };
+            let left = ((secs * 1000.0) as u64).saturating_sub(o.started_ms.map_or(0, |s| now.saturating_sub(s)));
+            if left > pace.ms { pace = crate::estimate::Pace { ms: left, job: o.name.clone() } }
+        }
+        Ok(pace)
     }
 
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.

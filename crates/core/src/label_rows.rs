@@ -324,6 +324,13 @@ impl<'a> ControlPlane<'a> {
         self.has_room(&owner, &plan, v).await
     }
 
+    /// What a runner service's price is worth to Auto now, for a repository's owner (see `vendors::paced`).
+    pub(super) async fn vendor_worth(&self, repo: &str, v: &'static Vendor) -> Result<f64> {
+        let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
+        let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
+        Ok(vendors::paced(v, &plan, self.vendor_usage(&owner, v).await?.used, self.clock.now_ms()))
+    }
+
     /// A job carried to a runner service's machine: its runner's configuration (`jit`, and the check of the job GitHub
     /// gives it, in a queue with rules) kept for the carrier, and the carrier started at GitHub on the service's label
     /// (the repository's `superci.yml`, on its own branch).

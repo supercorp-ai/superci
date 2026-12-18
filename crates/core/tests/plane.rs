@@ -6820,7 +6820,7 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     // (Its runs were on GitHub's runner, before: carried to AWS's rows at the same CPUs.)
     let j = started(&auto, 22, "test");
     assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool(), j["auto_note"].as_str()),
-        (Some("aws"), None, Some("Auto: AWS · 2 CPU (3m 20s, $0.002) before AWS on-demand · 2 CPU (3m 20s, $0.007), $0.005 more in all at $0.05 a minute")), "{j}");
+        (Some("aws"), None, Some("Auto: AWS · 2 CPU (3m 20s, $0.002) before AWS on-demand · 2 CPU (3m 20s, $0.007), $0.005 more in all at $0.05 a minute; its run waits 3m 20s for test anyway")), "{j}");
     auto.records.queues[0].placement = None;
     let j = started(&auto, 23, "test");
     assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool(), j.get("auto_note")), (Some("aws"), Some(true), None), "{j}");
@@ -6828,6 +6828,15 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     auto.records.queues[0].placement = Some("auto".into());
     let j = started(&auto, 24, "lint");
     assert_eq!((j["on_demand"].as_bool(), j.get("auto_note")), (Some(true), None), "{j}");
+    // What its run waits for: its other jobs not ended, by their time where they run less what they have run (test,
+    // running on AWS a minute now), or the fastest where they ran; ended ones, and those never run (lint), not.
+    let edit = |id: u64, f: &dyn Fn(&mut serde_json::Value)| { let k = format!("job:{id}"); let mut v: serde_json::Value = serde_json::from_str(&store.0.borrow()[&k]).unwrap(); f(&mut v); store.0.borrow_mut().insert(k, v.to_string()); };
+    for id in [21, 22, 23] { edit(id, &|v| v["state"] = "done".into()) }
+    edit(20, &|v| { v["state"] = "running".into(); v["started_ms"] = (1_790_000_000_000u64 - 60_000).into() });
+    let gh = store.0.borrow()["estimate:acme%2Fapp/CI/test/github/2"].clone();
+    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh);
+    let j = started(&auto, 25, "test");
+    assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 2m 20s for test anyway")), "{j}");
 }
 
 /// Each kind of row a job may have, with the machine it would get there: your computers (free), Cloudflare's and
@@ -10862,7 +10871,8 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     assert_eq!(out, serde_json::json!({ "build": "superci/cpu=4", "lint": "blacksmith-4vcpu-ubuntu-2404" }));
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:1"]).unwrap();
     assert_eq!((r["routes"][0]["note"].as_str(), r["routes"][1].get("note")),
-        (Some("Auto: Cloudflare · 4 CPU (1m 00s, $0.007) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.66 more in all at $1.00 a minute"), None), "{r}");
+        (Some("Auto: Cloudflare · 4 CPU (1m 00s, $0.007) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.65 more in all at $1.00 a minute"), None), "{r}");
+    // (Blacksmith's price counted at nothing: its free minutes last at this month's pace.)
 }
 
 #[test]

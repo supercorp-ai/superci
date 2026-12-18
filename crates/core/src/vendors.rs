@@ -120,6 +120,19 @@ pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Op
     }
 }
 
+/// What using one of a vendor's free minutes now is worth, as a share of its paid price (0 to 1), paced through the
+/// month as ad budgets are: nothing while this month's pace stays within them, all once it would use twice them, or
+/// they are gone; a vendor counted by no minutes, all.
+pub fn paced(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> f64 {
+    let Some(left) = minutes_left(v, plan, used, at_ms) else { return 1.0 };
+    if left <= 0.0 { return 1.0 }
+    let start = crate::plane::month_start_ms(at_ms);
+    let end = crate::plane::month_start_ms(start + 32 * 86_400_000);
+    // (The month's use at this pace, from a day in at least.)
+    let gone = ((at_ms - start) as f64 / (end - start) as f64).max(1.0 / 30.0);
+    (used / gone / (used + left) - 1.0).clamp(0.0, 1.0)
+}
+
 /// What a vendor's jobs this month cost past its free amount, in dollars, from their minutes by its rule (`used`) and
 /// their price (`usd`, each job's whole minutes times its machine's price): minutes past a free count at their
 /// average price; past a credit, what it did not cover; a trial's, all of it (its end is the vendor's to know).
@@ -323,6 +336,18 @@ mod tests {
 
     #[test]
     fn minutes_left_by_each_vendors_rule() {
+        // Paced through the month: Blacksmith's 3,000 free minutes, ten days into a 31-day month.
+        let (bs, day) = (vendor("blacksmith").unwrap(), 86_400_000);
+        let start = crate::plane::month_start_ms(T);
+        let in_days = |d: f64| start + (d * day as f64) as u64;
+        assert_eq!(paced(bs, "free", 500.0, in_days(10.0)), 0.0, "a pace of 1,550 a month: free");
+        let at = in_days(10.0);
+        let share = (at - start) as f64 / (crate::plane::month_start_ms(start + 32 * day) - start) as f64;
+        assert!((paced(bs, "free", 1500.0, at) - (1500.0 / share / 3000.0 - 1.0).clamp(0.0, 1.0)).abs() < 1e-12);
+        assert_eq!((paced(bs, "free", 2900.0, at), paced(bs, "free", 3000.0, at)), (1.0, 1.0), "past twice them, or gone: all");
+        // (Its first hours weighed as a day; no minutes counted, all.)
+        assert_eq!(paced(bs, "free", 50.0, start), 0.0);
+        assert_eq!(paced(vendor("avrea").unwrap(), "free", 9.0, T), 1.0);
         assert_eq!(minutes_left(vendor("blacksmith").unwrap(), "free", 2999.5, T), Some(0.5));
         assert_eq!(minutes_left(vendor("github").unwrap(), "team", 100.0, T), Some(2900.0));
         assert_eq!(minutes_left(vendor("monkci").unwrap(), "free", 1.0, T), Some(4999.0));
