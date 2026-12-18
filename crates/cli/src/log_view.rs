@@ -72,7 +72,7 @@ pub fn estimates(got: &Value) -> Vec<Value> {
         // what it would cost.)
         let finish = e["run_ms"].as_u64().map(|r| r + e["start_ms"].as_u64().unwrap_or(0));
         json!({ "row": e["row"], "cpu": e["cpu"], "name": format!("{} · {} CPU", e["name"].as_str().unwrap_or_default(), e["cpu"]), "text": said.join(" · "), "sure": e["sure"],
-            "finish_ms": finish, "usd": e["usd"], "usd_per_minute": e["usd_per_minute"], "fits": e["fits"] })
+            "finish_ms": finish, "start_ms": e["start_ms"], "run_ms": e["run_ms"], "usd": e["usd"], "usd_per_minute": e["usd_per_minute"], "fits": e["fits"] })
     }).collect()
 }
 

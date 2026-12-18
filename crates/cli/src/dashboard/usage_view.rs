@@ -16,16 +16,34 @@ pub(super) fn usage_page(v: &PlaneView, period: &str, by: &str) -> String {
     let Some(u) = v.status.as_ref().map(|s| &s["usage"][period]).filter(|u| u.is_object()) else {
         return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("ChartBar", false), "No usage yet", "Once jobs run, what they took and cost shows here.", ""))
     };
-    let figures = usage_figures(u, period, &jobs);
-    format!(r#"{bar}<section class="ov-figures">{figures}</section>{}{}"#, chart(u, period), breakdown(&jobs, u, period, by))
+    let _ = usage_figures;
+    format!(r#"{bar}{}{}"#, tiles(u, period), breakdown(&jobs, u, period, by))
+}
+
+/// The four figures as tiles, each choosing the chart under them (in the page: a radio each).
+fn tiles(u: &serde_json::Value, period: &str) -> String {
+    let f = |k: &str| u[k].as_f64().unwrap_or(0.0);
+    let minutes = f("machine_minutes");
+    let time = if minutes >= 6000.0 { format!("{:.1} h", minutes / 60.0) } else { format!("{minutes:.1} min") };
+    let wait = u["wait_median_ms"].as_u64().map(|w| wait_words(w).replace(" s", "s")).unwrap_or_else(|| "—".into());
+    let jobs = u["jobs"].as_u64().unwrap_or(0).to_string();
+    let all = [("spend", "CurrencyDollar", "Est. spend", usd(f("usd"))), ("time", "Timer", "Machine time", time), ("wait", "Clock", "Median wait", wait), ("jobs", "PlayCircle", "Jobs", jobs)];
+    let tiles: String = all.iter().enumerate().map(|(i, (k, ic, name, val))| format!(r#"<label class="u-tile"><input type="radio" name="u-metric" value="{k}"{}><span class="u-cap">{}{name}</span><strong>{}</strong></label>"#, if i == 0 { " checked" } else { "" }, icon(ic, false), esc(val))).collect();
+    let charts: String = [
+        ("spend", chart(u, period, "Est. spend", &|s| s["usd"].as_f64().unwrap_or(0.0), &|x| usd(x), true)),
+        ("time", chart(u, period, "Machine time", &|s| s["minutes"].as_f64().unwrap_or(0.0), &|x| format!("{x:.1} min"), false)),
+        ("wait", chart(u, period, "Median wait", &|s| s["wait_median_ms"].as_f64().unwrap_or(0.0), &|x| wait_words(x as u64).replace(" s", "s"), false)),
+        ("jobs", chart(u, period, "Jobs", &|s| s["ran"].as_f64().unwrap_or(0.0) + s["not_ran"].as_f64().unwrap_or(0.0), &|x| format!("{x:.0}"), false)),
+    ].iter().map(|(k, c)| format!(r#"<div class="u-chart" data-m="{k}">{c}</div>"#)).collect();
+    format!(r#"<section class="u-tiles">{tiles}</section>{charts}"#)
 }
 
 /// What the period spent, step by step (hours of a day, days of a week or month), as bars on a ruled field, the
 /// times beneath; what the code host's runners would have charged, to the right of its title.
-fn chart(u: &serde_json::Value, period: &str) -> String {
+fn chart(u: &serde_json::Value, period: &str, title: &str, usd_of: &dyn Fn(&serde_json::Value) -> f64, said: &dyn Fn(f64) -> String, spend: bool) -> String {
     let steps = u["steps"].as_array().cloned().unwrap_or_default();
     if steps.is_empty() { return String::new() }
-    let usd_of = |s: &serde_json::Value| s["usd"].as_f64().unwrap_or(0.0);
+    let usd = |x: f64| said(x);
     let most = steps.iter().map(usd_of).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
     let (since, step) = (u["since_ms"].as_u64().unwrap_or(0), u["step_ms"].as_u64().unwrap_or(3_600_000));
     let n = steps.len();
@@ -41,8 +59,8 @@ fn chart(u: &serde_json::Value, period: &str) -> String {
         format!(r#"<span style="left:{:.2}%">{said}</span>"#, (i as f64 + 0.5) / n as f64 * 100.0)
     }).collect();
     let (spent, theirs) = (u["usd"].as_f64().unwrap_or(0.0), u["host_usd"].as_f64().unwrap_or(0.0));
-    let below = if theirs > spent { format!(r#"<span class="good-text">{} below GitHub</span>"#, usd(theirs - spent)) } else { String::new() };
-    format!(r#"<section class="uc"><div class="uc-head"><span class="faint">Est. spend per {}</span>{below}</div><div class="uc-field" style="--n:{n}">{bars}</div><div class="uc-axis">{ticks}</div></section>"#,
+    let below = if spend && theirs > spent { format!(r#"<span class="good-text">{} below GitHub</span>"#, super::usd(theirs - spent)) } else { String::new() };
+    format!(r#"<section class="uc"><div class="uc-head"><span class="faint">{title} per {}</span>{below}</div><div class="uc-field" style="--n:{n}">{bars}</div><div class="uc-axis">{ticks}</div></section>"#,
         if period == "day" { "hour" } else { "day" })
 }
 
@@ -86,7 +104,7 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
         waits.sort_unstable();
         let share = cost.map(|c| c / total * 100.0).unwrap_or(0.0);
         let row = format!(r#"<span class="ub-name">{}</span><span class="ub-share"><i style="width:{share:.1}%"></i></span><span class="fig">{n}</span><span class="fig">{}</span><span class="fig">{}</span><span class="fig">{}</span>{}"#,
-            esc(name), if *ms == 0 { "—".to_string() } else { format!("{:.1} min", *ms as f64 / 60_000.0) }, waits.get(waits.len() / 2).map(|w| wait_words(*w)).unwrap_or_else(|| "—".into()),
+            esc(name), if *ms == 0 { "—".to_string() } else { format!("{:.1} min", *ms as f64 / 60_000.0) }, waits.get(waits.len() / 2).map(|w| wait_words(*w).replace(" s", "s")).unwrap_or_else(|| "—".into()),
             cost.map(usd_fine).unwrap_or_else(|| "—".into()), icon("ArrowRight", false));
         if href.is_empty() { format!(r#"<div class="ub-row">{row}</div>"#) } else { format!(r#"<a class="ub-row" href="{}">{row}</a>"#, esc(href)) }
     }).collect();
