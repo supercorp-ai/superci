@@ -192,6 +192,55 @@ a.tl-row:hover{background:var(--card-2)}
 .log-steps{display:grid;gap:6px}.lstep+.lstep{border-top:0}
 .lstep>summary{height:36px;padding:0 12px;border-radius:9px;background:var(--card-2);font-size:12.5px}.lstep>summary:hover,.lstep[open]>summary{background:var(--raised)}
 .lstep .lines{padding:6px 0 10px}
+/* Sections, not cards: a page's parts sit on the page, ruled apart, their lists hairline rows that light up on hover. */
+.main .cards{gap:0}
+.main .cards>.card,.main .cards>section.card{padding:22px 0 24px;border:0;border-top:1px solid var(--rule);border-radius:0;background:none;box-shadow:none}
+.main .cards>.card:first-child{border-top:0;padding-top:2px}
+.main .cards>.card.missing{border:1px dashed var(--rule);border-radius:13px;padding:20px;margin:12px 0}
+.main .card-head h2,.main .card.big>.card-head h2{font-size:17px;letter-spacing:-.45px}
+.main .card-sub{color:var(--faint);font-size:12px}
+.pools,.qsecs{border:0;border-radius:0;overflow:visible;gap:0}
+.pool,.qsec>summary,.qsec.flat{background:none;border-radius:10px}
+.pool+.pool,.qsec+.qsec{border-top:1px solid var(--rule-soft)}
+.pool:hover,.qsec>summary:hover{background:var(--card-2)}
+.pool.route::before{width:20px;height:20px;background:none;color:var(--faint);font-weight:500;font-variant-numeric:tabular-nums}
+.pool.route .logo,.pool .logo{border-radius:6px}
+.pool-main strong,.pool.route .pool-main strong{font-size:13px;font-weight:560}.pool-main small{color:var(--muted)}
+.pool-add{height:28px;border-color:var(--stroke);border-radius:8px;font-size:12.5px;background:var(--card-2)}
+.q-head svg.ph{width:17px;height:17px;fill:currentColor;color:var(--faint)}.q-head h2{font-size:19px}
+.strategy{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:999px;border:1px solid var(--stroke);color:var(--muted);font-size:var(--small);font-weight:500}
+.strategy svg.ph{width:12px;height:12px;fill:currentColor}.strategy.auto{border-color:transparent;background:var(--blue);color:#fff}
+.q-note{margin:6px 0 12px}.q-label{border-color:var(--stroke);border-radius:8px}.q-label code{font-size:12px}
+.limits{gap:0}.limits>.limit{padding:11px 0;border-top:1px solid var(--rule-soft)}.limits>.limit:first-child{border-top:0}
+.limit-text strong{font-weight:560}.limit-text small{color:var(--muted)}
+.default-machine .logo{border-radius:9px;background:var(--card-2)!important;color:var(--ink)!important}
+.prov-list{gap:0}
+.prov-card{padding:16px 12px;margin:0 -12px;border:0;border-radius:12px;background:none}
+.prov-card+.prov-card{border-top:1px solid var(--rule-soft);border-radius:0 0 12px 12px}
+.prov-card:hover{transform:none;box-shadow:none;background:var(--card-2);border-radius:12px}
+.prov-main strong{font-size:14px;font-weight:580}
+.lim{border-color:var(--stroke);border-radius:999px;font-size:var(--small)}
+/* The queue page's placement: a segmented choice, its tally a line beneath. */
+.seg-any{display:inline-flex;gap:1px;padding:2px;border:1px solid var(--stroke);border-radius:22px;background:var(--card-2)}
+.seg-any label{height:24px;padding:0 13px;border-radius:20px;cursor:pointer;color:var(--muted);font-size:var(--label)}
+.seg-any label:has(input:checked){background:var(--bg);color:var(--ink);font-weight:580;box-shadow:0 1px 5px #0000001f}
+:root[data-theme=dark] .seg-any label:has(input:checked){background:#fafafa;color:#0c0c0d}
+.seg-any label input{position:absolute;opacity:0;pointer-events:none}
+.seg-any label:has(input[value=auto]:checked){background:var(--action);color:#fff}
+/* A job's placement: the runner it ran on first, then the others weighed, each with when it would be over and its cost. */
+.decide{margin-top:18px;padding:14px 16px 12px;border:1px solid var(--rule);border-radius:13px;background:var(--card)}
+.decide-head{display:flex;align-items:center;gap:10px;margin-bottom:6px;font-size:12.5px}.decide-head svg.ph{width:15px;height:15px;fill:currentColor}.decide-head strong{font-weight:560}
+.decide-head>span{display:inline-flex;align-items:center;gap:5px}.decide-note{margin-left:auto;font-size:var(--small)}
+.dec-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(80px,1.6fr) 80px 76px 92px;gap:14px;align-items:center;height:34px;padding:0 10px;border-radius:9px;font-size:12.5px;color:var(--strong)}
+.dec-row.dec-cols{height:24px;color:var(--faint);font-size:var(--small)}
+.dec-row .fig{text-align:right;font-variant-numeric:tabular-nums}
+.dec-row.ran{background:var(--card-2);color:var(--ink);font-weight:500}
+.dec-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dec-bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden}.dec-bar i{display:block;height:100%;border-radius:3px;background:var(--faint)}.dec-row.ran .dec-bar i{background:var(--blue)}
+.dec-tag{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:6px;font-size:11px;font-weight:550;color:var(--muted);background:var(--card-2)}
+.dec-tag.on{background:var(--blue);color:#fff}
+.dec-also{padding:8px 10px 2px;color:var(--faint);font-size:var(--small)}
+.decide-why{margin:8px 10px 2px;color:var(--muted);font-size:var(--small);line-height:1.5}
 @media (prefers-reduced-motion:reduce){.done-mark,.done-check{animation:none}.done-check svg{animation:none;stroke-dashoffset:0}}
 .spinner{width:26px;height:26px;margin:22px auto 0;border:3px solid var(--rule);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.spinner{animation:none}}
 .sk{height:14px;margin:10px 0;border-radius:7px;background:var(--sk) linear-gradient(90deg,transparent 30%,var(--sk-hi) 50%,transparent 70%) no-repeat;background-size:200% 100%;background-position:150% 0;animation:shimmer 1.8s ease-in-out infinite}.sk.w30{width:30%}.sk.w40{width:40%;height:18px}.sk.w70{width:70%}
