@@ -9362,7 +9362,10 @@ fn repos_overview(v: &PlaneView) -> String {
     let wf = inv.find(r#"<div class="wf-table">"#).map(|a| {
         let table = &inv[a..];
         let mut out = String::new(); let mut rest = table; let mut n = 0;
-        if let Some(h) = rest.find(r#"<a class="wf-row""#) { out.push_str(&rest[..h]); rest = &rest[h..] }
+        // (The table's head, then its rows: there is a row whenever there is the table.)
+        let h = rest.find(r#"<a class="wf-row""#).unwrap_or(rest.len());
+        out.push_str(&rest[..h]);
+        rest = &rest[h..];
         while n < 5 { let Some(e) = rest.find("</a>") else { break }; out.push_str(&rest[..e + 4]); rest = &rest[e + 4..]; n += 1; if !rest.starts_with(r#"<a class="wf-row""#) { break } }
         format!("{out}</div>")
     }).unwrap_or_default();
@@ -9371,8 +9374,8 @@ fn repos_overview(v: &PlaneView) -> String {
     let dead: Vec<String> = v.status.as_ref().and_then(|s| s["gitlabs"].as_array()).into_iter().flatten().filter(|g| g["token"]["dead"] == true)
         .map(|g| g["url"].as_str().unwrap_or_default().trim_start_matches("https://").to_string()).collect();
     let look = if dead.is_empty() { String::new() } else {
-        format!(r#"<div class="notice warn"><span>{} refuses its token: its jobs wait until a new one is connected.</span><a class="button secondary sm" href="/?p=repos&manage=1">Code hosts</a></div>"#,
-            esc(&if dead.len() == 1 { format!("GitLab · {}", dead[0]) } else { format!("{} GitLabs", dead.len()) }))
+        format!(r#"<div class="notice warn"><span>{}</span><a class="button secondary sm" href="/?p=repos&manage=1">Code hosts</a></div>"#,
+            esc(&if dead.len() == 1 { format!("GitLab · {} refuses its token: its jobs wait until a new one is connected.", dead[0]) } else { format!("{} GitLabs refuse their tokens: their jobs wait until new ones are connected.", dead.len()) }))
     };
     // (The App made but installed nowhere: no job of GitHub's comes until it is; one line, to its install page.)
     let look = match v.app_slug().filter(|s| v.github && !v.installed && !s.is_empty()) {
@@ -9408,7 +9411,8 @@ fn workflow_inventory(v: &PlaneView) -> String {
         for r in rs { for j in runs_view::jobs_of(r, &jobs) { let q = j["queue"].as_str().filter(|x| !x.is_empty()).unwrap_or(&default_q).to_string(); if !qs.contains(&q) { qs.push(q) } } }
         for q in &qs { if !all_queues.contains(q) { all_queues.push(q.clone()) } }
         if !repos.contains(repo) { repos.push(repo.clone()) }
-        let queue = match qs.len() { 0 => "—".to_string(), 1 => esc(&qs[0]), n => format!("{n} queues") };
+        // (A run's jobs always have a queue: theirs, or the default.)
+        let queue = if qs.len() > 1 { format!("{} queues", qs.len()) } else { qs.first().map(|q| esc(q)).unwrap_or_default() };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
         let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!(r#"repo:{repo} workflow:"{name}""#).as_bytes()).collect::<String>());
@@ -13194,6 +13198,9 @@ mod rest_tests {
         let done = serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/web", "state": "done", "at_ms": at, "started_ms": at + 60_000, "ended_ms": at + 120_000, "cpu": 2, "cloud": "aws", "machine_id": "i-1", "usd_per_hour": 0.5 });
         let failed = serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/web", "state": "failed", "at_ms": at, "started_ms": at + 60_000, "ended_ms": at + 120_000, "cpu": 2, "cloud": "aws" });
         assert!(overview_cards(&v, &[done, failed], "day").contains("1 did not"));
+        // One started with no machine said: in no provider's count.
+        let nowhere = serde_json::json!({ "job_id": 3, "run_id": 1, "repo": "acme/web", "state": "running", "at_ms": at, "started_ms": at + 60_000, "cloud": "" });
+        assert!(!overview_cards(&v, &[nowhere], "day").contains(r#"<span class="where-row">"#));
     }
 
     fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
@@ -14880,6 +14887,41 @@ mod rest_tests {
         // Your computers' row, by that name.
         let v = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
         assert_eq!(pool_text(&v, &Pool::of("computers")).1, "Your computers");
+    }
+
+    /// Repositories: each with its workflows and runs (GitLab's and a computer's by their marks), the five most
+    /// recently active workflows under them; Workflows: each workflow's queues.
+    #[test]
+    fn repositories_list_their_workflows_and_the_latest_five_of_all() {
+        let t = now_ms() - 3_600_000;
+        let job = |id: u64, repo: &str, workflow: &str, provider: &str, queue: &str| serde_json::json!({ "job_id": id, "run_id": id, "repo": repo, "state": "done", "conclusion": "success", "at_ms": t + id * 1_000,
+            "started_ms": t + id * 1_000 + 1_000, "ended_ms": t + id * 1_000 + 9_000, "cloud": "aws", "machine_id": "m", "cpu": 4, "name": "test", "workflow": workflow, "provider": provider, "queue": queue });
+        let jobs: Vec<serde_json::Value> = vec![
+            job(1, "acme/app", "ci", "", ""), job(2, "acme/app", "ci", "", "release"), job(3, "acme/app", "lint", "", ""), job(4, "acme/lab", "build", "gitlab", ""),
+            job(5, "acme/cli", "local", "local", ""), job(6, "acme/web", "e2e", "", ""), job(7, "acme/web", "deploy", "", ""), job(8, "acme/web", "docs", "", ""),
+        ];
+        let mut v = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": jobs }));
+        (v.github, v.installed) = (true, true);
+        let page = repos_overview(&v);
+        let said = plain(&page.replace('<', " <"));
+        assert!(page.contains(&crate::logos::bare("gitlab", 13)) && page.contains(r#"data-i="TerminalWindow""#), "{said}");
+        assert_eq!(page.matches(r#"<a class="wf-row""#).count(), 5, "{said}");
+        let wf = workflow_inventory(&v);
+        assert!(wf.contains(r#"data-queues="release standard""#) || wf.contains(r#"data-queues="standard release""#), "{}", plain(&wf));
+        assert!(plain(&wf).contains("2 queues"), "{}", plain(&wf));
+        // Two GitLabs refusing their tokens: said as that many. The App made but installed nowhere, its name unknown:
+        // nothing to install from. Nothing connected and nothing ran: connecting a code host first.
+        let dead = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "gitlabs": [{ "url": "https://gitlab.com", "token": { "dead": true } }, { "url": "https://lab.acme.test", "token": { "dead": true } }] }));
+        assert!(plain(&repos_overview(&dead)).contains("2 GitLabs refuse their tokens: their jobs wait until new ones are connected."), "{}", plain(&repos_overview(&dead)));
+        let mut uninstalled = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
+        (uninstalled.github, uninstalled.installed) = (true, false);
+        assert!(!repos_overview(&uninstalled).contains("installed nowhere yet") && repos_overview(&uninstalled).contains(r#"href="/?p=repos&manage=1">Code hosts</a>"#));
+        let none = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
+        assert!(plain(&repos_overview(&none)).contains("Connect a code host, then set up a workflow."));
+        // A list's card with its tabs: one without a title as it is; the latest runs, none: said so.
+        assert_eq!(with_tabs("<p>none</p>", true), "<p>none</p>");
+        assert_eq!(with_tabs("</h2><h2>", false), "</h2><h2>");
+        assert!(plain(&runs_card(None, "")).contains("No runs yet"));
     }
 
     /// What each page and word says of further runners, whichever cloud its control plane is in.

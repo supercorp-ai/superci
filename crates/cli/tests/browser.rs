@@ -217,6 +217,13 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(common::words(&shown("/?p=jobs&filter=status%3Acancelled&fragment=1")).contains("No jobs hold to that filter"));
     let page = common::words(&shown("/?p=runs&filter=nope%3A1&fragment=1"));
     assert!(page.contains("no key `nope` here (the keys: id, attempt, repo"), "{page}");
+    // A provider picked: its menu marked. A period with terms of one's own: Clear keeps the period. A page further
+    // on with the filter emptied: from where the last ended.
+    assert!(shown("/?p=jobs&filter=runner%3Aaws&fragment=1").contains(r#"<summary class="button secondary sm on">Provider"#));
+    let page = shown("/?p=jobs&filter=created%3A%3E%3D-7d+status%3Afailed&fragment=1");
+    assert!(page.contains(r#"href="/?p=jobs&filter=created%3A%3E%3D-7d">Clear</a>"#), "{}", common::words(&page));
+    let page = shown("/?p=jobs&filter=&after=5010&fragment=1");
+    assert!(page.contains("tests 9") && !page.contains("tests 10<"), "{}", common::words(&page));
     // Usage keeps its period and its grouping from its link, each switch keeping the other.
     let page = shown("/?p=usage&by=queue&usage=week&fragment=1");
     assert!(page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=week" class="on""#) && page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=day">"#), "{}", common::words(&page));
