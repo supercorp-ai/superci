@@ -6796,7 +6796,7 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
     let head = match views.get(view::in_use(views)) {
         Some(v) => {
             let state = if !v.online { pill("bad", "not answering") }
-                else if v.outdated() { format!(r#"<span class="mv-warn">{}Update to {DASHBOARD_VERSION}</span><a class="button primary sm" href="/?p=planes">Update</a>"#, superci_core::icons::icon("ArrowCircleUp", true)) }
+                else if v.outdated() { format!(r#"<span class="mv-warn">{}Update to {DASHBOARD_VERSION}</span><a class="button primary sm" href="/?p=planes">Update</a>"#, superci_core::icons::icon("WarningCircle", true)) }
                 else { format!(r#"<span class="hero-ok">{}Up to date</span>"#, superci_core::icons::icon("CheckCircle", true)) };
             format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>Control plane <span class="faint">{}</span></strong><small>{}{}</small></span><span class="pick-end"><span class="hero-side">{state}<small class="faint">Dashboard {DASHBOARD_VERSION}</small></span></span></section>"#,
                 esc(&v.version_name()), logo(v.plane.cloud(), 16), esc(&v.plane.place()))
@@ -6814,7 +6814,7 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
     let news = changelog().iter().enumerate().map(|(n, (v, date, items))| format!(r#"<details class="rel" id="rel-{0}" data-fold{1} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary><ul>{7}</ul></details>"#,
         esc(v), if n == 0 { " open" } else { "" }, esc(&format!("{v} {}", items.join(" ")).to_lowercase()), esc(&title(items)),
         if oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v)) { pill("open", "Not installed") } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() },
-        esc(date), superci_core::icons::icon("CaretDown", false),
+        esc(date), superci_core::icons::icon("CaretRight", false),
         items.iter().map(|i| format!("<li>{}</li>", change_html(i))).collect::<String>())).collect::<String>();
     let _ = versions;
     let find = format!(r#"<label class="find">{}<input type="search" placeholder="Search releases" aria-label="Search releases" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.rel').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false));
