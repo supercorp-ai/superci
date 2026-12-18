@@ -722,7 +722,23 @@ input::placeholder{color:var(--faint)}
 .picks.page>.pick{margin:0;border:0;border-radius:10px;background:none;box-shadow:none}
 .picks.page>.pick+.pick{border-top:1px solid var(--rule-soft);border-radius:0}
 .picks.page>.pick:hover{background:var(--card-2);border-radius:10px}
-.picks.page>.pick.act.in-use,.picks.page>.pick.current{background:var(--card-2);border-radius:10px}"#;
+.picks.page>.pick.act.in-use,.picks.page>.pick.current{background:var(--card-2);border-radius:10px}
+/* Usage: what a period spent as bars on a ruled field; where it went, a row a group with its share. */
+.uc{padding:18px 0 22px;border-bottom:1px solid var(--rule)}
+.uc-head{display:flex;justify-content:space-between;margin-bottom:10px;font-size:var(--small)}
+.uc-field{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:4px;align-items:end;height:150px;background:repeating-linear-gradient(to top,var(--rule-soft) 0 1px,transparent 1px 37.5px);border-bottom:1px solid var(--rule)}
+.uc-bar{display:flex;align-items:flex-end;height:100%;padding:0 12%}.uc-bar i{display:block;width:100%;border-radius:3px 3px 0 0;background:var(--blue)}.uc-bar:hover i{filter:brightness(1.2)}
+.uc-axis{position:relative;height:22px;margin-top:6px;font-size:var(--small);color:var(--muted)}.uc-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.uc-axis span:first-child{transform:none;left:0!important}.uc-axis span:last-child{transform:none;left:auto!important;right:0}
+.ub{padding-top:22px}.ub .sec-head{margin-bottom:10px}
+.ub-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,2.4fr) 70px 110px 100px 90px 18px;gap:18px;align-items:center;height:44px;padding:0 6px;border-bottom:1px solid var(--rule-soft);color:var(--ink);text-decoration:none;font-size:12.5px}
+a.ub-row:hover{background:var(--card-2);border-radius:8px}
+.ub-row.ub-cols{height:30px;color:var(--faint);font-size:var(--small);border-bottom-color:var(--rule)}
+.ub-row .fig{text-align:right;font-variant-numeric:tabular-nums}.ub-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ub-share{height:6px;border-radius:3px;background:var(--track);overflow:hidden}.ub-share i{display:block;height:100%;border-radius:3px;background:var(--blue)}
+.ub-row>svg.ph{width:15px;height:15px;fill:currentColor;color:var(--faint)}
+.ub-foot{display:flex;justify-content:space-between;align-items:center;margin-top:14px;font-size:var(--small)}
+@media (max-width:1000px){.ub-row{grid-template-columns:minmax(0,1fr) 60px 90px 18px}.ub-share,.ub-row .fig:nth-of-type(2),.ub-row .fig:nth-of-type(3){display:none}}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;

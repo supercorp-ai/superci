@@ -4672,7 +4672,7 @@ impl Dashboard {
         // page stays as it is (a thin bar at the top) until the next one is ready, so nothing flashes in between.
         let script = r#"<script>(function(){var main=document.getElementById('live'),timer;
 var sections={plane:'planes',queue:'routing',provider:'providers',gitlab:'repos',job:'jobs',run:'jobs'};
-function superciTimes(){main.querySelectorAll('time[data-ms]').forEach(function(t){var d=new Date(+t.dataset.ms),h=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});t.textContent=t.dataset.day?d.toLocaleDateString([],{day:'numeric',month:'short'})+' · '+h:h})}
+function superciTimes(){main.querySelectorAll('time[data-ms]').forEach(function(t){var d=new Date(+t.dataset.ms),h=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});var o=t.dataset.only;t.textContent=o==='hm'?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false}):o==='date'?d.toLocaleDateString([],{day:'numeric',month:'short'}):t.dataset.day?d.toLocaleDateString([],{day:'numeric',month:'short'})+' · '+h:h});main.querySelectorAll('.uc-bar[data-ms]').forEach(function(b){var d=new Date(+b.dataset.ms);b.title=d.toLocaleDateString([],{day:'numeric',month:'short'})+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false})+': '+b.dataset.usd})}
 function qp(n){return new URLSearchParams(location.search).get(n)||''}
 function cc(){return qp('c')}
 function keep(u){['w','c'].forEach(function(n){if(!u.searchParams.has(n)){if(qp(n))u.searchParams.set(n,qp(n))}else if(!u.searchParams.get(n))u.searchParams.delete(n)});return u}
@@ -5044,6 +5044,7 @@ mark();load()})();</script>"#;
             "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), self.listed_card("jobs", current)), false),
             "job" => (self.job_page(current), false),
             "run" => (self.run_page(current), false),
+            "usage" => (match current { Some(v) => usage_view::usage_page(v, &usage_shown(), &lock(&USAGE_BY).clone()), None => self.overview_page(current).0 }, false),
             "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(true), self.listed_card("runs", current)), false),
             "planes" => (self.planes_page(views), self.deploy_running()),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
@@ -5075,7 +5076,7 @@ mark();load()})();</script>"#;
         use superci_core::icons::icon;
         let current = match section { "plane" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
-        let nav = format!(r#"<nav class="nav">{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("runs", "Runs", "PlayCircle", ""),
+        let nav = format!(r#"<nav class="nav">{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("runs", "Runs", "PlayCircle", ""), link("usage", "Usage", "ChartBar", ""),
             link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("providers", "Providers", "Cloud", ""));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
         // control plane itself, its settings (and signing SuperCI out on this computer), and what is new, with the
@@ -6941,6 +6942,7 @@ const PROVIDER_NAMES: [(&str, &str); 24] = [
 
 /// A name from a table of (id, name), or the id itself when the table has none for it.
 mod runs_view;
+mod usage_view;
 
 fn named<'a>(table: &[(&str, &'static str)], id: &'a str) -> &'a str { table.iter().find(|(k, _)| *k == id).map_or(id, |(_, name)| *name) }
 
@@ -7119,7 +7121,7 @@ fn empty_state(icon_svg: &str, title: &str, text: &str, action: &str) -> String 
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -7147,9 +7149,9 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 16] = [
+const SECTION_TITLES: [(&str, &str); 17] = [
     ("queue", "Queue"),
-    ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
+    ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
 
@@ -8696,6 +8698,8 @@ static LOG_VIEWS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// Overview's period, as its link last said: day, week or month (one dashboard, one person looking).
 static USAGE_SHOWN: Mutex<String> = Mutex::new(String::new());
+/// The Usage page's breakdown, as its tab last said: provider, queue or repo.
+static USAGE_BY: Mutex<String> = Mutex::new(String::new());
 
 fn usage_shown() -> String { let p = lock(&USAGE_SHOWN).clone(); if ["week", "month"].contains(&p.as_str()) { p } else { "day".into() } }
 
@@ -9295,7 +9299,8 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
     }
     if req.method == "GET" && req.path == "/" {
         // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
-        if ["", "overview"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
+        if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
+        if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
