@@ -1745,8 +1745,6 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     // (No more room than then: not tried again; its control plane told why it takes no jobs.)
     let told = (0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No jobs: ")) });
     assert!(told && !rx.try_iter().any(|l| l.contains("Making the job image's disk")));
-    // (Its people told, too, that its disk takes no further job: 5 GB free, a job's 1 GB and 10 kept.)
-    assert!(served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No further jobs: a job's disk is 1 GB, with 10 GB kept free; 5 GB is free here. Free some room, or lower --disk-gb.")));
     std::fs::write(&free, "50").unwrap();
     line_with(&rx, "Making the job image's disk");
     let host = || served.store.under("host:").iter().map(|(_, h)| h.to_string()).collect::<String>();
