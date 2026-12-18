@@ -3348,8 +3348,9 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
     // Its page: each part a line, none open.
     b.goto(&format!("{link}&p=queue&name=release"));
-    b.wait("document.querySelectorAll('details.qsec').length === 3");
-    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false]));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.id)"), serde_json::json!(["q-allow", "q-limits", "q-placement", "q-machine"]));
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false, false]));
     // Who may use it: a branch typed as a chip, the push event ticked; saved, and said on its line.
     b.click("#q-allow summary", "Who may use it");
     b.click(r#"#q-allow .seg-any label:has(input[name="branches-any"][value="only"])"#, "Only these");
