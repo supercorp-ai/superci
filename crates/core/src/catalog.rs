@@ -53,6 +53,11 @@ pub enum Holder { Organization, Account }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Free { None, Minutes(u32), Plan(&'static [(&'static str, u32)]), PlanCredit(&'static [(&'static str, Nano)]), Credit { usd: Nano }, Trial { minutes: u32, days: u32 }, Included(&'static [(Meter, Per, Nano)]) }
 
+impl Free {
+    /// Its credit in dollars, when it is one (none: 0).
+    pub fn credit_usd(self) -> f64 { if let Free::Credit { usd: n } = self { usd(n) } else { 0.0 } }
+}
+
 /// What a row is for; all it names must hold for what is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Where {
@@ -453,6 +458,7 @@ mod tests {
         let ended: &'static [PlanFee] = Box::leak(gb.fees.iter().map(|f| PlanFee { until_ms: Some(day(2026, 12, 20)), ..*f }).collect::<Vec<_>>().into_boxed_slice());
         let ended: &'static Provider = Box::leak(Box::new(Provider { fees: ended, ..*gb }));
         assert_eq!((fee_of(ended, "starter", day(2026, 12, 2) + 86_400_000 * 17), fee_of(ended, "starter", day(2026, 12, 21))), (Some(("Starter", 20.0)), None));
+        assert_eq!((Free::Credit { usd: 30_000_000_000 }.credit_usd(), Free::Minutes(5).credit_usd()), (30.0, 0.0));
         // Before any row is in effect, the first to be, whatever order they are listed in.
         let row = |from_ms: u64| Limits { longest_job_minutes: Some(from_ms as u32), concurrent_jobs: None, concurrent_cpus: None, at: Where::default(), from_ms, until_ms: None, source: "" };
         assert_eq!(pick(&[row(300), row(200), row(250)], &Ctx::default(), 100).map(|r| r.from_ms), Some(200));

@@ -14,7 +14,11 @@ fn mark(provider: &str) -> Option<(&'static str, &'static str)> {
 
 /// The mark in a provider's own SVG logo, with its colour: the path with `class="mark"`.
 fn own_mark(provider: &str) -> Option<(&'static str, &'static str)> {
-    let svg = std::str::from_utf8(any_logo(provider)?.1).ok()?;
+    mark_in(std::str::from_utf8(any_logo(provider)?.1).ok()?)
+}
+
+/// The path with `class="mark"` in an SVG, and its colour: its `d` and `fill`, both said.
+fn mark_in(svg: &str) -> Option<(&str, &str)> {
     let at = svg.find(r#"<path class="mark""#)?;
     let attr = |name: &str| { let rest = &svg[at..]; let from = rest.find(&format!(r#" {name}=""#))? + name.len() + 3; rest[from..].split('"').next() };
     Some((attr("d")?, attr("fill")?))
@@ -75,6 +79,13 @@ pub fn icon(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A mark is its path's shape and colour, both said; a path with either missing, or none marked, is no mark.
+    #[test]
+    fn a_mark_is_its_paths_shape_and_colour() {
+        assert_eq!(super::mark_in(r##"<svg><path class="mark" d="M0 0h1" fill="#fff"/></svg>"##), Some(("M0 0h1", "#fff")));
+        assert_eq!([super::mark_in(r##"<path class="mark" fill="#fff"/>"##), super::mark_in(r#"<path class="mark" d="M0 0"/>"#), super::mark_in(r##"<path d="M0 0" fill="#fff"/>"##)], [None, None, None]);
+    }
+
     use super::*;
 
     /// Each provider drawn here has its mark on its tile and alone (black ones in the theme's ink), each icon its

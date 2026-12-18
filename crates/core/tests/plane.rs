@@ -6801,6 +6801,58 @@ fn auto_counts_what_a_computers_room_costs_the_runs_next_jobs() {
     assert!(j["auto_note"].as_str().is_some_and(|n| n.starts_with("Auto: office · 2 CPU (3m 00s, free) before Cloudflare")), "{j}");
 }
 
+/// A computer's room is priced only for a job of a run with jobs still to come: none for a job of no run, of a workflow
+/// whose shape is not known, or whose other jobs are queued already. Its run begins when its first job was queued, or
+/// as kept once one ended. A computer with no room for the job itself is not weighed for its run.
+#[test]
+fn auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come() {
+    use superci_core::plane::Pool;
+    let (store, http, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    for name in ["office", "attic"] {
+        config.records.accounts.push(superci_core::plane::Account { name: name.into(), provider: "machine".into(), cloud_id: None });
+        config.records.runners.push(superci_core::plane::RunnerRecord { name: name.into(), account: name.into(), gone: false, on_demand: false, function: false });
+    }
+    config.routing.order = vec![Pool::of("office"), Pool::of("attic"), Pool::of("cloudflare")];
+    config.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), placement: Some("auto".into()), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let now = 1_790_000_000_000u64;
+    let host = serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(serde_json::json!({ "id": "h1", "runner": "office",
+        "machine": { "name": "box", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.25.3" }, "key_hash": "x", "by": "octocat", "joined_ms": now - 86_400_000, "last_ms": now,
+        "room": { "jobs": 1, "cpus": 2, "memory_mb": 8192, "job_cpus": 2, "job_memory_mb": 8192, "job_disk_gb": 60 } })).unwrap()).unwrap();
+    let three = serde_json::json!({ "n": 4, "mean": 180f64.ln(), "var": 0.0, "failed": 0, "wait_ms": 0.0, "last_ms": now }).to_string();
+    for row in ["office", "attic", "cloudflare"] { store.0.borrow_mut().insert(format!("estimate:acme%2Fapp/CI/build/{row}/2"), three.clone()); }
+    let shape = |jobs: serde_json::Value| store.0.borrow_mut().insert("estimateshape:acme%2Fapp/CI/".into(), serde_json::json!({ "jobs": jobs }).to_string());
+    let both = serde_json::json!({ "build": { "offset_ms": 0.0, "took_ms": 180_000.0, "n": 4, "last_ms": now }, "test": { "offset_ms": 60_000.0, "took_ms": 120_000.0, "n": 4, "last_ms": now } });
+    let queued = |id: u64, run: u64, name: &str| {
+        store.0.borrow_mut().insert("host:h1".into(), host.clone());
+        let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(signed_event(serde_json::json!({ "action": "queued", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+            "workflow_job": { "id": id, "run_id": run, "run_attempt": 1, "name": name, "workflow_name": "CI", "labels": ["superci/cpu=2"], "runner_name": null, "conclusion": null,
+                "created_at": "2026-09-21T14:13:20Z", "started_at": null, "completed_at": null, "steps": [] } }))));
+        job(&store, id)
+    };
+    let busy = |j: &serde_json::Value| j["auto_note"].as_str().is_some_and(|n| n.contains("busy"));
+    // No run, no shape, and a shape of this job alone: nothing to come, the computer free.
+    let j = queued(40, 0, "build");
+    assert!(j["auto_note"].is_string() && !busy(&j), "{j}");
+    let j = queued(41, 9, "build");
+    assert!(j["auto_note"].is_string() && !busy(&j), "{j}");
+    shape(serde_json::json!({ "build": both["build"] }));
+    let j = queued(42, 10, "build");
+    assert!(j["auto_note"].is_string() && !busy(&j), "{j}");
+    // Its run's other job queued already: not to come.
+    shape(both.clone());
+    let _ = queued(43, 11, "test");
+    let j = queued(44, 11, "build");
+    assert!(!busy(&j), "{j}");
+    // Its run begun as kept (a job of it ended): its next job comes sooner, the computer's room weighed.
+    store.0.borrow_mut().insert("runstart:12:1".into(), (now - 30_000).to_string());
+    let j = queued(45, 12, "build");
+    assert!(busy(&j), "{j}");
+}
+
 /// Each job that ends teaches its estimates (its time on its row, and how its rows compare); a job's page then says
 /// what it would take on each row of its queue, and why. Shown only: where it runs still follows the order.
 #[test]
@@ -6832,6 +6884,11 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     assert!((pair["mean"].as_f64().unwrap() - 0.5f64.ln()).abs() < 1e-9, "Blacksmith took half GitHub's time: {pair}");
     let gh: serde_json::Value = serde_json::from_str(&store.0.borrow()["estimate:acme%2Fapp/CI/build/github/2"]).unwrap();
     assert_eq!((gh["n"].as_u64(), gh["failed"].as_u64(), gh["wait_ms"].as_f64()), (Some(1), Some(1), Some(60_000.0)), "the cancelled one not counted: {gh}");
+    // A public repository's job of no run: on GitHub's machine for public repositories (4 CPUs); no run, no shape.
+    run(signed_event(serde_json::json!({ "action": "completed", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": false },
+        "workflow_job": { "id": 30, "run_id": 0, "run_attempt": 1, "name": "docs", "workflow_name": "CI", "labels": ["ubuntu-24.04"], "runner_name": "r", "conclusion": "success",
+            "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:01:00Z", "completed_at": "2026-12-14T10:02:00Z", "steps": [] } })));
+    assert!(store.0.borrow().contains_key("estimate:acme%2Fapp/CI/docs/github/4") && !store.0.borrow()["estimateshape:acme%2Fapp/CI/"].contains("docs"));
     // A test job on SuperCI's label: its page says each row of the order.
     run(event(20, "test", "superci/cpu=2", "queued", "", 0));
     let log = json(&run(get("/job/log?id=20").with_header("authorization", "Bearer dashboard-session-key-1")));
@@ -6915,6 +6972,12 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     assert!(w["usd"].as_f64().is_some_and(|u| u > 0.004 && u < 0.005) && w["minutes"].as_f64().is_some_and(|m| m >= 0.0), "{kept}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!(status["auto_would"], kept, "{status}");
+    // One of a queue taken out since: nothing kept for it.
+    let _ = started(&config, 27, "test");
+    edit(27, &|v| v["queue"] = "gone".into());
+    block_on(plane.handle(event(27, "test", "superci/cpu=2", "completed", "success", 200)));
+    let kept: serde_json::Value = serde_json::from_str(&store.0.borrow()[&key]).unwrap();
+    assert_eq!(kept["standard"]["jobs"].as_u64(), Some(1), "{kept}");
 }
 
 /// Each kind of row a job may have, with the machine it would get there: your computers (free), Cloudflare's and
@@ -6953,6 +7016,13 @@ fn each_kind_of_row_says_its_machine_and_price() {
     // A provider named: its rows alone. A queue that is not there: none.
     assert_eq!(rows(&queued(&config, 32, "superci/provider=modal", true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal"]);
     assert!(queued(&config, 33, "superci/queue=nope", true).is_empty());
+    // Another queue: its own runners alone, none added; a further AWS account's runner there whatever this one's AWS.
+    let mut queues = config.clone();
+    queues.records.accounts.push(superci_core::plane::Account { name: "aws-acme".into(), provider: "aws".into(), cloud_id: None });
+    queues.records.runners.push(superci_core::plane::RunnerRecord { name: "aws-acme".into(), account: "aws-acme".into(), gone: false, on_demand: false, function: false });
+    queues.records.queues = vec![superci_core::plane::Queue { name: queues.default_queue(), ..Default::default() },
+        superci_core::plane::Queue { name: "release".into(), order: vec!["aws-acme".into(), "modal".into()], ..Default::default() }];
+    assert_eq!(rows(&queued(&queues, 38, "superci/cpu=2/queue=release", true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["aws-acme", "modal"]);
     // AWS connected: spot and on-demand at their standard prices; spot=false, on-demand's on both; 64 CPUs, no listed
     // price (and no Blacksmith machine); macOS, no AWS machine.
     (config.aws_own, config.aws_own_creds) = own_aws();
@@ -10308,6 +10378,13 @@ fn a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_jo
     store.0.borrow_mut().insert("job:6".into(), serde_json::json!({ "job_id": 6, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" }).to_string());
     block_on(plane.handle(job_event("completed", 6, "acme/app", Some("r-5"))));
     assert_eq!((job(&store, 5)["machine_id"].as_str(), job(&store, 6)["state"].as_str()), (Some("i-5"), Some("cancelled")));
+    // One waiting whose beginning was told (on that runner, as GitHub said): the other's machine kept.
+    store.0.borrow_mut().insert("job:7".into(), serde_json::json!({ "job_id": 7, "run_id": 3, "repo": "acme/app", "state": "launched", "at_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": false,
+        "machine_id": "i-7", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-7", "label": "superci" }).to_string());
+    store.0.borrow_mut().insert("runner:r-7".into(), "7".into());
+    store.0.borrow_mut().insert("job:8".into(), serde_json::json!({ "job_id": 8, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": true, "label": "superci" }).to_string());
+    block_on(plane.handle(job_event("completed", 8, "acme/app", Some("r-7"))));
+    assert_eq!(job(&store, 7)["machine_id"].as_str(), Some("i-7"));
 }
 
 /// GitLab answering for a token as told, one answer a call (`None`: the connection dropped); the rest of GitLab is

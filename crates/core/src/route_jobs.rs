@@ -309,8 +309,9 @@ impl<'a> ControlPlane<'a> {
                     },
                 };
                 legs.push(Value::String(to.0.clone()));
-                // (Kept for the run's jobs as they end: which key a label was given to, for its name.)
-                if run.run_id > 0 { let _ = self.store.put_until(&format!("{ROUTED}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.job.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await; }
+                // (Kept for the run's jobs as they end: which key a label was given to, for its name. A route job is
+                // always of a run.)
+                let _ = self.store.put_until(&format!("{ROUTED}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.job.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await;
                 routes.push(Routed { job: l.job.clone(), leg: l.count.map(|_| leg), asked: l.label.clone(), routed: to.0, place: to.1, note: to.2 });
             }
             // (Why a job's label can never run: said once for the job, whatever its legs.)

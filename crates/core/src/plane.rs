@@ -833,7 +833,7 @@ pub fn cloudflare_included_usd(at_ms: u64) -> f64 { let [cpu, memory, disk, _] =
 
 /// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
 pub fn modal_credits_usd(at_ms: u64) -> f64 {
-    match crate::catalog::named("modal").free(&Ctx::default(), at_ms) { crate::catalog::Free::Credit { usd } => crate::catalog::usd(usd), _ => 0.0 }
+    crate::catalog::named("modal").free(&Ctx::default(), at_ms).credit_usd()
 }
 
 /// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
@@ -3587,13 +3587,16 @@ impl<'a> ControlPlane<'a> {
     /// workflow's runs usually queue them, each taken to ask what `j` asks; a computer with room for them all after `j`
     /// costs nothing. Not read is no fault: nothing added.
     async fn busy(&self, j: &Job, estimates: &mut [crate::estimate::Estimate], minute_usd: f64) {
-        if j.run_id == 0 || !estimates.iter().any(|e| self.config.records.provider_of(&e.row) == crate::hosts::PROVIDER) { return }
-        let Ok(coming) = self.coming(j).await else { return };
-        if coming.is_empty() { return }
+        if j.run_id == 0 { return }
         let Some(Ok(label)) = self.config.parse(&j.label) else { return };
         let spec = self.config.machine_for(&label);
         let now = self.clock.now_ms();
+        // (Its run's jobs to come, read once there is a computer row to weigh.)
+        let mut coming = None;
         for e in estimates.iter_mut().filter(|e| self.config.records.provider_of(&e.row) == crate::hosts::PROVIDER) {
+            if coming.is_none() { let Ok(c) = self.coming(j).await else { return }; coming = Some(c) }
+            let coming = coming.as_deref().unwrap_or_default();
+            if coming.is_empty() { return }
             let (Some(ends), Ok(mut hosts)) = (crate::estimate::ends_ms(e), crate::hosts::of_runner(self.store, &e.row).await) else { continue };
             // (Its own room first: a computer with none for it is not weighed for this.)
             if !crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)) { continue }
@@ -7031,7 +7034,9 @@ impl<'a> ControlPlane<'a> {
                         runner_name: Some(after.runner.clone()), conclusion: Some(conclusion), name: job.name.clone(), workflow: job.workflow.clone(), label: job.label.clone(), spec: Ok(Spec::default()), public: false, repo_id: None, branch: None, default_branch: None };
                     self.completed(plane_url, &ev).await?;
                     // (It teaches estimates, as a GitHub job that ends does: where it ran, and its time there.)
-                    if let Some(j) = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await? { self.learn_ended(&j, ev.conclusion.as_deref()).await }
+                    // (As it is now it has ended: its end and its machine's CPUs.)
+                    let ended = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await?.unwrap_or(job.clone());
+                    self.learn_ended(&ended, ev.conclusion.as_deref()).await;
                     // (The run it is a job of moves on: the jobs that needed it may start.)
                     if let Err(e) = self.advance_run(plane_url, job.run_id).await { let _ = self.store.put_until(&format!("run-error:{}", job.run_id), e, self.clock.now_ms() + 2 * 86_400_000).await; }
                 }
