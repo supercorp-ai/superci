@@ -141,6 +141,35 @@
       "items": {
         "$ref": "#/$defs/cpu_unit"
       }
+    },
+    "families": {
+      "type": "array",
+      "description": "A cloud's machine families' processors, for those it picks among by name.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "family",
+          "threads_per_core",
+          "source"
+        ],
+        "properties": {
+          "family": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+$"
+          },
+          "threads_per_core": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "model": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      }
     }
   },
   "$defs": {

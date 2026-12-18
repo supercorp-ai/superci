@@ -98,6 +98,11 @@
       "url": "https://github.com/future-framework/superci-own-rows/actions/runs/50212217578",
       "read_on": "2026-12-18",
       "quote": "A 4-CPU m8a machine: AMD EPYC 9R45, 1 thread per core, 4 cores."
+    },
+    "cpu-options": {
+      "url": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cpu-options-supported-instances-values.html",
+      "read_on": "2026-12-18",
+      "quote": "Default threads per core"
     }
   },
   "offerings": [
@@ -892,6 +897,103 @@
       "basis": "stated",
       "from": "2026-10-12",
       "source": "on-demand-prices-and-billing"
+    }
+  ],
+  "families": [
+    {
+      "family": "c6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
     }
   ]
 }

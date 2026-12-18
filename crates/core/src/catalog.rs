@@ -210,7 +210,13 @@ pub struct Provider {
     pub limits: &'static [Limits],
     /// What a unit of each CPU meter is, for a cloud priced by them.
     pub cpu_units: &'static [CpuUnit],
+    /// Its machine families' processors, where known (see `providers_file::Family`).
+    pub families: &'static [Family],
 }
+
+/// A machine family's processor (see `providers_file::Family`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Family { pub family: &'static str, pub threads_per_core: u32, pub model: Option<&'static str>, pub source: &'static str }
 
 /// A benchmark profile: a provider's machine by its label, and how it ran the standard workloads (superci-benchmarks):
 /// its speed against the baseline (GitHub's runner: 1), the spread of its times (standard deviation of log time), its
@@ -459,7 +465,7 @@ mod tests {
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
         static BARE: Provider = Provider { word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
-            machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[] };
+            machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[], families: &[] };
         assert_eq!((BARE.machine_usd(&M, 2, 0), BARE.billing(Meter::Machine, &Ctx::default(), 0).basis, BARE.sized_usd("linux", "x64", 2, 0)), (0, Basis::Assumed, 0));
         static ODD: Provider = Provider { word: "odd", machines: &[Machine { sizes: Sizes::Choose { cpu: &[], ram_gb_per_cpu: (1.0, 1.0) }, ..M }],
             prices: &[Price { per: Per::Hour, ..price(W, 120, 0, None) }, Price { meter: Meter::Unit, per: Per::Each, ..price(W, 10, 0, None) }], ..BARE };

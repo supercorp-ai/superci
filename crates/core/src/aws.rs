@@ -688,15 +688,24 @@ pub fn cpus(kind: &str) -> u32 {
 /// costs, not what an hour costs: a job on a faster machine is over sooner. Each generation of a family is taken
 /// as a fifth faster than the last (AWS says "up to 30%" of M8a over M7a, and of Graviton4 over Graviton3; a job is
 /// rarely all CPU). By the number in the family's name: `m8a` 8, `c7g` 7, `m6id` 6. Only among the families a
-/// job's CPUs come from (c, m, r): a GPU family's number says which GPU it has, not how new it is. An Intel family
-/// (`c7i`, `m8i`, `c6id`) counts a quarter slower: each of its CPUs is half a core (hyperthreading), where AMD's
-/// (from the 7th generation) and Graviton's are a whole one.
+/// job's CPUs come from (c, m, r): a GPU family's number says which GPU it has, not how new it is. A family whose CPUs
+/// are hyperthreads, two to a core (Intel's: `c7i`, `m8i`, `c6id`), counts a quarter slower than one whose CPUs are
+/// each a whole core (AMD's from the 7th generation, Graviton's), as providers/aws says each family's threads per core;
+/// one it does not list, by its name (an `i` after the generation: Intel).
 pub fn speed(kind: &str) -> f64 {
     if !kind.starts_with(['c', 'm', 'r']) { return 1.0 }
     let generation = kind.chars().find(|c| c.is_ascii_digit()).and_then(|c| c.to_digit(10)).unwrap_or(7) as i32;
     let family = kind.split('.').next().unwrap_or_default();
-    let intel = family.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('i');
-    1.2f64.powi(generation - 7) * if intel { 0.75 } else { 1.0 }
+    let threads = threads_per_core(family).unwrap_or_else(|| {
+        let intel = family.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('i');
+        if intel { 2 } else { 1 }
+    });
+    1.2f64.powi(generation - 7) * if threads > 1 { 0.75 } else { 1.0 }
+}
+
+/// Threads per physical core of an EC2 family, as providers/aws lists them.
+pub fn threads_per_core(family: &str) -> Option<u32> {
+    crate::catalog::named("aws").families.iter().find(|f| f.family == family).map(|f| f.threads_per_core)
 }
 
 /// The spot price now of each of these machine types in each of a region's zones, by (type, zone). One request.
@@ -1823,6 +1832,20 @@ mod faults;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A family's speed from the threads per core providers/aws lists is what its name said before (nothing moves):
+    /// Intel's at three quarters, AMD's and Graviton's whole; one not listed (Graviton 9, `r8id`) still by its name.
+    #[test]
+    fn families_threads_per_core_come_from_the_provider_file_and_keep_their_speeds() {
+        let by_name = |family: &str| {
+            let g = family.chars().find(|c| c.is_ascii_digit()).and_then(|c| c.to_digit(10)).unwrap() as i32;
+            let intel = family.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('i');
+            1.2f64.powi(g - 7) * if intel { 0.75 } else { 1.0 }
+        };
+        for (family, _) in crate::spec::FAMILIES { assert_eq!(speed(&format!("{family}.xlarge")), by_name(family), "{family}") }
+        assert_eq!([threads_per_core("m7i"), threads_per_core("m8a"), threads_per_core("c8g"), threads_per_core("r9g")], [Some(2), Some(1), Some(1), None]);
+        assert_eq!((speed("m7i.xlarge"), speed("m7a.xlarge"), speed("g4dn.xlarge")), (0.75, 1.0, 1.0));
+    }
 
     /// The machines SuperCI's sums start from have their standard prices in us-east-1, on demand and spot (a reading
     /// to fall back on), Windows with its licence; another region, or a machine with no row, has none.

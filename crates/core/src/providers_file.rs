@@ -57,6 +57,8 @@ pub struct File {
     #[serde(default)] pub limits: Vec<Limits>,
     /// What a unit of a CPU meter is, for a cloud priced by them (see `CpuUnit`).
     #[serde(default)] pub cpu_units: Vec<CpuUnit>,
+    /// What a cloud's machine families' processors are, for those it picks among by name (AWS's `c7i`, `m8a`).
+    #[serde(default)] pub families: Vec<Family>,
 }
 
 /// What one unit of a CPU meter (Modal's `core`, Cloudflare's `cpu`) is: the CPUs a job sees for it (SuperCI's `cpu`,
@@ -75,6 +77,17 @@ pub struct CpuUnit {
     #[serde(default)] pub until: Option<String>,
     pub source: String,
     #[serde(default)] pub notes: Option<String>,
+}
+
+/// A machine family's processor, where known: threads per physical core (1: each CPU a whole core; 2: pairs of
+/// hyperthreads), and its model.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Family {
+    pub family: String,
+    pub threads_per_core: u32,
+    #[serde(default)] pub model: Option<String>,
+    pub source: String,
 }
 
 /// What a machine's processor is, where known: its model, and threads per physical core (1: each CPU a whole core;
@@ -478,6 +491,14 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         source(&u.source).map_err(on)?;
         days(&u.from, &u.until).map_err(on)?;
     }
+    let mut seen = std::collections::BTreeSet::new();
+    for x in &f.families {
+        let on = |e: String| at(format!("family {}: {e}", x.family));
+        if x.family.is_empty() || !x.family.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) { return Err(on("a family is lowercase letters and digits".into())) }
+        if !seen.insert(&x.family) { return Err(on("named twice".into())) }
+        if x.threads_per_core == 0 { return Err(on("threads_per_core is above 0".into())) }
+        source(&x.source).map_err(on)?;
+    }
     for o in &f.offerings {
         if o.processor.threads_per_core == Some(0) { return Err(at(format!("offering {}: threads_per_core is above 0", o.id))) }
         if let Some(s) = &o.processor.source { source(s).map_err(|e| at(format!("offering {}: {e}", o.id)))?; }
@@ -568,12 +589,13 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
             opt_n(l.longest_job_minutes), opt_n(l.concurrent_jobs), opt_n(l.concurrent_cpus), where_rust(&l.at), day_ms(&l.from).unwrap_or(0), day(&l.until), s(&l.source)));
         let cpu_units = list(&f.cpu_units, |u| format!("CpuUnit {{ meter: Meter::{}, cpus: {:?}, min_cpus: {}, vcpus: {}, threads_per_core: {}, at: {}, from_ms: {}, until_ms: {}, source: {} }}",
             camel(&u.meter), u.cpus, opt_n(u.min_cpus), u.vcpus.map_or("None".into(), |v| format!("Some({v:?})")), opt_n(u.threads_per_core), where_rust(&u.at), day_ms(&u.from).unwrap_or(0), day(&u.until), s(&u.source)));
+        let families = list(&f.families, |x| format!("Family {{ family: {}, threads_per_core: {}, model: {}, source: {} }}", s(&x.family), x.threads_per_core, opt(&x.model), s(&x.source)));
         let sources = f.sources.iter().map(|(id, x)| format!("Source {{ id: {}, url: {}, read_on: {}, quote: {} }}", s(id), s(&x.url), s(&x.read_on), opt(&x.quote))).collect::<Vec<_>>().join(", ");
         let regions = list(&f.regions, |r| format!("Region {{ id: {}, name: {}, country: {} }}", s(&r.id), s(&r.name), opt(&r.country)));
         let logo = logo.as_deref().map_or("None".into(), |l| format!("Some(({}, include_bytes!(concat!(env!(\"SUPERCI_PROVIDERS_DIR\"), \"/{}/{l}\"))))",
             s(if l.ends_with(".svg") { "image/svg+xml" } else { "image/png" }), f.id));
         let cap = match f.spend_cap.as_deref() { Some("provider-budget") => "Cap::Budget", Some("superci-counts") => "Cap::Counted", _ => "Cap::StopsItself" };
-        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}] }}",
+        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}],\n        families: &[{families}] }}",
             s(&f.id), s(&f.name), camel(&f.kind), s(&f.website), opt(&f.notes), opt(&f.github_app), f.runs_from_a_computer)
     };
     let (services, others): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.0.kind == "runner-service");
@@ -686,9 +708,10 @@ mod tests {
         let mut whole = service();
         whole["cpu_units"] = json!([{ "meter": "core", "cpus": 1, "min_cpus": 2, "vcpus": 2, "threads_per_core": 1, "where": { "product": "sandbox" }, "from": "2026-12-01", "source": "pricing", "notes": "measured" }]);
         whole["offerings"][0]["processor"] = json!({ "model": "AMD EPYC 9R45", "threads_per_core": 1, "source": "pricing" });
+        whole["families"] = json!([{ "family": "m7i", "threads_per_core": 2, "model": "Intel Xeon", "source": "pricing" }]);
         let read_whole = read(&folder(&whole), &eur()).unwrap();
         let built = rust(&[(read_whole, None)], &Currencies { schema: None, currencies: BTreeMap::new() });
-        assert!(built.contains("cpu_units: &[CpuUnit { meter: Meter::Core, cpus: 1.0, min_cpus: Some(2), vcpus: Some(2.0), threads_per_core: Some(1),") && built.contains("model: Some(\"AMD EPYC 9R45\"), threads_per_core: Some(1) }"), "{built}");
+        assert!(built.contains("cpu_units: &[CpuUnit { meter: Meter::Core, cpus: 1.0, min_cpus: Some(2), vcpus: Some(2.0), threads_per_core: Some(1),") && built.contains("model: Some(\"AMD EPYC 9R45\"), threads_per_core: Some(1) }") && built.contains("families: &[Family { family: \"m7i\", threads_per_core: 2, model: Some(\"Intel Xeon\"), source: \"pricing\" }]"), "{built}");
         let cloud = spoiled(|f| { f["type"] = json!("cloud"); for k in ["github_app", "spend_cap", "limits"] { f.as_object_mut().unwrap().remove(k); } f["offerings"][0].as_object_mut().unwrap().remove("image"); });
         assert_eq!(cloud, "");
         let mut github = service();
@@ -820,6 +843,10 @@ mod tests {
             (Box::new(|f| f["offerings"][0]["processor"] = json!({ "threads_per_core": 0 })), "threads_per_core is above 0"),
             (Box::new(|f| f["offerings"][0]["processor"] = json!({ "threads_per_core": 2, "source": "nowhere" })), "is none of its sources"),
             (Box::new(|f| f["offerings"][0]["processor"] = json!({ "cores": 2 })), "unknown field"),
+            (Box::new(|f| f["families"] = json!([{ "family": "M7i", "threads_per_core": 2, "source": "pricing" }])), "lowercase letters and digits"),
+            (Box::new(|f| f["families"] = json!([{ "family": "m7i", "threads_per_core": 2, "source": "pricing" }, { "family": "m7i", "threads_per_core": 2, "source": "pricing" }])), "named twice"),
+            (Box::new(|f| f["families"] = json!([{ "family": "m7i", "threads_per_core": 0, "source": "pricing" }])), "threads_per_core is above 0"),
+            (Box::new(|f| f["families"] = json!([{ "family": "m7i", "threads_per_core": 2, "source": "nowhere" }])), "is none of its sources"),
         ];
         for (i, (change, want)) in cases.iter().enumerate() { let got = spoiled(change); assert!(got.contains(want), "case {i}: {got:?} wants {want:?}") }
         assert!(read(&Folder { logo: Some("logo.gif".into()), ..folder(&service()) }, &eur()).unwrap_err().contains("logo.svg or logo.png beside it"));
