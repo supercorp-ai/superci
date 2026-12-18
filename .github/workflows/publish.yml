@@ -157,6 +157,10 @@ jobs:
           - { target: x86_64-pc-windows-gnu, os: ubuntu-latest, zig: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # (What the programs job built in this run, from this commit: never stale, whatever dates the download gives its
+    # files beside this job's newer checkout.)
+    env:
+      SUPERCI_STALE_OK: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -203,6 +207,10 @@ jobs:
           - { target: aarch64-apple-darwin, file: superci-host-darwin-arm64, os: macos-15, zig: false }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # (What the programs job built in this run, from this commit: never stale, whatever dates the download gives its
+    # files beside this job's newer checkout.)
+    env:
+      SUPERCI_STALE_OK: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

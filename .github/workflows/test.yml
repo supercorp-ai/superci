@@ -268,8 +268,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
+      # (Dated now, not as built: the checkout above is newer than the build was, and the release build refuses a
+      # program older than what it is built from.)
       - name: Extract the programs
-        run: tar -xf test-programs.tar && rm test-programs.tar
+        run: tar -m -xf test-programs.tar && rm test-programs.tar
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
