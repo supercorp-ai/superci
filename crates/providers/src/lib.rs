@@ -792,16 +792,16 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     let currency = |c: &Option<String>| match c { Some(c) if c != "USD" && c != "credit" && !currencies.contains(c) => Err(format!("currency {c} has no rate in currencies.json")), _ => Ok(()) };
     let tiers = |ts: &[Tier]| -> Result<(), String> {
         let bad = || "tiers: each an amount, each but the last up to more than the one before, the last up to none".to_string();
-        if ts.is_empty() { return Ok(()) }
-        for (i, x) in ts.iter().enumerate() {
+        // (Its callers' rows have tiers: each looked at.)
+        ts.iter().enumerate().try_for_each(|(i, x)| {
             nano(&x.amount)?;
             let last = i + 1 == ts.len();
             match (x.up_to, last) {
-                (None, true) => {}
-                (Some(u), false) if u > 0.0 && u.is_finite() && (i == 0 || ts[i - 1].up_to.is_some_and(|b| b < u)) => {}
-                _ => return Err(bad()),
+                (None, true) => Ok(()),
+                (Some(u), false) if u > 0.0 && (i == 0 || ts[i - 1].up_to.is_some_and(|b| b < u)) => Ok(()),
+                _ => Err(bad()),
             }
-        }
+        })?;
         if ts.len() < 2 { return Err("tiers: two at least (one price is an amount)".into()) }
         Ok(())
     };
@@ -838,7 +838,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if !MORE_PERS.contains(&p.per.as_str()) { one_of("per", &p.per, &PERS).map_err(on)?; }
         check_where(&p.at).map_err(on)?;
         if ["item", "object"].contains(&p.meter.as_str()) != p.name.is_some() { return Err(on("an item or object price names what it counts (and only those)".into())) }
-        if p.block.is_some_and(|b| !(b > 0.0 && b.is_finite())) { return Err(on("block is above 0".into())) }
+        if p.block.is_some_and(|b| b <= 0.0) { return Err(on("block is above 0".into())) }
         if p.minimum_days == Some(0) { return Err(on("minimum_days is above 0".into())) }
         if let Some(x) = &p.tiers_of { one_of("tiers_of", x, &TIERS_OF).map_err(on)?; if p.tiers.is_empty() { return Err(on("tiers_of says what tiers count: it has none".into())) } }
         if let Some(x) = &p.cap_per { one_of("cap_per", x, &CAP_PERS).map_err(on)?; if p.cap_per_month.is_none() { return Err(on("cap_per says what cap_per_month is for: it has none".into())) } }
@@ -864,10 +864,9 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     }
     // Every offering, at each of its sizes, has a price: its machine's, or the provider's unit's.
     for o in &f.offerings {
-        for cpu in cpus(&o.cpu) {
-            let fits = |w: &Where| w.offering.as_ref().is_none_or(|x| x == &o.id) && w.os.as_ref().is_none_or(|x| x == &o.os) && w.arch.as_ref().is_none_or(|x| x == &o.arch) && w.cpu.is_none_or(|x| x == cpu);
-            if !f.prices.iter().any(|p| (p.meter == "machine" || p.meter == "unit") && fits(&p.at)) { return Err(at(format!("offering {} has no price at {cpu} CPUs", o.id))) }
-        }
+        let fits = |w: &Where, cpu: u32| w.offering.as_ref().is_none_or(|x| x == &o.id) && w.os.as_ref().is_none_or(|x| x == &o.os) && w.arch.as_ref().is_none_or(|x| x == &o.arch) && w.cpu.is_none_or(|x| x == cpu);
+        // (Its sizes are checked above: one at least.)
+        if let Some(cpu) = cpus(&o.cpu).into_iter().find(|cpu| !f.prices.iter().any(|p| (p.meter == "machine" || p.meter == "unit") && fits(&p.at, *cpu))) { return Err(at(format!("offering {} has no price at {cpu} CPUs", o.id))) }
     }
     // Billing: a rule for all, at least (one the program's tables can take, for a provider SuperCI uses).
     if !f.billing.iter().any(|b| b.meter.is_none() && b.at == Where::default() && (coming || b.built_in())) && !(coming && f.prices.is_empty()) { return Err(at("a billing row for all its meters, with no where".into())) }
@@ -878,7 +877,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if let Some(r) = &b.rounding { one_of("rounding", r, &ROUNDINGS).map_err(on)?; }
         if let Some(c) = &b.minimum_charge { money("minimum_charge", c).map_err(on)?; }
         if b.boot_billed_up_to_seconds.is_some_and(|s| !(s > 0.0)) { return Err(on("boot_billed_up_to_seconds is above 0".into())) }
-        if [b.minimum_cpus, b.minimum_memory_gib].into_iter().flatten().any(|x| !(x > 0.0 && x.is_finite())) { return Err(on("minimum_cpus and minimum_memory_gib are above 0".into())) }
+        if [b.minimum_cpus, b.minimum_memory_gib].into_iter().flatten().any(|x| x <= 0.0) { return Err(on("minimum_cpus and minimum_memory_gib are above 0".into())) }
         one_of("basis", &b.basis, &BASES).map_err(on)?;
         if seconds_ms(b.increment_seconds) == 0 || b.minimum_seconds < 0.0 || b.grace_seconds < 0.0 { return Err(on("an increment of at least a millisecond; minimum and grace not below none".into())) }
         check_where(&b.at).map_err(on)?;
@@ -891,7 +890,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         let whole = match x.kind.as_str() {
             "minutes" => x.minutes.is_some(),
             "plan_minutes" => x.minutes_by_plan.as_ref().is_some_and(|p| !p.is_empty()),
-            "plan_credit" => match &x.credit_usd_by_plan { Some(p) if !p.is_empty() => { for (k, v) in p { nano(v).map_err(on)?; plan(k).map_err(on)?; } true } _ => false },
+            "plan_credit" => match &x.credit_usd_by_plan { Some(p) if !p.is_empty() => { p.iter().try_for_each(|(k, v)| { nano(v)?; plan(k) }).map_err(on)?; true } _ => false },
             "credit" => match (&x.credit_usd, &x.credit, &x.currency) {
                 (Some(u), None, None) => nano(u).map(|_| true).map_err(on)?,
                 (None, Some(a), Some(_)) => { nano(a).map_err(on)?; currency(&x.currency).map_err(on)?; true }
@@ -926,10 +925,10 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if l.per_seat_percent.is_some_and(|p| !(p > 0.0 && p <= 100.0)) { return Err(on("per_seat_percent is above 0, at most 100".into())) }
         if let Some(x) = &l.per_seat_up_to_plan { plan(x).map_err(on)?; if l.per_seat_percent.is_none() { return Err(on("per_seat_up_to_plan is for per_seat_percent".into())) } }
         let gb = [l.concurrent_memory_gb, l.concurrent_memory_gib, l.concurrent_disk_gb, l.largest_memory_gb, l.largest_memory_gib, l.largest_disk_gb];
-        if gb.into_iter().flatten().any(|x| !(x > 0.0 && x.is_finite())) { return Err(on("memory and disk limits are above 0".into())) }
+        if gb.into_iter().flatten().any(|x| x <= 0.0) { return Err(on("memory and disk limits are above 0".into())) }
         for n in &l.named {
             if n.what.is_empty() || n.what.len() > 60 { return Err(on("a named limit says what it is (1 to 60 letters)".into())) }
-            if !(n.at_most >= 0.0 && n.at_most.is_finite()) { return Err(on(format!("{}: at_most is a number, not below none", n.what))) }
+            if n.at_most < 0.0 { return Err(on(format!("{}: at_most is a number, not below none", n.what))) }
             if let Some(p) = &n.per { one_of("per", p, &["minute", "hour", "day", "week", "month"]).map_err(on)?; }
         }
         check_where(&l.at).map_err(on)?;
@@ -983,7 +982,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     for x in &f.multipliers {
         let on = |e: String| at(format!("a multiplier from {}: {e}", x.from));
         one_of("of", &x.of, &MULTIPLIES).map_err(on)?;
-        if !(x.factor > 0.0 && x.factor.is_finite()) || x.up_to.is_some_and(|u| !(u > x.factor && u.is_finite())) { return Err(on("factor is above 0; up_to, if it says, above factor".into())) }
+        if x.factor <= 0.0 || x.up_to.is_some_and(|u| u <= x.factor) { return Err(on("factor is above 0; up_to, if it says, above factor".into())) }
         if x.at == Where::default() { return Err(on("a multiplier says where it applies".into())) }
         check_where(&x.at).map_err(on)?;
         source(&x.source).map_err(on)?;
@@ -992,7 +991,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     for u in &f.cpu_units {
         let on = |e: String| at(format!("cpu_units from {}: {e}", u.from));
         if !["cpu", "core"].contains(&u.meter.as_str()) { return Err(on("meter is cpu or core".into())) }
-        let pos = |x: f64| x > 0.0 && x.is_finite();
+        let pos = |x: f64| x > 0.0;
         if !pos(u.cpus) || u.vcpus.is_some_and(|v| !pos(v)) || u.min_cpus == Some(0) || u.threads_per_core == Some(0) { return Err(on("cpus, vcpus, min_cpus and threads_per_core are above 0".into())) }
         check_where(&u.at).map_err(on)?;
         source(&u.source).map_err(on)?;
@@ -1022,7 +1021,7 @@ pub fn read_currencies(text: &str) -> Result<Currencies, String> {
     for (code, rates) in &c.currencies {
         let on = |e: String| format!("currencies.json: {code}: {e}");
         if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) || code == "USD" || rates.is_empty() { return Err(on("a three-letter code, not USD, with its rates".into())) }
-        for r in rates { nano(&r.usd).map_err(on)?; days(&r.from, &r.until).map_err(on)?; if !r.source.starts_with("https://") { return Err(on("an https source".into())) } }
+        rates.iter().try_for_each(|r| { nano(&r.usd)?; days(&r.from, &r.until)?; if r.source.starts_with("https://") { Ok(()) } else { Err("an https source".to_string()) } }).map_err(on)?;
     }
     Ok(c)
 }
@@ -1157,7 +1156,7 @@ pub fn benchmarks_rust(text: &str, ids: &[&str]) -> Result<String, String> {
         one_of(&format!("benchmarks.json: {}'s arch", p.profile), &p.arch, &ARCHES)?;
         if p.samples > p.attempts || p.failed > p.attempts { return Err(format!("benchmarks.json: {} has more samples or failures than attempts", p.profile)) }
         let Some(speed) = p.speed else { continue };
-        if !(speed > 0.0 && speed.is_finite()) { return Err(format!("benchmarks.json: {}'s speed is above 0", p.profile)) }
+        if speed <= 0.0 { return Err(format!("benchmarks.json: {}'s speed is above 0", p.profile)) }
         rows.push(format!("Speed {{ provider: {}, label: {}, cpu: {}, ram_gb: {}, arch: {}, speed: {speed:?}, workloads: {}, spread: {}, samples: {}, queue_ms: {}, failed: {}, attempts: {}, cpu_models: &[{}], threads_per_core: {} }}",
             s(&p.provider), s(&p.label), p.cores, p.ram_gib, s(&p.arch), p.workloads, p.spread.map_or("None".into(), |x| format!("Some({x:?})")), p.samples, opt_n(p.queue_ms), p.failed, p.attempts, list(&p.cpu_models, |m| s(m)), opt_n(p.threads_per_core)));
     }
@@ -1273,8 +1272,36 @@ mod tests {
         f
     }
 
+    /// A row the tables take, changed in one thing they cannot tell, is kept out of them: each thing alone.
+    #[test]
+    fn a_row_naming_what_the_tables_cannot_tell_is_kept_out_of_them() {
+        let file = read(&Folder { name: "acme".into(), ..folder(&charged()) }, &eur()).unwrap();
+        let named = |k: &str| serde_json::from_value::<Where>(json!({ k: "x" })).unwrap();
+        assert!(Where::default().built_in());
+        for k in ["state", "size", "account", "addon"] { assert!(!named(k).built_in(), "{k}") }
+        let price = file.prices.iter().find(|p| p.built_in()).unwrap().clone();
+        assert!(Price { amount: Some("x".into()), ..price.clone() }.nano_each().is_err());
+        assert!(!Price { per: "day".into(), ..price }.built_in());
+        let fee = file.fees.iter().find(|f| f.built_in()).unwrap().clone();
+        let tier: Tier = serde_json::from_value(json!({ "amount": "1" })).unwrap();
+        assert!(Fee { currency: Some("USD".into()), ..fee.clone() }.built_in());
+        for f in [Fee { currency: Some("EUR".into()), ..fee.clone() }, Fee { per: "week".into(), ..fee.clone() }, Fee { amount: None, ..fee.clone() }, Fee { tiers: vec![tier], ..fee.clone() },
+            Fee { at: named("state"), ..fee.clone() }, Fee { min: Some(1), ..fee.clone() }, Fee { included: Some(1), ..fee.clone() }] { assert!(!f.built_in(), "{f:?}") }
+        let billing = file.billing.iter().find(|b| b.built_in()).unwrap().clone();
+        assert!(!Billing { meter: Some("vibes".into()), ..billing.clone() }.built_in() && !Billing { scope: Some("galaxy".into()), ..billing }.built_in());
+        let item = |per: &str, quantity: Option<u64>| Included { meter: "machine".into(), per: per.into(), amount: "1".into(), quantity };
+        let free = Free { included: vec![item("minute", None)], ..file.free.iter().find(|x| x.built_in()).unwrap().clone() };
+        assert!(free.built_in());
+        for x in [Free { per_seat: true, ..free.clone() }, Free { per: Some("project".into()), ..free.clone() }, Free { credit: Some("5".into()), ..free.clone() },
+            Free { included: vec![item("day", None)], ..free.clone() }, Free { included: vec![item("minute", Some(1000))], ..free.clone() }] { assert!(!x.built_in(), "{x:?}") }
+        let limits = file.limits.iter().find(|l| l.built_in()).unwrap().clone();
+        for l in [Limits { per_seat: true, ..limits.clone() }, Limits { spend_limit_usd: Some("5".into()), ..limits.clone() }, Limits { spend_alert_usd: Some("5".into()), ..limits.clone() }] { assert!(!l.built_in(), "{l:?}") }
+    }
+
     #[test]
     fn nuances_are_kept_and_never_reach_the_tables() {
+        // (Numbers JSON cannot say, infinities, never reach a check: refused as it is read.)
+        assert!(serde_json::from_str::<f64>("1e999").is_err());
         let f = nuanced();
         assert_eq!(said(&f), "");
         let file = read(&Folder { name: "acme".into(), ..folder(&f) }, &eur()).unwrap();
@@ -1337,6 +1364,23 @@ mod tests {
             (Box::new(|f| f["limits"][2]["per_seat_percent"] = json!(0)), "per_seat_percent is above 0"),
             (Box::new(|f| f["limits"][2]["per_seat_up_to_plan"] = json!("gold")), "none of its plans"),
             (Box::new(|f| f["limits"][3]["per_seat_up_to_plan"] = json!("pro")), "is for per_seat_percent"),
+            (Box::new(|f| f["prices"][0]["until"] = json!("then")), "not a day"),
+            (Box::new(|f| f["offerings"][0]["id"] = json!("")), "an id of its own"),
+            (Box::new(|f| f["plans"][1]["id"] = json!("")), "an id of its own"),
+            (Box::new(|f| f["prices"][0]["currency"] = json!("USD")), ""),
+            (Box::new(|f| f["prices"].as_array_mut().unwrap().push(json!({ "meter": "start", "per": "each", "tiers": [{ "up_to": 0, "amount": "1" }, { "amount": "2" }], "from": "2026-12-01", "source": "pricing" }))), "tiers: each an amount"),
+            (Box::new(|f| f["free"][4]["credit"] = json!("5")), "are a credit's"),
+            (Box::new(|f| f["free"][5]["credit"] = json!("x")), "not a decimal"),
+            (Box::new(|f| { f["limits"][3].as_object_mut().unwrap().remove("spend_limit_usd"); }), ""),
+            (Box::new(|f| f["limits"][1]["spend_hard"] = json!(true)), "are for a spend limit or alert"),
+            (Box::new(|f| f["limits"][1]["spend_checked_minutes"] = json!(5)), "are for a spend limit or alert"),
+            (Box::new(|f| f["limits"][2]["per_seat_percent"] = json!(101)), "at most 100"),
+            (Box::new(|f| f["limits"][2]["named"][0]["what"] = json!("x".repeat(61))), "says what it is"),
+            (Box::new(|f| f["fees"][6]["name"] = json!("x".repeat(61))), "a name is short"),
+            (Box::new(|f| f["packs"][1]["unit"] = json!("minutes")), "a pack has a size"),
+            (Box::new(|f| f["discounts"][0]["percent"] = json!(0)), "percent is above 0"),
+            (Box::new(|f| f["multipliers"][1]["where"]["os"] = json!("bsd")), "os"),
+            (Box::new(|f| f["families"] = json!([{ "family": "", "threads_per_core": 2, "source": "pricing" }])), "lowercase letters and digits"),
         ];
         for (i, (change, says)) in cases.iter().enumerate() {
             let mut f = nuanced();
@@ -1459,6 +1503,15 @@ mod tests {
         }
         assert!(said(&json!({ "id": "acme", "name": "Acme", "type": "cloud", "website": "https://acme.example", "status": "soon", "coming": { "runners": "x" } })).contains("status"));
         assert!(spoiled(|f| f["coming"] = json!({ "runners": "x" })).contains("whose status is coming"));
+        // Rows of any kind need their sources; prices, their billing row.
+        for kind in ["offerings", "prices", "billing"] {
+            let mut rows = soon(json!({ "runners": "Jobs." }));
+            rows[kind] = service()[kind].clone();
+            assert!(said(&rows).contains("it names its sources"), "{kind}: {}", said(&rows));
+        }
+        priced["prices"][0]["source"] = "pricing".into();
+        priced["billing"] = json!([]);
+        assert!(said(&priced).contains("a billing row for all its meters"), "{}", said(&priced));
         // Built apart from the providers SuperCI uses: in COMING alone, with its logo.
         let all = vec![(serde_json::from_value::<File>(soon(json!({ "control_plane": "A function." }))).unwrap(), Some("logo.svg".to_string()))];
         let rust = rust(&all, &Currencies { schema: None, currencies: BTreeMap::new() });
@@ -1640,9 +1693,13 @@ mod tests {
     fn currencies_are_read() {
         let ok = json!({ "currencies": { "EUR": [{ "usd": "1.08", "from": "2026-01-01", "source": "https://ecb.example" }] } });
         assert_eq!(read_currencies(&ok.to_string()).map(|c| c.currencies.len()), Ok(1));
+        assert_eq!(read_currencies(r#"{ "currencies": {} }"#).map(|c| c.currencies.len()), Ok(0));
+        // (No providers at all: those listed are missing.)
+        assert!(check_all(&[], &ok.to_string()).err().is_some_and(|e| e.contains("is missing")));
         for bad in [json!({ "currencies": { "USD": [] } }), json!({ "currencies": { "EU": [{ "usd": "1", "from": "2026-01-01", "source": "https://x" }] } }), json!({ "currencies": { "eur": [] } }),
             json!({ "currencies": { "EUR": [] } }), json!({ "currencies": { "EUR": [{ "usd": "x", "from": "2026-01-01", "source": "https://x" }] } }),
-            json!({ "currencies": { "EUR": [{ "usd": "1", "from": "then", "source": "https://x" }] } }), json!({ "currencies": { "EUR": [{ "usd": "1", "from": "2026-01-01", "source": "http://x" }] } }), json!({})] {
+            json!({ "currencies": { "EUR": [{ "usd": "1", "from": "then", "source": "https://x" }] } }), json!({ "currencies": { "EUR": [{ "usd": "1", "from": "2026-01-01", "source": "http://x" }] } }), json!({}),
+            json!({ "currencies": { "EUR": [{ "usd": "1", "from": "2026-01-01", "until": "then", "source": "https://x" }] } })] {
             assert!(read_currencies(&bad.to_string()).is_err(), "{bad}")
         }
     }
@@ -1726,6 +1783,7 @@ mod tests {
         let cpus = benchmarks_rust(&file(vec![profile(json!({ "cpu_models": ["AMD EPYC 9R45"], "threads_per_core": 1 }))], json!({})), &["acme"]).unwrap();
         assert!(cpus.contains("cpu_models: &[\"AMD EPYC 9R45\"], threads_per_core: Some(1) }") && rust.contains("cpu_models: &[], threads_per_core: None }"), "{cpus}");
         assert!(no_spread.contains("spread: None"), "{no_spread}");
+        assert!(benchmarks_rust(&file(vec![], json!({})), &["acme"]).unwrap().contains("pub static SPEEDS: [Speed; 0]"));
         for (f, said) in [
             (String::from("{"), "benchmarks.json: EOF"),
             (file(vec![], json!({ "schema": 2 })), "benchmarks.json: schema 2 (this SuperCI reads 1)"),
