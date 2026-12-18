@@ -1426,7 +1426,9 @@ fn a_change_on_a_providers_page_comes_back_to_it() {
 /// not have (one with none to choose says so); taken for one it has, and taken back with none.
 #[test]
 fn an_accounts_plan_is_taken_only_for_an_account_and_plan_there_are() {
+    // (A further Cloudflare account of this CI's besides.)
     let served = serve(|_| {});
+    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1, "routing": {}, "launchers": [], "accounts": [{ "name": "cf-two", "provider": "cloudflare", "cloud_id": "2" }], "runners": [{ "name": "cf-two", "account": "cf-two" }] }).to_string());
     let home = common::signed_in(&served);
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
     let routing = || served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or_default();
@@ -1440,5 +1442,9 @@ fn an_accounts_plan_is_taken_only_for_an_account_and_plan_there_are() {
     assert!(routing().contains(r#""account_plan":{"modal":"team"}"#), "{}", routing());
     assert_eq!(sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "none")]).0, 303);
     assert!(!routing().contains("account_plan\":{\"modal"), "{}", routing());
+    // (A further account's plan, by its provider's plans.)
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "cf-two"), ("plan", "workers-paid")]);
+    assert_eq!(status, 303, "{said}");
+    assert!(routing().contains(r#""account_plan":{"cf-two":"workers-paid"}"#), "{}", routing());
     let _ = std::fs::remove_dir_all(&home);
 }

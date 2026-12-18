@@ -499,6 +499,12 @@ mod tests {
         store.0.borrow_mut().insert(format!("estimate:{job}nocpu"), "{}".into());
         store.0.borrow_mut().insert(format!("estimate:{job}aws/8"), "not json".into());
         assert_eq!(run(summaries(&store, &job)).unwrap().len(), 2);
+        // (A row where it only failed is no pair's: AWS's next run pairs with Blacksmith alone.)
+        let mac = Place { row: "mac".into(), cpu: 8 };
+        run(learn(&store, &job, &mac, false, 1, 0, 4)).unwrap();
+        run(learn(&store, &job, &aws, true, 60_000, 1000, 5)).unwrap();
+        assert!(pairs(&store) == 1 && run(pair(&store, &aws, &bs)).unwrap().unwrap().n == 2 && run(pair(&store, &aws, &mac)).unwrap().is_none());
+        store.0.borrow_mut().remove(&summary_key(&job, &mac));
         let s = run(seen(&store, &job, &[], None)).unwrap();
         assert!(s.pairs.is_empty() && s.job.len() == 2 && s.waits.len() == 2);
         // A place no row of its queue now: a runner service's Linux machine of its CPUs in the arch asked; none where
@@ -528,6 +534,7 @@ mod tests {
         // (Its wait, a moving mean over all its runs: 5 s each, then a twentieth of the way to each new one.)
         assert!((s.wait_ms - (5000.0 + (0.0 - 5000.0) / 20.0 + (20_000.0 - (5000.0 + (0.0 - 5000.0) / 20.0)) / 20.0)).abs() < 1e-9);
         assert_eq!(Place::of_key("aws-on-demand/8"), Some(Place { row: "aws-on-demand".into(), cpu: 8 }));
+        assert_eq!(Place::of_key("aws/eight"), None);
         assert_eq!(Place::of_key("aws"), None);
     }
 
@@ -609,6 +616,9 @@ mod tests {
         let carried = 100f64.ln() - 0.5f64.sqrt().ln();
         let (m, v) = ((2.0 * 30f64.ln() + 0.5 * carried) / 2.5, (2.0 * 0.15f64.powi(2) + 0.5 * (g + 0.35f64.powi(2))) / 2.5);
         assert!(spread(&e[3], m, v) && e[3].sure == Sure::Some, "{:?}", e[3]);
+        // (One own run and only the CPUs' guess: not sure.)
+        let e = estimate(&rows, &Seen { job: vec![(gh.place.clone(), gh_runs.clone()), (mac2.place.clone(), ran(&[30]))], pairs: vec![], waits: vec![], peak_mb: None }, at);
+        assert_eq!(e[3].sure, Sure::Low);
     }
 
     #[test]
