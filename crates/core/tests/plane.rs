@@ -11119,6 +11119,11 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     // the cheaper, Blacksmith's free minutes.)
     assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (57 s, $0.003), $0.003 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
     assert!(r["routes"][0]["note"].as_str().is_some_and(|n| n.starts_with("Auto: Blacksmith · 4 CPU") && n.ends_with("its run waits 6m 00s for Compile (linux) anyway")), "{r}");
+    // (Most of Blacksmith's free minutes used this month, at a pace past them: its price counts for about half.)
+    store.0.borrow_mut().insert(format!("vendor-used:acme:blacksmith:{}:x", "2026-09"), "2990".into());
+    assert_eq!(run(&config, labelled("queued", 3, "acme/app", None, "superci/route")).status, 202);
+    let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:3"]).unwrap();
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (57 s, $0.003), $0.001 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
 }
 
 #[test]
