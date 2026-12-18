@@ -627,6 +627,10 @@ mod tests {
         let failed = { let mut s = Summary::default(); s.add(false, 1, 0, 1); s };
         let e = estimate(&rows, &seen(Some(failed.clone())), at);
         assert!(spread(&e[2], 50f64.ln(), g + 0.01) && e[2].why.starts_with("from 3 runs on ") && e[2].failed == Some((1, 1)), "{:?}", e[2]);
+        // (Five of its own there: enough, the pair's word no longer weighed in.)
+        let five = { let mut s = Summary::default(); for _ in 0..5 { s.add(true, 40_000, 0, 1) } s };
+        let e = estimate(&rows, &seen(Some(five)), at);
+        assert!(e[2].why == "5 runs here" && e[2].run_ms == Some(40_000) && e[2].sure == Sure::High, "{:?}", e[2]);
         let e = estimate(&rows, &Seen { job: vec![(mac.place.clone(), failed)], pairs: vec![], waits: vec![], peak_mb: None }, at);
         assert!(e.iter().all(|e| e.run_ms.is_none() && e.why == "no runs of this job yet"), "{e:?}");
         // (One own run and only the CPUs' guess: not sure.)
