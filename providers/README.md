@@ -45,15 +45,29 @@ may hold; editors check against it.
   `volume`: all of it at the whole's tier), capped a month (`cap_per_month` in money, `cap_hours_per_month`), say their
   `basis` (CPU used, memory set aside, idle time) and whether `tax` is included. A row's `where` may also say `usage`
   (within the plan's included amount, or beyond it), `runner` (hosted, or self-hosted: a platform fee), `storage`
-  (artifacts, caches, packages…), `state` (a stopped machine's disk) and `program` (open source, startups…). Meters
-  beyond machines: `request`, `start`, `job`, `build`, `test`, `operation`, `storage_gb`, `data_received_gb`.
+  (artifacts, caches, packages, objects, databases…), `state` (a stopped machine's disk), `program` (open source,
+  startups…), an `operation` (class A or B, a read or a write), a `class` of the same machines (premium, flex: jobs that
+  may wait, non-preemptible), a `size` by its name (nano: half a CPU), a `trial`, an `account` (personal or an
+  organization's), an `addon` bought, how much was `topped_up_usd`, and how many `referrals`. Meters beyond machines:
+  `request`, `start`, `job`, `build`, `test`, `operation`, an `item` or `object` by its `name` (a code review, a
+  snapshot), `storage_gb`, and the same in GiB (`storage_gib`, `data_sent_gib`, `data_received_gib`), each `per` a
+  `day` or `week` too. A price may be billed in whole `block`s (100 GB), for at least `minimum_days`, be a
+  `surcharge` on top of another (a Windows licence), have `tiers_of` the plan's included amount (Boat's starts past
+  1.5 or 2 times it), cap a month per `seat` or account (`cap_per`), and be in the provider's own `credit`s (a
+  currency; packs say what they cost).
 - `billing` may also round `down` or to the `nearest` increment, add time up over the `month` before rounding, have a
-  `minimum_charge` in money, bill setting a machine up only to `boot_billed_up_to_seconds`, and bill `stopped` machines.
-- `free` may also reset each `day` or `year`, be each `repository`'s, `project`'s, `workspace`'s or `user`'s, last
-  `valid_days`, `require` a card or an application, and say what happens past it (`on_exceed`: jobs queue, are
-  refused, billed, or the account pauses).
-- `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb`), memory at once, `repositories`,
-  `seats`, machines started a minute, hour or day, and `on_exceed`.
+  `minimum_charge` in money, bill setting a machine up only to `boot_billed_up_to_seconds`, bill `stopped` machines,
+  bill or not jobs failing by the provider's fault, and bill at least `minimum_cpus` and `minimum_memory_gib`.
+- `free` may also reset each `day`, `week` or `year`, be each `repository`'s, `project`'s, `workspace`'s, `user`'s or
+  `machine`'s, last `valid_days`, `require` a card, an application or a credit balance, grow `per_seat`, be `pooled`
+  with the provider's other services, be a `credit` in another `currency`, and say what happens past it (`on_exceed`:
+  jobs queue, are refused, billed, or the account pauses).
+- `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb` or `_gib`, `largest_disk_gb`), memory,
+  disk and GPUs at once, `repositories`, `seats`, machines started a minute, hour or day, a spend limit and alert
+  (`spend_limit_usd`, `spend_alert_usd` a day, week or month, hard or not, how often checked; for one `meter` where it
+  says), limits with no field of their own (`named`: deployments a day, replicas), growth `per_seat`, and `on_exceed`.
+- `multipliers`: a `factor` on a `price` or on the `units` a minute uses, where it says (Modal's regions, 1.15 `up_to`
+  1.75; non-preemptible 3; GitLab's open-source projects 0.5).
 - `packs`: minutes, credits or storage bought ahead (`size` for an `amount`, how long they last, whether they roll over
   or can be refunded), or a top-up of dollars from `min_amount` to `max_amount`.
 - `discounts`: commitments (`term_months`), sustained use, volume, yearly payment, programmes (startups, open source,
@@ -63,8 +77,8 @@ may hold; editors check against it.
 SuperCI prices jobs by machines' time. Its tables take the rows that do that and nothing it does not know: a price in a
 meter it prices by, billing rounded up a job or machine at a time, free amounts and limits whose `where` names only what
 it knows. A tiered price is taken at its first tier, a price for many as one's. The rest (fees, plans, packs,
-discounts, requests, storage, and rows for a plan's use beyond its amount or for self-hosted runners) is kept for what
-it says: the site's compare pages and calculator, and a whole bill.
+discounts, multipliers, requests, storage, surcharges, spend limits, and rows for a plan's use beyond its amount, for
+self-hosted runners or for any `where` key above it does not know) is kept for what it says: the site's compare pages and calculator, and a whole bill.
 
 Each value is written once. A price change is a new row with its day; a mistake is put right in place, and git keeps
 what was there. Each SuperCI release carries the files as they were when it was built.

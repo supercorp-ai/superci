@@ -7,5 +7,379 @@
   "status": "coming",
   "coming": {
     "code_host": "Bitbucket Pipelines, on your runners."
-  }
+  },
+  "spend_cap": "provider-budget",
+  "notes": "Allowances (build minutes, Git LFS, Packages storage and network) are tracked at the Atlassian organization level: all its workspaces share them, and they do not roll over. Pay-as-you-go is on by default; billing admins may turn it off or set a usage limit for each meter; at a limit Pipelines stop until the next month, Packages uploads are blocked, and Packages downloads stop after a week's grace (atlassian.com/licensing/usage-based-pricing, read 2026-12-18). Annual customers are billed the same rates from 2026-12-03; annual and committed prepaid usage packs exist at lower, unpublished rates.",
+  "sources": {
+    "pricing": {
+      "url": "https://www.atlassian.com/software/bitbucket/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Free up to 5 users; Standard $3.65 per user / month; Premium $8 per user / month; build minutes 50 / 2,500 / 3,500 a month; Git LFS 1 / 5 / 10 GB; premium self-hosted runners 1 build slot / 1 build slot, $15 per additional slot / 2 build slots, $15 per additional slot"
+    },
+    "licensing": {
+      "url": "https://www.atlassian.com/licensing/bitbucket",
+      "read_on": "2026-12-18",
+      "quote": "Build minutes $10 per 1,000 additional minutes; Git LFS storage $10 per 100 GB additional storage; Packages storage $0.35 per additional GB/month; Packages network $0.70 per additional GB/month; you are only billed for the maximum number of concurrent slots you actually use in the given month"
+    },
+    "step-options": {
+      "url": "https://support.atlassian.com/bitbucket-cloud/docs/step-options/",
+      "read_on": "2026-12-18",
+      "quote": "1x 2 CPU 4 GB, 2x 4 8, 4x 8 16, 8x 16 32, 16x 32 64, 24x 48 96, 32x 64 128; 4x steps use four times the number of build minutes of 1x steps; the default maximum time for pipeline steps is 120 minutes"
+    },
+    "premium-runners": {
+      "url": "https://www.atlassian.com/blog/bitbucket/premium-self-hosted-runners-are-generally-available",
+      "read_on": "2026-12-18",
+      "quote": "$15/month per concurrent build slot; you are only billed for the max concurrent slots that you actually use in the month; Standard plans include one free slot, Premium includes two"
+    }
+  },
+  "offerings": [
+    {
+      "id": "cloud-step",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32,
+          48,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 2,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "step-options",
+      "from": "2026-12-18",
+      "notes": "A step on Bitbucket Cloud by its size: 1x (2 CPUs, 4 GB, 64 GB disk) to 32x (64 CPUs, 128 GB, 256 GB disk from 4x); an Nx step uses N build minutes a minute. 4x and up only on Standard and Premium; the docs also say a default step has 4 CPUs that may be shared. arm (runtime arch: arm) on Standard and Premium; its sizes and minutes are not said apart."
+    }
+  ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "standard",
+      "name": "Standard",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "premium",
+      "name": "Premium",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "name": "Standard user",
+      "amount": "3.65",
+      "per": "month",
+      "counted": "member",
+      "where": {
+        "plan": "standard"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A user is any member of the workspace."
+    },
+    {
+      "fee": "seat",
+      "name": "Premium user",
+      "amount": "8",
+      "per": "month",
+      "counted": "member",
+      "where": {
+        "plan": "premium"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "slot",
+      "name": "Premium self-hosted runner slot",
+      "amount": "15",
+      "per": "month",
+      "counted": "peak-concurrent",
+      "included": 1,
+      "where": {
+        "plan": "standard",
+        "runner": "self-hosted"
+      },
+      "from": "2026-12-18",
+      "source": "premium-runners",
+      "notes": "Premium runners: billed for the month's peak of builds at once on self-hosted runners, capped by the workspace's concurrency limit. Free runners (up to 100 a workspace) cost nothing."
+    },
+    {
+      "fee": "slot",
+      "name": "Premium self-hosted runner slot",
+      "amount": "15",
+      "per": "month",
+      "counted": "peak-concurrent",
+      "included": 2,
+      "where": {
+        "plan": "premium",
+        "runner": "self-hosted"
+      },
+      "from": "2026-12-18",
+      "source": "premium-runners",
+      "notes": "Premium runners: billed for the month's peak of builds at once, capped by the workspace's concurrency limit."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "unit",
+      "per": "minute",
+      "amount": "10",
+      "quantity": 1000,
+      "where": {
+        "usage": "beyond"
+      },
+      "from": "2026-12-18",
+      "source": "licensing",
+      "notes": "Build minutes past the plan's, $10 per 1,000 a billing cycle (Standard and Premium). The page does not say whether a part of 1,000 is billed whole."
+    },
+    {
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "10",
+      "quantity": 100,
+      "where": {
+        "usage": "beyond",
+        "storage": "lfs"
+      },
+      "from": "2026-12-18",
+      "source": "licensing"
+    },
+    {
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.35",
+      "where": {
+        "usage": "beyond",
+        "storage": "package"
+      },
+      "from": "2026-12-18",
+      "source": "licensing"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.7",
+      "where": {
+        "usage": "beyond",
+        "storage": "package"
+      },
+      "from": "2026-12-18",
+      "source": "licensing",
+      "notes": "Packages network transfer ('$0.70 per additional GB/month')."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "step-options",
+      "notes": "Its pages do not say how a step's time is rounded: whole minutes, the most any bills. Steps on self-hosted runners use no build minutes."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 50,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "plan": "free",
+        "runner": "hosted"
+      },
+      "on_exceed": "refuse",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Free cannot buy more: Pipelines stop until the month resets."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 2500,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "plan": "standard",
+        "runner": "hosted"
+      },
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "licensing",
+      "notes": "Pay-as-you-go on by default; with it off or at the meter's usage limit, Pipelines stop until the month resets."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 3500,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "plan": "premium",
+        "runner": "hosted"
+      },
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "licensing",
+      "notes": "Pay-as-you-go on by default; with it off or at the meter's usage limit, Pipelines stop until the month resets."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 500,
+      "resets": "month",
+      "where": {
+        "program": "education",
+        "runner": "hosted"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Community or academic subscriptions: unlimited private repositories and contributors, 500 build minutes and 5 GB of LFS; fees past them."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "where": {
+        "plan": "free",
+        "storage": "lfs"
+      },
+      "per": "organization",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Free's whole workspace storage is limited to 1 GB too."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "where": {
+        "plan": "standard",
+        "storage": "lfs"
+      },
+      "per": "organization",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "licensing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "10"
+        }
+      ],
+      "where": {
+        "plan": "premium",
+        "storage": "lfs"
+      },
+      "per": "organization",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "licensing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "5"
+        }
+      ],
+      "where": {
+        "plan": "standard",
+        "storage": "package"
+      },
+      "resets": "month",
+      "per": "organization",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "licensing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "2"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "7"
+        }
+      ],
+      "where": {
+        "plan": "premium",
+        "storage": "package"
+      },
+      "resets": "month",
+      "per": "organization",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "licensing"
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "free"
+      },
+      "seats": 5,
+      "largest_cpus": 4,
+      "largest_memory_gb": 8,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Up to 5 users; sizes 1x and 2x only (step options); 10 deployment environments."
+    },
+    {
+      "where": {
+        "runner": "hosted"
+      },
+      "longest_job_minutes": 120,
+      "from": "2026-12-18",
+      "source": "step-options",
+      "notes": "A step's default max-time; the max-time option can set another."
+    },
+    {
+      "where": {
+        "runner": "self-hosted"
+      },
+      "concurrent_jobs": 100,
+      "from": "2026-12-18",
+      "source": "premium-runners",
+      "notes": "Free runners: up to 100 a workspace (and 100 steps at once by default). Premium runners' concurrency limit is set by the workspace."
+    }
+  ]
 }

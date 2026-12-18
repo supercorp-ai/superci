@@ -7,5 +7,420 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://boat.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Plan from $20 /mo, 7-day free trial; $20 /mo per seat, $20 of VM time each month; CI jobs per minute: small $0.00175, default $0.0035, large $0.007 from $100, xlarge $0.01944 from $250"
+    },
+    "docs-pricing": {
+      "url": "https://docs.boat.dev/pricing.md",
+      "read_on": "2026-12-18",
+      "quote": "A plan is a monthly price that your card pays. It is not a fee. Every dollar comes back as VM time; an organization pays the plan price once per seat"
+    },
+    "limits": {
+      "url": "https://docs.boat.dev/limits.md",
+      "read_on": "2026-12-18",
+      "quote": "Extra starts: up to 1.5 times included $0.03, up to 2 times $0.05, up to 6 times $0.07, above 6 times fails; the maximum per minute is 3 times"
+    },
+    "ci": {
+      "url": "https://docs.boat.dev/ci.md",
+      "read_on": "2026-12-18",
+      "quote": "CI needs the $20/month plan or higher; a job runs for at most 6 hours; it bills per second at the CI rate, and its start is free"
+    },
+    "billing": {
+      "url": "https://docs.boat.dev/billing.md",
+      "read_on": "2026-12-18",
+      "quote": "Pay: whole dollars, from $15 to $100,000; a payment of $200 or more gets a bonus, from 2% at $200 to 25% at $10,000"
+    },
+    "trial": {
+      "url": "https://docs.boat.dev/free-trial.md",
+      "read_on": "2026-12-18",
+      "quote": "7 days, card required, 25 hours of compute in total, 2 concurrent sandboxes, small and default only"
+    }
+  },
+  "plans": [
+    {
+      "id": "plan-20",
+      "name": "$20/mo",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "plan-100",
+      "name": "$100/mo",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "plan-250",
+      "name": "$250/mo",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "plan-500",
+      "name": "$500/mo",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "plan-1000",
+      "name": "$1,000/mo",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "plan-2000",
+      "name": "$2,000/mo",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "counted": "purchased",
+      "min": 1,
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "plan-20"
+      },
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "The plan's price is paid once per seat; each seat comes back as VM time (the plan's free row) and adds the plan's included amounts."
+    },
+    {
+      "fee": "seat",
+      "counted": "purchased",
+      "min": 1,
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "plan-100"
+      },
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "The plan's price is paid once per seat; each seat comes back as VM time (the plan's free row) and adds the plan's included amounts."
+    },
+    {
+      "fee": "seat",
+      "counted": "purchased",
+      "min": 1,
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "plan-250"
+      },
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "The plan's price is paid once per seat; each seat comes back as VM time (the plan's free row) and adds the plan's included amounts."
+    },
+    {
+      "fee": "seat",
+      "counted": "purchased",
+      "min": 1,
+      "amount": "500",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "plan-500"
+      },
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "The plan's price is paid once per seat; each seat comes back as VM time (the plan's free row) and adds the plan's included amounts."
+    },
+    {
+      "fee": "seat",
+      "counted": "purchased",
+      "min": 1,
+      "amount": "1000",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "plan-1000"
+      },
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "The plan's price is paid once per seat; each seat comes back as VM time (the plan's free row) and adds the plan's included amounts."
+    },
+    {
+      "fee": "seat",
+      "counted": "purchased",
+      "min": 1,
+      "amount": "2000",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "plan-2000"
+      },
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "The plan's price is paid once per seat; each seat comes back as VM time (the plan's free row) and adds the plan's included amounts."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00175",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "runs-on: boat-small (2 vCPU, 4 GB, 51 GB disk; every plan). Its pages name no architecture; jobs run the x86_64 Android emulator and wine64."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0035",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "runs-on: boat (4 vCPU, 8 GB, 51 GB disk; every plan). Its pages name no architecture; jobs run the x86_64 Android emulator and wine64."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.007",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "runs-on: boat-large (8 vCPU, 16 GB, 111 GB disk; the $100 plan or higher). Its pages name no architecture; jobs run the x86_64 Android emulator and wine64."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01944",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "runs-on: boat-xlarge (16 vCPU, 32 GB, 251 GB disk; the $250 plan or higher). Its pages name no architecture; jobs run the x86_64 Android emulator and wine64."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "os": "linux",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.018",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "A small sandbox's VM time, by the second while it runs; out of the plan's included VM time first, then the wallet."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "os": "linux",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.036",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "A default sandbox's VM time, by the second while it runs; out of the plan's included VM time first, then the wallet."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "os": "linux",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.072",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "A large sandbox's VM time, by the second while it runs; out of the plan's included VM time first, then the wallet."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "os": "linux",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.200",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "A xlarge sandbox's VM time, by the second while it runs; out of the plan's included VM time first, then the wallet."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "CI jobs and sandboxes bill per second; a CI job's start is free and counts against no start limit."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "plan-20": "20",
+        "plan-100": "105",
+        "plan-250": "268",
+        "plan-500": "545",
+        "plan-1000": "1110",
+        "plan-2000": "2250"
+      },
+      "resets": "billing-cycle",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "VM time included each month for each seat: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays."
+    },
+    {
+      "kind": "trial",
+      "trial_days": 7,
+      "requires": [
+        "card"
+      ],
+      "resets": "never",
+      "from": "2026-12-18",
+      "source": "trial",
+      "notes": "A person's first plan: 25 hours of compute in all, 2 sandboxes at once, 5 / 25 / 75 starts a minute / hour / day, small and default only. CI jobs are refused during the trial. Organizations get no trial."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-18",
+      "source": "ci"
+    },
+    {
+      "concurrent_jobs": 100,
+      "starts_per_minute": 12,
+      "starts_per_hour": 60,
+      "starts_per_day": 200,
+      "largest_cpus": 4,
+      "largest_memory_gb": 8,
+      "on_exceed": "bill",
+      "where": {
+        "plan": "plan-20"
+      },
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+    },
+    {
+      "concurrent_jobs": 330,
+      "starts_per_minute": 33,
+      "starts_per_hour": 231,
+      "starts_per_day": 924,
+      "largest_cpus": 8,
+      "largest_memory_gb": 16,
+      "on_exceed": "bill",
+      "where": {
+        "plan": "plan-100"
+      },
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+    },
+    {
+      "concurrent_jobs": 672,
+      "starts_per_minute": 53,
+      "starts_per_hour": 352,
+      "starts_per_day": 1408,
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "on_exceed": "bill",
+      "where": {
+        "plan": "plan-250"
+      },
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+    },
+    {
+      "concurrent_jobs": 1150,
+      "starts_per_minute": 75,
+      "starts_per_hour": 1000,
+      "starts_per_day": 8000,
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "on_exceed": "bill",
+      "where": {
+        "plan": "plan-500"
+      },
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+    },
+    {
+      "concurrent_jobs": 1661,
+      "starts_per_minute": 90,
+      "starts_per_hour": 1225,
+      "starts_per_day": 9800,
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "on_exceed": "bill",
+      "where": {
+        "plan": "plan-1000"
+      },
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+    },
+    {
+      "concurrent_jobs": 2400,
+      "starts_per_minute": 108,
+      "starts_per_hour": 1500,
+      "starts_per_day": 12000,
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "on_exceed": "bill",
+      "where": {
+        "plan": "plan-2000"
+      },
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "15",
+      "max_amount": "100000",
+      "auto_refill": true,
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "The wallet pays use above the plan; a top-up needs a plan; auto top-up from $15 to $100,000 a time."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "volume",
+      "eligibility": "Wallet payments (and auto top-ups) of $200 or more get bonus credit: 2% at $200, growing on a log scale to 25% at $10,000 and above.",
+      "from": "2026-12-18",
+      "source": "billing"
+    }
+  ]
 }

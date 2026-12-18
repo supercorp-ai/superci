@@ -7,5 +7,385 @@
   "status": "coming",
   "coming": {
     "runners": "Linode instances, one per job."
-  }
+  },
+  "regions": [
+    {
+      "id": "us-east",
+      "name": "Newark, NJ",
+      "country": "US"
+    },
+    {
+      "id": "eu-central",
+      "name": "Frankfurt",
+      "country": "DE"
+    },
+    {
+      "id": "id-cgk",
+      "name": "Jakarta",
+      "country": "ID"
+    },
+    {
+      "id": "br-gru",
+      "name": "São Paulo",
+      "country": "BR"
+    }
+  ],
+  "sources": {
+    "types-api": {
+      "url": "https://api.linode.com/v4/linode/types",
+      "read_on": "2026-12-18",
+      "quote": "Akamai's public plan list: g6-standard-2 hourly 0.036, monthly 24.0; region_prices id-cgk 0.043, br-gru 0.05; g8-dedicated-4-2 hourly 0.07, monthly none"
+    },
+    "cpu-pricing": {
+      "url": "https://www.akamai.com/cloud/pricing/cpu",
+      "read_on": "2026-12-18",
+      "quote": "Linode 4 GB $24.00 / $0.0360; G8 Dedicated 4x2 $0.07, 0 TB transfer; Egress overage costs = US$0.005 per GB"
+    },
+    "transfer-api": {
+      "url": "https://api.linode.com/v4/network-transfer/prices",
+      "read_on": "2026-12-18",
+      "quote": "network_transfer 0.005; region_prices id-cgk 0.015, br-gru 0.007"
+    },
+    "billing": {
+      "url": "https://techdocs.akamai.com/cloud-computing/docs/understanding-how-billing-works",
+      "read_on": "2026-12-18",
+      "quote": "hybrid hourly billing; partial hours charged as full hours; never billed more than the monthly rate; charges accrue even if powered off"
+    },
+    "free-credit": {
+      "url": "https://www.akamai.com/lp/free-credit-100",
+      "read_on": "2026-12-18",
+      "quote": "US$100 credit applied to your new account; only for new customers; a valid payment method required; GPU plans excluded; unused credits expire"
+    }
+  },
+  "offerings": [
+    {
+      "id": "g6-standard-2",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 80,
+      "source": "types-api",
+      "from": "2026-12-18",
+      "notes": "Shared CPU (Linode 4 GB); 4 TB transfer."
+    },
+    {
+      "id": "g6-standard-4",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 160,
+      "source": "types-api",
+      "from": "2026-12-18",
+      "notes": "Shared CPU (Linode 8 GB); 5 TB transfer."
+    },
+    {
+      "id": "g6-standard-8",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 640,
+      "source": "types-api",
+      "from": "2026-12-18",
+      "notes": "Shared CPU (Linode 32 GB); 16 TB transfer."
+    },
+    {
+      "id": "g8-dedicated-4-2",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 41,
+      "source": "types-api",
+      "from": "2026-12-18",
+      "notes": "Dedicated G8; hourly only, no bundled transfer."
+    },
+    {
+      "id": "g8-dedicated-8-4",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 82,
+      "source": "types-api",
+      "from": "2026-12-18",
+      "notes": "Dedicated G8; hourly only, no bundled transfer."
+    },
+    {
+      "id": "g8-dedicated-16-8",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 164,
+      "source": "types-api",
+      "from": "2026-12-18",
+      "notes": "Dedicated G8; hourly only, no bundled transfer."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "g6-standard-2"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.036",
+      "cap_per_month": "24",
+      "from": "2026-12-18",
+      "source": "types-api",
+      "notes": "Every region without its own price; never more than the monthly rate."
+    },
+    {
+      "where": {
+        "offering": "g6-standard-2",
+        "region": "id-cgk"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.043",
+      "cap_per_month": "28.8",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g6-standard-2",
+        "region": "br-gru"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.05",
+      "cap_per_month": "33.6",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g6-standard-4"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.072",
+      "cap_per_month": "48",
+      "from": "2026-12-18",
+      "source": "types-api",
+      "notes": "Every region without its own price; never more than the monthly rate."
+    },
+    {
+      "where": {
+        "offering": "g6-standard-4",
+        "region": "id-cgk"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.086",
+      "cap_per_month": "57.6",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g6-standard-4",
+        "region": "br-gru"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.101",
+      "cap_per_month": "67.2",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g6-standard-8"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.288",
+      "cap_per_month": "192",
+      "from": "2026-12-18",
+      "source": "types-api",
+      "notes": "Every region without its own price; never more than the monthly rate."
+    },
+    {
+      "where": {
+        "offering": "g6-standard-8",
+        "region": "id-cgk"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.346",
+      "cap_per_month": "230.4",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g6-standard-8",
+        "region": "br-gru"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.403",
+      "cap_per_month": "268.8",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-4-2"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.07",
+      "from": "2026-12-18",
+      "source": "types-api",
+      "notes": "Hourly only: no monthly price or cap."
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-4-2",
+        "region": "id-cgk"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.084",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-4-2",
+        "region": "br-gru"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.098",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-8-4"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.14",
+      "from": "2026-12-18",
+      "source": "types-api",
+      "notes": "Hourly only: no monthly price or cap."
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-8-4",
+        "region": "id-cgk"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.168",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-8-4",
+        "region": "br-gru"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.196",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-16-8"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.27",
+      "from": "2026-12-18",
+      "source": "types-api",
+      "notes": "Hourly only: no monthly price or cap."
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-16-8",
+        "region": "id-cgk"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.324",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "where": {
+        "offering": "g8-dedicated-16-8",
+        "region": "br-gru"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.378",
+      "from": "2026-12-18",
+      "source": "types-api"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.005",
+      "from": "2026-12-18",
+      "source": "cpu-pricing",
+      "notes": "Beyond the account's pooled transfer (each older plan adds its own; G8 adds none)."
+    },
+    {
+      "where": {
+        "region": "id-cgk"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.015",
+      "from": "2026-12-18",
+      "source": "transfer-api"
+    },
+    {
+      "where": {
+        "region": "br-gru"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.007",
+      "from": "2026-12-18",
+      "source": "transfer-api"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 3600,
+      "minimum_seconds": 3600,
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": true,
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "Hourly, partial hours as full ones, up to the plan's monthly rate; powered-off Linodes billed until removed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "per": "account",
+      "resets": "never",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-18",
+      "source": "free-credit",
+      "notes": "New customers who have not had a free trial; to be spent during the trial period (its length not stated on the page); GPU plans excluded; use beyond it billed."
+    }
+  ]
 }

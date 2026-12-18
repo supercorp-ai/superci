@@ -150,6 +150,17 @@
       "amount": "0.064",
       "from": "2026-12-05",
       "source": "prices"
+    },
+    {
+      "where": {
+        "usage": "beyond"
+      },
+      "meter": "cpu",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Past a paid plan's minutes; the trial stops instead."
     }
   ],
   "billing": [
@@ -171,6 +182,67 @@
       "from": "2026-12-05",
       "source": "trial",
       "notes": "In 2-vCPU minutes. Pro ($20 a month) includes 5,000 a month and Max ($100) 20,000; past them, $0.002 a vCPU-minute."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 5000,
+      "resets": "billing-cycle",
+      "per": "organization",
+      "on_exceed": "bill",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "In 2-vCPU minutes; resets on the renewal day."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 20000,
+      "resets": "billing-cycle",
+      "per": "organization",
+      "on_exceed": "bill",
+      "where": {
+        "plan": "max"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "In 2-vCPU minutes; resets on the renewal day."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "20"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Actions cache, on the trial and Pro."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache",
+        "plan": "max"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Actions cache."
     }
   ],
   "limits": [
@@ -179,6 +251,94 @@
       "from": "2026-12-05",
       "source": "sizes",
       "notes": "Its pages give no longest job: GitHub's 6 hours. No limit on jobs at once."
+    }
+  ],
+  "plans": [
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "id": "max",
+      "name": "Max",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "id": "custom",
+      "name": "Custom",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Volume prices by its order form."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "fee": "plan",
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "max"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "credits",
+      "size": 1,
+      "amount": "0.10",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "An AI credit, on Pro and Max (10 on the trial, 20 on Pro, 100 on Max included)."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "introductory",
+      "percent": 50,
+      "term_months": 3,
+      "where": {
+        "plan": "pro"
+      },
+      "eligibility": "$10 a month for the first 3 months, then $20.",
+      "from": "2026-12-18",
+      "source": "trial"
+    },
+    {
+      "kind": "introductory",
+      "percent": 50,
+      "term_months": 3,
+      "where": {
+        "plan": "max"
+      },
+      "eligibility": "$50 a month for the first 3 months, then $100.",
+      "from": "2026-12-18",
+      "source": "trial"
+    },
+    {
+      "kind": "promotion",
+      "percent": 50,
+      "term_months": 3,
+      "eligibility": "CHRISTMAS50: Pro and Max's fee for the first 3 billing cycles; first-time paying customers (trial organizations too), not current or former paid ones; not usage, add-ons or top-ups.",
+      "from": "2026-12-17",
+      "until": "2026-12-27",
+      "source": "trial"
     }
   ]
 }

@@ -7,5 +7,359 @@
   "status": "coming",
   "coming": {
     "runners": "Cloud compute, one per job."
-  }
+  },
+  "regions": [
+    {
+      "id": "ewr",
+      "name": "New Jersey",
+      "country": "US"
+    },
+    {
+      "id": "fra",
+      "name": "Frankfurt",
+      "country": "DE"
+    },
+    {
+      "id": "sao",
+      "name": "São Paulo",
+      "country": "BR"
+    }
+  ],
+  "sources": {
+    "plans-api": {
+      "url": "https://api.vultr.com/v2/plans",
+      "read_on": "2026-12-18",
+      "quote": "Vultr's public plan list: vc2-2c-4gb hourly_cost 0.027, monthly_cost 20; location_cost sao hourly 0.041; deploy_preemptible false"
+    },
+    "compute-pricing": {
+      "url": "https://www.vultr.com/pricing/compute/",
+      "read_on": "2026-12-18",
+      "quote": "VX1 vx1-g-2c-8g $0.060/hr; prices indicative, last updated December 10, 2026"
+    },
+    "faq": {
+      "url": "https://www.vultr.com/resources/faq/",
+      "read_on": "2026-12-18",
+      "quote": "All other servers are billed and capped at 672 hours per month; minimum billing unit one hour; charged for servers powered down; $0.01 per GB beyond quota; 2TB free bandwidth each month"
+    }
+  },
+  "offerings": [
+    {
+      "id": "vc2-2c-4gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 80,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "Cloud Compute, Regular Performance (shared Intel); 3 TB bandwidth a month."
+    },
+    {
+      "id": "vc2-4c-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 160,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "Cloud Compute, Regular Performance (shared Intel); 4 TB bandwidth a month."
+    },
+    {
+      "id": "vc2-8c-32gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 640,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "Cloud Compute, Regular Performance (shared Intel); 6 TB bandwidth a month."
+    },
+    {
+      "id": "vhp-2c-4gb-amd",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 100,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "Cloud Compute, High Performance AMD; 5 TB bandwidth a month."
+    },
+    {
+      "id": "vhp-4c-8gb-amd",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 180,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "Cloud Compute, High Performance AMD; 6 TB bandwidth a month."
+    },
+    {
+      "id": "vhp-8c-16gb-amd",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 350,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "Cloud Compute, High Performance AMD; 8 TB bandwidth a month."
+    },
+    {
+      "id": "vx1-g-2c-8g",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "VX1 General Purpose, block storage boot; billed in 730-hour months, no 672-hour cap."
+    },
+    {
+      "id": "vx1-g-4c-16g",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "VX1 General Purpose, block storage boot; billed in 730-hour months, no 672-hour cap."
+    },
+    {
+      "id": "vx1-g-8c-32g",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "plans-api",
+      "from": "2026-12-18",
+      "notes": "VX1 General Purpose, block storage boot; billed in 730-hour months, no 672-hour cap."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "vc2-2c-4gb"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.027",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "Every location but São Paulo; IPv4 included. Monthly price $20."
+    },
+    {
+      "where": {
+        "offering": "vc2-2c-4gb",
+        "region": "sao"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.041",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "São Paulo's own price (location_cost)."
+    },
+    {
+      "where": {
+        "offering": "vc2-4c-8gb"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.055",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "Every location but São Paulo; IPv4 included. Monthly price $40."
+    },
+    {
+      "where": {
+        "offering": "vc2-4c-8gb",
+        "region": "sao"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.082",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "São Paulo's own price (location_cost)."
+    },
+    {
+      "where": {
+        "offering": "vc2-8c-32gb"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.219",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "Every location but São Paulo; IPv4 included. Monthly price $160."
+    },
+    {
+      "where": {
+        "offering": "vc2-8c-32gb",
+        "region": "sao"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.329",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "São Paulo's own price (location_cost)."
+    },
+    {
+      "where": {
+        "offering": "vhp-2c-4gb-amd"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.033",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "Every location but São Paulo; IPv4 included. Monthly price $24."
+    },
+    {
+      "where": {
+        "offering": "vhp-2c-4gb-amd",
+        "region": "sao"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.049",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "São Paulo's own price (location_cost)."
+    },
+    {
+      "where": {
+        "offering": "vhp-4c-8gb-amd"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.066",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "Every location but São Paulo; IPv4 included. Monthly price $48."
+    },
+    {
+      "where": {
+        "offering": "vhp-4c-8gb-amd",
+        "region": "sao"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.099",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "São Paulo's own price (location_cost)."
+    },
+    {
+      "where": {
+        "offering": "vhp-8c-16gb-amd"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.132",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "Every location but São Paulo; IPv4 included. Monthly price $96."
+    },
+    {
+      "where": {
+        "offering": "vhp-8c-16gb-amd",
+        "region": "sao"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.197",
+      "cap_hours_per_month": 672,
+      "from": "2026-12-18",
+      "source": "plans-api",
+      "notes": "São Paulo's own price (location_cost)."
+    },
+    {
+      "where": {
+        "offering": "vx1-g-2c-8g"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.06",
+      "from": "2026-12-18",
+      "source": "compute-pricing",
+      "notes": "Available in fewer locations (9 in the plan list)."
+    },
+    {
+      "where": {
+        "offering": "vx1-g-4c-16g"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.12",
+      "from": "2026-12-18",
+      "source": "compute-pricing",
+      "notes": "Available in fewer locations (9 in the plan list)."
+    },
+    {
+      "where": {
+        "offering": "vx1-g-8c-32g"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.24",
+      "from": "2026-12-18",
+      "source": "compute-pricing",
+      "notes": "Available in fewer locations (9 in the plan list)."
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.01",
+      "from": "2026-12-18",
+      "source": "faq",
+      "notes": "Beyond the bandwidth quota: 2 TB free a month for the account plus each instance's monthly allowance, given hour by hour while it runs; outbound only."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 3600,
+      "minimum_seconds": 3600,
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": true,
+      "from": "2026-12-18",
+      "source": "faq",
+      "notes": "Hourly, one hour the least; capped at 672 hours a month (VX1 and GPUs: 730-hour months, uncapped); stopped instances billed until destroyed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "2000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "from": "2026-12-18",
+      "source": "faq",
+      "notes": "2 TB of free bandwidth each month, no carryover; instances add their own allowances."
+    }
+  ]
 }

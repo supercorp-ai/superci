@@ -8,5 +8,609 @@
   "coming": {
     "runners": "Spot virtual machines, one per job.",
     "control_plane": "Azure Functions with Table Storage."
-  }
+  },
+  "regions": [
+    {
+      "id": "eastus",
+      "name": "East US",
+      "country": "US"
+    },
+    {
+      "id": "westeurope",
+      "name": "West Europe",
+      "country": "NL"
+    }
+  ],
+  "sources": {
+    "retail-prices": {
+      "url": "https://prices.azure.com/api/retail/prices",
+      "read_on": "2026-12-18",
+      "quote": "Azure Retail Prices API, Virtual Machines, Linux, Consumption: Standard_D2as_v5 eastus 0.086 / 1 Hour (from 2021-12-01), Spot 0.018155 (from 2026-07-01); westeurope 0.104, Spot 0.021133"
+    },
+    "linux-vm-pricing": {
+      "url": "https://azure.microsoft.com/en-us/pricing/details/virtual-machines/linux/",
+      "read_on": "2026-12-18",
+      "quote": "We charge for the number of full minutes your virtual machine is running, so you are not billed for any extra seconds; Stopped (Deallocated) not billed; Spot workloads evicted when capacity is needed or the price exceeds your maximum"
+    },
+    "bandwidth-and-ip": {
+      "url": "https://prices.azure.com/api/retail/prices",
+      "read_on": "2026-12-18",
+      "quote": "Bandwidth, Rtn Preference: MGN, eastus, Standard Data Transfer Out: 0 up to 100 GB, then 0.087, 0.083 from 10,335 GB, 0.07 from 51,295 GB, 0.05 from 153,695 GB; Virtual Network, Standard IPv4 Static Public IP 0.005 / 1 Hour"
+    },
+    "free-account": {
+      "url": "https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account",
+      "read_on": "2026-12-18",
+      "quote": "$200 credit to use on Azure services within 30 days; credit or debit card; 750 hours each of B1s, B2pts v2 and B2ats v2 burstable VMs free for 12 months"
+    },
+    "reservations": {
+      "url": "https://azure.microsoft.com/en-us/pricing/reserved-vm-instances",
+      "read_on": "2026-12-18",
+      "quote": "Reserved VMs up to 72% compared to pay-as-you-go, one-year or three-year terms, upfront or monthly; Savings Plan for Compute as much as 65% (3-year)"
+    }
+  },
+  "offerings": [
+    {
+      "id": "standard-d2as-v5",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Dasv5, AMD EPYC; no local disk, a managed disk extra; memory in GiB."
+    },
+    {
+      "id": "standard-d4as-v5",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Dasv5; memory in GiB."
+    },
+    {
+      "id": "standard-d8as-v5",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Dasv5; memory in GiB."
+    },
+    {
+      "id": "standard-d2ps-v5",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Dpsv5, Ampere Altra; memory in GiB.",
+      "processor": {
+        "model": "Ampere Altra"
+      }
+    },
+    {
+      "id": "standard-d4ps-v5",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Dpsv5; memory in GiB.",
+      "processor": {
+        "model": "Ampere Altra"
+      }
+    },
+    {
+      "id": "standard-d8ps-v5",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Dpsv5; memory in GiB.",
+      "processor": {
+        "model": "Ampere Altra"
+      }
+    },
+    {
+      "id": "standard-b2ats-v2",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 1,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Basv2 burstable (AMD), in the free account's 12 months."
+    },
+    {
+      "id": "standard-b2pts-v2",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 1,
+      "source": "retail-prices",
+      "from": "2026-12-18",
+      "notes": "Bpsv2 burstable (Arm), in the free account's 12 months."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "standard-d2as-v5",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.086",
+      "from": "2021-12-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d2as-v5",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.018155",
+      "from": "2026-07-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d4as-v5",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.172",
+      "from": "2021-12-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d4as-v5",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.036309",
+      "from": "2026-07-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d8as-v5",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.344",
+      "from": "2021-12-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d8as-v5",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.072618",
+      "from": "2026-07-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d2ps-v5",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.077",
+      "from": "2022-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d2ps-v5",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.016278",
+      "from": "2026-05-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d4ps-v5",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.154",
+      "from": "2022-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d4ps-v5",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.032556",
+      "from": "2026-05-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d8ps-v5",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.308",
+      "from": "2022-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d8ps-v5",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.065111",
+      "from": "2026-05-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d2as-v5",
+        "region": "westeurope",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.104",
+      "from": "2021-11-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d2as-v5",
+        "region": "westeurope",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.021133",
+      "from": "2026-11-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d4as-v5",
+        "region": "westeurope",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.208",
+      "from": "2021-11-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d4as-v5",
+        "region": "westeurope",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.042266",
+      "from": "2026-11-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d8as-v5",
+        "region": "westeurope",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.416",
+      "from": "2021-11-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d8as-v5",
+        "region": "westeurope",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.084531",
+      "from": "2026-11-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d2ps-v5",
+        "region": "westeurope",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.092",
+      "from": "2022-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d2ps-v5",
+        "region": "westeurope",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.017002",
+      "from": "2026-03-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d4ps-v5",
+        "region": "westeurope",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.184",
+      "from": "2022-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d4ps-v5",
+        "region": "westeurope",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.034003",
+      "from": "2026-03-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-d8ps-v5",
+        "region": "westeurope",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.368",
+      "from": "2022-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-d8ps-v5",
+        "region": "westeurope",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.068006",
+      "from": "2026-03-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-b2ats-v2",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0094",
+      "from": "2023-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-b2ats-v2",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.00846",
+      "from": "2025-09-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "offering": "standard-b2pts-v2",
+        "region": "eastus",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0084",
+      "from": "2023-09-01",
+      "source": "retail-prices",
+      "notes": "Linux pay-as-you-go; from the API's effectiveStartDate."
+    },
+    {
+      "where": {
+        "offering": "standard-b2pts-v2",
+        "region": "eastus",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.00756",
+      "from": "2025-09-01",
+      "source": "retail-prices",
+      "notes": "Spot price in effect since the API's effectiveStartDate; varies with capacity; evicted when capacity is needed or above a set maximum."
+    },
+    {
+      "where": {
+        "region": "eastus"
+      },
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0.005",
+      "from": "2018-06-01",
+      "source": "bandwidth-and-ip",
+      "notes": "Standard IPv4 static public IP."
+    },
+    {
+      "where": {
+        "region": "eastus"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "tiers": [
+        {
+          "up_to": 100,
+          "amount": "0"
+        },
+        {
+          "up_to": 10335,
+          "amount": "0.087"
+        },
+        {
+          "up_to": 51295,
+          "amount": "0.083"
+        },
+        {
+          "up_to": 153695,
+          "amount": "0.07"
+        },
+        {
+          "amount": "0.05"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2022-05-01",
+      "source": "bandwidth-and-ip",
+      "notes": "Internet egress over Microsoft's network (routing preference), from East US; tiers by the API's tierMinimumUnits."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60,
+      "rounding": "down",
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": false,
+      "from": "2026-12-18",
+      "source": "linux-vm-pricing",
+      "notes": "Full minutes only, extra seconds not billed; Stopped (Deallocated) not billed, Stopped (Allocated) still billed for its cores."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "200",
+      "valid_days": 30,
+      "per": "account",
+      "resets": "never",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-18",
+      "source": "free-account",
+      "notes": "Free account; afterwards the account is disabled unless moved to pay as you go."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "hour",
+          "amount": "750"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "valid_days": 365,
+      "offerings": [
+        "standard-b2ats-v2",
+        "standard-b2pts-v2"
+      ],
+      "from": "2026-12-18",
+      "source": "free-account",
+      "notes": "750 hours each of B1s, B2pts v2 and B2ats v2 a month for 12 months (B1s not listed here)."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 72,
+      "term_months": 36,
+      "eligibility": "Reserved VM instances, 1 or 3 years, paid upfront or monthly; up to 72% (an estimate).",
+      "from": "2026-12-18",
+      "source": "reservations"
+    },
+    {
+      "kind": "commitment",
+      "percent": 65,
+      "term_months": 36,
+      "eligibility": "Savings plan for compute, 3 years.",
+      "from": "2026-12-18",
+      "source": "reservations"
+    }
+  ]
 }

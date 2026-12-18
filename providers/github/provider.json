@@ -9,7 +9,8 @@
   "sources": {
     "prices-and-billing": {
       "url": "https://docs.github.com/en/billing/reference/actions-runner-pricing",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-18",
+      "quote": "Larger runners are not free for public repositories"
     },
     "sizes": {
       "url": "https://docs.github.com/en/actions/reference/runners/github-hosted-runners",
@@ -27,7 +28,18 @@
     },
     "limits": {
       "url": "https://docs.github.com/en/actions/reference/limits",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-18",
+      "quote": "The macOS limit is shared between standard and larger GitHub-hosted runners"
+    },
+    "plans-pricing": {
+      "url": "https://github.com/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Team $4 per user / month; Enterprise $21 per user / month; Git LFS $5 per month for 50 GB bandwidth and 50 GB of storage"
+    },
+    "self-hosted-charge": {
+      "url": "https://github.blog/changelog/2025-12-16-coming-soon-simpler-pricing-and-a-better-experience-for-github-actions/",
+      "read_on": "2026-12-18",
+      "quote": "We're postponing the announced billing change for self-hosted GitHub Actions to take time to re-evaluate our approach."
     }
   },
   "offerings": [
@@ -765,6 +777,62 @@
       "amount": "0",
       "from": "2026-01-01",
       "source": "sizes"
+    },
+    {
+      "where": {
+        "storage": "artifact"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.25",
+      "notes": "Artifacts and GitHub Packages share one storage amount and price. Accrues hourly (GB-hours over the month's hours); artifact storage rounded to the nearest MB at the month's end.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "where": {
+        "storage": "package"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.25",
+      "notes": "Shared with artifacts (one amount, one price).",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.07",
+      "basis": "provisioned",
+      "notes": "Only past 10 GB a repository, and only when the repository's cache limit is set higher; measured by each hour's peak.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "where": {
+        "storage": "image"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.07",
+      "notes": "Custom images, billed hourly like other storage.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "where": {
+        "runner": "self-hosted"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "notes": "Self-hosted runners cost nothing. The $0.002 a minute platform charge announced for 2026-03-01 was postponed with no new day; the billing page says self-hosted use remains free and does not reduce the included amount.",
+      "from": "2026-12-18",
+      "source": "self-hosted-charge"
     }
   ],
   "billing": [
@@ -798,6 +866,131 @@
         "team": "18"
       },
       "notes": "Its page gives no day for the change from minutes to dollars; the amounts are the same ($12 is 2,000 minutes at $0.006). Standard runners in public repositories cost nothing (their price rows)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "0.5"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "plan": "free",
+        "storage": "artifact"
+      },
+      "notes": "Artifact and Packages storage together.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "plan": "pro",
+        "storage": "artifact"
+      },
+      "notes": "Artifact and Packages storage together. github.com/pricing and the plans page say 2 GB of Packages storage for Pro; the billing page 1 GB.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "2"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "plan": "team",
+        "storage": "artifact"
+      },
+      "notes": "Artifact and Packages storage together.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "50"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "plan": "enterprise",
+        "storage": "artifact"
+      },
+      "notes": "Artifact and Packages storage together.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "10"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "notes": "Each repository's cache; a repository is charged past it only if its limit is set higher.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "75"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "plan": "team",
+        "storage": "image"
+      },
+      "notes": "Custom image storage; none on Free or Pro.",
+      "from": "2026-12-18",
+      "source": "included-usage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "150"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "plan": "enterprise",
+        "storage": "image"
+      },
+      "notes": "Custom image storage; none on Free or Pro.",
+      "from": "2026-12-18",
+      "source": "included-usage"
     }
   ],
   "limits": [
@@ -813,6 +1006,155 @@
       "longest_job_minutes": 15,
       "from": "2026-01-01",
       "source": "sizes"
+    },
+    {
+      "where": {
+        "plan": "free"
+      },
+      "concurrent_jobs": 20,
+      "on_exceed": "queue",
+      "notes": "Standard GitHub-hosted runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "free",
+        "os": "macos"
+      },
+      "concurrent_jobs": 5,
+      "on_exceed": "queue",
+      "notes": "Shared by standard and larger macOS runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "pro"
+      },
+      "concurrent_jobs": 40,
+      "on_exceed": "queue",
+      "notes": "Standard GitHub-hosted runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "pro",
+        "os": "macos"
+      },
+      "concurrent_jobs": 5,
+      "on_exceed": "queue",
+      "notes": "Shared by standard and larger macOS runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "concurrent_jobs": 60,
+      "on_exceed": "queue",
+      "notes": "Standard GitHub-hosted runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "team",
+        "os": "macos"
+      },
+      "concurrent_jobs": 5,
+      "on_exceed": "queue",
+      "notes": "Shared by standard and larger macOS runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "enterprise"
+      },
+      "concurrent_jobs": 500,
+      "on_exceed": "queue",
+      "notes": "Standard GitHub-hosted runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "enterprise",
+        "os": "macos"
+      },
+      "concurrent_jobs": 50,
+      "on_exceed": "queue",
+      "notes": "Shared by standard and larger macOS runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "team",
+        "gpu": "t4"
+      },
+      "concurrent_jobs": 100,
+      "on_exceed": "queue",
+      "notes": "GPU larger runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "enterprise",
+        "gpu": "t4"
+      },
+      "concurrent_jobs": 100,
+      "on_exceed": "queue",
+      "notes": "GPU larger runners.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
+      "where": {
+        "runner": "self-hosted"
+      },
+      "longest_job_minutes": 7200,
+      "notes": "Self-hosted runners: 5 days a job; queued jobs cancelled after 24 hours.",
+      "from": "2026-12-18",
+      "source": "limits"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "amount": "4",
+      "per": "month",
+      "counted": "member",
+      "where": {
+        "plan": "team"
+      },
+      "notes": "Per user; the page shows no yearly price.",
+      "from": "2026-12-18",
+      "source": "plans-pricing"
+    },
+    {
+      "fee": "seat",
+      "amount": "21",
+      "per": "month",
+      "counted": "member",
+      "where": {
+        "plan": "enterprise"
+      },
+      "notes": "Per user; the page shows no yearly price. Includes Copilot access.",
+      "from": "2026-12-18",
+      "source": "plans-pricing"
+    },
+    {
+      "fee": "addon",
+      "name": "Git LFS data pack (50 GB storage, 50 GB bandwidth)",
+      "amount": "5",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "plans-pricing"
     }
   ]
 }

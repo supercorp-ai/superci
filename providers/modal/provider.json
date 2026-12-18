@@ -177,6 +177,17 @@
       "from": "2026-12-18",
       "source": "prices-and-billing",
       "notes": "A GiB."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.09",
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Volumes, a GiB."
     }
   ],
   "billing": [
@@ -195,6 +206,33 @@
       "from": "2026-12-01",
       "source": "prices-and-billing",
       "notes": "Starter's; Team's is $100 a month."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "month",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1024"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "storage": "volume"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "1 TiB of Volumes, in GiB."
     }
   ],
   "cpu_units": [
@@ -207,6 +245,82 @@
       "from": "2026-12-18",
       "source": "measured-cpus",
       "notes": "Modal bills a core as two vCPUs, but a job sees one CPU a core (two at least): SuperCI asks for as many cores as the CPUs a job asks for. Measured on sandboxes; Functions taken as the same."
+    }
+  ],
+  "plans": [
+    {
+      "id": "starter",
+      "name": "Starter",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Custom; volume discounts."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "starter"
+      },
+      "concurrent_jobs": 250,
+      "seats": 3,
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "250 containers at once; 10 GPUs at once."
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "concurrent_jobs": 10000,
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "10,000 containers at once; 50 GPUs at once; seats unlimited."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "eligibility": "Early-stage startups, by application: free compute credits.",
+      "where": {
+        "program": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "kind": "education",
+      "eligibility": "Graduate students, labs and researchers: up to $10k of compute credits.",
+      "where": {
+        "program": "education"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
     }
   ]
 }

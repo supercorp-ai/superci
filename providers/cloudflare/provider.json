@@ -8,6 +8,20 @@
     "prices-and-billing": {
       "url": "https://developers.cloudflare.com/containers/pricing/",
       "read_on": "2026-12-18"
+    },
+    "workers-pricing": {
+      "url": "https://developers.cloudflare.com/workers/platform/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "minimum charge of $5 USD per month for an account"
+    },
+    "containers-limits": {
+      "url": "https://developers.cloudflare.com/containers/platform-details/limits/",
+      "read_on": "2026-12-18",
+      "quote": "standard-4: 4 vCPU, 12 GiB, 20 GB; 15,000 vCPU at once an account"
+    },
+    "r2-pricing": {
+      "url": "https://developers.cloudflare.com/r2/pricing/",
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [],
@@ -41,6 +55,116 @@
       "from": "2026-10-12",
       "source": "prices-and-billing",
       "notes": "North America and Europe (1 TB included); Oceania, Korea and Taiwan $0.05, elsewhere $0.04 (500 GB included)."
+    },
+    {
+      "where": {
+        "product": "workers",
+        "usage": "beyond"
+      },
+      "meter": "request",
+      "per": "each",
+      "amount": "0.30",
+      "quantity": 1000000,
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Workers Standard."
+    },
+    {
+      "where": {
+        "product": "workers",
+        "usage": "beyond"
+      },
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.02",
+      "quantity": 1000,
+      "basis": "used",
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "$0.02 a million CPU milliseconds."
+    },
+    {
+      "where": {
+        "product": "durable-objects",
+        "usage": "beyond"
+      },
+      "meter": "request",
+      "per": "each",
+      "amount": "0.15",
+      "quantity": 1000000,
+      "from": "2026-12-18",
+      "source": "workers-pricing"
+    },
+    {
+      "where": {
+        "product": "durable-objects",
+        "usage": "beyond"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "amount": "12.50",
+      "quantity": 1000000,
+      "basis": "provisioned",
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Duration in GB-seconds, for the 128 MB each Durable Object is given."
+    },
+    {
+      "where": {
+        "product": "durable-objects",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.20",
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Stored data, SQLite and key-value backends alike."
+    },
+    {
+      "where": {
+        "product": "r2"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.015",
+      "from": "2026-12-18",
+      "source": "r2-pricing",
+      "notes": "Standard storage. Subscriptions made before 2027-01-01 keep it until 2027-03-15."
+    },
+    {
+      "where": {
+        "product": "r2",
+        "accounts_from": "2027-01-01"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.0185",
+      "from": "2027-01-01",
+      "source": "r2-pricing",
+      "notes": "Standard storage, for subscriptions made on or after 2027-01-01."
+    },
+    {
+      "where": {
+        "product": "r2"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.0185",
+      "from": "2027-03-15",
+      "source": "r2-pricing",
+      "notes": "Standard storage, every pay-as-you-go subscription."
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.01",
+      "from": "2026-12-18",
+      "source": "r2-pricing",
+      "notes": "Infrequent Access storage; 30 days stored at least."
     }
   ],
   "billing": [
@@ -81,6 +205,116 @@
       "notes": "Workers Paid includes these each month, for all of an account's containers.",
       "from": "2026-10-12",
       "source": "prices-and-billing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "10000000"
+        },
+        {
+          "meter": "cpu",
+          "per": "second",
+          "amount": "30000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "workers"
+      },
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "10 million requests and 30 million CPU milliseconds."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "second",
+          "amount": "400000"
+        },
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects"
+      },
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Stored data: 5 GB-month with the SQLite backend (1 GB with key-value)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "10"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "r2"
+      },
+      "from": "2026-12-18",
+      "source": "r2-pricing",
+      "notes": "Standard storage; also 1 million Class A and 10 million Class B operations."
+    }
+  ],
+  "plans": [
+    {
+      "id": "workers-free",
+      "name": "Workers Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Containers are not on it."
+    },
+    {
+      "id": "workers-paid",
+      "name": "Workers Paid",
+      "from": "2026-12-18",
+      "source": "workers-pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "5",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "workers-paid"
+      },
+      "from": "2026-12-18",
+      "source": "workers-pricing",
+      "notes": "Its page calls it a minimum charge for an account; use is billed on top, past what the plan includes."
+    }
+  ],
+  "limits": [
+    {
+      "largest_cpus": 4,
+      "concurrent_cpus": 15000,
+      "from": "2026-12-18",
+      "source": "containers-limits",
+      "notes": "standard-4 is the largest instance (4 vCPU, 12 GiB memory, 20 GB disk); 15,000 vCPU, 60 TiB memory and 300 TB disk at once an account, by default."
     }
   ]
 }

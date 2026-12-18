@@ -12,7 +12,7 @@
     "pricing": {
       "url": "https://www.ubicloud.com/docs/about/pricing",
       "read_on": "2026-12-18",
-      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time."
+      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time; 30 GB of free cache storage per repository, rising to 100 GB per repository when premium runners are enabled; $1.00 per 25 GB/month per repository"
     },
     "runner-types": {
       "url": "https://www.ubicloud.com/docs/github-actions-integration/runner-types",
@@ -484,6 +484,18 @@
       "amount": "0.01875",
       "from": "2026-12-18",
       "source": "pricing"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "1",
+      "quantity": 25,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Cache beyond the included amount, bought per repository in steps of 25 GB ($0.04 a GB)."
     }
   ],
   "billing": [
@@ -504,6 +516,46 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "Its page says both: a $2.5/month credit, \"equivalent to 1,250 minutes of Ubicloud runner time\", and \"1,250 free runner minutes each month\"."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "30"
+        }
+      ],
+      "resets": "month",
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "resets": "month",
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "offerings": [
+        "ubicloud-premium",
+        "ubicloud-premium-ubuntu-2604",
+        "ubicloud-premium-ubuntu-2204"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "100 GB per repository when premium runners are enabled for it, shared with standard runners it falls back to."
     }
   ]
 }

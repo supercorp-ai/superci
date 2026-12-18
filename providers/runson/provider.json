@@ -4,8 +4,107 @@
   "name": "RunsOn",
   "type": "runner-service",
   "website": "https://runs-on.com",
+  "notes": "Runners in the customer's own AWS account, billed by AWS; RunsOn sells a yearly licence. Its page estimates the control plane's own AWS cost at about $6.66 a month with no jobs ($7.02 in its example, on Fargate Spot and free allowances): an estimate, not a price.",
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://runs-on.com/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "Starter under 50,000 launches/month $350 (€300) a year; Growth 50,000–199,999 $1,050 (€900); Scale 200,000–499,999 $2,100 (€1,800); Enterprise 500,000+ $4,200 (€3,600); 15 days free; free for nonprofit, open-source, educational and personal non-commercial use with a public link back to RunsOn"
+    }
+  },
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 15,
+      "resets": "never",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "On Starter, Growth and Scale; the yearly fee is charged when the trial ends unless cancelled. AWS bills the machines meanwhile."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "licence",
+      "tiers": [
+        {
+          "up_to": 50000,
+          "amount": "350"
+        },
+        {
+          "up_to": 200000,
+          "amount": "1050"
+        },
+        {
+          "up_to": 500000,
+          "amount": "2100"
+        },
+        {
+          "amount": "4200"
+        }
+      ],
+      "tiered_by": "launches-per-month",
+      "per": "year",
+      "billed": "yearly",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "One licence per legal entity, by runner launches a month: Starter under 50,000, Growth to 199,999, Scale to 499,999, Enterprise 500,000 and more (also on AWS Marketplace). Past a tier jobs keep running; an upgrade is prorated for the rest of the term. No seat or minute fees."
+    },
+    {
+      "fee": "licence",
+      "tiers": [
+        {
+          "up_to": 50000,
+          "amount": "300"
+        },
+        {
+          "up_to": 200000,
+          "amount": "900"
+        },
+        {
+          "up_to": 500000,
+          "amount": "1800"
+        },
+        {
+          "amount": "3600"
+        }
+      ],
+      "tiered_by": "launches-per-month",
+      "currency": "EUR",
+      "per": "year",
+      "billed": "yearly",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "The same licence bought in euros; AWS's own rates stay in dollars."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "nonprofit",
+      "percent": 100,
+      "eligibility": "Nonprofits. With a public link back to RunsOn; AWS costs still apply.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "open-source",
+      "percent": 100,
+      "eligibility": "Open-source projects. With a public link back to RunsOn; AWS costs still apply.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "education",
+      "percent": 100,
+      "eligibility": "Education. With a public link back to RunsOn; AWS costs still apply.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
 }

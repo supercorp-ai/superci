@@ -7,5 +7,341 @@
   "status": "coming",
   "coming": {
     "runners": "Cloud servers by the hour, one per job."
-  }
+  },
+  "regions": [
+    {
+      "id": "fsn1",
+      "name": "Falkenstein",
+      "country": "DE"
+    },
+    {
+      "id": "nbg1",
+      "name": "Nuremberg",
+      "country": "DE"
+    },
+    {
+      "id": "hel1",
+      "name": "Helsinki",
+      "country": "FI"
+    },
+    {
+      "id": "ash",
+      "name": "Ashburn, Virginia",
+      "country": "US"
+    },
+    {
+      "id": "hil",
+      "name": "Hillsboro, Oregon",
+      "country": "US"
+    },
+    {
+      "id": "sin",
+      "name": "Singapore",
+      "country": "SG"
+    }
+  ],
+  "sources": {
+    "cost-optimized": {
+      "url": "https://www.hetzner.com/cloud/cost-optimized",
+      "read_on": "2026-12-18",
+      "quote": "CX23 2 vCPU 4 GB from €5.99 a month, €0.0096 an hour, excl. VAT; price incl. IPv4; eu-central NBG1 HEL1; every size 'currently unavailable'"
+    },
+    "regular-performance": {
+      "url": "https://www.hetzner.com/cloud/regular-performance",
+      "read_on": "2026-12-18",
+      "quote": "CPX22 2 vCPU 4 GB from €16.99 a month (HEL1; €19.99 NBG1, €26.99 SIN), €0.0272 an hour, excl. VAT; 20 TB included in the EU, 0.5 TB+ in SIN; each additional TB €1.00 (EU) or €7.40 (AP)"
+    },
+    "billing-faq": {
+      "url": "https://docs.hetzner.com/cloud/billing/faq/",
+      "read_on": "2026-12-18",
+      "quote": "We always round up the hourly usage of a server; a few minutes are billed as one whole hour; billed for as long as it exists, turned on or not; never more than its monthly price cap"
+    },
+    "ipv4-pricing": {
+      "url": "https://docs.hetzner.com/general/infrastructure-and-availability/ipv4-pricing",
+      "read_on": "2026-12-18",
+      "quote": "Cloud Primary IPv4 € 0.50 monthly; prices do not include VAT"
+    }
+  },
+  "offerings": [
+    {
+      "id": "cx23",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 40,
+      "source": "cost-optimized",
+      "from": "2026-12-18",
+      "notes": "Cost-Optimized, shared Intel or AMD vCPUs; listed as currently unavailable on 2026-12-18."
+    },
+    {
+      "id": "cx33",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 80,
+      "source": "cost-optimized",
+      "from": "2026-12-18",
+      "notes": "Cost-Optimized, shared Intel or AMD vCPUs; listed as currently unavailable on 2026-12-18."
+    },
+    {
+      "id": "cx43",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 160,
+      "source": "cost-optimized",
+      "from": "2026-12-18",
+      "notes": "Cost-Optimized, shared Intel or AMD vCPUs; listed as currently unavailable on 2026-12-18."
+    },
+    {
+      "id": "cax11",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 40,
+      "source": "cost-optimized",
+      "from": "2026-12-18",
+      "notes": "Cost-Optimized, shared Ampere vCPUs; listed as currently unavailable on 2026-12-18."
+    },
+    {
+      "id": "cax21",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 80,
+      "source": "cost-optimized",
+      "from": "2026-12-18",
+      "notes": "Cost-Optimized, shared Ampere vCPUs; listed as currently unavailable on 2026-12-18."
+    },
+    {
+      "id": "cax31",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 160,
+      "source": "cost-optimized",
+      "from": "2026-12-18",
+      "notes": "Cost-Optimized, shared Ampere vCPUs; listed as currently unavailable on 2026-12-18."
+    },
+    {
+      "id": "cpx22",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 80,
+      "source": "regular-performance",
+      "from": "2026-12-18",
+      "notes": "Regular Performance, shared AMD vCPUs."
+    },
+    {
+      "id": "cpx32",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 160,
+      "source": "regular-performance",
+      "from": "2026-12-18",
+      "notes": "Regular Performance, shared AMD vCPUs."
+    },
+    {
+      "id": "cpx42",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 320,
+      "source": "regular-performance",
+      "from": "2026-12-18",
+      "notes": "Regular Performance, shared AMD vCPUs."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "cx23"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0096",
+      "currency": "EUR",
+      "cap_per_month": "5.99",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "cost-optimized",
+      "notes": "The same in NBG1 and HEL1, its only locations; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cx33"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0144",
+      "currency": "EUR",
+      "cap_per_month": "8.99",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "cost-optimized",
+      "notes": "The same in NBG1 and HEL1, its only locations; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cx43"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0264",
+      "currency": "EUR",
+      "cap_per_month": "16.49",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "cost-optimized",
+      "notes": "The same in NBG1 and HEL1, its only locations; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cax11"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0104",
+      "currency": "EUR",
+      "cap_per_month": "6.49",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "cost-optimized",
+      "notes": "The same in NBG1 and HEL1, its only locations; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cax21"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0176",
+      "currency": "EUR",
+      "cap_per_month": "10.99",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "cost-optimized",
+      "notes": "The same in NBG1 and HEL1, its only locations; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cax31"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0344",
+      "currency": "EUR",
+      "cap_per_month": "21.49",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "cost-optimized",
+      "notes": "The same in NBG1 and HEL1, its only locations; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cpx22",
+        "region": "hel1"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0272",
+      "currency": "EUR",
+      "cap_per_month": "16.99",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "regular-performance",
+      "notes": "The page's 'from' hourly price, whose monthly cap is HEL1's; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cpx32",
+        "region": "hel1"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0489",
+      "currency": "EUR",
+      "cap_per_month": "30.49",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "regular-performance",
+      "notes": "The page's 'from' hourly price, whose monthly cap is HEL1's; includes the primary IPv4."
+    },
+    {
+      "where": {
+        "offering": "cpx42",
+        "region": "hel1"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0953",
+      "currency": "EUR",
+      "cap_per_month": "59.49",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "regular-performance",
+      "notes": "The page's 'from' hourly price, whose monthly cap is HEL1's; includes the primary IPv4."
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "1.00",
+      "currency": "EUR",
+      "quantity": 1000,
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "regular-performance",
+      "notes": "Each TB beyond a server's included traffic (20 TB in the EU; the page words it '€ 1.00 per hour'). Billed in blocks of 100 MB (billing FAQ); outgoing only."
+    },
+    {
+      "where": {
+        "region": "sin"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "7.40",
+      "currency": "EUR",
+      "quantity": 1000,
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "regular-performance",
+      "notes": "Each TB beyond a server's included traffic at AP locations (at least 0.5 TB)."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 3600,
+      "minimum_seconds": 3600,
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": true,
+      "from": "2026-12-18",
+      "source": "billing-faq",
+      "notes": "Hourly, rounded up; never more than the server's monthly price cap; billed until deleted, on or off."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "resource",
+      "name": "Primary IPv4",
+      "amount": "0.50",
+      "currency": "EUR",
+      "per": "month",
+      "tax": "excluded",
+      "from": "2026-12-18",
+      "source": "ipv4-pricing",
+      "notes": "The server prices on the plan pages are shown incl. IPv4."
+    }
+  ]
 }

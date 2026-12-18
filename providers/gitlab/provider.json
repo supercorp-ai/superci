@@ -20,7 +20,22 @@
     "plans": {
       "url": "https://about.gitlab.com/pricing/",
       "read_on": "2026-12-18",
-      "quote": "$10 per 1,000 minutes"
+      "quote": "Premium $29 per user/month, billed annually; $10 per 1,000 minutes, one time payment; $5 per month for 10GiB of storage, billed annually"
+    },
+    "storage": {
+      "url": "https://docs.gitlab.com/user/storage_usage_quotas/",
+      "read_on": "2026-12-18",
+      "quote": "Each project in a Free tier namespace on GitLab.com has 10 GiB of free storage."
+    },
+    "open-source": {
+      "url": "https://about.gitlab.com/solutions/open-source/join/",
+      "read_on": "2026-12-18",
+      "quote": "50,000 compute minutes calculated at a program-specific cost factor"
+    },
+    "minute-packs": {
+      "url": "https://docs.gitlab.com/subscriptions/gitlab_com/compute_minutes/",
+      "read_on": "2026-12-18",
+      "quote": "Are valid for 12 months from date of purchase if not consumed earlier."
     }
   },
   "offerings": [
@@ -241,6 +256,155 @@
       "from": "2026-01-01",
       "source": "plans",
       "notes": "Compute minutes, for each top-level group."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "10.73741824"
+        }
+      ],
+      "per": "project",
+      "where": {
+        "plan": "free",
+        "storage": "repository"
+      },
+      "on_exceed": "pause",
+      "notes": "10 GiB a project: the Git repository and LFS (not the registries or artifacts). Past it, with no storage bought, the project is read-only.",
+      "from": "2026-12-18",
+      "source": "storage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "536.870912"
+        }
+      ],
+      "per": "project",
+      "where": {
+        "plan": "premium",
+        "storage": "repository"
+      },
+      "on_exceed": "notice",
+      "notes": "500 GiB a project: the Git repository and LFS (not the registries or artifacts). Past it, owners are notified.",
+      "from": "2026-12-18",
+      "source": "storage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "536.870912"
+        }
+      ],
+      "per": "project",
+      "where": {
+        "plan": "ultimate",
+        "storage": "repository"
+      },
+      "on_exceed": "notice",
+      "notes": "500 GiB a project: the Git repository and LFS (not the registries or artifacts). Past it, owners are notified.",
+      "from": "2026-12-18",
+      "source": "storage"
+    },
+    {
+      "kind": "minutes",
+      "minutes": 50000,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "program": "open-source"
+      },
+      "requires": [
+        "application"
+      ],
+      "notes": "GitLab for Open Source: Ultimate with 50,000 compute minutes, used at the programme's cost factor (0.5 on public projects).",
+      "from": "2026-12-18",
+      "source": "open-source"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "amount": "29",
+      "per": "month",
+      "billed": "yearly",
+      "counted": "member",
+      "where": {
+        "plan": "premium"
+      },
+      "notes": "Per licensed user. Ultimate: custom pricing, no figure.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "fee": "addon",
+      "name": "Storage, 10 GiB",
+      "amount": "5",
+      "per": "month",
+      "billed": "yearly",
+      "where": {
+        "plan": "premium"
+      },
+      "notes": "Each 10 GiB pack; covers repository and LFS storage past each project's amount; renews each year.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "fee": "addon",
+      "name": "Storage, 10 GiB",
+      "amount": "5",
+      "per": "month",
+      "billed": "yearly",
+      "where": {
+        "plan": "ultimate"
+      },
+      "notes": "Each 10 GiB pack; covers repository and LFS storage past each project's amount; renews each year.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "minutes",
+      "size": 1000,
+      "amount": "10",
+      "expires_days": 365,
+      "rollover": true,
+      "notes": "$10 per 1,000 one time (about.gitlab.com/pricing). Used only after the month's included minutes; carried over month to month; 12 months from purchase, though the expiry is not yet enforced.",
+      "from": "2026-12-18",
+      "source": "minute-packs"
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "open-source",
+      "percent": 100,
+      "eligibility": "OSI-licensed, public, non-profit-seeking groups on the Free tier; renewed yearly",
+      "where": {
+        "program": "open-source"
+      },
+      "notes": "Ultimate seats as needed, without support.",
+      "from": "2026-12-18",
+      "source": "open-source"
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "free"
+      },
+      "seats": 5,
+      "notes": "5 users per top-level group, private groups on GitLab.com only.",
+      "from": "2026-12-18",
+      "source": "plans"
     }
   ]
 }

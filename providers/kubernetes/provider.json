@@ -7,5 +7,6 @@
   "status": "coming",
   "coming": {
     "runners": "Pods in your own cluster, one per job."
-  }
+  },
+  "notes": "Software, not a service: no price of its own. Jobs cost what the cluster's machines cost where it runs."
 }

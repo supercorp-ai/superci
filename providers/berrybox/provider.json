@@ -7,5 +7,204 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "runners": {
+      "url": "https://docs.berrybox.io/docs/ci-runners",
+      "read_on": "2026-12-18",
+      "quote": "Balanced 2 vCPU 8 GiB $0.002, 4 vCPU $0.004, 8 vCPU $0.008, 16 vCPU $0.016 a minute; memory optimized from $0.003/minute for 2 vCPU / 16 GiB, scaling proportionally"
+    },
+    "billing": {
+      "url": "https://docs.berrybox.io/docs/teams-and-billing/billing",
+      "read_on": "2026-12-18",
+      "quote": "Prepaid, at least $20; no minimum duration and no rounding to a full minute; not charged for queue time, machine startup, skipped jobs or platform failures; Build $100 / month with $100 credit"
+    },
+    "caching": {
+      "url": "https://docs.berrybox.io/docs/ci-runners/caching",
+      "read_on": "2026-12-18",
+      "quote": "Included storage: none (pay as you go), 100 GB (Build); above it $0.10 per GB-month"
+    }
+  },
+  "plans": [
+    {
+      "id": "pay-as-you-go",
+      "name": "Pay as you go",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "billing"
+    },
+    {
+      "id": "build",
+      "name": "Build",
+      "from": "2026-12-18",
+      "source": "billing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "build"
+      },
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "A monthly commitment; cancelled through Billing at the end of the paid period."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "berrybox-2vcpu-ubuntu-2404 (balanced, 8 GiB), Ubuntu 24.04. Alias berrybox-ubuntu-latest."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "berrybox-4vcpu-ubuntu-2404 (balanced, 16 GiB), Ubuntu 24.04."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "berrybox-8vcpu-ubuntu-2404 (balanced, 32 GiB), Ubuntu 24.04."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "berrybox-16vcpu-ubuntu-2404 (balanced, 64 GiB), Ubuntu 24.04."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2,
+        "product": "memory-optimized"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.003",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "berrybox-memory-2vcpu-ubuntu-2404: 8 GiB per vCPU; its 4, 8 and 16 vCPU labels scale proportionally (not listed)."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.10",
+      "from": "2026-12-18",
+      "source": "caching",
+      "notes": "BerryBox cache above the plan's included storage; measured hourly, charged each UTC day; no request or transfer fees."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "boot_billed": false,
+      "waiting_billed": false,
+      "cancelled_billed": true,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "Measured runtime with no minimum duration and no rounding to a full minute (its home page: billed per second). Queue time, machine startup, skipped jobs and platform failures are not billed; a failed, timed-out or cancelled job's runtime is."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "build": "100"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "$100 of credit per paid monthly Build invoice, plus top-ups."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "build",
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "caching",
+      "notes": "Cache on by default on Build; default limit 200 GB (pay as you go: off until turned on, 50 GB)."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_cpus": 16,
+      "where": {
+        "plan": "pay-as-you-go"
+      },
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "A plan ceiling, not reserved capacity; 120 management API requests a minute."
+    },
+    {
+      "concurrent_cpus": 64,
+      "where": {
+        "plan": "build"
+      },
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "A plan ceiling, not reserved capacity; 600 management API requests a minute."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "20",
+      "auto_refill": true,
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "Prepaid credit through Stripe Checkout, at least $20; auto top-up (threshold, amount, monthly cap) charges at least $20."
+    }
+  ]
 }

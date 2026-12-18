@@ -7,5 +7,281 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://latchkey.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Developer $5 2,000 free min, Launch $19 4,000, Scale $49 6,000; minutes from $0.0025/min; seats $5 /seat only past included seats; billed per minute, rounded up per job; 30 days, no credit card"
+    },
+    "runners": {
+      "url": "https://latchkey.dev/documentation/runners-overview",
+      "read_on": "2026-12-18",
+      "quote": "All runners are Ubuntu 24.04 LTS on x86_64 (AWS m6a-class hardware)"
+    }
+  },
+  "offerings": [
+    {
+      "id": "latchkey-small",
+      "label": "latchkey-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "latchkey-medium",
+      "label": "latchkey-medium",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 100,
+      "units_per_minute": 2.0,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "latchkey-large",
+      "label": "latchkey-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 100,
+      "units_per_minute": 4.0,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "latchkey-xlarge",
+      "label": "latchkey-xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 200,
+      "units_per_minute": 8.0,
+      "source": "runners",
+      "from": "2026-12-18"
+    }
+  ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "launch",
+      "name": "Launch",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom: 41+ repositories, negotiated rates, unlimited custom runners."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "5",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "19",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "launch"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "49",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "scale"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "seat",
+      "counted": "member",
+      "included": 3,
+      "amount": "5",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "launch"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "seat",
+      "counted": "member",
+      "included": 5,
+      "amount": "5",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "scale"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "latchkey-small: 2 vCPU, 8 GB, 100 GB storage; only once free minutes are used."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0050",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "latchkey-medium: 4 vCPU, 16 GB, 100 GB storage; only once free minutes are used."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0100",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "latchkey-large: 8 vCPU, 32 GB, 100 GB storage; only once free minutes are used."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0200",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "latchkey-xlarge: 16 vCPU, 64 GB, 200 GB storage; only once free minutes are used."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Billed per minute, rounded up per job."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "developer": 2000,
+        "launch": 4000,
+        "scale": 6000
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Counted in small-equivalent minutes: medium 2x, large 4x, xlarge and custom 8x."
+    },
+    {
+      "kind": "trial",
+      "trial_days": 30,
+      "minutes": 4000,
+      "resets": "never",
+      "where": {
+        "plan": "launch"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Every trial starts on Launch (10 repos, 3 seats, 4,000 free minutes), no credit card; choosing a plan starts billing and ends the trial."
+    }
+  ],
+  "limits": [
+    {
+      "repositories": 1,
+      "seats": 1,
+      "concurrent_jobs": 20,
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "repositories": 10,
+      "concurrent_jobs": 40,
+      "starts_per_hour": 240,
+      "where": {
+        "plan": "launch"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "240 CLI jobs per hour; 2 custom runners on Latchkey on GH."
+    },
+    {
+      "repositories": 40,
+      "concurrent_jobs": 80,
+      "where": {
+        "plan": "scale"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
 }

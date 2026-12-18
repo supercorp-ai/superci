@@ -12,6 +12,11 @@
       "url": "https://celesto.ai/ci",
       "read_on": "2026-12-18",
       "quote": "CI computers have a two-hour safety limit."
+    },
+    "pricing": {
+      "url": "https://celesto.ai/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Add $2.01 or more in Settings → Billing, in one-cent increments."
     }
   },
   "offerings": [
@@ -176,7 +181,25 @@
       ],
       "from": "2026-12-05",
       "source": "prices",
-      "notes": "Trial credit, given once; it expires after 30 days."
+      "notes": "Trial credit, given once; it expires after 30 days.",
+      "valid_days": 30
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "In GiB, with paid or promotional credit; entries expire after 7 idle days."
     }
   ],
   "limits": [
@@ -184,6 +207,26 @@
       "longest_job_minutes": 120,
       "from": "2026-12-05",
       "source": "prices"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "2.01",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Prepaid credit in one-cent steps; no maximum said."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "where": {
+        "program": "startup"
+      },
+      "eligibility": "A startup credit programme is linked; no terms given.",
+      "from": "2026-12-18",
+      "source": "pricing"
     }
   ]
 }

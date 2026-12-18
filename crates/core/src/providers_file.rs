@@ -24,17 +24,19 @@ pub const METERS: [&str; 10] = ["machine", "unit", "cpu", "core", "memory_gb", "
 /// jobs, builds, tests, operations (a cache's reads and writes), stored files over time (artifacts, caches, packages)
 /// and data received. Rows with them are kept for what they say (the site's compare pages, a CI's whole bill), never
 /// built into the program's tables.
-pub const MORE_METERS: [&str; 8] = ["request", "start", "job", "build", "test", "operation", "storage_gb", "data_received_gb"];
+pub const MORE_METERS: [&str; 13] = ["request", "start", "job", "build", "test", "operation", "item", "object", "storage_gb", "storage_gib", "data_sent_gib", "data_received_gb", "data_received_gib"];
+/// Pers the registry keeps that the program's tables do not: a day or a week of something (GB-days of a cache).
+pub const MORE_PERS: [&str; 2] = ["day", "week"];
 /// Each what of a meter a price is for: once (a GB sent), or a second, minute, hour or month of it.
 pub const PERS: [&str; 5] = ["each", "second", "minute", "hour", "month"];
 pub const FREE_KINDS: [&str; 7] = ["none", "minutes", "plan_minutes", "plan_credit", "credit", "trial", "included"];
 pub const RESETS: [&str; 3] = ["month", "billing-cycle", "never"];
 /// Resets the registry keeps that the program's tables do not (a free amount each day, or each year).
-pub const MORE_RESETS: [&str; 2] = ["day", "year"];
+pub const MORE_RESETS: [&str; 3] = ["day", "week", "year"];
 pub const HOLDERS: [&str; 2] = ["organization", "account"];
 /// Whose a free amount is, beyond an organization's or an account's: each repository's, project's, group's,
 /// workspace's or user's (kept, not built in).
-pub const MORE_HOLDERS: [&str; 5] = ["repository", "project", "group", "workspace", "user"];
+pub const MORE_HOLDERS: [&str; 6] = ["repository", "project", "group", "workspace", "user", "machine"];
 pub const BASES: [&str; 3] = ["stated", "assumed", "measured"];
 pub const SCOPES: [&str; 2] = ["job", "machine"];
 /// Time added up over the month and rounded once (Depot's), beyond a job's or a machine's (kept, not built in).
@@ -57,18 +59,26 @@ pub const TIER_MODES: [&str; 2] = ["graduated", "volume"];
 pub const USAGES: [&str; 2] = ["included", "beyond"];
 /// The provider's own machines, or the customer's (a platform fee for self-hosted runners).
 pub const RUNNERS: [&str; 2] = ["hosted", "self-hosted"];
-pub const STORAGES: [&str; 8] = ["artifact", "cache", "package", "lfs", "image", "snapshot", "volume", "repository"];
+pub const STORAGES: [&str; 10] = ["artifact", "cache", "package", "lfs", "image", "snapshot", "volume", "repository", "object", "database"];
 pub const STATES: [&str; 2] = ["running", "stopped"];
 /// What a meter counts: what was used (CPU time), what was set aside (memory, whether used or not) or idle time.
 pub const PRICE_BASES: [&str; 3] = ["used", "provisioned", "idle"];
 pub const TAXES: [&str; 2] = ["excluded", "included"];
 pub const PROGRAMS: [&str; 5] = ["open-source", "nonprofit", "education", "startup", "personal"];
-pub const REQUIRES: [&str; 5] = ["card", "card-validation", "application", "linked-subscription", "backlink"];
+pub const REQUIRES: [&str; 6] = ["card", "card-validation", "application", "linked-subscription", "backlink", "credit-balance"];
+pub const ACCOUNTS: [&str; 2] = ["personal", "organization"];
+/// What a multiplier multiplies: a price, or how many of the provider's units a minute uses.
+pub const MULTIPLIES: [&str; 2] = ["price", "units"];
+/// What a cap is for: each machine, each seat, the account.
+pub const CAP_PERS: [&str; 3] = ["machine", "seat", "account"];
+/// What tiers are counted in: amounts (unless it says), or times the plan's included amount (Boat's starts).
+pub const TIERS_OF: [&str; 2] = ["amount", "included"];
+pub const SPEND_PERIODS: [&str; 3] = ["day", "week", "month"];
 /// What happens past a limit or a free amount: jobs wait, are refused, are billed, the account pauses, or a notice
 /// comes first.
 pub const ON_EXCEED: [&str; 5] = ["queue", "refuse", "bill", "pause", "notice"];
 pub const PACK_UNITS: [&str; 4] = ["minutes", "credits", "usd", "storage_gb"];
-pub const DISCOUNTS: [&str; 11] = ["commitment", "sustained", "volume", "yearly", "startup", "open-source", "nonprofit", "education", "promotion", "referral", "introductory"];
+pub const DISCOUNTS: [&str; 12] = ["commitment", "sustained", "volume", "yearly", "startup", "open-source", "nonprofit", "education", "personal", "promotion", "referral", "introductory"];
 pub const CAPACITIES: [&str; 2] = ["spot", "on-demand"];
 pub const REPOS: [&str; 2] = ["public", "private"];
 
@@ -110,6 +120,9 @@ pub struct File {
     #[serde(default)] pub packs: Vec<Pack>,
     /// Discounts: commitments, sustained use, volume, yearly payment, programmes (startups, open source), promotions.
     #[serde(default)] pub discounts: Vec<Discount>,
+    /// Multipliers on prices or units: Modal's regions and non-preemptible capacity, GitLab's open-source projects,
+    /// a class of jobs that may wait (Groundbox's and Blacksmith's flex).
+    #[serde(default)] pub multipliers: Vec<Multiplier>,
     /// What a unit of a CPU meter is, for a cloud priced by them (see `CpuUnit`).
     #[serde(default)] pub cpu_units: Vec<CpuUnit>,
     /// What a cloud's machine families' processors are, for those it picks among by name (AWS's `c7i`, `m8a`).
@@ -271,12 +284,31 @@ pub struct Where {
     #[serde(default)] pub state: Option<String>,
     /// Projects in a programme: open source, nonprofits, education, startups, personal use.
     #[serde(default)] pub program: Option<String>,
+    /// A kind of operation (R2's class A or B, a read or a write, a retrieval), a word of the provider's.
+    #[serde(default)] pub operation: Option<String>,
+    /// A class of the same machines (premium, max, flex: jobs that may wait, non-preemptible), a word of the provider's.
+    #[serde(default)] pub class: Option<String>,
+    /// A size by the provider's name for it (nano: half a CPU; a builder with a bigger disk).
+    #[serde(default)] pub size: Option<String>,
+    /// While on a trial.
+    #[serde(default)] pub trial: Option<bool>,
+    /// A person's account or an organization's.
+    #[serde(default)] pub account: Option<String>,
+    /// With an add-on (a fee's name) bought.
+    #[serde(default)] pub addon: Option<String>,
+    /// Once at least this much was topped up (Checklane's concurrency), in dollars.
+    #[serde(default)] pub topped_up_usd: Option<String>,
+    /// Once at least this many teams were referred (Checklane's free minutes).
+    #[serde(default)] pub referrals: Option<u32>,
 }
 
 impl Where {
     /// Whether it names only what the program's tables know (a row naming more is kept, not built in: the program,
     /// not knowing it, would take the row as holding).
-    pub fn built_in(&self) -> bool { self.usage.is_none() && self.runner.is_none() && self.storage.is_none() && self.state.is_none() && self.program.is_none() }
+    pub fn built_in(&self) -> bool {
+        self.usage.is_none() && self.runner.is_none() && self.storage.is_none() && self.state.is_none() && self.program.is_none() && self.operation.is_none() && self.class.is_none()
+            && self.size.is_none() && self.trial.is_none() && self.account.is_none() && self.addon.is_none() && self.topped_up_usd.is_none() && self.referrals.is_none()
+    }
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -304,6 +336,33 @@ pub struct Price {
     #[serde(default)] pub basis: Option<String>,
     /// Whether the amount includes tax (VAT); not said: excluded.
     #[serde(default)] pub tax: Option<String>,
+    /// What is counted, for an `item` or `object` meter (a code review, a snapshot).
+    #[serde(default)] pub name: Option<String>,
+    /// Use is billed in whole blocks of this much (100 GB of storage, 1,000 minutes, 0.1 GB of traffic).
+    #[serde(default)] pub block: Option<f64>,
+    /// What is stored is billed for at least this many days (R2's Infrequent Access: 30).
+    #[serde(default)] pub minimum_days: Option<u32>,
+    /// Added to the price the row would otherwise have (a Windows licence on top of the vCPU price).
+    #[serde(default)] pub surcharge: bool,
+    /// What tiers' `up_to` counts: amounts (unless it says), or times the plan's included amount.
+    #[serde(default)] pub tiers_of: Option<String>,
+    /// What cap_per_month is for: each machine (unless it says), each seat, the account.
+    #[serde(default)] pub cap_per: Option<String>,
+    pub from: String,
+    #[serde(default)] pub until: Option<String>,
+    pub source: String,
+    #[serde(default)] pub notes: Option<String>,
+}
+
+/// A multiplier: on a price, or on how many units a minute uses, where it says; at most `up_to` where the provider
+/// gives a range (Modal's regions: 1.15 to 1.75).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Multiplier {
+    pub of: String,
+    pub factor: f64,
+    #[serde(default)] pub up_to: Option<f64>,
+    #[serde(default, rename = "where")] pub at: Where,
     pub from: String,
     #[serde(default)] pub until: Option<String>,
     pub source: String,
@@ -312,7 +371,7 @@ pub struct Price {
 
 impl Price {
     /// Whether the program's tables take it: a meter it prices jobs by, and only what they know in its where.
-    pub fn built_in(&self) -> bool { METERS.contains(&self.meter.as_str()) && self.at.built_in() }
+    pub fn built_in(&self) -> bool { METERS.contains(&self.meter.as_str()) && PERS.contains(&self.per.as_str()) && self.at.built_in() && !self.surcharge && self.currency.as_deref() != Some("credit") }
     /// Its amount as the program's tables keep it, in billionths for one of its meter's what: a tiered price at its
     /// first tier's (what a job adds to a month's start), a price for many divided by how many.
     pub fn nano_each(&self) -> Result<u64, String> {
@@ -333,7 +392,8 @@ impl Billing {
 impl Free {
     /// Whether the program's tables take it.
     pub fn built_in(&self) -> bool {
-        self.at.built_in() && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p)) && self.included.iter().all(|i| METERS.contains(&i.meter.as_str()))
+        self.at.built_in() && !self.pooled && !self.per_seat && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p))
+            && self.included.iter().all(|i| METERS.contains(&i.meter.as_str()) && PERS.contains(&i.per.as_str())) && self.credit.is_none()
     }
 }
 
@@ -441,6 +501,11 @@ pub struct Billing {
     #[serde(default)] pub boot_billed_up_to_seconds: Option<f64>,
     /// Whether a stopped machine is billed (until it is deleted).
     #[serde(default)] pub stopped_billed: Option<bool>,
+    /// Whether a job that fails through the provider's fault is billed.
+    #[serde(default)] pub provider_failures_billed: Option<bool>,
+    /// The least a machine is billed for, whatever it was asked for (Modal's 0.125 cores, 128 MiB).
+    #[serde(default)] pub minimum_cpus: Option<f64>,
+    #[serde(default)] pub minimum_memory_gib: Option<f64>,
     /// The provider says so (`stated`), SuperCI assumes it (whole minutes, the most any bills), or a bill showed it.
     pub basis: String,
     pub from: String,
@@ -463,6 +528,9 @@ pub struct Free {
     /// Dollars of usage by plan (GitHub's included usage).
     #[serde(default)] pub credit_usd_by_plan: Option<BTreeMap<String, String>>,
     #[serde(default)] pub credit_usd: Option<String>,
+    /// Credit in another currency (Scaleway's euros): the amount and its currency, kept, not built in.
+    #[serde(default)] pub credit: Option<String>,
+    #[serde(default)] pub currency: Option<String>,
     #[serde(default)] pub trial_days: Option<u32>,
     #[serde(default)] pub included: Vec<Included>,
     #[serde(default)] pub resets: Option<String>,
@@ -475,6 +543,10 @@ pub struct Free {
     #[serde(default)] pub requires: Vec<String>,
     /// What happens past it: jobs wait, are refused, are billed, the account pauses.
     #[serde(default)] pub on_exceed: Option<String>,
+    /// Shared with the provider's other services and regions (AWS's 100 GB of data sent): kept, not built in.
+    #[serde(default)] pub pooled: bool,
+    /// Each seat brings this much more.
+    #[serde(default)] pub per_seat: bool,
     #[serde(default, rename = "where")] pub at: Where,
     pub from: String,
     #[serde(default)] pub until: Option<String>,
@@ -488,10 +560,27 @@ pub struct Limits {
     #[serde(default)] pub longest_job_minutes: Option<u32>,
     #[serde(default)] pub concurrent_jobs: Option<u32>,
     #[serde(default)] pub concurrent_cpus: Option<u32>,
-    #[serde(default)] pub concurrent_memory_gb: Option<u32>,
+    #[serde(default)] pub concurrent_memory_gb: Option<f64>,
+    #[serde(default)] pub concurrent_memory_gib: Option<f64>,
+    #[serde(default)] pub concurrent_disk_gb: Option<f64>,
+    #[serde(default)] pub concurrent_gpus: Option<u32>,
     /// The biggest machine a job may have.
     #[serde(default)] pub largest_cpus: Option<u32>,
-    #[serde(default)] pub largest_memory_gb: Option<u32>,
+    #[serde(default)] pub largest_memory_gb: Option<f64>,
+    #[serde(default)] pub largest_memory_gib: Option<f64>,
+    #[serde(default)] pub largest_disk_gb: Option<f64>,
+    /// Spending: a limit (hard, or not: what runs goes on) and an alert, in dollars a day, week or month, checked every
+    /// so many minutes; for one meter where it says (Bitbucket's, each its own).
+    #[serde(default)] pub spend_limit_usd: Option<String>,
+    #[serde(default)] pub spend_alert_usd: Option<String>,
+    #[serde(default)] pub spend_period: Option<String>,
+    #[serde(default)] pub spend_hard: Option<bool>,
+    #[serde(default)] pub spend_checked_minutes: Option<u32>,
+    #[serde(default)] pub meter: Option<String>,
+    /// Limits the provider names that have no field: deployments a day, replicas, a volume's size.
+    #[serde(default)] pub named: Vec<Named>,
+    /// Each seat raises the limits by this much.
+    #[serde(default)] pub per_seat: bool,
     /// How many repositories or seats the plan allows.
     #[serde(default)] pub repositories: Option<u32>,
     #[serde(default)] pub seats: Option<u32>,
@@ -507,6 +596,16 @@ pub struct Limits {
     pub source: String,
     #[serde(default)] pub notes: Option<String>,
 }
+
+impl Limits {
+    /// Whether the program's tables take the row: not a spend limit, one meter's, or one that grows with seats.
+    pub fn built_in(&self) -> bool { self.at.built_in() && !self.per_seat && self.meter.is_none() && self.spend_limit_usd.is_none() && self.spend_alert_usd.is_none() }
+}
+
+/// A limit by the provider's name for it: at most so many, per a minute, hour, day or month if it says.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Named { pub what: String, pub at_most: f64, #[serde(default)] pub per: Option<String> }
 
 /// `providers/currencies.json`: what a unit of each currency is in US dollars, from a day on.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -661,7 +760,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     if f.plans.iter().filter(|x| x.default).count() > 1 { return Err(at("one plan at most is the default".into())) }
     let plan = |p: &str| if plans.contains(p) { Ok(()) } else { Err(format!("plan {p:?} is none of its plans")) };
     let money = |what: &str, a: &str| nano(a).map(|_| ()).map_err(|e| format!("{what}: {e}"));
-    let currency = |c: &Option<String>| match c { Some(c) if c != "USD" && !currencies.contains(c) => Err(format!("currency {c} has no rate in currencies.json")), _ => Ok(()) };
+    let currency = |c: &Option<String>| match c { Some(c) if c != "USD" && c != "credit" && !currencies.contains(c) => Err(format!("currency {c} has no rate in currencies.json")), _ => Ok(()) };
     let tiers = |ts: &[Tier]| -> Result<(), String> {
         let bad = || "tiers: each an amount, each but the last up to more than the one before, the last up to none".to_string();
         if ts.is_empty() { return Ok(()) }
@@ -693,6 +792,12 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if let Some(x) = &w.storage { one_of("where: storage", x, &STORAGES)? }
         if let Some(x) = &w.state { one_of("where: state", x, &STATES)? }
         if let Some(x) = &w.program { one_of("where: program", x, &PROGRAMS)? }
+        if let Some(x) = &w.account { one_of("where: account", x, &ACCOUNTS)? }
+        if let Some(x) = &w.topped_up_usd { money("where: topped_up_usd", x)? }
+        for (k, x) in [("operation", &w.operation), ("class", &w.class), ("size", &w.size)] {
+            if x.as_deref().is_some_and(|x| x.is_empty() || x.len() > 40) { return Err(format!("where: {k} is a short word (1 to 40 letters)")) }
+        }
+        if let Some(a) = &w.addon { if !f.fees.iter().any(|x| x.fee == "addon" && x.name.as_deref() == Some(a)) { return Err(format!("where: addon {a:?} is none of its add-on fees' names")) } }
         Ok(())
     };
     let meter = |m: &str| if METERS.contains(&m) || MORE_METERS.contains(&m) { Ok(()) } else { Err(format!("meter {m:?} is none of {}, {}", METERS.join(", "), MORE_METERS.join(", "))) };
@@ -701,8 +806,13 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     for p in &f.prices {
         let on = |e: String| at(format!("a {} price from {}: {e}", p.meter, p.from));
         meter(&p.meter).map_err(on)?;
-        one_of("per", &p.per, &PERS).map_err(on)?;
+        if !MORE_PERS.contains(&p.per.as_str()) { one_of("per", &p.per, &PERS).map_err(on)?; }
         check_where(&p.at).map_err(on)?;
+        if ["item", "object"].contains(&p.meter.as_str()) != p.name.is_some() { return Err(on("an item or object price names what it counts (and only those)".into())) }
+        if p.block.is_some_and(|b| !(b > 0.0 && b.is_finite())) { return Err(on("block is above 0".into())) }
+        if p.minimum_days == Some(0) { return Err(on("minimum_days is above 0".into())) }
+        if let Some(x) = &p.tiers_of { one_of("tiers_of", x, &TIERS_OF).map_err(on)?; if p.tiers.is_empty() { return Err(on("tiers_of says what tiers count: it has none".into())) } }
+        if let Some(x) = &p.cap_per { one_of("cap_per", x, &CAP_PERS).map_err(on)?; if p.cap_per_month.is_none() { return Err(on("cap_per says what cap_per_month is for: it has none".into())) } }
         source(&p.source).map_err(on)?;
         let (from, _) = days(&p.from, &p.until).map_err(on)?;
         match (&p.amount, &p.live, p.tiers.is_empty()) {
@@ -739,6 +849,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if let Some(r) = &b.rounding { one_of("rounding", r, &ROUNDINGS).map_err(on)?; }
         if let Some(c) = &b.minimum_charge { money("minimum_charge", c).map_err(on)?; }
         if b.boot_billed_up_to_seconds.is_some_and(|s| !(s > 0.0)) { return Err(on("boot_billed_up_to_seconds is above 0".into())) }
+        if [b.minimum_cpus, b.minimum_memory_gib].into_iter().flatten().any(|x| !(x > 0.0 && x.is_finite())) { return Err(on("minimum_cpus and minimum_memory_gib are above 0".into())) }
         one_of("basis", &b.basis, &BASES).map_err(on)?;
         if seconds_ms(b.increment_seconds) == 0 || b.minimum_seconds < 0.0 || b.grace_seconds < 0.0 { return Err(on("an increment of at least a millisecond; minimum and grace not below none".into())) }
         check_where(&b.at).map_err(on)?;
@@ -752,14 +863,19 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
             "minutes" => x.minutes.is_some(),
             "plan_minutes" => x.minutes_by_plan.as_ref().is_some_and(|p| !p.is_empty()),
             "plan_credit" => match &x.credit_usd_by_plan { Some(p) if !p.is_empty() => { for (k, v) in p { nano(v).map_err(on)?; plan(k).map_err(on)?; } true } _ => false },
-            "credit" => x.credit_usd.as_deref().map(nano).transpose().map_err(on)?.is_some(),
+            "credit" => match (&x.credit_usd, &x.credit, &x.currency) {
+                (Some(u), None, None) => nano(u).map(|_| true).map_err(on)?,
+                (None, Some(a), Some(_)) => { nano(a).map_err(on)?; currency(&x.currency).map_err(on)?; true }
+                _ => false,
+            },
             "trial" => x.trial_days.is_some(),
             "included" => !x.included.is_empty(),
             _ => true,
         };
         if !whole { return Err(on(format!("a {} amount says how much", x.kind))) }
+        if x.kind != "credit" && (x.credit.is_some() || x.currency.is_some()) { return Err(on("credit and currency are a credit's".into())) }
         for k in x.minutes_by_plan.iter().flat_map(|p| p.keys()) { plan(k).map_err(on)?; }
-        for i in &x.included { meter(&i.meter).map_err(on)?; one_of("per", &i.per, &PERS).map_err(on)?; nano(&i.amount).map_err(on)?; }
+        for i in &x.included { meter(&i.meter).map_err(on)?; if !MORE_PERS.contains(&i.per.as_str()) { one_of("per", &i.per, &PERS).map_err(on)?; } nano(&i.amount).map_err(on)?; }
         if let Some(r) = &x.resets { if !MORE_RESETS.contains(&r.as_str()) { one_of("resets", r, &RESETS).map_err(on)?; } }
         if let Some(p) = &x.per { if !MORE_HOLDERS.contains(&p.as_str()) { one_of("per", p, &HOLDERS).map_err(on)?; } }
         for r in &x.requires { one_of("requires", r, &REQUIRES).map_err(on)?; }
@@ -773,6 +889,18 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
     for l in &f.limits {
         let on = |e: String| at(format!("limits from {}: {e}", l.from));
         if let Some(e) = &l.on_exceed { one_of("on_exceed", e, &ON_EXCEED).map_err(on)?; }
+        for (k, v) in [("spend_limit_usd", &l.spend_limit_usd), ("spend_alert_usd", &l.spend_alert_usd)] { if let Some(v) = v { money(k, v).map_err(on)?; } }
+        if let Some(x) = &l.spend_period { one_of("spend_period", x, &SPEND_PERIODS).map_err(on)?; }
+        let spends = l.spend_limit_usd.is_some() || l.spend_alert_usd.is_some();
+        if (l.spend_period.is_some() || l.spend_hard.is_some() || l.spend_checked_minutes.is_some()) && !spends { return Err(on("spend_period, spend_hard and spend_checked_minutes are for a spend limit or alert".into())) }
+        if let Some(m) = &l.meter { meter(m).map_err(on)?; }
+        let gb = [l.concurrent_memory_gb, l.concurrent_memory_gib, l.concurrent_disk_gb, l.largest_memory_gb, l.largest_memory_gib, l.largest_disk_gb];
+        if gb.into_iter().flatten().any(|x| !(x > 0.0 && x.is_finite())) { return Err(on("memory and disk limits are above 0".into())) }
+        for n in &l.named {
+            if n.what.is_empty() || n.what.len() > 60 { return Err(on("a named limit says what it is (1 to 60 letters)".into())) }
+            if !(n.at_most >= 0.0 && n.at_most.is_finite()) { return Err(on(format!("{}: at_most is a number, not below none", n.what))) }
+            if let Some(p) = &n.per { one_of("per", p, &["minute", "hour", "day", "week", "month"]).map_err(on)?; }
+        }
         check_where(&l.at).map_err(on)?;
         source(&l.source).map_err(on)?;
         days(&l.from, &l.until).map_err(on)?;
@@ -817,6 +945,15 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         one_of("kind", &x.kind, &DISCOUNTS).map_err(on)?;
         if x.percent.is_some_and(|p| !(p > 0.0 && p <= 100.0)) { return Err(on("percent is above 0, at most 100".into())) }
         if x.term_months == Some(0) { return Err(on("term_months is above 0".into())) }
+        check_where(&x.at).map_err(on)?;
+        source(&x.source).map_err(on)?;
+        days(&x.from, &x.until).map_err(on)?;
+    }
+    for x in &f.multipliers {
+        let on = |e: String| at(format!("a multiplier from {}: {e}", x.from));
+        one_of("of", &x.of, &MULTIPLIES).map_err(on)?;
+        if !(x.factor > 0.0 && x.factor.is_finite()) || x.up_to.is_some_and(|u| !(u > x.factor && u.is_finite())) { return Err(on("factor is above 0; up_to, if it says, above factor".into())) }
+        if x.at == Where::default() { return Err(on("a multiplier says where it applies".into())) }
         check_where(&x.at).map_err(on)?;
         source(&x.source).map_err(on)?;
         days(&x.from, &x.until).map_err(on)?;
@@ -912,7 +1049,7 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
         let prices: Vec<&Price> = f.prices.iter().filter(|p| p.built_in()).collect();
         let billing: Vec<&Billing> = f.billing.iter().filter(|b| b.built_in()).collect();
         let free: Vec<&Free> = f.free.iter().filter(|x| x.built_in()).collect();
-        let limits: Vec<&Limits> = f.limits.iter().filter(|l| l.at.built_in()).collect();
+        let limits: Vec<&Limits> = f.limits.iter().filter(|l| l.built_in()).collect();
         let prices = list(&prices, |p| format!("Price {{ at: {}, meter: Meter::{}, per: Per::{}, amount: {}, currency: {}, live: {}, from_ms: {}, until_ms: {}, source: {} }}",
             where_rust(&p.at), camel(&p.meter), camel(&p.per), p.nano_each().unwrap_or(0), s(p.currency.as_deref().unwrap_or("USD")), opt(&p.live),
             day_ms(&p.from).unwrap_or(0), day(&p.until), s(&p.source)));
@@ -1072,6 +1209,88 @@ mod tests {
         f["limits"].as_array_mut().unwrap().push(r(json!({ "where": { "plan": "pro" }, "concurrent_memory_gb": 500, "largest_cpus": 16, "largest_memory_gb": 64, "repositories": 10, "seats": 3,
             "starts_per_minute": 12, "starts_per_hour": 60, "starts_per_day": 200, "on_exceed": "queue" })));
         f
+    }
+
+    fn nuanced() -> Value {
+        let mut f = charged();
+        let r = |x: Value| { let mut x = x; x["from"] = json!("2026-12-01"); x["source"] = json!("pricing"); x };
+        let prices = f["prices"].as_array_mut().unwrap();
+        for x in [json!({ "meter": "item", "name": "code review", "per": "each", "amount": "1" }),
+            json!({ "meter": "object", "name": "snapshot", "per": "day", "amount": "0.0448" }),
+            json!({ "meter": "storage_gib", "per": "day", "amount": "0.0048", "block": 100, "where": { "storage": "cache" } }),
+            json!({ "meter": "storage_gb", "per": "month", "amount": "0.01", "minimum_days": 30, "where": { "storage": "object", "operation": "class-a" } }),
+            json!({ "meter": "cpu", "per": "hour", "amount": "0.04", "surcharge": true, "where": { "os": "windows" } }),
+            json!({ "meter": "start", "per": "each", "tiers": [{ "up_to": 1.5, "amount": "0.03" }, { "up_to": 2, "amount": "0.05" }, { "amount": "0.07" }], "tiers_of": "included", "cap_per_month": "80", "cap_per": "seat" }),
+            json!({ "meter": "machine", "per": "hour", "amount": "0.00405", "where": { "size": "nano", "class": "flex", "trial": false, "account": "organization", "addon": "SAML SSO" } }),
+            json!({ "meter": "unit", "per": "each", "amount": "15", "currency": "credit", "where": { "product": "deploys" } })] { prices.push(r(x)); }
+        f["billing"].as_array_mut().unwrap().push(r(json!({ "where": { "class": "sandbox" }, "provider_failures_billed": false, "minimum_cpus": 0.125, "minimum_memory_gib": 0.125, "increment_seconds": 1, "basis": "stated" })));
+        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "included", "included": [{ "meter": "data_sent_gb", "per": "each", "amount": "100" }], "pooled": true, "resets": "week", "requires": ["credit-balance"] })));
+        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "minutes", "minutes": 4000, "per_seat": true, "where": { "referrals": 3 } })));
+        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "credit", "credit": "1000", "currency": "EUR", "valid_days": 365, "where": { "program": "startup" } })));
+        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "included", "included": [{ "meter": "data_sent_gb", "per": "month", "amount": "20000" }], "per": "machine", "resets": "month", "where": { "class": "cx" } })));
+        f["limits"].as_array_mut().unwrap().push(r(json!({ "where": { "topped_up_usd": "500" }, "concurrent_cpus": 128, "concurrent_gpus": 10, "concurrent_memory_gib": 61440, "concurrent_disk_gb": 300000,
+            "largest_memory_gib": 12, "largest_disk_gb": 20, "per_seat": true, "named": [{ "what": "deployments", "at_most": 100, "per": "day" }, { "what": "replicas", "at_most": 6 }] })));
+        f["limits"].as_array_mut().unwrap().push(r(json!({ "spend_limit_usd": "1000", "spend_alert_usd": "250", "spend_period": "month", "spend_hard": false, "spend_checked_minutes": 5, "meter": "machine", "on_exceed": "refuse" })));
+        f["multipliers"] = json!([r(json!({ "of": "price", "factor": 1.15, "up_to": 1.75, "where": { "region": "eu" } })), r(json!({ "of": "price", "factor": 3, "where": { "class": "non-preemptible" } })),
+            r(json!({ "of": "units", "factor": 0.5, "where": { "program": "open-source" } }))]);
+        f["discounts"].as_array_mut().unwrap().push(r(json!({ "kind": "personal", "percent": 100, "eligibility": "personal projects" })));
+        f
+    }
+
+    #[test]
+    fn nuances_are_kept_and_never_reach_the_tables() {
+        let f = nuanced();
+        assert_eq!(said(&f), "");
+        let file = read(&Folder { name: "acme".into(), ..folder(&f) }, &eur()).unwrap();
+        let currencies = Currencies { schema: None, currencies: BTreeMap::from([("EUR".into(), vec![Rate { usd: "1.05".into(), from: "2026-01-01".into(), until: None, source: "https://ecb.example".into() }])]) };
+        let (base, rust) = (super::rust(&[(read(&Folder { name: "acme".into(), ..folder(&charged()) }, &eur()).unwrap(), None)], &currencies), super::rust(&[(file.clone(), None)], &currencies));
+        // Not one of the new rows changes what the program knows.
+        assert_eq!(base, rust);
+        assert_eq!((file.multipliers.len(), file.prices.iter().filter(|p| p.built_in()).count(), file.free.iter().filter(|x| x.built_in()).count()), (3, 6, 2));
+        let cases: Vec<(Box<dyn Fn(&mut Value)>, &str)> = vec![
+            (Box::new(|f| { f["prices"][9].as_object_mut().unwrap().remove("name"); }), "names what it counts"),
+            (Box::new(|f| f["prices"][0]["name"] = json!("x")), "names what it counts"),
+            (Box::new(|f| f["prices"][10]["per"] = json!("fortnight")), "per"),
+            (Box::new(|f| f["prices"][11]["block"] = json!(0)), "block is above 0"),
+            (Box::new(|f| f["prices"][12]["minimum_days"] = json!(0)), "minimum_days is above 0"),
+            (Box::new(|f| f["prices"][14]["tiers_of"] = json!("seats")), "tiers_of"),
+            (Box::new(|f| f["prices"][9]["tiers_of"] = json!("included")), "it has none"),
+            (Box::new(|f| f["prices"][14]["cap_per"] = json!("galaxy")), "cap_per"),
+            (Box::new(|f| { f["prices"][14].as_object_mut().unwrap().remove("cap_per_month"); }), "it has none"),
+            (Box::new(|f| f["prices"][15]["where"]["account"] = json!("family")), "where: account"),
+            (Box::new(|f| f["prices"][15]["where"]["addon"] = json!("Gold")), "none of its add-on fees' names"),
+            (Box::new(|f| f["prices"][15]["where"]["size"] = json!("")), "a short word"),
+            (Box::new(|f| f["prices"][15]["where"]["class"] = json!("x".repeat(41))), "a short word"),
+            (Box::new(|f| f["prices"][15]["where"]["topped_up_usd"] = json!("lots")), "topped_up_usd"),
+            (Box::new(|f| f["prices"][16]["currency"] = json!("beans")), "has no rate"),
+            (Box::new(|f| f["billing"][3]["minimum_cpus"] = json!(0)), "minimum_cpus and minimum_memory_gib are above 0"),
+            (Box::new(|f| f["free"][4]["requires"] = json!(["luck"])), "requires"),
+            (Box::new(|f| f["free"][5]["currency"] = json!("beans")), "has no rate"),
+            (Box::new(|f| { f["free"][5].as_object_mut().unwrap().remove("currency"); }), "says how much"),
+            (Box::new(|f| f["free"][5]["credit_usd"] = json!("5")), "says how much"),
+            (Box::new(|f| f["free"][4]["currency"] = json!("EUR")), "are a credit's"),
+            (Box::new(|f| f["free"][3]["included"][0]["per"] = json!("fortnight")), "per"),
+            (Box::new(|f| f["limits"][2]["largest_disk_gb"] = json!(0)), "memory and disk limits are above 0"),
+            (Box::new(|f| f["limits"][2]["named"][0]["what"] = json!("")), "says what it is"),
+            (Box::new(|f| f["limits"][2]["named"][0]["at_most"] = json!(-1)), "at_most is a number"),
+            (Box::new(|f| f["limits"][2]["named"][0]["per"] = json!("year")), "per"),
+            (Box::new(|f| f["limits"][3]["spend_limit_usd"] = json!("x")), "spend_limit_usd"),
+            (Box::new(|f| f["limits"][3]["spend_period"] = json!("year")), "spend_period"),
+            (Box::new(|f| { let l = f["limits"][3].as_object_mut().unwrap(); l.remove("spend_limit_usd"); l.remove("spend_alert_usd"); }), "are for a spend limit or alert"),
+            (Box::new(|f| f["limits"][3]["meter"] = json!("vibes")), "meter"),
+            (Box::new(|f| f["multipliers"][0]["of"] = json!("tax")), "of"),
+            (Box::new(|f| f["multipliers"][0]["factor"] = json!(0)), "factor is above 0"),
+            (Box::new(|f| f["multipliers"][0]["up_to"] = json!(1)), "above factor"),
+            (Box::new(|f| { f["multipliers"][1].as_object_mut().unwrap().remove("where"); }), "says where it applies"),
+            (Box::new(|f| f["multipliers"][1]["source"] = json!("nowhere")), "is none of its sources"),
+            (Box::new(|f| f["multipliers"][1]["until"] = json!("2026-01-01")), "is not after"),
+        ];
+        for (i, (change, says)) in cases.iter().enumerate() {
+            let mut f = nuanced();
+            change(&mut f);
+            let e = said(&f);
+            assert!(e.contains(says), "case {i}: {e:?} does not say {says:?}");
+        }
     }
 
     #[test]

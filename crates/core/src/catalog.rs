@@ -483,7 +483,9 @@ mod tests {
         assert_eq!((gh.free(&Ctx::default(), 0), gh.free(&Ctx::machine(ubuntu), 0), gh.free(&Ctx { machine: gh.offering("gpu-linux-x64"), ..Ctx::default() }, 0)).2, Free::None);
         assert!(matches!(gh.free(&Ctx::machine(ubuntu), 0), Free::PlanCredit(_)));
         assert_eq!((named("cloudflare").included(Meter::Cpu, 0), named("cloudflare").included(Meter::Gpu, 0), named("aws").included(Meter::Cpu, 0)), (Some((Per::Minute, 375_000_000_000)), None, None));
-        assert_eq!((named("modal").free_row(&Ctx::default(), 0).map(|r| r.resets), named("aws").free_row(&Ctx::default(), 0)), (Some(Resets::Month), None));
+        // AWS's 100 GB sent free each month, the account's (shared with all it sends).
+        assert_eq!((named("modal").free_row(&Ctx::default(), 0).map(|r| r.resets), named("aws").free_row(&Ctx::default(), 0).map(|r| (r.resets, r.per)), named("aws").included(Meter::DataSentGb, 0)),
+            (Some(Resets::Month), Some((Resets::Month, Holder::Account)), Some((Per::Each, 100_000_000_000))));
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
         static BARE: Provider = Provider { word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],

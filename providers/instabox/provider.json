@@ -7,5 +7,491 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://instabox.sh/docs/pricing.md",
+      "read_on": "2026-12-18",
+      "quote": "Pro $20/month + usage with $20 / month free credits; vCPU $0.004 per vCPU-hour, Memory $0.00225 per GiB-hour, Egress $0.02 per GiB; Mac $0.50 an hour, 24-hour minimum $12.00; Windows license $0.04 per vCPU"
+    },
+    "ci": {
+      "url": "https://instabox.sh/docs/ci.md",
+      "read_on": "2026-12-18",
+      "quote": "instabox-small to instabox-2xlarge at the machine rate by plan; instabox-macos $0.04 a minute, instabox-macos-large $0.08 a minute, rounded up to the next whole minute per job"
+    },
+    "billing": {
+      "url": "https://instabox.sh/docs/billing.md",
+      "read_on": "2026-12-18",
+      "quote": "Runtime: vCPUs and GiB of memory times the seconds it was running; extra starts at $0.05 when an owner or admin has allowed them"
+    }
+  },
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "builder",
+      "name": "Builder",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom price."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "500",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Each vCPU while a machine runs (CI labels instabox-small 2 vCPU / 4 GiB, -medium 4/8, -large 8/16, -xlarge 16/32, -2xlarge 32/64 are billed at this and the memory rate). Paid plans pay it beyond their monthly credits."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64"
+      },
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.00225",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Each GiB of memory while a machine runs."
+    },
+    {
+      "where": {
+        "os": "macos",
+        "cpu": 6
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "instabox-macos: 6 vCPU, 8 GiB, 180 GiB disk; paid plans only; no Mac lease."
+    },
+    {
+      "where": {
+        "os": "macos",
+        "cpu": 12
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "instabox-macos-large: a whole Mac, 12 vCPU, 16 GiB, 360 GiB disk; paid plans only; no Mac lease."
+    },
+    {
+      "where": {
+        "os": "macos",
+        "product": "mac-lease"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.50",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A macOS sandbox leases a whole Mac: its vCPUs and memory are in the price; at least 24 hours ($12.00) whether it runs or not, then by the second. Pro and higher."
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.194",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Windows sandbox 4 vCPU / 8 GiB, all in: vCPU and memory at the Linux rates plus the Windows license, $0.04 per vCPU-hour while it runs. Pro and higher."
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.388",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Windows sandbox 8 vCPU / 16 GiB, all in (license $0.32 of it)."
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.776",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Windows sandbox 16 vCPU / 32 GiB, all in (license $0.64 of it)."
+    },
+    {
+      "where": {
+        "gpu": "l4"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "0.64",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "NVIDIA L4, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "gpu": "h100"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "3.00",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "NVIDIA H100 PCIe, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "gpu": "pro6000"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "2.69",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "NVIDIA RTX PRO 6000 Blackwell Server Edition, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "gpu": "a100"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "2.09",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "NVIDIA A100-SXM4-40GB, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "gpu": "rtx5090"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "0.99",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "NVIDIA GeForce RTX 5090, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "gpu": "rtx4090"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "0.59",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "NVIDIA GeForce RTX 4090, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "gpu": "t4"
+      },
+      "meter": "gpu",
+      "per": "hour",
+      "amount": "0.49",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Tesla T4, per GPU, by the second while the machine runs, on top of its vCPUs and memory; paid plans only."
+    },
+    {
+      "where": {
+        "usage": "beyond"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.02",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per GiB past the plan's monthly egress; ingress is free."
+    },
+    {
+      "where": {
+        "storage": "volume",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Allocated /data disk past the plan's included disk, per GiB-month ($0.00011 per GiB-hour), billed while the machine exists; the system disk, snapshots and a paused machine's memory are free; Free plan disk is included."
+    },
+    {
+      "where": {
+        "usage": "beyond"
+      },
+      "meter": "start",
+      "per": "each",
+      "amount": "0.05",
+      "from": "2026-12-18",
+      "source": "billing",
+      "notes": "A new machine (create, fork, CI job) past the starts the hour or the day includes, only when an owner or admin allowed extra starts (blocked by default); paid plans only; never past the minute's limit."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "boot_billed": true,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Runtime by the second, only while running; a Linux CI job is billed like any machine of its size, from create to delete."
+    },
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "basis": "stated",
+      "where": {
+        "os": "macos"
+      },
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "macOS CI jobs: the sandbox's minutes from start to delete, rounded up to the next whole minute per job."
+    },
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 86400.0,
+      "basis": "stated",
+      "where": {
+        "os": "macos",
+        "product": "mac-lease"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A Mac lease is billed for at least 24 hours whether the machine runs or not, then per second."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "pro": "20",
+        "builder": "100",
+        "team": "500"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Each paid plan's fee comes back as monthly credits, used first, then pay as you go."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "100 GiB of egress a month (the page counts GiB)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "1024"
+        },
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "200"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "1 TiB of egress a month and 200 GiB of disk across the workspace's machines (the page counts GiB and TiB)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "5120"
+        },
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1024"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "5 TiB of egress a month and 1 TiB of disk (in GiB)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "51200"
+        },
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "5120"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "50 TiB of egress a month and 5 TiB of disk (in GiB)."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 1,
+      "largest_cpus": 4,
+      "largest_memory_gb": 8,
+      "starts_per_minute": 3,
+      "starts_per_hour": 50,
+      "starts_per_day": 100,
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "1 machine, 4 vCPU / 8 GiB only (CI: instabox-medium only, no macOS); no extra starts. A full minute or hour makes a CI job wait; a full day refuses it."
+    },
+    {
+      "concurrent_jobs": 100,
+      "largest_cpus": 8,
+      "largest_memory_gb": 16,
+      "starts_per_minute": 30,
+      "starts_per_hour": 200,
+      "starts_per_day": 500,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "100 machines running at once (500 kept); 8 vCPU / 16 GiB at most. Starts past the hour or day are refused unless extra starts are allowed ($0.05 each); start quotas are rolling out on paid plans."
+    },
+    {
+      "concurrent_jobs": 200,
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "starts_per_minute": 50,
+      "starts_per_hour": 700,
+      "starts_per_day": 2500,
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "200 machines running at once (1,000 kept); 16 vCPU / 32 GiB at most."
+    },
+    {
+      "concurrent_jobs": 500,
+      "largest_cpus": 32,
+      "largest_memory_gb": 64,
+      "starts_per_minute": 100,
+      "starts_per_hour": 1200,
+      "starts_per_day": 6000,
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "500 machines running at once, unlimited kept; 32 vCPU / 64 GiB at most."
+    }
+  ]
 }

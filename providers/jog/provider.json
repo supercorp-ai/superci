@@ -7,5 +7,340 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://usejog.com/docs/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "jog 2 vCPU 8 GB $0.0012 a minute up to jog-32vcpu $0.0176; Jog Max at twice Jog's price; 5,000 free minutes a month while you have credits; billed by the second; cache $0.04 per GB-month above 100 GB"
+    }
+  },
+  "offerings": [
+    {
+      "id": "jog",
+      "label": "jog",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "units_per_minute": 1.0,
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "jog-max",
+      "label": "jog-max",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "units_per_minute": 2.0,
+      "source": "pricing",
+      "from": "2026-12-18",
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+    },
+    {
+      "id": "jog-4vcpu",
+      "label": "jog-4vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "jog-max-4vcpu",
+      "label": "jog-max-4vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 4.0,
+      "source": "pricing",
+      "from": "2026-12-18",
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+    },
+    {
+      "id": "jog-8vcpu",
+      "label": "jog-8vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "jog-max-8vcpu",
+      "label": "jog-max-8vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 8.0,
+      "source": "pricing",
+      "from": "2026-12-18",
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+    },
+    {
+      "id": "jog-16vcpu",
+      "label": "jog-16vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "jog-max-16vcpu",
+      "label": "jog-max-16vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 16.0,
+      "source": "pricing",
+      "from": "2026-12-18",
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+    },
+    {
+      "id": "jog-32vcpu",
+      "label": "jog-32vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "jog-max-32vcpu",
+      "label": "jog-max-32vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 32.0,
+      "source": "pricing",
+      "from": "2026-12-18",
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0012",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "jog. Same rate for public and private jobs. Its page compares Linux x64 prices at the same vCPUs."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0024",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "jog-4vcpu. Same rate for public and private jobs. Its page compares Linux x64 prices at the same vCPUs."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0044",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "jog-8vcpu. Same rate for public and private jobs. Its page compares Linux x64 prices at the same vCPUs."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0088",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "jog-16vcpu. Same rate for public and private jobs. Its page compares Linux x64 prices at the same vCPUs."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0176",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "jog-32vcpu. Same rate for public and private jobs. Its page compares Linux x64 prices at the same vCPUs."
+    },
+    {
+      "where": {
+        "offering": "jog-max"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0024",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Jog Max, by its label only."
+    },
+    {
+      "where": {
+        "offering": "jog-max-4vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0048",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Jog Max, by its label only."
+    },
+    {
+      "where": {
+        "offering": "jog-max-8vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0088",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Jog Max, by its label only."
+    },
+    {
+      "where": {
+        "offering": "jog-max-16vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0176",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Jog Max, by its label only."
+    },
+    {
+      "where": {
+        "offering": "jog-max-32vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0352",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Jog Max, by its label only."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Cache above the 100 GB free per organization (Actions cache and BuildKit layers together); uploads and restores free."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Billed by the second; no subscription and no minimum spend."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 5000,
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "5,000 free minutes a month while you have credits, used first; 2 vCPU 1x, 4 vCPU 2x, 8 4x, 16 8x, 32 16x (Jog Max twice that). Not refunded."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "per": "organization",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "100 GB of cache per organization, shared across repositories."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "20",
+      "max_amount": "50000",
+      "refundable": true,
+      "auto_refill": true,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "An organization's prepaid credit by card: new accounts start at $20; the minimum is set once from GitHub Actions history, a month of estimated use in $20 steps, up to $100. Auto top-up adds the minimum below $10. Unused paid credit is refundable (not credit bought before 2026-11-11)."
+    },
+    {
+      "unit": "usd",
+      "min_amount": "5",
+      "max_amount": "100",
+      "refundable": true,
+      "auto_refill": true,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A personal account's prepaid credit: new accounts start at $5; the minimum in $5 steps, up to $100. Auto top-up adds the minimum below $5."
+    },
+    {
+      "unit": "usd",
+      "min_amount": "2500",
+      "max_amount": "50000",
+      "refundable": false,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A committed top-up with a guaranteed start: jobs on Jog's runners (not Jog Max) start within a minute, one vCPU at once for every $30 paid (rounded down), while its paid credit lasts; late jobs run free. Its unused credit is refundable only if more than 5% of its guaranteed jobs start late."
+    }
+  ]
 }

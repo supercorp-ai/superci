@@ -190,6 +190,13 @@
         "$ref": "#/$defs/discount"
       }
     },
+    "multipliers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/multiplier"
+      },
+      "description": "Multipliers on prices or units: regions, non-preemptible capacity, open-source projects, a class that may wait."
+    },
     "cpu_units": {
       "type": "array",
       "items": {
@@ -258,10 +265,15 @@
         "build",
         "test",
         "operation",
+        "item",
+        "object",
         "storage_gb",
-        "data_received_gb"
+        "storage_gib",
+        "data_sent_gib",
+        "data_received_gb",
+        "data_received_gib"
       ],
-      "description": "machine: a machine's time; unit: the provider's own unit (each offering's units_per_minute); cpu: a vCPU; core: a physical core (two vCPUs); memory_gb, memory_gib, disk_gb, gpu, ipv4: over time; data_sent_gb: each GB. Kept, not priced by SuperCI (yet): request, start (a machine or runner launched), job, build, test, operation (a cache's read or write), storage_gb (stored files over time: artifacts, caches, packages), data_received_gb."
+      "description": "machine: a machine's time; unit: the provider's own unit (each offering's units_per_minute); cpu: a vCPU; core: a physical core (two vCPUs); memory_gb, memory_gib, disk_gb, gpu, ipv4: over time; data_sent_gb: each GB. Kept, not priced by SuperCI (yet): request, start (a machine or runner launched), job, build, test, operation (a cache's read or write), storage_gb (stored files over time: artifacts, caches, packages), data_received_gb. item: something counted by its name (a code review); object: something stored, counted by its name (a snapshot); storage_gib, data_sent_gib, data_received_gib: the same in GiB."
     },
     "per": {
       "enum": [
@@ -269,8 +281,11 @@
         "second",
         "minute",
         "hour",
+        "day",
+        "week",
         "month"
-      ]
+      ],
+      "description": "day and week are kept, not priced by SuperCI (yet)."
     },
     "where": {
       "type": "object",
@@ -353,7 +368,9 @@
             "image",
             "snapshot",
             "volume",
-            "repository"
+            "repository",
+            "object",
+            "database"
           ]
         },
         "state": {
@@ -371,6 +388,47 @@
             "startup",
             "personal"
           ]
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "A kind of operation, the provider's word (class-a, read, write, retrieval)."
+        },
+        "class": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "A class of the same machines, the provider's word (premium, max, flex, non-preemptible, sandbox)."
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "A size by the provider's name for it (nano: half a CPU)."
+        },
+        "trial": {
+          "type": "boolean",
+          "description": "While on a trial."
+        },
+        "account": {
+          "enum": [
+            "personal",
+            "organization"
+          ]
+        },
+        "addon": {
+          "type": "string",
+          "description": "With an add-on bought: an addon fee's name."
+        },
+        "topped_up_usd": {
+          "$ref": "#/$defs/decimal",
+          "description": "Once at least this much was topped up."
+        },
+        "referrals": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Once at least this many were referred."
         }
       }
     },
@@ -630,8 +688,8 @@
         },
         "currency": {
           "type": "string",
-          "pattern": "^[A-Z]{3}$",
-          "description": "USD unless it says; another needs its rates in currencies.json."
+          "pattern": "^([A-Z]{3}|credit)$",
+          "description": "USD unless it says; another needs its rates in currencies.json; credit: the provider's own credits (bought in packs)."
         },
         "live": {
           "type": "string",
@@ -698,6 +756,40 @@
             "included"
           ],
           "description": "Whether the amount includes tax (VAT); not said: excluded."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What an item or object price counts."
+        },
+        "block": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Billed in whole blocks of this much."
+        },
+        "minimum_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "What is stored is billed for at least this many days."
+        },
+        "surcharge": {
+          "type": "boolean",
+          "description": "Added on top of the price the row would otherwise have."
+        },
+        "tiers_of": {
+          "enum": [
+            "amount",
+            "included"
+          ],
+          "description": "What tiers' up_to counts: amounts, or times the plan's included amount."
+        },
+        "cap_per": {
+          "enum": [
+            "machine",
+            "seat",
+            "account"
+          ],
+          "description": "What cap_per_month is for (machine unless it says)."
         }
       }
     },
@@ -790,6 +882,17 @@
         "stopped_billed": {
           "type": "boolean",
           "description": "Whether a stopped machine is billed."
+        },
+        "provider_failures_billed": {
+          "type": "boolean"
+        },
+        "minimum_cpus": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "minimum_memory_gib": {
+          "type": "number",
+          "exclusiveMinimum": 0
         }
       }
     },
@@ -856,6 +959,7 @@
         "resets": {
           "enum": [
             "day",
+            "week",
             "month",
             "billing-cycle",
             "year",
@@ -870,7 +974,8 @@
             "project",
             "group",
             "workspace",
-            "user"
+            "user",
+            "machine"
           ]
         },
         "offerings": {
@@ -918,12 +1023,29 @@
               "card-validation",
               "application",
               "linked-subscription",
-              "backlink"
+              "backlink",
+              "credit-balance"
             ]
           }
         },
         "on_exceed": {
           "$ref": "#/$defs/on_exceed"
+        },
+        "pooled": {
+          "type": "boolean",
+          "description": "Shared with the provider's other services and regions."
+        },
+        "per_seat": {
+          "type": "boolean",
+          "description": "Each seat brings this much more."
+        },
+        "credit": {
+          "$ref": "#/$defs/decimal",
+          "description": "Credit in another currency: with currency."
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
         }
       }
     },
@@ -967,8 +1089,8 @@
           "type": "string"
         },
         "concurrent_memory_gb": {
-          "type": "integer",
-          "minimum": 1
+          "type": "number",
+          "exclusiveMinimum": 0
         },
         "largest_cpus": {
           "type": "integer",
@@ -976,8 +1098,8 @@
           "description": "The biggest machine a job may have."
         },
         "largest_memory_gb": {
-          "type": "integer",
-          "minimum": 1
+          "type": "number",
+          "exclusiveMinimum": 0
         },
         "repositories": {
           "type": "integer",
@@ -1003,6 +1125,86 @@
         },
         "on_exceed": {
           "$ref": "#/$defs/on_exceed"
+        },
+        "concurrent_memory_gib": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "concurrent_disk_gb": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "largest_memory_gib": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "largest_disk_gb": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "concurrent_gpus": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "spend_limit_usd": {
+          "$ref": "#/$defs/decimal"
+        },
+        "spend_alert_usd": {
+          "$ref": "#/$defs/decimal"
+        },
+        "spend_period": {
+          "enum": [
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "spend_hard": {
+          "type": "boolean",
+          "description": "Whether past the limit nothing more runs."
+        },
+        "spend_checked_minutes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "meter": {
+          "$ref": "#/$defs/meter",
+          "description": "One meter's limit (a spend limit for it)."
+        },
+        "per_seat": {
+          "type": "boolean",
+          "description": "Each seat raises the limits by this much."
+        },
+        "named": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "what",
+              "at_most"
+            ],
+            "properties": {
+              "what": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "at_most": {
+                "type": "number",
+                "minimum": 0
+              },
+              "per": {
+                "enum": [
+                  "minute",
+                  "hour",
+                  "day",
+                  "week",
+                  "month"
+                ]
+              }
+            }
+          }
         }
       }
     },
@@ -1330,6 +1532,7 @@
             "open-source",
             "nonprofit",
             "education",
+            "personal",
             "promotion",
             "referral",
             "introductory"
@@ -1361,6 +1564,49 @@
         "source": {
           "type": "string",
           "description": "One of the file's sources, by its id."
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "multiplier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "factor",
+        "where",
+        "from",
+        "source"
+      ],
+      "properties": {
+        "of": {
+          "enum": [
+            "price",
+            "units"
+          ],
+          "description": "A price, or how many of the provider's units a minute uses."
+        },
+        "factor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "up_to": {
+          "type": "number",
+          "description": "The top of a range the provider gives (1.15 to 1.75)."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "from": {
+          "$ref": "#/$defs/day"
+        },
+        "until": {
+          "$ref": "#/$defs/day"
+        },
+        "source": {
+          "type": "string"
         },
         "notes": {
           "type": "string"

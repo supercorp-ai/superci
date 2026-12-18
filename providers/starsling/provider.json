@@ -7,5 +7,168 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://starsling.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Pay by the second. No one-minute minimum. 2 vCPU / 8 GB $0.004/min … 64 vCPU / 256 GB $0.128/min; queue time is never billed; concurrency is unlimited; new accounts get 2,000 free minutes in their first month"
+    },
+    "docs-pricing": {
+      "url": "https://docs.starsling.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Disks $0.50 per GB-month; existing paid subscriptions billed max(1, ceil(duration / 60s)) until migrated; the 2,000 minutes ($8 of compute) are a one-time introductory offer for your first month"
+    }
+  },
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Ubuntu 26.04 or 24.04 on 5th Gen AMD EPYC; RAM 4 GB a vCPU; labels starsling-ubuntu-26.04-{cpu} (4 is the default, starsling-ubuntu-26.04). Its per-second rates are these over 60."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.128",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "gpu": "rtx-pro-6000"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.06422",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "GPU with a 4-vCPU, 16 GB, 100 GB-disk host; by request. Label starsling-ubuntu-26.04-gpu."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "gpu": "rtx-5090"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03022",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "starsling-ubuntu-26.04-gpu/gpus=rtx-5090:1; by request."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "gpu": "rtx-4090"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.02522",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "starsling-ubuntu-26.04-gpu/gpus=rtx-4090:1; by request."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.5",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "Disks; no per-job attach fee; snapshotted daily, deleted data billed up to 48 hours."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Whole seconds from job start to finish, partial seconds rounded up; failed jobs billed for the time they ran. Setup and cancelled jobs not said. Paid subscriptions from before per-second billing stay on whole minutes, at least one, until migrated (docs-pricing)."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 2000,
+      "resets": "never",
+      "from": "2026-12-18",
+      "source": "docs-pricing",
+      "notes": "Once, for the first month, counted as 2-vCPU minutes ($8 of compute); no card needed; no storage included."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "eligibility": "YC alumni; CPU runners only; its page shows no percent.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
 }

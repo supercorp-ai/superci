@@ -10,12 +10,23 @@
   "sources": {
     "prices": {
       "url": "https://www.blacksmith.sh/pricing",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-18",
+      "quote": "Docker layer caching +$0.50/GB/mo; Sticky disks +$0.50/GB/mo; Static IPs +$100/IP/mo"
     },
     "sizes-and-free-minutes": {
       "url": "https://docs.blacksmith.sh/blacksmith-runners/overview",
       "read_on": "2026-12-18",
       "quote": "3000 x64 2vCPU minutes for free per month per organization"
+    },
+    "sticky-disks": {
+      "url": "https://docs.blacksmith.sh/blacksmith-caching/dependencies-sticky-disks",
+      "read_on": "2026-12-18",
+      "quote": "Sticky disks are charged at $0.50/GB/mo."
+    },
+    "actions-cache": {
+      "url": "https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions",
+      "read_on": "2026-12-18",
+      "quote": "25GB of free storage per repo per week"
     }
   },
   "offerings": [
@@ -581,6 +592,30 @@
       "amount": "0.16",
       "from": "2026-12-18",
       "source": "prices"
+    },
+    {
+      "where": {
+        "storage": "volume",
+        "product": "sticky-disk"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "notes": "Billed hourly (GB-hours); evicted after 7 days unused.",
+      "from": "2026-12-18",
+      "source": "sticky-disks"
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "docker-layer-cache"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "notes": "Docker layer caches live on sticky disks, at their rate; evicted after 7 days unused.",
+      "from": "2026-12-18",
+      "source": "prices"
     }
   ],
   "billing": [
@@ -600,6 +635,23 @@
       "from": "2026-12-05",
       "source": "sizes-and-free-minutes",
       "per": "organization"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "notes": "Actions cache: 25 GB a repository (\"per repo per week\"); least recently used entries older than 7 days evicted. No price past it given.",
+      "from": "2026-12-18",
+      "source": "actions-cache"
     }
   ],
   "limits": [
@@ -608,6 +660,37 @@
       "from": "2026-12-05",
       "source": "sizes-and-free-minutes",
       "notes": "Its pages give no longest job (Flex jobs: 8 hours); GitHub's 6 hours, and no limit on jobs or vCPUs at once."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "resource",
+      "name": "Static IP",
+      "amount": "100",
+      "per": "month",
+      "notes": "Each IP; all the organization's runners go through it. Not counted by spend limits.",
+      "from": "2026-12-18",
+      "source": "prices"
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "eligibility": "Under 100 employees, under $50M raised, under 5 years old; ask for the discount",
+      "where": {
+        "program": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "kind": "open-source",
+      "eligibility": "Actively maintained public repository, permissive OSS licence, clear community use",
+      "where": {
+        "program": "open-source"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
     }
   ]
 }

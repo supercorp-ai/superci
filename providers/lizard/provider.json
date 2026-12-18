@@ -7,5 +7,339 @@
   "status": "coming",
   "coming": {
     "runners": "Jobs sent to it by its labels."
-  }
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://lizard.build/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Pro $19 a month includes $19 of usage; Pro 5x ($99), Pro 10x ($199) and Pro 25x ($499) include $99, $199 and $499; Pro runs up to 40 vCPU at once; 7-day trial with $5 of usage"
+    },
+    "ci": {
+      "url": "https://lizard.build/ci",
+      "read_on": "2026-12-18",
+      "quote": "Linux x64 on Ubuntu 24.04, in four sizes: 2, 4, 8 and 16 vCPU; billed by the second, at Sandbox prices; up to 10 GB per repository of cache"
+    }
+  },
+  "plans": [
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro-5x",
+      "name": "Pro 5x",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro-10x",
+      "name": "Pro 10x",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro-25x",
+      "name": "Pro 25x",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom: pay as you go, invoiced monthly."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "19",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "99",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro-5x"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "199",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro-10x"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "499",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro-25x"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0162",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "lizard-small-ubuntu-2404: 2 vCPU, 4 GB, 20 GB disk; billed per second while running, idle included."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0324",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "lizard-medium-ubuntu-2404: 4 vCPU, 8 GB, 40 GB disk; billed per second while running, idle included."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0648",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "lizard-large-ubuntu-2404: 8 vCPU, 16 GB, 80 GB disk; billed per second while running, idle included."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1296",
+      "from": "2026-12-18",
+      "source": "ci",
+      "notes": "lizard-big-ubuntu-2404: 16 vCPU, 32 GB, 120 GB disk; billed per second while running, idle included. Paid plans only (not in the trial)."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "os": "linux",
+        "cpu": 1
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0081",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Mini sandbox: 1 vCPU, 2 GB, 10 GB disk."
+    },
+    {
+      "where": {
+        "storage": "snapshot"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.14",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A paused sandbox's used disk and each snapshot, per used GB-month."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.14",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Persistent Volumes (up to 100 GB each on Pro)."
+    },
+    {
+      "where": {
+        "product": "apps"
+      },
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.000006948",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "basis": "used",
+      "notes": "Databases & Apps: per active vCPU-second."
+    },
+    {
+      "where": {
+        "product": "apps"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "amount": "0.000003474",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "basis": "used",
+      "notes": "Databases & Apps: per active GB-second."
+    },
+    {
+      "where": {
+        "product": "apps",
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "second",
+      "amount": "0.000000054",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Databases & Apps volumes, per used GB-second."
+    },
+    {
+      "where": {
+        "product": "object-storage"
+      },
+      "meter": "storage_gb",
+      "per": "second",
+      "amount": "0.000005137",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "quantity": 1000,
+      "notes": "Managed Object Storage: $0.000000005137 per stored GB-second, as 1,000 GB-seconds."
+    },
+    {
+      "where": {
+        "product": "apps"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.045",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Apps and databases egress; incoming traffic free, no per-request fee."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per second while running, idle time included; paused sandboxes pay no compute."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "pro": "19",
+        "pro-5x": "99",
+        "pro-10x": "199",
+        "pro-25x": "499"
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Each plan includes its fee as usage across apps, databases, sandboxes, CI, storage and egress; beyond it, charged to the card as it builds up."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "2000"
+        }
+      ],
+      "per": "account",
+      "where": {
+        "product": "sandbox"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Sandbox egress: 2 TB per account over a rolling 30 days."
+    },
+    {
+      "kind": "trial",
+      "trial_days": 7,
+      "credit_usd": "5",
+      "requires": [
+        "card"
+      ],
+      "on_exceed": "pause",
+      "resets": "never",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "$5 of usage, nothing charged for 7 days; 1 Small, 2 Mini and 2 Nano sandboxes at a time, each deleted after 1 hour at most; Medium, Large and Big after the first payment."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_cpus": 40,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+    },
+    {
+      "concurrent_cpus": 220,
+      "where": {
+        "plan": "pro-5x"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+    },
+    {
+      "concurrent_cpus": 440,
+      "where": {
+        "plan": "pro-10x"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+    },
+    {
+      "concurrent_cpus": 1200,
+      "where": {
+        "plan": "pro-25x"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+    }
+  ]
 }

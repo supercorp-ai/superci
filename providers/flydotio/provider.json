@@ -8,5 +8,585 @@
   "coming": {
     "runners": "Fly Machines, one per job.",
     "control_plane": "A Fly Machine with a volume."
-  }
+  },
+  "regions": [
+    {
+      "id": "iad",
+      "name": "Ashburn, Virginia",
+      "country": "US"
+    },
+    {
+      "id": "ewr",
+      "name": "Secaucus, NJ",
+      "country": "US"
+    },
+    {
+      "id": "fra",
+      "name": "Frankfurt",
+      "country": "DE"
+    },
+    {
+      "id": "sin",
+      "name": "Singapore",
+      "country": "SG"
+    }
+  ],
+  "sources": {
+    "pricing": {
+      "url": "https://docs.fly.io/about/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Machines billed by the second while running; iad and ewr lowest-priced; stopped Machine $0.15/GB/month of rootfs; dedicated IPv4 $2/month; static egress IP $0.005/hour; outbound $0.02/GB North America and Europe, $0.04/GB Asia Pacific; Team $250 with $150 of usage; reservation blocks 30% regional, 20% global upfront, 10% monthly"
+    },
+    "pricing-table": {
+      "url": "https://docs.fly.io/about/pricing",
+      "read_on": "2026-12-18",
+      "quote": "The Started Fly Machines table's formula: per vCPU-second shared 8.465e-7, performance 12732e-9; RAM 2316e-9 per GB-second beyond 0.25 GB (shared) or 2 GB (performance) per vCPU; times the region's markup (iad, ewr 1; fra 1.153846154; sin 1.269230769); price per second shown to 8 places"
+    },
+    "free-plan": {
+      "url": "https://docs.fly.io/about/free-plan",
+      "read_on": "2026-12-18",
+      "quote": "$1 of credit with no credit card, expires after 7 days; $5 of usage every month once you add a card; up to 3 Machines, no performance Machines"
+    }
+  },
+  "offerings": [
+    {
+      "id": "shared-cpu-2x-4gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "source": "pricing-table",
+      "from": "2026-12-18",
+      "notes": "shared-cpu-2x preset with 4 GB RAM (0.5 GB included, the rest additional RAM)."
+    },
+    {
+      "id": "shared-cpu-4x-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "source": "pricing-table",
+      "from": "2026-12-18",
+      "notes": "shared-cpu-4x preset with 8 GB RAM."
+    },
+    {
+      "id": "shared-cpu-8x-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "source": "pricing-table",
+      "from": "2026-12-18",
+      "notes": "shared-cpu-8x preset with 16 GB RAM."
+    },
+    {
+      "id": "performance-2x-4gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 4,
+      "source": "pricing-table",
+      "from": "2026-12-18",
+      "notes": "performance-2x preset, its base 4 GB RAM."
+    },
+    {
+      "id": "performance-4x-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "source": "pricing-table",
+      "from": "2026-12-18",
+      "notes": "performance-4x preset, its base 8 GB RAM."
+    },
+    {
+      "id": "performance-8x-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 16,
+      "source": "pricing-table",
+      "from": "2026-12-18",
+      "notes": "performance-8x preset, its base 16 GB RAM."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "shared-cpu-2x-4gb",
+        "region": "iad"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000009799",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-2x-4gb",
+        "region": "ewr"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000009799",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-2x-4gb",
+        "region": "fra"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00001131",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-2x-4gb",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00001244",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-4x-8gb",
+        "region": "iad"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000019598",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-4x-8gb",
+        "region": "ewr"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000019598",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-4x-8gb",
+        "region": "fra"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00002261",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-4x-8gb",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00002487",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-8x-16gb",
+        "region": "iad"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000039196",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-8x-16gb",
+        "region": "ewr"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000039196",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-8x-16gb",
+        "region": "fra"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00004523",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "shared-cpu-8x-16gb",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00004975",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "performance-2x-4gb",
+        "region": "iad"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000025464",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "performance-2x-4gb",
+        "region": "ewr"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000025464",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "performance-2x-4gb",
+        "region": "fra"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00002938",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "performance-2x-4gb",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00003232",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "performance-4x-8gb",
+        "region": "iad"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000050928",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "performance-4x-8gb",
+        "region": "ewr"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000050928",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "performance-4x-8gb",
+        "region": "fra"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00005876",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "performance-4x-8gb",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00006464",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "performance-8x-16gb",
+        "region": "iad"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000101856",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "performance-8x-16gb",
+        "region": "ewr"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000101856",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "The lowest-priced regions (markup 1); other regions cost up to 1.615 times as much."
+    },
+    {
+      "where": {
+        "offering": "performance-8x-16gb",
+        "region": "fra"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00011753",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "offering": "performance-8x-16gb",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.00012928",
+      "from": "2026-12-18",
+      "source": "pricing-table",
+      "notes": "As the table shows it, to 8 places."
+    },
+    {
+      "where": {
+        "state": "stopped"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.15",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A stopped or suspended Machine: only its rootfs, per GB a month (30 days)."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.15",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Provisioned capacity, attached or not; pro-rated by the hour."
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.02",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "North America and Europe; inbound free."
+    },
+    {
+      "where": {
+        "region": "sin"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Asia Pacific, Oceania and South America."
+    },
+    {
+      "where": {
+        "product": "static-egress-ip"
+      },
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0.005",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Optional static egress IP (IPv4 and IPv6) for an app's Machines in a region; Machines have none by default."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1,
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": false,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "By the second while running; stopped, only the rootfs is billed (a storage_gb row)."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "free": "5",
+        "team": "150"
+      },
+      "resets": "month",
+      "per": "organization",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Free: $5 of usage a month once a card is added (Machines, volumes, data transfer); Team: $150 of usage a month (not the fee, support or Sprites subscriptions). Beyond it billed at standard rates; a Free organization moves to Developer."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "1",
+      "valid_days": 7,
+      "per": "organization",
+      "resets": "never",
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-18",
+      "source": "free-plan",
+      "notes": "One-time, without a card."
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-18",
+      "source": "free-plan",
+      "notes": "Up to 3 Machines, no performance Machines, 5 GB volumes, 1 member."
+    }
+  ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "free-plan",
+      "notes": "Personal organization only: up to 3 Machines, no performance Machines, 5 GB volumes, 1 member."
+    },
+    {
+      "id": "developer",
+      "name": "Developer",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Organizations other than the personal one; no monthly fee."
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "name": "Team",
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Includes Standard support and compliance."
+    },
+    {
+      "fee": "addon",
+      "name": "Standard support",
+      "amount": "29",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "addon",
+      "name": "Premium support",
+      "amount": "199",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "resource",
+      "name": "Dedicated IPv4",
+      "amount": "2",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Optional; apps get a shared IPv4 and IPv6 at no charge."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 30,
+      "term_months": 12,
+      "eligibility": "Regional reservation block: one CPU class in one region, paid upfront; covers Machine CPU and additional RAM; monthly credit, no rollover, non-refundable.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "commitment",
+      "percent": 20,
+      "term_months": 12,
+      "eligibility": "Global reservation, paid upfront ($100 to $50,000 of monthly credit).",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "commitment",
+      "percent": 10,
+      "term_months": 12,
+      "eligibility": "Global reservation, paid monthly.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
 }

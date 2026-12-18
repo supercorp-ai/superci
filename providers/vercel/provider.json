@@ -7,5 +7,519 @@
   "status": "coming",
   "coming": {
     "control_plane": "A Vercel Function with KV."
-  }
+  },
+  "spend_cap": "provider-budget",
+  "sources": {
+    "pricing": {
+      "url": "https://vercel.com/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Hobby $0, Pro $20/mo with a $20 included credit; Function Invocations $0.60 per 1M; Fluid Active CPU starting at $0.128 per hour; new Pro teams have a default on-demand budget of $200"
+    },
+    "hobby": {
+      "url": "https://vercel.com/docs/plans/hobby",
+      "read_on": "2026-12-18",
+      "quote": "if you exceed your usage limits on the Hobby plan, you will have to wait until 30 days have passed before you can use the feature again"
+    },
+    "pro": {
+      "url": "https://vercel.com/docs/plans/pro-plan",
+      "read_on": "2026-12-18",
+      "quote": "$20/month Pro platform fee: 1 deploying team seat included, $20/month in usage credit; additional paid seats $20/month each; Viewer seats free"
+    },
+    "limits": {
+      "url": "https://vercel.com/docs/limits",
+      "read_on": "2026-12-18",
+      "quote": "Deployments Created per Day: Hobby 100, Pro 6000; Projects: Hobby 200"
+    }
+  },
+  "plans": [
+    {
+      "id": "hobby",
+      "name": "Hobby",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "hobby",
+      "notes": "Free; usage capped, no more can be bought."
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom prices and limits."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "name": "Pro platform fee",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro",
+      "notes": "Includes one deploying seat and $20 of usage credit (a free row). Prices exclude tax."
+    },
+    {
+      "fee": "seat",
+      "name": "Developer seat",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "counted": "member",
+      "included": 1,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro",
+      "notes": "Owner or Member seats that deploy; Viewer seats are free. With Auto Approval on, a private repository's committer with a Vercel account is added as a paid Developer seat."
+    },
+    {
+      "fee": "addon",
+      "name": "SAML Single Sign-On",
+      "amount": "300",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "fee": "addon",
+      "name": "HIPAA BAA",
+      "amount": "350",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "fee": "addon",
+      "name": "Password Protection (per protected project)",
+      "amount": "20",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "fee": "addon",
+      "name": "Flags Explorer",
+      "amount": "250",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "fee": "addon",
+      "name": "Custom Domain Suffix",
+      "amount": "100",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "fee": "addon",
+      "name": "Web Analytics Plus",
+      "amount": "10",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro"
+    },
+    {
+      "fee": "addon",
+      "name": "Speed Insights Plus (per project)",
+      "amount": "10",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro",
+      "notes": "Plus $0.65 per 10,000 events."
+    },
+    {
+      "fee": "addon",
+      "name": "Priority Projects (per project)",
+      "amount": "200",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "resource",
+      "name": "Static IPs (per project)",
+      "amount": "100",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pro",
+      "notes": "Plus Private Data Transfer, starting at $0.15 per GB (pricing page)."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "request",
+      "per": "each",
+      "amount": "0.6",
+      "quantity": 1000000,
+      "where": {
+        "plan": "pro",
+        "product": "functions"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Function Invocations, $0.60 per 1M."
+    },
+    {
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.128",
+      "basis": "used",
+      "where": {
+        "plan": "pro",
+        "product": "functions"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Fluid Active CPU, 'starting at' $0.128 per hour: the cheapest region's price; others cost more (regional pricing)."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.0106",
+      "basis": "provisioned",
+      "where": {
+        "plan": "pro",
+        "product": "functions"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Fluid Provisioned Memory, starting at $0.0106 per GB-hour (cheapest region)."
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.06",
+      "where": {
+        "plan": "pro",
+        "product": "fast-origin-transfer"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Fast Origin Transfer, starting at $0.06 per GB. CDN requests and Fast Data Transfer are in the Flat Rate CDN: Pro includes 1M CDN requests and 1 TB a month."
+    },
+    {
+      "meter": "operation",
+      "per": "each",
+      "amount": "3",
+      "quantity": 1000000,
+      "where": {
+        "plan": "pro",
+        "product": "global-config-reads"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Global Config (formerly Edge Config) reads, $3 per 1M."
+    },
+    {
+      "meter": "operation",
+      "per": "each",
+      "amount": "1",
+      "quantity": 100,
+      "where": {
+        "plan": "pro",
+        "product": "global-config-writes"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Global Config writes, $1 per 100."
+    },
+    {
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.6",
+      "quantity": 1000000,
+      "where": {
+        "plan": "pro",
+        "product": "queues"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Queues API operations, starting at $0.60 per 1M."
+    },
+    {
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.023",
+      "where": {
+        "plan": "pro",
+        "product": "blob"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Blob storage, starting at $0.023 per GB-month. Simple operations from $0.35 per 1M, advanced from $4.50 per 1M."
+    },
+    {
+      "meter": "request",
+      "per": "each",
+      "amount": "0.5",
+      "quantity": 1000000,
+      "where": {
+        "plan": "pro",
+        "product": "firewall-rate-limit"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Firewall Rate Limit Requests, starting at $0.50 per 1M allowed requests."
+    },
+    {
+      "meter": "cpu",
+      "per": "minute",
+      "amount": "0.0035",
+      "where": {
+        "plan": "pro",
+        "product": "builds"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Elastic build machines, $0.0035 per CPU minute (also Vercel CI). Fixed build machines: basic $0.007, standard $0.014, enhanced $0.028, turbo $0.105 a minute."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Its pages give no rounding for these meters: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "pro": "20"
+      },
+      "resets": "month",
+      "per": "account",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pro",
+      "notes": "The platform fee's monthly credit, for all managed infrastructure from the first unit; unused credit expires at the month's end. Past it, on-demand usage, by default up to a $200 budget that can pause all projects."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "cpu",
+          "per": "hour",
+          "amount": "4"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "hour",
+          "amount": "360"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "functions"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "hobby",
+      "notes": "1,000,000 Function Invocations, 4 CPU-hours of Active CPU and 360 GB-hours of Provisioned Memory a month. Past a cap the feature waits until 30 days have passed; Hobby cannot buy more."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "100"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "cdn"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "hobby",
+      "notes": "1,000,000 CDN Requests and 100 GB of Fast Data Transfer a month."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "10"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "fast-origin-transfer"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "hobby"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "50000"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "global-config-reads"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "hobby"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "250"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "global-config-writes"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "hobby"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "queues"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "blob"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "1 GB stored, 10K simple and 2K advanced operations, 10 GB transfer."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "200"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "builds"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Vercel CI: 200 CPU minutes a month."
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "hobby"
+      },
+      "largest_cpus": 2,
+      "largest_memory_gb": 8,
+      "from": "2026-12-18",
+      "source": "hobby",
+      "notes": "A build machine: 2 vCPUs and 8 GB. 100 deployments a day, 200 projects; a function runs 300 s at most."
+    },
+    {
+      "where": {
+        "plan": "pro"
+      },
+      "largest_cpus": 30,
+      "largest_memory_gb": 60,
+      "from": "2026-12-18",
+      "source": "limits",
+      "notes": "Build machines up to 30 vCPUs and 60 GB (Hobby page). 6,000 deployments a day; a function runs 300 s by default, up to 800 s (1,800 s in beta)."
+    }
+  ]
 }
