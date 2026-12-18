@@ -159,7 +159,7 @@ jobs:
       - id: key
         run: |
           echo "arch=$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
-          echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/core/build.rs', 'providers/**', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+          echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/providers/src/**', 'crates/providers/Cargo.toml', 'crates/core/Cargo.toml', 'crates/core/build.rs', 'providers/**', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown

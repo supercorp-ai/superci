@@ -2411,6 +2411,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "superci-providers",
  "url",
  "yaml-rust2",
 ]
@@ -2549,6 +2550,14 @@ version = "0.25.3"
 [[package]]
 name = "superci-programs-planes"
 version = "0.25.3"
+
+[[package]]
+name = "superci-providers"
+version = "0.25.3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "superci-runners-cloudflare"

@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 [ $# -le 1 ] || { echo "one way at a time: --dry-run, --embed or --embedded" >&2; exit 2; }
 case "${1:-}" in "" | --dry-run | --embed | --embedded) ;; *) echo "$1 is not a way to run this (--dry-run, --embed, --embedded)" >&2; exit 2 ;; esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-crates="superci-core superci-programs-planes superci-programs-cache superci-programs-layers superci"
+crates="superci-providers superci-core superci-programs-planes superci-programs-cache superci-programs-layers superci"
 for dep in core programs-planes programs-cache programs-layers; do
   grep -q "superci-$dep = { path = \"../$dep\", version = \"=$version\" }" crates/cli/Cargo.toml \
     || { echo "crates/cli/Cargo.toml does not ask for superci-$dep =$version" >&2; exit 1; }

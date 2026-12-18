@@ -1,0 +1,16 @@
+[package]
+name = "superci-providers"
+description = "SuperCI's provider registry read and checked: each provider's file, and the tables the superci program is built with"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://superci.dev"
+
+# (A crate of its own, not a module of superci-core: core's build script writes the tables with it, and a coverage
+# tool that measures it measures one crate, its own runtime beside it. As one file compiled into both core and core's
+# build script, the build script had no such runtime.)
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+

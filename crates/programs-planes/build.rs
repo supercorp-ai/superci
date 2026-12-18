@@ -20,7 +20,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", packed.display());
         println!("cargo:rerun-if-env-changed=SUPERCI_BUILT");
         println!("cargo:rerun-if-env-changed=SUPERCI_STALE_OK");
-        if built.exists() { fresh(&built, &["../core", "../plane-aws", "../plane-cloudflare", "../plane-modal", "../runners-cloudflare", "../../providers", "../../Cargo.lock"], here) }
+        if built.exists() { fresh(&built, &["../core", "../providers", "../plane-aws", "../plane-cloudflare", "../plane-modal", "../runners-cloudflare", "../../providers", "../../Cargo.lock"], here) }
         let found = if built.exists() { built } else if packed.exists() { packed } else if let Some(e) = elsewhere.filter(|e| e.exists()) { e } else {
             panic!("{} is not built: run ./build.sh in the repository first (it builds what the program carries inside it)", built.display())
         };
