@@ -263,24 +263,6 @@ fn shared_disk_counts_running_jobs_before_they_write_and_releases_their_space() 
     assert_eq!(rooms, [(120, 6), (0, 0), (20, 1), (120, 6)]);
 }
 
-/// A computer with room for one more job's disk and the 10 GB kept free (30 GB, for 20 GB disks) says nothing of it; a GB
-/// less, that it takes no further jobs, and why.
-#[test]
-fn too_little_disk_for_a_further_job_is_said_from_its_first_gb_short() {
-    for (gb, said) in [("30", None), ("29", Some("No further jobs: a job's disk is 20 GB, with 10 GB kept free; 29 GB is free here. Free some room, or lower --disk-gb."))] {
-        let folder = temp(&format!("disk-short-{gb}"));
-        let forever = vm(&folder, false);
-        let (plane, asked) = scripted(vec![Some((401, REMOVED))]);
-        std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-        let free = folder.join("free");
-        std::fs::write(&free, gb).unwrap();
-        ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=1", "--disk-gb=20"], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
-        let body: serde_json::Value = serde_json::from_str(asked.join().unwrap()[0].split_once("\r\n\r\n").unwrap().1).unwrap();
-        let notes: Vec<String> = body["room"]["notes"].as_array().map(|n| n.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
-        assert_eq!(notes.iter().find(|n| n.starts_with("No further jobs:")).map(String::as_str), said, "{gb}: {body}");
-    }
-}
-
 #[test]
 fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version() {
     let folder = temp("disk-adopt");
@@ -1747,8 +1729,10 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     let (mut child, rx) = serving_with(&served, &folder, &[&format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--disk-gb=1"],
         &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", free.to_str().unwrap()), ("SUPERCI_HOST_KVM", free.to_str().unwrap())]);
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
-    assert!(line_with(&rx, "The job image's disk was not made").contains("5 GB is free here. Free some room"));
-    assert!(!folder.join("disks/older.ext4").exists() && !folder.join("disks/older.ext4.kernel").exists() && folder.join("disks/running.ext4").exists() && folder.join("disks/running.ext4.kernel").exists());
+    let not_made = line_with(&rx, "The job image's disk was not made");
+    assert!(not_made.contains("5 GB is free here. Free some room"), "{not_made}");
+    let disks = || { let mut d: Vec<String> = std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); d.sort(); d };
+    assert_eq!(disks(), ["running.ext4", "running.ext4.kernel"], "{not_made}; jobs: {:?}", std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
     // (No more room than then: not tried again; its control plane told why it takes no jobs.)
     let told = (0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No jobs: ")) });
     assert!(told && !rx.try_iter().any(|l| l.contains("Making the job image's disk")));
@@ -1760,6 +1744,12 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); host().contains(r#""making":{"image":"Unpacking"#) }), "{}", host());
     line_with(&rx, "The job image's disk is made.");
     assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); !host().contains(r#""making""#) }), "{}", host());
+    // (Room for one more 1 GB disk and the 10 GB kept: nothing said of it; a GB less, said.)
+    for (gb, said) in [("11", false), ("10", true)] {
+        std::fs::write(&free, gb).unwrap();
+        let note = "No further jobs: a job's disk is 1 GB, with 10 GB kept free; 10 GB is free here. Free some room, or lower --disk-gb.";
+        assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); host().contains(&format!(r#""free_disk_gb":{gb}"#)) && host().contains(note) == said }), "{gb}: {}", host());
+    }
     let _ = child.kill();
     let _ = child.wait();
     let _ = job.kill();
