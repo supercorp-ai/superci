@@ -82,6 +82,9 @@ impl Pair {
 }
 
 /// A job's key: as its records are kept (`history::prefix`), without the kind.
+/// A part of a key, its separators escaped.
+pub fn key_part(s: &str) -> String { s.replace('%', "%25").replace('/', "%2F").replace(':', "%3A") }
+
 pub fn job_key(repo: &str, workflow: &str, name: &str) -> String { crate::history::prefix(repo, workflow, name).trim_start_matches("history:").to_string() }
 fn summary_key(job: &str, p: &Place) -> String { format!("estimate:{job}{}", p.key()) }
 /// Two rows' pair, its rows in order (the ratio is the first's time over the second's).

@@ -248,7 +248,9 @@ impl<'a> ControlPlane<'a> {
             let public = match &github["event"]["repository"]["private"] { Value::Bool(p) => !p, _ => r.public };
             let run_id = github["run_id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(r.run_id);
             // (The run it is part of, as a job's record says it, for its queue's rules.)
-            let run = Job { repo, run_id, public, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
+            // (Its workflow by name, as GitHub's job events say it: what its jobs' estimates are kept under.)
+            let workflow = github["workflow"].as_str().unwrap_or_default().to_string();
+            let run = Job { repo, run_id, public, workflow, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
             let inputs = route::plain(&job["contextData"]["inputs"]);
             let (routes, out, fails) = match listed(inputs["jobs"].as_str().unwrap_or_default()) {
                 Ok(list) => self.route_placed(&list, &run, app, gh).await,
@@ -286,7 +288,9 @@ impl<'a> ControlPlane<'a> {
             let (auto, said) = match base {
                 // (Its queue read as `route_base` read it: there is one.)
                 Base::Places(spec, places) => {
-                    let (queue, job) = (self.config.queue_for(spec.queue.as_deref()).unwrap_or_default(), Job { label: l.label.clone(), name: l.job.clone(), ..run.clone() });
+                    // (By the name GitHub gave it in an earlier run, where its key told it apart: see `keep_record`.)
+                    let name = self.store.get(&format!("{ROUTE_NAME}{}", crate::estimate::job_key(&run.repo, &run.workflow, &l.job))).await.ok().flatten().unwrap_or_else(|| l.job.clone());
+                    let (queue, job) = (self.config.queue_for(spec.queue.as_deref()).unwrap_or_default(), Job { label: l.label.clone(), name, ..run.clone() });
                     self.auto_order(&queue, &job, places.iter().collect(), |(row, _)| row.as_str()).await
                 }
                 _ => (vec![], None),
@@ -304,6 +308,8 @@ impl<'a> ControlPlane<'a> {
                     },
                 };
                 legs.push(Value::String(to.0.clone()));
+                // (Kept for the run's jobs as they end: which key a label was given to, for its name.)
+                if run.run_id > 0 { let _ = self.store.put_until(&format!("{ROUTED}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.job.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await; }
                 routes.push(Routed { job: l.job.clone(), leg: l.count.map(|_| leg), asked: l.label.clone(), routed: to.0, place: to.1, note: to.2 });
             }
             // (Why a job's label can never run: said once for the job, whatever its legs.)
@@ -377,6 +383,11 @@ impl<'a> ControlPlane<'a> {
         }
     }
 }
+
+/// A route's job by its label in a run (`routed:<run>:<label>:<key>`), and the name GitHub gave a key's job
+/// (`routename:<repo>/<workflow>/<key>`), both kept as long as estimates are.
+pub const ROUTED: &str = "routed:";
+pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).
 enum Base { Places(Box<Spec>, Vec<(String, Runner)>), Given(String, Option<String>, Option<String>), Fails(String) }

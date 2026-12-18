@@ -3579,6 +3579,16 @@ impl<'a> ControlPlane<'a> {
         }
         let now = self.clock.now_ms();
         let _ = crate::history::keep(self.store, &r, now).await;
+        // (A route's job: the name GitHub gave the key it was listed by, when its label went to that key alone in its run.)
+        if r.run_id > 0 {
+            let by: Vec<String> = r.labels.iter().map(|l| format!("{}{}:{}:", route_jobs::ROUTED, r.run_id, crate::estimate::key_part(l))).collect();
+            let listed = self.store.list(&format!("{}{}:", route_jobs::ROUTED, r.run_id)).await.unwrap_or_default();
+            let mut keys: Vec<&String> = listed.iter().filter(|(k, _)| by.iter().any(|b| k.starts_with(b))).map(|(_, v)| v).collect();
+            keys.sort(); keys.dedup();
+            if let [key] = keys[..] {
+                let _ = self.store.put_until(&format!("{}{}", route_jobs::ROUTE_NAME, crate::estimate::job_key(&r.repo, &r.workflow, key)), r.name.clone(), now + crate::estimate::KEPT_MS).await;
+            }
+        }
         // (Learned from for estimates: a job that succeeded or failed, where it ran is known.)
         let ok = match r.conclusion.as_deref() { Some("success") => true, Some("failure") => false, _ => return };
         let Some(at) = estimate_place(&r, payload["repository"]["private"].as_bool() == Some(false)) else { return };
