@@ -11,7 +11,7 @@
 
 /// An icon by its Phosphor name (`GearSix`), filled or not; nothing for a name it does not have.
 pub fn icon(name: &str, filled: bool) -> String {
-    ICONS.iter().find(|(n, _, _)| *n == name).map_or_else(String::new, |(_, regular, fill)| format!(r#"<svg class="ph" viewBox="0 0 256 256" aria-hidden="true">{}</svg>"#, if filled { fill } else { regular }))
+    ICONS.iter().find(|(n, _, _)| *n == name).map_or_else(String::new, |(_, regular, fill)| format!(r#"<svg class="ph" data-i="{name}" viewBox="0 0 256 256" aria-hidden="true">{}</svg>"#, if filled { fill } else { regular }))
 }
 
 const ICONS: [(&str, &str, &str); 65] = [

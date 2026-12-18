@@ -1118,7 +1118,36 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .route-list .step-top{grid-template-columns:18px 22px minmax(0,1fr) auto 28px!important}
 .route-foot{flex-wrap:wrap;row-gap:8px}
 .route-foot>*{white-space:nowrap}
-}"#;
+}
+/* Motion, as the design's motion.css: colors ~140 ms, popovers and entry 155–220 ms, press 65 ms. */
+.thumbed{position:relative;isolation:isolate}
+.thumbed>.seg-thumb{position:absolute;z-index:-1;pointer-events:none;transition:left .21s cubic-bezier(.2,.85,.23,1),width .21s cubic-bezier(.2,.85,.23,1),background-color .14s,box-shadow .14s}
+.thumbed>a.on,.thumbed>a[aria-current="true"],.thumbed>input:checked+label,.thumbed>label:has(input:checked){background:transparent!important;box-shadow:none!important}
+@media (prefers-reduced-motion:no-preference){
+.button,.icon-btn,.seg>a,.seg>label,.seg-links>a,.seg-any>label,.menu>summary,.menu-pop a,.menu-pop button,.crumb,.side .nav a,.q-copy{transition:background-color .14s,color .14s,border-color .14s,box-shadow .14s,opacity .14s,scale .16s cubic-bezier(.15,.83,.3,1)}
+.button:active,.icon-btn:active,.seg>a:active,.seg>label:active,.seg-links>a:active,.seg-any>label:active,.menu>summary.button:active,.crumb:active{scale:.963;transition-duration:65ms}
+.wf-row,.rp-row,.set-row,.rel>summary,.rec>summary,.jrec>summary,.qsec>summary,.svc-row,.used-row,.jl-row,.pool.step,.rt a,.tbl-row,.default-machine{transition:background-color .14s,box-shadow .14s}
+svg.ph[data-i=ArrowRight],svg.ph[data-i=ArrowLeft],svg.ph[data-i=ArrowUpRight],svg.ph[data-i=CaretRight]{transition:translate .18s cubic-bezier(.2,.8,.2,1),rotate .2s cubic-bezier(.2,.8,.2,1)}
+a:is(:hover,:focus-visible) svg.ph[data-i=ArrowRight],button:is(:hover,:focus-visible) svg.ph[data-i=ArrowRight]{translate:2px 0}
+a:is(:hover,:focus-visible) svg.ph[data-i=ArrowLeft]{translate:-2px 0}
+a:is(:hover,:focus-visible) svg.ph[data-i=ArrowUpRight]{translate:1px -1px}
+details.menu[open]>.menu-pop,details[open]>.menu-pop{animation:sc-float-in 155ms cubic-bezier(.18,.86,.27,1)}
+dialog[open]{animation:sc-float-in 160ms cubic-bezier(.18,.86,.27,1)}
+dialog[open]::backdrop{animation:sc-fade-0 .16s ease-out}
+.main.enter>*{animation:sc-fade-in .17s ease-out}
+.main.enter .page-title,.main.enter .title-line,.main.enter .plane-hero{animation:sc-float-in .22s cubic-bezier(.15,.84,.28,1)}
+.empty-state .tile{animation:sc-float-in .22s cubic-bezier(.15,.84,.28,1)}
+.toggle-look i,.toggle-look{transition:background-color .16s,translate .2s cubic-bezier(.2,.85,.23,1),left .2s cubic-bezier(.2,.85,.23,1)}
+}
+@supports selector(::details-content){@media (prefers-reduced-motion:no-preference){
+details.rel,details.rec,details.jrec,details.qsec,details.more{interpolate-size:allow-keywords}
+details.rel::details-content,details.rec::details-content,details.jrec::details-content,details.qsec::details-content,details.more::details-content{height:0;overflow:clip;transition:height .22s cubic-bezier(.2,.8,.2,1),content-visibility .22s allow-discrete}
+details.rel[open]::details-content,details.rec[open]::details-content,details.jrec[open]::details-content,details.qsec[open]::details-content,details.more[open]::details-content{height:auto}
+}}
+@media (prefers-reduced-motion:reduce){.thumbed>.seg-thumb{transition:none}}
+@keyframes sc-float-in{from{opacity:0;translate:0 4px}to{opacity:1;translate:0 0}}
+@keyframes sc-fade-in{from{opacity:.42}to{opacity:1}}
+@keyframes sc-fade-0{from{opacity:0}to{opacity:1}}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
