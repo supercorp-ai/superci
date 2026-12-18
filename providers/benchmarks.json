@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "at": "2026-12-15T21:26:22Z",
+  "at": "2026-12-18T02:16:57Z",
   "baseline": "github",
   "recent": 20,
-  "commit": "f870bec0baba0d6787f0ff8760be8d18260f8111",
+  "commit": "406dfb28c51b2b7b4963728894f0cb41a6aa57c0",
   "profiles": [
     {
       "profile": "avrea",
@@ -123,6 +123,36 @@
       "samples": 4,
       "queue_ms": 6000,
       "failed": 0,
+      "attempts": 4
+    },
+    {
+      "profile": "superci-aws",
+      "provider": "aws",
+      "label": "superci/cpu=4/provider=aws/image=ubuntu24",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 1.261,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 18000,
+      "failed": 0,
+      "attempts": 4
+    },
+    {
+      "profile": "superci-modal",
+      "provider": "modal",
+      "label": "superci/cpu=4/provider=modal/image=ubuntu24",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": null,
+      "workloads": 0,
+      "spread": null,
+      "samples": 0,
+      "queue_ms": 8000,
+      "failed": 4,
       "attempts": 4
     }
   ]

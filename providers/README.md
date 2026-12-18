@@ -58,3 +58,7 @@ it gives:
 SuperCI builds it in, as it builds in the providers. A job's estimate on a row uses it only where this CI's own jobs
 have not shown how that row compares with the rows the job ran on (see `crates/core/src/estimate.rs`). Nothing about a
 CI's jobs goes back to the benchmarks.
+
+SuperCI's own rows (AWS spot, Cloudflare and Modal at 4 CPUs) are measured too, with SuperCI's labels, from a public
+copy of the benchmarks repository whose jobs a SuperCI control plane runs (its `own-rows.yml`). Their rounds are
+archived in superci-benchmarks like the providers', unpriced there (SuperCI prices its own rows itself).

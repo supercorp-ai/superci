@@ -6790,16 +6790,17 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     let e = log["estimates"].as_array().expect("estimates").clone();
     let said: Vec<(&str, u64, Option<u64>, &str, &str)> = e.iter().map(|x| (x["row"].as_str().unwrap(), x["cpu"].as_u64().unwrap(), x["run_ms"].as_u64(), x["sure"].as_str().unwrap(), x["why"].as_str().unwrap())).collect();
     assert_eq!(said, [
-        ("aws", 2, Some(200_000), "low", "from 4 runs on GitHub, at the same CPUs"),
-        ("aws-on-demand", 2, Some(200_000), "low", "from 4 runs on GitHub, at the same CPUs"),
+        ("aws", 2, Some(158_604), "low", "from 4 runs on GitHub; here 1.3× faster in the benchmarks"),
+        ("aws-on-demand", 2, Some(158_604), "low", "from 4 runs on GitHub; here 1.3× faster in the benchmarks"),
         ("blacksmith", 2, Some(100_000), "some", "from 4 runs on GitHub; here 2.0× faster from 3 jobs on both"),
         ("github", 2, Some(200_000), "some", "4 runs here"),
     ], "{log}");
-    // Each priced: AWS at its standard prices (m8a.large), Blacksmith by its minutes, GitHub's by its minutes.
+    // Each priced: AWS at its standard prices (m8a.large) for its time there (whole seconds), Blacksmith by its minutes, GitHub's by
+    // its minutes.
     let at = 1_797_242_400_000;
     let usd = |i: usize| e[i]["usd"].as_f64().unwrap();
-    assert!((usd(0) - superci_core::aws::listed_usd_per_hour("m8a.large", false, true, "us-east-1", at).unwrap() * 200.0 / 3600.0).abs() < 1e-12, "{log}");
-    assert!((usd(1) - superci_core::aws::listed_usd_per_hour("m8a.large", false, false, "us-east-1", at).unwrap() * 200.0 / 3600.0).abs() < 1e-12, "{log}");
+    assert!((usd(0) - superci_core::aws::listed_usd_per_hour("m8a.large", false, true, "us-east-1", at).unwrap() * 159.0 / 3600.0).abs() < 1e-12, "{log}");
+    assert!((usd(1) - superci_core::aws::listed_usd_per_hour("m8a.large", false, false, "us-east-1", at).unwrap() * 159.0 / 3600.0).abs() < 1e-12, "{log}");
     let (bs, bm) = superci_core::vendors::of_label("blacksmith-2vcpu-ubuntu-2404").unwrap();
     let (gv, gm) = superci_core::vendors::of_label("ubuntu-24.04").unwrap();
     assert_eq!((usd(2), usd(3)), (bs.usd(bm, 100_000, at), gv.usd(gm, 200_000, at)), "{log}");
@@ -6817,10 +6818,10 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
         block_on(plane.handle(event(id, name, "superci/cpu=2", "queued", "", 0)));
         serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:{id}")]).unwrap()
     };
-    // (Its runs were on GitHub's runner, before: carried to AWS's rows at the same CPUs.)
+    // (Its runs were on GitHub's runner, before: carried to AWS's rows by the benchmarks.)
     let j = started(&auto, 22, "test");
     assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool(), j["auto_note"].as_str()),
-        (Some("aws"), None, Some("Auto: AWS · 2 CPU (3m 20s, $0.002) before AWS on-demand · 2 CPU (3m 20s, $0.007), $0.005 more in all at $0.05 a minute; its run waits 3m 20s for test anyway")), "{j}");
+        (Some("aws"), None, Some("Auto: AWS · 2 CPU (2m 57s, $0.002) before AWS on-demand · 2 CPU (2m 57s, $0.005), $0.004 more in all at $0.05 a minute; its run waits 3m 20s for test anyway")), "{j}");
     auto.records.queues[0].placement = None;
     let j = started(&auto, 23, "test");
     assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool(), j.get("auto_note")), (Some("aws"), Some(true), None), "{j}");
@@ -6834,10 +6835,11 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     for id in [21, 22, 23] { edit(id, &|v| v["state"] = "done".into()) }
     edit(20, &|v| { v["state"] = "running".into(); v["started_ms"] = (1_790_000_000_000u64 - 60_000).into() });
     let gh = store.0.borrow()["estimate:acme%2Fapp/CI/test/github/2"].clone();
-    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh);
+    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh.clone());
+    store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws-on-demand/2".into(), gh);
     let j = started(&auto, 25, "test");
     assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 2m 20s for test anyway")), "{j}");
-    assert_eq!(j["auto_predicted"], serde_json::json!({ "aws": 200_000, "aws-on-demand": 200_000 }), "{j}");
+    assert_eq!(j["auto_predicted"], serde_json::json!({ "aws": 190_936, "aws-on-demand": 190_936 }), "{j}");
     // As they end, its estimates are checked where they ran: 22 in its time, 25 in a fraction of it (a miss); a failed
     // one, and one Auto never placed (23, on-demand: learned under its own row), not.
     let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &auto, cache: &cache, containers: None };
@@ -6854,14 +6856,15 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     store.0.borrow_mut().insert("estimatemiss:acme%2Fapp/CI/test/".into(), serde_json::json!({ "n": 4, "share": 0.75 }).to_string());
     let j = started(&auto, 26, "test");
     assert_eq!((j["on_demand"].as_bool(), j["auto_note"].as_str()), (Some(true), Some("Auto: its estimates missed by more than half lately, so the order")), "{j}");
-    // With Auto off, what it would have done is kept for the month as jobs succeed: 26, on-demand, stays (23's run there
-    // took half the time: worth its price at 5 cents a minute). Runner services, which reach a SuperCI job only through
-    // a route job, not weighed. (Kept by queue, and shown with the status.)
+    // With Auto off, what it would have done is kept for the month as jobs succeed: 26, on-demand, would have run on
+    // spot, for less and as soon. Runner services, which reach a SuperCI job only through a route job, not weighed.
+    // (Kept by queue, and shown with the status.)
     let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(event(26, "test", "superci/cpu=2", "completed", "success", 200)));
     let (key, kept) = store.0.borrow().iter().find(|(k, _)| k.starts_with("autowould:")).map(|(k, v)| (k.clone(), serde_json::from_str::<serde_json::Value>(v).unwrap())).unwrap();
     let w = &kept["standard"];
-    assert_eq!((key.as_str(), w.clone()), ("autowould:2026-09", serde_json::json!({ "jobs": 1, "moved": 0, "usd": 0.0, "minutes": 0.0 })), "{kept}");
+    assert_eq!((key.as_str(), w["jobs"].as_u64(), w["moved"].as_u64()), ("autowould:2026-09", Some(1), Some(1)), "{kept}");
+    assert!(w["usd"].as_f64().is_some_and(|u| u > 0.004 && u < 0.005) && w["minutes"].as_f64().is_some_and(|m| m >= 0.0), "{kept}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert_eq!(status["auto_would"], kept, "{status}");
 }
