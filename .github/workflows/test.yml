@@ -181,6 +181,11 @@ jobs:
         with:
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
+      # (Restored: as new as the checkout, which they are, the key being what they are built from. Kept with their old
+      # times, a release build's check took every one for older than its sources, and refused them.)
+      - name: The programs restored, dated now
+        if: steps.programs.outputs.cache-hit == 'true'
+        run: for p in $PROGRAMS; do [ ! -e "$p" ] || find "$p" -exec touch {} +; done
       # (No cache of Zig's own: one of 250 MB a run filled the repository's cache, and the Rust cache was evicted.)
       - uses: mlugg/setup-zig@v2
         with:
