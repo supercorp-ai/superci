@@ -874,7 +874,7 @@ fn run_table(runs: &[serde_json::Value]) -> String {
     let rows = runs.iter().map(|r| {
         let (kind, word) = run_state(r);
         let (title, sub) = run_names(r);
-        let host = if r["code_host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
         let last = Some(run_last(r)).filter(|l| !l.is_empty()).map(|l| format!(r#"<small class="jt-why held">{}</small>"#, esc(&l))).unwrap_or_default();
         let count = r["jobs"].as_u64().unwrap_or_default();
         format!(r#"<a class="jt-row" href="{}"><span class="jt-job"><strong>{}</strong><small>{host}{}</small>{last}</span><span class="jt-runner count">{count} {}</span><span class="jt-num">{}</span><span class="jt-num">{}</span><span class="jt-state {kind}"><i></i>{word}</span><span class="jt-when">{}</span></a>"#,
@@ -5714,10 +5714,10 @@ impl Dashboard {
         let account = format!(r#"<section class="prov-acct"><div class="sec-head"><h2>{}</h2></div>{facts}<div class="qsecs">{settings}</div></section>"#, esc(&title));
         let mut runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| r["job_ids"].as_array().is_some_and(|ids| mine.iter().any(|j| ids.contains(&j["job_id"]) && j["repo"] == r["repo"] && j["run_id"] == r["id"]))).collect();
         runs.truncate(5);
-        let recent = if runs.is_empty() { String::new() } else { format!(r#"<section class="ov-runs"><div class="sec-head"><h2>Recent runs</h2><a class="button secondary sm" href="/?p=jobs&filter=runner:{}">View runs{}</a></div>{}</section>"#, esc(&word), ph("ArrowRight"), runs_view::run_list(&runs, &jobs)) };
+        let recent = if runs.is_empty() { String::new() } else { format!(r#"<section class="ov-runs prov-runs"><div class="sec-head"><h2>Recent runs</h2><a class="button secondary sm" href="/?p=jobs&filter=runner:{}">View runs{}</a></div>{}</section>"#, esc(&word), ph("ArrowRight"), runs_view::run_list(&runs, &jobs)) };
         let _ = rows;
-        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
-            logo(&provider, 32), esc(&title))
+        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
+            logo(&provider, 28), esc(&title))
     }
 
     fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
@@ -5821,8 +5821,9 @@ impl Dashboard {
         // (Once it says the App is installed nothing is awaited any more: see `live`.)
         let card = |key: &str, title: &str, what: &str, end: &str, chips: &str, href: Option<String>, id: &str| {
             let chips = if chips.is_empty() { String::new() } else { format!(r#"<span class="rchips">{chips}</span>"#) };
-            let top = format!(r#"<span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{end}</span></span>{chips}"#, logo(key, 40), esc(title), what);
-            match href { Some(h) => format!(r#"<a class="prov-card"{id} href="{}">{top}</a>"#, esc(&h)), None => format!(r#"<div class="prov-card still"{id}>{top}</div>"#) }
+            let _ = key;
+            let top = format!(r#"<span class="host-main"><strong>{}</strong><small>{}</small>{chips}</span><span class="pick-end">{end}</span>"#, esc(title), what);
+            match href { Some(h) => format!(r#"<a class="set-row host-row"{id} href="{}">{top}</a>"#, esc(&h)), None => format!(r#"<div class="set-row host-row"{id}>{top}</div>"#) }
         };
         let chev = r#"<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>"#;
         let slug = v.app_slug().unwrap_or_default();
@@ -5886,7 +5887,9 @@ impl Dashboard {
         let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
             more_rows("More code hosts", &HOSTS_SOON), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
         if !*lock(&REPOS_MANAGE) { return format!("{note}{}{dialog}", repos_overview(v)) }
-        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="prov-list">{github}{gitlab}</div>{}{dialog}"#, superci_core::icons::icon("ArrowLeft", false), self.repo_rows(v))
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
+            if github.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h top">GitHub App</h2><div class="set-rows">{github}</div>"#) },
+            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) }, self.repo_rows(v))
     }
 
     /// GitHub's repositories as rows: each one whose jobs came here (how many, the last when), and each public one
@@ -6192,7 +6195,7 @@ jobs:
         let machine_ms: u64 = its.iter().filter_map(|j| Some(j["ended_ms"].as_u64().unwrap_or(now_ms()).saturating_sub(j["started_ms"].as_u64()?))).sum();
         let last = r["last"]["job"].as_str().map(|l| format!(r#"{}<span>{}</span>"#, superci_core::icons::icon("FlagCheckered", false), esc(l))).unwrap_or_else(|| "—".into());
         let repo = r["repo"].as_str().unwrap_or_default();
-        let host = if r["code_host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
         let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span>Attempt {a}</span>"#)).unwrap_or_default();
         let branch = r["branch"].as_str().map(|b| format!(r#"<span>{}{}</span>"#, superci_core::icons::icon("GitBranch", false), esc(b))).unwrap_or_default();
         let crumb = format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
@@ -6264,7 +6267,7 @@ jobs:
         let its_run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
         let crumb = match &its_run { Some(r) => format!(r#"<a class="crumb" href="{}">{}{}</a>"#, esc(&run_page_link(r)), ico("ArrowLeft", false), esc(&run_names(r).0)), None => format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, ico("ArrowLeft", false)) };
         let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, ico("LinkSimple", false));
-        let host_logo = if j["provider"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let host_logo = if j["provider"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
         let branch = j["branch"].as_str().filter(|b| !b.is_empty()).map(|b| format!(r#"<span>{}{}</span>"#, ico("GitBranch", false), esc(b))).unwrap_or_default();
         let (cloud, prov) = runs_view::ran_on(&j);
         let machine = runs_view::machine_said(&j);
@@ -8762,7 +8765,7 @@ fn cache_card(v: &PlaneView, caches: Option<&serde_json::Value>) -> String {
         folded_number("Each repository", &format!("Up to {gb} GB · the least recently used go first"), "About $0.023 a GB a month in S3.", "cache_size", &format!(r#"<input type="number" name="size_gb" min="1" max="10000" value="{gb}" aria-label="Most GB">"#), "GB"),
         folded_number("Unused for", &format!("{days} days · then an entry goes"), &format!("One saved {max_days} days ago is saved anew."), "cache_days", &format!(r#"<input type="number" name="days" min="1" max="{max_days}" value="{days}" aria-label="Days">"#), "days"),
     ].concat() } else { String::new() };
-    format!(r#"<section class="card"><div class="card-head"><h2>Cache</h2></div><div class="qsecs"><form method="post" action="/routing" class="qsec flat"><input type="hidden" name="action" value="cache_on"><span class="qsec-main"><strong>In your AWS account</strong><small>{what}</small></span>{switch}</form>{sized}{images}</div>{kept}</section>"#)
+    format!(r#"<section class="card"><div class="card-head"><h2>Workflow cache</h2></div><div class="qsecs"><form method="post" action="/routing" class="qsec flat"><input type="hidden" name="action" value="cache_on"><span class="qsec-main"><strong>In your AWS account</strong><small>{what}</small></span>{switch}</form>{sized}{images}</div>{kept}</section>"#)
 }
 
 /// What a page is waiting to ask or hear before the control planes as read a moment ago will do for it: a Modal
@@ -9339,9 +9342,9 @@ fn list_tools(list: &str, filter: &str, fields: &[superci_core::filter::Field], 
 
 /// The list's period, as a filter of when they were queued: 24 hours, 7 days, 30 days (none marked: any time).
 fn list_period(list: &str, filter: &str) -> String {
-    let rest: Vec<&str> = filter.split_whitespace().filter(|p| !p.starts_with("created_at:")).collect();
+    let rest: Vec<&str> = filter.split_whitespace().filter(|p| !p.starts_with("created:")).collect();
     let links = [("-1d", "24h"), ("-7d", "7d"), ("-30d", "30d")].iter().map(|(v, name)| {
-        let mut f = rest.clone(); let term = format!("created_at:>={v}"); let on = filter.split_whitespace().any(|p| p == term); f.push(&term);
+        let mut f = rest.clone(); let term = format!("created:>={v}"); let on = filter.split_whitespace().any(|p| p == term); f.push(&term);
         format!(r#"<a href="/?p={list}&filter={}"{}>{name}</a>"#, url::form_urlencoded::byte_serialize(f.join(" ").as_bytes()).collect::<String>(), if on { r#" class="on" aria-current="true""# } else { "" })
     }).collect::<String>();
     format!(r#"<nav class="seg seg-links" aria-label="Period">{links}</nav>"#)
@@ -9360,7 +9363,7 @@ fn repos_overview(v: &PlaneView) -> String {
         let mut wfs: Vec<String> = vec![];
         for r in rs { let n = run_names(r).0; if !wfs.contains(&n) { wfs.push(n) } }
         let latest = &rs[0];
-        let host = if latest["code_host"] == "gitlab" { logo("gitlab", 16) } else if latest["code_host"] == "local" { ph("TerminalWindow") } else { logo("github", 16) };
+        let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!("repo:{repo}").as_bytes()).collect::<String>());
         format!(r#"<a class="rp-row" href="{}" data-find="{}"><span class="wf-repo">{host}<span>{}</span></span><span>{}</span><span>{}</span><span class="wf-bars">{bars}</span><span class="faint">{}</span><span class="wf-go">{}</span></a>"#,
@@ -9403,7 +9406,7 @@ fn workflow_inventory(v: &PlaneView) -> String {
         if !repos.contains(repo) { repos.push(repo.clone()) }
         let queue = match qs.len() { 0 => "—".to_string(), 1 => esc(&qs[0]), n => format!("{n} queues") };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
-        let host = if latest["code_host"] == "gitlab" { logo("gitlab", 16) } else if latest["code_host"] == "local" { ph("TerminalWindow") } else { logo("github", 16) };
+        let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!(r#"repo:{repo} workflow:"{name}""#).as_bytes()).collect::<String>());
         format!(r#"<a class="wf-row" href="{}" data-find="{}" data-repo="{}" data-queues="{}" title="{word}"><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo">{host}<span>{}</span></span><span class="wf-queue">{}<span>{queue}</span></span><span class="wf-bars">{bars}</span><span class="faint">{}</span><span class="wf-go">{}</span></a>"#,
             esc(&to), esc(&format!("{name} {repo} {}", qs.join(" ")).to_lowercase()), esc(repo), esc(&qs.join(" ")), runs_view::state_icon(kind), esc(name), esc(repo), ph("Stack"), ago(time_ms(&latest["created_at"])), ph("ArrowRight"))
@@ -9438,7 +9441,7 @@ fn runs_card(v: Option<&PlaneView>, form: &str) -> String {
     // (As for jobs: one whose status is not read never gets here.)
     let body = match v {
         _ if runs.is_empty() => empty_state(&icon("play"), "No runs yet", "A workflow's jobs that ran here show up together, with how long the run took and what it cost.", ""),
-        _ => format!(r#"{}<p class="note" style="margin:10px 8px 0">A run's time is from its first job queued here to its last one over. Jobs of it on other runners are not counted.</p>"#, runs_view::run_list(&runs, &jobs)),
+        _ => runs_view::run_list(&runs, &jobs),
     };
     format!(r#"<section class="card"><div class="card-head"><h2>Recent runs</h2>{form}</div>{body}</section>"#)
 }
@@ -9869,7 +9872,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
-            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (q("filter").chars().take(500).collect(), Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
+            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (if req.query.iter().any(|(k, _)| k == "filter") { q("filter").chars().take(500).collect() } else { "created:>=-1d".to_string() }, Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
             if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
             if q("p") == "provider" { lock(&shared).provider_shown = q("id").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect() }
             if q("p") == "queue" { lock(&shared).queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }

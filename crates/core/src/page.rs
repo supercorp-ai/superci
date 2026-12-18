@@ -1028,7 +1028,67 @@ main:has(.u-tile input[value=spend]:checked) .u-chart[data-m=spend],main:has(.u-
 .set-head{margin:14px 0 4px}.set-head h2,.set-h{font-size:18px;font-weight:600;margin:0}.set-h{margin:30px 0 4px}
 .set-page .set-row .button svg.ph{width:13px;height:13px;fill:currentColor;margin-left:6px}
 .set-h.top{margin-top:14px}
-.set-page .default-machine{display:flex!important;align-items:center;gap:12px;min-height:58px;padding-top:10px!important;padding-bottom:10px!important;border-bottom:1px solid var(--rule-soft)}.set-page .default-machine .dm-main{flex:1;min-width:0;display:grid;gap:2px}"#;
+.set-page .default-machine{display:flex!important;align-items:center;gap:12px;min-height:58px;padding-top:10px!important;padding-bottom:10px!important;border-bottom:1px solid var(--rule-soft)}.set-page .default-machine .dm-main{flex:1;min-width:0;display:grid;gap:2px}
+svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
+/* Second pass against the handoff */
+.button svg.ph{margin:0!important}.button.sm{gap:6px}.ov-tools .button{gap:6px;padding:0 9px;font-weight:500}
+.rt-head{border-bottom:0!important;background:linear-gradient(var(--rule-soft),var(--rule-soft)) bottom center/calc(100% - 2*var(--bleed)) 1px no-repeat}
+.rt-head>span:first-child{padding-left:22px}
+.host-mark{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;color:var(--ink)}.host-mark svg{width:14px;height:14px}
+.host-tile{display:inline-grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px;background:var(--card-2);box-shadow:inset 0 0 0 1px var(--rule-soft);color:var(--ink)}.host-tile svg{width:12px;height:12px}.host-tile svg.ph{fill:currentColor}
+.jl-row{padding-left:0!important;padding-right:0!important}.jl-wf small,.jl-wf span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.jl-wf{min-width:0}
+/* the job log: steps as separate bars, lines without a frame */
+.log-steps{border:0!important;border-radius:0!important;overflow:visible!important;gap:5px!important}
+.lines{background:none!important;font:12.5px/22px var(--mono)!important;padding:8px 0 10px!important}
+.ll.ke{border-radius:4px;margin:0 4px;background:color-mix(in srgb,var(--bad) 16%,transparent)!important}
+/* workflow setup */
+.wf-two.setup{grid-template-columns:minmax(0,426fr) minmax(0,666fr)!important;gap:58px!important}
+.wf-two.setup .wf-right>.wf-actions:first-child .sec-head,.wf-two.setup .wf-left .list-title{min-height:34px;margin:0}
+.wf-actions{gap:14px}
+.wf-mode .seg{height:30px;padding:2px;border-radius:9px}.wf-mode .seg label{height:24px;padding:0 12px;font-size:12.5px;border-radius:7px;display:inline-flex;align-items:center}
+.marks .logo{width:18px!important;height:18px!important;border-radius:5px!important;margin:0!important}.marks{gap:4px}
+/* provider page */
+.prov-bar .page-title{font-size:24px}.prov-bar{gap:8px;align-items:center}
+.prov-acct .qsec,.prov-acct .qsec>summary{padding-left:0!important;padding-right:0!important}
+.prov-acct .qsec-open,.set-page .qsec-open{display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:8px;background:var(--card);box-shadow:inset 0 0 0 1px var(--stroke,var(--rule));color:var(--ink);font-size:12.5px;font-weight:500}
+.prov-acct .qsec-open:hover,.set-page .qsec-open:hover{background:var(--card-2)}
+.prov-acct .qsec.flat,.set-page .qsec.flat{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px}
+.prov-acct .qsec.flat .qsec-val,.set-page .qsec.flat .qsec-val{font-size:12px;color:var(--muted);font-weight:400}
+.prov-acct .button.danger{color:var(--ink)!important;background:var(--card)!important;box-shadow:inset 0 0 0 1px var(--stroke,var(--rule))!important}
+.prov-runs .rt-head{display:none!important}
+.prov-runs .rec-row>.c-repo,.prov-runs .rec-row>.c-cost{display:none!important}
+.prov-runs .rt{--cols:minmax(0,1.6fr) minmax(0,1fr) minmax(76px,.8fr) minmax(110px,1fr) 74px 82px!important}
+/* usage */
+.u-tile{padding:14px 16px!important;gap:6px!important}.u-tile strong,.u-tile .u-val{font-size:24px}
+.uc-bar,.uc-field i,.uc-field span{border-radius:3px 3px 0 0}
+.ub-row{padding-left:0!important;padding-right:0!important}
+/* settings, in the design's sections */
+.set-page .card{background:none!important;border:0!important;box-shadow:none!important;padding:0!important;margin:0!important}
+.set-page .card-head{display:flex;align-items:center;gap:10px;margin:30px 0 0;padding:0 0 12px;border-bottom:1px solid var(--rule-soft)}
+.set-page .card-head h2,.set-page .sec-head h2{font-size:18px;font-weight:600;margin:0}
+.set-page .card-head .card-sub,.set-page .card-head .sub{display:none}
+.set-page .card-head>.button,.set-page .card-head>form,.set-page .card-head>details{margin-left:auto}
+.set-page>.card:first-child .card-head,.set-page>.set-h.top{margin-top:24px}
+.set-h{padding-bottom:12px;border-bottom:1px solid var(--rule-soft);margin-bottom:0!important}
+.set-page .limits,.set-page .qsecs{padding:0!important;margin:0!important;gap:0!important}
+.set-page .limit,.set-page .qsec,.set-page .qsec>summary,.set-page .default-machine{padding-left:0!important;padding-right:0!important}
+.set-page .limit,.set-page .qsec{min-height:66px;border-bottom:1px solid var(--rule-soft);border-top:0!important;border-radius:0!important;background:none!important}
+.set-page .qsec>summary{min-height:66px}
+.set-page .qsec:has(>summary){min-height:0}
+.set-page .default-machine{min-height:66px!important}
+.set-page .limit-text small,.set-page .qsec-main small,.set-page .dm-main small{font-size:12px;color:var(--muted)}
+/* code hosts */
+.hosts .host-row{min-height:66px}.host-main{display:grid;gap:3px;min-width:0}.host-main .rchips{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+.hosts .sec-head{display:flex;align-items:center;gap:8px;margin:30px 0 0;padding-bottom:12px;border-bottom:1px solid var(--rule-soft)}
+.hosts .rrs{display:grid}.hosts .rr{min-height:60px;border-bottom:1px solid var(--rule-soft);padding:0!important}
+.hosts>.note{margin-top:12px}
+.prov-acct .qsec.flat,.set-page .qsec.flat{flex-direction:row;align-items:center;justify-content:space-between}
+.prov-acct .qsec.flat:has(.qsec-val),.set-page .qsec.flat:has(.qsec-val){flex-direction:column;align-items:flex-start;justify-content:center}
+.prov-acct .qsec{border-radius:0!important;border-left:0!important;border-right:0!important;border-top:0!important;border-bottom:1px solid var(--rule-soft)!important;background:none!important}
+.host-main .rchips{margin-left:0!important;padding-left:0!important}
+.set-page .sub-h{font-size:18px;font-weight:600;margin:30px 0 0;padding-bottom:12px;border-bottom:1px solid var(--rule-soft)}
+.set-page .sub-h+.note{display:none}
+.host-mark svg.ph{width:15px;height:15px;fill:var(--muted)!important}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;

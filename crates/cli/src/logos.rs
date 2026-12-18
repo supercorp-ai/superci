@@ -41,9 +41,16 @@ fn own_mark(provider: &str) -> Option<(&'static str, &'static str)> {
 /// shown as an image so that its styles and ids stay its own.
 fn own_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::provider(provider).and_then(|p| p.logo) }
 
+/// A runner's word as the provider whose logo it shows: AWS's on-demand row as AWS, Modal Functions as Modal, your own
+/// computers as a computer.
+fn same_logo(provider: &str) -> &str {
+    match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p }
+}
+
 /// A provider's logo on a rounded tile (`size` in px).
 pub fn logo(provider: &str, size: u32) -> String {
     use base64::Engine;
+    let provider = same_logo(provider);
     let inner = size * 58 / 100;
     if let Some((kind, bytes)) = own_logo(provider) {
         return format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -63,6 +70,7 @@ pub fn logo(provider: &str, size: u32) -> String {
 
 /// A provider's mark alone, in its colour (black ones in the text colour), for inside a button.
 pub fn bare(provider: &str, size: u32) -> String {
+    let provider = same_logo(provider);
     let Some((path, color)) = mark(provider) else { return String::new() };
     let fill = if ["#000000", "#181717", "#0B0D0E"].contains(&color) { "currentColor" } else { color };
     format!(r##"<svg width="{size}" height="{size}" viewBox="0 0 24 24" aria-hidden="true"><path d="{path}" fill="{fill}"/></svg>"##)

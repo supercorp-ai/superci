@@ -100,7 +100,7 @@ pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str
         let class = match kind { "bad" => " failed", "" => " quiet", _ => "" };
         let bar = format!(r#"<span class="track{class}" style="margin-left:{:.2}%;width:{:.2}%"><i style="flex:{}"></i>{}</span>"#,
             pct(at), (pct(stop.max(at)) - pct(at)).max(0.4), wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
-        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 15), esc(&prov)) };
+        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 18), esc(&prov)) };
         let cost = job_cost(j).filter(|c| *c > 0.0).map(usd_fine).unwrap_or_else(|| if run_ms.is_some() { "$0.00".into() } else { String::new() });
         format!(r#"<a class="tl-row" href="{}" title="{word}"><span class="tl-job">{}<span>{}</span></span><span class="tl-prov">{provider}</span><span class="fig">{}</span><span class="fig">{}</span><span class="tl-bar">{bar}</span><span class="fig">{cost}</span></a>"#,
             esc(&job_page_link(j)), state_icon(kind), esc(&name), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()))
@@ -131,7 +131,7 @@ pub(super) fn run_list(runs: &[serde_json::Value], jobs: &[serde_json::Value]) -
         let (kind, word) = run_state(r);
         let of = jobs_of(r, jobs);
         let repo = r["repo"].as_str().unwrap_or_default();
-        let host = if r["code_host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
         let (title, _) = run_names(r);
         let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span class="faint">attempt {a}</span>"#)).unwrap_or_default();
         let branch = r["branch"].as_str().map(|b| format!(r#"{}<span>{}</span>"#, icon("GitBranch", false), esc(b))).unwrap_or_default();
@@ -225,7 +225,7 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
         let class = match kind { "bad" => " failed", "" => " quiet", _ => "" };
         let bar = format!(r#"<span class="track{class}" style="margin-left:{:.2}%;width:{:.2}%"><i style="flex:{}"></i>{}</span>"#,
             pct(at), (pct(stop.max(at)) - pct(at)).max(0.4), wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
-        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 15), esc(&prov)) };
+        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 18), esc(&prov)) };
         let machine = machine_said(j);
         let machine = if machine.is_empty() { "—".to_string() } else { machine };
         let cost = job_cost(j).filter(|c| *c > 0.0).map(usd_fine).unwrap_or_else(|| if run_ms.is_some() { "$0.00".into() } else { String::new() });
