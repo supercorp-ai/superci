@@ -6925,6 +6925,14 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     run(event(21, "lint", "superci/cpu=2", "queued", "", 0));
     let log = json(&run(get("/job/log?id=21").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert!(log["estimates"].as_array().unwrap().iter().all(|x| x["run_ms"].is_null() && x["why"] == "no runs of this job yet" && x["usd_per_minute"].is_f64()), "{log}");
+    // (No AWS connected, and an order naming only its on-demand machines, or nothing: no rows to say.)
+    for order in [vec![Pool::of("aws-on-demand")], vec![]] {
+        let mut bare = Config::new(PLANE_ID.into());
+        (bare.app, bare.device_keys, bare.routing.order) = (Some(app()), config.device_keys.clone(), order);
+        let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &bare, cache: &cache, containers: None };
+        let log = json(&block_on(plane.handle(get("/job/log?id=21").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        assert!(log["estimates"].as_array().is_none_or(|e| e.is_empty()), "{log}");
+    }
     // Auto: on-demand first in the order, and spot as fast for less: spot runs it, saying why. Followed, the order.
     let mut auto = config.clone();
     auto.routing.order = vec![Pool::of("aws-on-demand"), Pool::of("aws")];

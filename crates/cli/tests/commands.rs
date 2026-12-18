@@ -1247,6 +1247,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     // One that keeps them: taken.
     *served.aws.old_version.lock().unwrap() = Some("0.22.0".into());
     assert!(superci(&home, &["accounts", "update", "cloudflare", "--monthly-usd=free"]).status.success());
+    *served.aws.old_version.lock().unwrap() = Some("0.26.0".into());
+    assert!(superci(&home, &["accounts", "update", "cloudflare", "--plan=workers-paid"]).status.success());
     let _ = std::fs::remove_dir_all(&home);
 }
 

@@ -3565,31 +3565,30 @@ impl<'a> ControlPlane<'a> {
     /// or its estimates not read.
     /// And what it took each row's time to be, to be checked as the job ends (see `estimate::check`); a job whose
     /// estimates missed by more than half more often than not lately follows the order, saying so.
-    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
+    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, spec: &Spec, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
         let Some(minute_usd) = queue.auto() else { return (places, None, BTreeMap::new()) };
         let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
         if crate::estimate::misses(self.store, &key).await.is_ok_and(|m| m.untrusted()) {
             return (places, Some("Auto: its estimates missed by more than half lately, so the order".into()), BTreeMap::new())
         }
         let Ok(mut estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
-        self.busy(j, &mut estimates, minute_usd).await;
+        self.busy(j, spec, &mut estimates, minute_usd).await;
         let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
         let pace = self.pace(j).await.unwrap_or_default();
         let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
         let predicted = if why.is_some() { crate::estimate::predicted(&rows, &estimates) } else { BTreeMap::new() };
         let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
-        let mut ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
-        ranked.sort_by_key(|p| j.failed_at.iter().any(|f| f == row(p)));
-        (ranked, why, predicted)
+        let ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
+        // (Those that failed it before last, each part in its rank.)
+        let (fresh, failed): (Vec<T>, Vec<T>) = ranked.into_iter().partition(|p| !j.failed_at.iter().any(|f| f == row(p)));
+        (fresh.into_iter().chain(failed).collect(), why, predicted)
     }
 
     /// What each computer row's room is worth to `j`'s run (see `estimate::busy_minutes`): its jobs not queued yet, as its
     /// workflow's runs usually queue them, each taken to ask what `j` asks; a computer with room for them all after `j`
     /// costs nothing. Not read is no fault: nothing added.
-    async fn busy(&self, j: &Job, estimates: &mut [crate::estimate::Estimate], minute_usd: f64) {
+    async fn busy(&self, j: &Job, spec: &Spec, estimates: &mut [crate::estimate::Estimate], minute_usd: f64) {
         if j.run_id == 0 { return }
-        let Some(Ok(label)) = self.config.parse(&j.label) else { return };
-        let spec = self.config.machine_for(&label);
         let now = self.clock.now_ms();
         // (Its run's jobs to come, read once there is a computer row to weigh.)
         let mut coming = None;
@@ -5164,7 +5163,7 @@ impl<'a> ControlPlane<'a> {
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                 Placement::Run(p, passed) => {
                     (job.computer_note, job.route_note) = (passed.computer, passed.route);
-                    let (p, why, predicted) = self.auto_order(&queue, job, p, |(c, _, _)| c.as_str()).await;
+                    let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
                     (job.auto_note, job.auto_predicted) = (why, predicted);
                     p
                 }

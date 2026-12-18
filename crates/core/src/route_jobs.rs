@@ -291,7 +291,7 @@ impl<'a> ControlPlane<'a> {
                     // (By the name GitHub gave it in an earlier run, where its key told it apart: see `keep_record`.)
                     let name = self.store.get(&format!("{ROUTE_NAME}{}", crate::estimate::job_key(&run.repo, &run.workflow, &l.job))).await.ok().flatten().unwrap_or_else(|| l.job.clone());
                     let (queue, job) = (self.config.queue_for(spec.queue.as_deref()).unwrap_or_default(), Job { label: l.label.clone(), name, ..run.clone() });
-                    let (auto, said, _) = self.auto_order(&queue, &job, places.iter().collect(), |(row, _)| row.as_str()).await;
+                    let (auto, said, _) = self.auto_order(&queue, &job, spec, places.iter().collect(), |(row, _)| row.as_str()).await;
                     (auto, said)
                 }
                 _ => (vec![], None),
