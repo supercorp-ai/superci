@@ -5,7 +5,24 @@ use super::*;
 use superci_core::icons::icon;
 
 /// What a breakdown groups jobs by: its tab's word, its name, and a job's group (its name, and its page).
-const BY: [(&str, &str); 3] = [("provider", "Provider"), ("queue", "Queue"), ("repo", "Repository")];
+const BY: [(&str, &str); 4] = [("provider", "Provider"), ("queue", "Queue"), ("repo", "Repository"), ("pricing", "Pricing")];
+
+/// How a job's est. cost was come by: the provider's billed rate, its meter, a list price, a running job's estimate so
+/// far, the code host's included minutes, your own machine, or no price at all.
+fn pricing(j: &serde_json::Value) -> &'static str {
+    let (cloud, _) = runs_view::ran_on(j);
+    let cost = job_cost(j);
+    if ["machine", "computers"].contains(&cloud.as_str()) { return "Own machine" }
+    if cost.is_none() { return "Unpriced" }
+    if j["started_ms"].is_u64() && !j["ended_ms"].is_u64() { return "Running estimate" }
+    match cloud.as_str() {
+        "github" | "gitlab" => if cost.is_some_and(|c| c == 0.0) { "Included minutes" } else { "Billed rates" },
+        c if c == "aws" || c == AWS_ON_DEMAND || c.starts_with("aws") => "Billed rates",
+        "cloudflare" | "modal" => "Metered usage",
+        c if c.contains("modal") || c.contains("cloudflare") => "Metered usage",
+        _ => "List estimate",
+    }
+}
 
 /// The page: its period switch in the bar, the four figures, the spend chart, the breakdown.
 pub(super) fn usage_page(v: &PlaneView, period: &str, by: &str) -> String {
@@ -78,6 +95,7 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
         match by {
             "queue" => { let q = j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or("standard"); (q.to_string(), format!("/?p=queue&name={q}")) }
             "repo" => { let r = j["repo"].as_str().unwrap_or_default(); (r.to_string(), "/?p=runs".to_string()) }
+            "pricing" => (pricing(j).to_string(), String::new()),
             _ => {
                 let (cloud, prov) = runs_view::ran_on(j);
                 // (Computers as one: your own, not each by its name.)
@@ -109,9 +127,11 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
         if href.is_empty() { format!(r#"<div class="ub-row">{row}</div>"#) } else { format!(r#"<a class="ub-row" href="{}">{row}</a>"#, esc(href)) }
     }).collect();
     let body = if body.is_empty() { r#"<p class="note">No jobs listed in this period.</p>"#.to_string() } else { body };
+
     let runs = u["runs"].as_u64().map(|r| format!("{r} runs · ")).unwrap_or_default();
     // (The figures above count every job; the rows, the jobs the control plane lists.)
     let listed = if (mine.len() as u64) < u["jobs"].as_u64().unwrap_or(0) { format!(" · rows from the latest {} of {} jobs", mine.len(), u["jobs"].as_u64().unwrap_or(0)) } else { String::new() };
-    format!(r#"<section class="ub"><div class="sec-head"><h2>Breakdown</h2><nav class="seg seg-links" aria-label="Group by">{tabs}</nav></div><div class="ub-row ub-cols"><span>{head}</span><span>Share of est. spend</span><span class="fig">Jobs</span><span class="fig">Machine time</span><span class="fig">Median wait</span><span class="fig">Est. cost</span><span></span></div>{body}<div class="ub-foot"><span class="faint">{runs}{} GitHub billable min{listed}</span><a class="button secondary sm" href="/?p=routing">Spend limits{}</a></div></section>"#,
+    format!(r#"<section class="ub"><div class="sec-head"><h2>Breakdown</h2><nav class="seg seg-links" aria-label="Group by">{tabs}</nav></div>{}<div class="ub-row ub-cols"><span>{head}</span><span>Share of est. spend</span><span class="fig">Jobs</span><span class="fig">Machine time</span><span class="fig">Median wait</span><span class="fig">Est. cost</span><span></span></div>{body}<div class="ub-foot"><span class="faint">{runs}{} GitHub billable min{listed}</span><a class="button secondary sm" href="/?p=routing">Spend limits{}</a></div></section>"#,
+        if by == "pricing" { r#"<p class="ub-note faint">Running jobs can still change. Unpriced jobs count no spend.</p>"# } else { "" },
         u["billed_minutes"].as_u64().unwrap_or(0), icon("ArrowRight", false))
 }

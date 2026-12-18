@@ -984,7 +984,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .conn-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.3fr) minmax(0,1.5fr) .7fr .8fr .9fr 24px;gap:14px;align-items:center;min-height:49px;padding:0 2px;border-bottom:1px solid var(--rule-soft);color:var(--ink);text-decoration:none;font-size:13px}
 .conn-row[hidden]{display:none}.conn-row:not(.conn-top):hover{background:var(--card-2)}.conn-top{min-height:32px;color:var(--muted);font-size:12px}
 .conn-name{display:flex;align-items:center;gap:9px;min-width:0}.conn-name>span:last-child{display:grid;gap:1px;min-width:0}.conn-name strong{font-weight:500}.conn-name small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.conn-slots{display:flex;align-items:center;gap:14px}.slots{display:flex;gap:3px;width:130px}.slots i{flex:1;height:9px;border-radius:2px;background:var(--rule)}.slots i.on{background:var(--blue,#2376ff)}.slots.bar{height:9px;border-radius:3px;background:var(--rule);overflow:hidden}.slots.bar i{display:block;height:100%;flex:none}.slots-n{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.conn-slots{display:flex;align-items:center;gap:14px}.slots{display:flex;gap:3px;width:130px}.slots i{flex:1;height:9px;border-radius:2px;background:var(--rule)}.slots i.on{background:var(--blue,#2376ff)}.slots.meter{height:9px;border-radius:3px;background:var(--rule);overflow:hidden}.slots.meter i{display:block;height:100%;flex:none}.slots-n{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .conn-state{display:inline-flex;align-items:center;gap:7px;font-size:12.5px}.conn-state i{width:6px;height:6px;border-radius:50%;background:currentColor}.conn-state.good{color:var(--good)}.conn-state.open{color:#e3a93b}.conn-state.none{color:var(--muted)}
 .bar .pick-end .button svg.ph{width:14px;height:14px;fill:currentColor;margin-right:6px}
 @media (max-width:980px){.conn-row{grid-template-columns:minmax(0,1fr) auto 24px}.conn-row>:nth-child(2),.conn-row>:nth-child(3),.conn-row>:nth-child(4),.conn-row>:nth-child(5){display:none}}
@@ -1147,7 +1147,12 @@ details.rel[open]::details-content,details.rec[open]::details-content,details.jr
 @media (prefers-reduced-motion:reduce){.thumbed>.seg-thumb{transition:none}}
 @keyframes sc-float-in{from{opacity:0;translate:0 4px}to{opacity:1;translate:0 0}}
 @keyframes sc-fade-in{from{opacity:.42}to{opacity:1}}
-@keyframes sc-fade-0{from{opacity:0}to{opacity:1}}"#;
+@keyframes sc-fade-0{from{opacity:0}to{opacity:1}}
+/* Changelog: a narrower column in the page's middle, as the design's Updates. */
+.chg-page{max-width:1010px;margin-inline:auto}
+.ub-note{margin:-4px 0 8px;font-size:12.5px}
+.slots.meter.open{background:var(--rule-soft,var(--rule))}
+.seg-measure>*,.seg-measure>label,.seg-measure>a{transition:none!important}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
