@@ -753,7 +753,10 @@ a.ub-row:hover{background:var(--card-2);border-radius:8px}
 .search-row strong{font-weight:540;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%}.search-row small{color:var(--muted);font-size:var(--small);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .search-row.on,.search-row:hover{background:var(--select)}
 .search-dlg .search-box input{border:0!important;box-shadow:none!important;background:none!important;outline:0!important}.search-dlg .search-box input::-webkit-search-cancel-button{display:none}
-.search-none{padding:22px;text-align:center;color:var(--muted)}"#;
+.search-none{padding:22px;text-align:center;color:var(--muted)}
+/* Linked bins: the hovered step lit in every figure, the rest dimmed. */
+.kpis.peeking svg.spark>g rect:not(.hit){opacity:.35}.kpis.peeking svg.spark>g.hl rect:not(.hit){opacity:1}
+.kpis.peeking .kpi-sub{color:var(--ink)}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
