@@ -62,3 +62,15 @@ CI's jobs goes back to the benchmarks.
 SuperCI's own rows (AWS spot, Cloudflare and Modal at 4 CPUs) are measured too, with SuperCI's labels, from a public
 copy of the benchmarks repository whose jobs a SuperCI control plane runs (its `own-rows.yml`). Their rounds are
 archived in superci-benchmarks like the providers', unpriced there (SuperCI prices its own rows itself).
+
+## One source, read everywhere
+
+Each fact has one home, and everything else reads a published copy of it:
+- **Providers' offerings, prices, billing, free amounts and limits:** these folders. Change them here alone.
+- **Measurements:** superci-benchmarks. `benchmarks.json` is its snapshot at a named commit, changed only by
+  `./scripts/benchmarks-sync.sh`.
+
+Each release attaches `providers.json` to its GitHub release (`./scripts/providers-bundle.sh`): every provider with its
+logo in it, the currencies and the benchmarks' snapshot, with the release's version and commit. The site's build reads it
+from the latest release, so its prices are always the released program's and never ahead of it. The benchmarks read
+these folders at a pinned SuperCI commit. Nothing copies them by hand.
