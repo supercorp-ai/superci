@@ -108,6 +108,8 @@ mod tests {
             assert_eq!(alone.contains("currentColor"), black, "{provider}");
         }
         for (name, path) in ICONS { assert!(icon(name).contains(&format!(r#"d="{path}""#)), "{name}") }
+        // (Your computers' row drawn as a computer.)
+        assert_eq!(logo("computers", 20), logo("machine", 20));
         assert!(logo("azure", 20).contains("#0078D4"));
         // Every provider's logo is its folder's; one with a mark there gives it for buttons too (GitHub's in the ink).
         for p in superci_core::catalog::RUNNER_SERVICES.iter().chain(superci_core::catalog::OTHERS.iter()) { assert!(logo(p.word, 20).contains("<img src=\"data:image/"), "{}", p.word) }

@@ -141,8 +141,7 @@ impl Browser {
     pub fn fill(&mut self, selector: &str, text: &str) {
         // (Focused before typing: a field in a section still opening takes focus only once it is shown.)
         let focus = format!("(() => {{ const e = document.querySelector({}); if (!e) return false; e.focus(); e.select && e.select(); return document.activeElement === e; }})()", json!(selector));
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while self.eval(&focus) != json!(true) && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(50)) }
+        self.wait_within(&focus, Duration::from_secs(5));
         self.call("Input.dispatchKeyEvent", json!({ "type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8 })).unwrap();
         self.call("Input.dispatchKeyEvent", json!({ "type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8 })).unwrap();
         self.call("Input.insertText", json!({ "text": text })).unwrap();

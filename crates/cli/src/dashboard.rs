@@ -14919,6 +14919,9 @@ mod rest_tests {
         let none = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
         assert!(plain(&repos_overview(&none)).contains("Connect a code host, then set up a workflow."));
         // A list's card with its tabs: one without a title as it is; the latest runs, none: said so.
+        // Search: a job with no id of its own (its record cut short) is no item to find.
+        let index = search_view::index(Some(&seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "run_id": 1, "repo": "acme/app", "name": "test", "state": "done", "at_ms": 1 }] }))));
+        assert!(index.contains(r#""k":"Run""#) && !index.contains(r#""k":"Job""#), "{index}");
         assert_eq!(with_tabs("<p>none</p>", true), "<p>none</p>");
         assert_eq!(with_tabs("</h2><h2>", false), "</h2><h2>");
         assert!(plain(&runs_card(None, "")).contains("No runs yet"));

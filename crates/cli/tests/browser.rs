@@ -224,6 +224,9 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(page.contains(r#"href="/?p=jobs&filter=created%3A%3E%3D-7d">Clear</a>"#), "{}", common::words(&page));
     let page = shown("/?p=jobs&filter=&after=5010&fragment=1");
     assert!(page.contains("tests 9") && !page.contains("tests 10<"), "{}", common::words(&page));
+    // An address's odd characters left out: a Move to no control plane there, a queue named in capitals the default.
+    assert!(common::words(&shown("/?p=move&to=p%3Cx&fragment=1")).contains("Nothing to move to"));
+    assert!(shown("/?p=routing&q=Release&fragment=1").contains("standard"));
     // Usage keeps its period and its grouping from its link, each switch keeping the other.
     let page = shown("/?p=usage&by=queue&usage=week&fragment=1");
     assert!(page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=week" class="on""#) && page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=day">"#), "{}", common::words(&page));
