@@ -380,8 +380,8 @@ mod tests {
         assert_eq!((BENCHMARKS.baseline, BENCHMARKS.commit.len()), ("github", 40));
         assert_eq!(speed_of("github", "x64", 4).map(|s| (s.label, s.speed)), Some(("ubuntu-24.04", 1.0)));
         assert_eq!([speed_of("blacksmith", "x64", 3).map(|s| s.cpu), speed_of("blacksmith", "x64", 64).map(|s| s.cpu), speed_of("blacksmith", "x64", 1).map(|s| s.cpu)], [Some(2), Some(4), Some(2)]);
-        // (SuperCI's own rows too, where measured: AWS spot at 4 CPUs; Modal's not yet, its machine showing 2.)
-        assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4).map(|s| s.cpu), speed_of("modal", "x64", 4)), (None, Some(4), None));
+        // (SuperCI's own rows too: AWS spot and Modal at 4 CPUs, Modal slower than GitHub's runner.)
+        assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4).map(|s| s.cpu), speed_of("modal", "x64", 4).map(|s| (s.cpu, s.speed < 1.0, s.failed))), (None, Some(4), Some((4, true, 0))));
         // What a CPU is: on Modal, one core a CPU as a job sees them (measured); elsewhere one unit a CPU. AWS's m8a
         // machines, a whole core each.
         let now = 1_797_552_000_000;

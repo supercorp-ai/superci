@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "at": "2026-12-18T02:16:57Z",
+  "at": "2026-12-18T03:13:49Z",
   "baseline": "github",
   "recent": 20,
-  "commit": "a9c0f1a4fb688a915e31f55f98659bc234d2a3bd",
+  "commit": "f5a6b464acf9a009a44dd4608c7d0e65e6368624",
   "profiles": [
     {
       "profile": "avrea",
@@ -182,18 +182,37 @@
       "threads_per_core": null
     },
     {
+      "profile": "superci-cloudflare",
+      "provider": "cloudflare",
+      "label": "superci/cpu=4/provider=cloudflare/image=ubuntu24",
+      "cores": 4,
+      "ram_gib": 12,
+      "arch": "x64",
+      "speed": 0.938,
+      "workloads": 2,
+      "spread": null,
+      "samples": 2,
+      "queue_ms": 7000,
+      "failed": 2,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 9684X 96-Core Processor"
+      ],
+      "threads_per_core": null
+    },
+    {
       "profile": "superci-modal",
       "provider": "modal",
       "label": "superci/cpu=4/provider=modal/image=ubuntu24",
       "cores": 4,
       "ram_gib": 16,
       "arch": "x64",
-      "speed": null,
-      "workloads": 0,
+      "speed": 0.81,
+      "workloads": 4,
       "spread": null,
-      "samples": 0,
-      "queue_ms": 8000,
-      "failed": 4,
+      "samples": 4,
+      "queue_ms": 7500,
+      "failed": 0,
       "attempts": 4,
       "cpu_models": [],
       "threads_per_core": null

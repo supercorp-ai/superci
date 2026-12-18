@@ -10981,7 +10981,7 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
             "workflow_job": { "id": 100 + id, "run_id": 3, "name": "build", "workflow_name": "route-record", "labels": ["blacksmith-4vcpu-ubuntu-2404"], "runner_name": "r", "conclusion": "success",
                 "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:05:00Z", "completed_at": "2026-12-14T10:06:00Z", "steps": [] } })));
     }
-    // A minute of waiting worth a dollar: Cloudflare's containers (as fast, by CPUs, and no wait known) before it.
+    // A minute of waiting worth a dollar: Cloudflare's containers (a little slower, as its benchmarks say, and no wait) before it.
     route_lists("build: superci/cpu=4\nlint: superci/cpu=4\ncompile: superci/cpu=2");
     assert_eq!(run(&config, labelled("queued", 1, "acme/app", None, "superci/route")).status, 202);
     let done = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).last().unwrap_or_default();
@@ -10990,7 +10990,7 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     assert_eq!(out, serde_json::json!({ "build": "superci/cpu=4", "lint": "blacksmith-4vcpu-ubuntu-2404", "compile": "blacksmith-2vcpu-ubuntu-2404" }));
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:1"]).unwrap();
     assert_eq!((r["routes"][0]["note"].as_str(), r["routes"][1].get("note")),
-        (Some("Auto: Cloudflare · 4 CPU (1m 00s, $0.007) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.65 more in all at $1.00 a minute"), None), "{r}");
+        (Some("Auto: Cloudflare · 4 CPU (1m 18s, $0.008) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.47 more in all at $1.00 a minute"), None), "{r}");
     // (Blacksmith's price counted at nothing: its free minutes last at this month's pace.)
     // compile, named "Compile (linux)" by its workflow: its runs on the label the route gave it alone are its, by that
     // name, in the next route. (lint's label went to it alone too; build's never ran.)
@@ -11004,7 +11004,7 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:2"]).unwrap();
     // (Its runs and build's usually take 6 minutes side by side: either faster alone ends the run no sooner, so each
     // the cheaper, Blacksmith's free minutes.)
-    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 00s, $0.004), $0.004 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (57 s, $0.003), $0.003 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
     assert!(r["routes"][0]["note"].as_str().is_some_and(|n| n.starts_with("Auto: Blacksmith · 4 CPU") && n.ends_with("its run waits 6m 00s for Compile (linux) anyway")), "{r}");
 }
 
