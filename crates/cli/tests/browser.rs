@@ -16864,6 +16864,11 @@ fn a_control_plane_is_updated_from_its_page_its_launchers_with_it_or_said_as_not
         b.goto(&format!("{link}&p=planes"));
         b.wait(&format!("document.querySelector('form[action=\"/plane/update\"] button') && {}", shows("Control plane")));
         b.eval("document.querySelector('form[action=\"/plane/update\"] button').click()");
+        // (With a Modal launcher, from before 0.26.0: its jobs' new cores approved first, on the page that asks.)
+        if launchers.is_some_and(|l| l.contains("modal")) {
+            b.wait(&page_shows("Approve and update"));
+            b.eval("document.querySelector('input[name=\"approve\"]').form.querySelector('button').click()");
+        }
         b.wait(&format!("{} || {}", page_shows("Updating to"), page_shows(said)));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
