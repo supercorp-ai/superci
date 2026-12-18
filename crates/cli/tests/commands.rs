@@ -3653,3 +3653,15 @@ fn an_image_of_ones_own_moves_to_a_new_tag_in_one_write_and_an_unknown_name_is_r
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A further account's plan, named by its provider's plans (a further Cloudflare account's, by Cloudflare's).
+#[test]
+fn a_further_accounts_plan_is_one_of_its_providers() {
+    let served = serve(|_| {});
+    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1, "routing": {}, "launchers": [], "accounts": [{ "name": "cf-two", "provider": "cloudflare", "cloud_id": "2" }], "runners": [{ "name": "cf-two", "account": "cf-two" }] }).to_string());
+    let home = common::signed_in(&served);
+    let o = superci(&home, &["accounts", "update", "cf-two", "--plan=workers-paid"]);
+    let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && said.contains("Workers Paid plan $5.00"), "{said}");
+    let _ = std::fs::remove_dir_all(&home);
+}
