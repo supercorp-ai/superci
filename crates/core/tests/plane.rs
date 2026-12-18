@@ -11733,7 +11733,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         every_job_that_ends_leaves_a_record_of_where_its_time_went,
         a_job_says_what_it_would_take_on_each_row_from_what_ended,
         a_route_with_auto_ranks_each_jobs_runners_and_says_why,
-        each_kind_of_row_says_its_machine_and_price
+        each_kind_of_row_says_its_machine_and_price,
+        auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
