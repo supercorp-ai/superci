@@ -378,6 +378,18 @@ pub fn amz_iso(ms: u64) -> String {
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
 pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 { cpu as f64 * aws_rate(Meter::Cpu, None, Per::Hour, at_ms) + ram_gb as f64 * aws_rate(Meter::MemoryGb, None, Per::Hour, at_ms) }
 
+/// A machine type's standard price per hour (Windows: its licence included), in a region, spot or on demand, when the
+/// provider file has one: a reading to start from where AWS cannot be asked, or no history says better. Spot
+/// prices are read from AWS when a machine is started; this is not that.
+pub fn listed_usd_per_hour(instance: &str, windows: bool, spot: bool, region: &str, at_ms: u64) -> Option<f64> {
+    let aws = crate::catalog::named("aws");
+    let id = if windows { format!("{instance}-windows") } else { instance.to_string() };
+    let m = aws.offering(&id)?;
+    let c = crate::catalog::Ctx { machine: Some(m), region: Some(region), capacity: Some(if spot { "spot" } else { "on-demand" }), ..Default::default() };
+    // (Only a row for this machine: the provider's general rows are for meters, not machines.)
+    aws.price(Meter::Machine, &c, at_ms).filter(|p| p.at.offering == Some(m.id)).map(|p| crate::catalog::usd(p.amount) / (p.per.ms().unwrap_or(3_600_000) as f64 / 3_600_000.0))
+}
+
 /// An AWS price for a meter (in a region, when it has one of its own) in dollars for each `per`, at a time
 /// (`providers/aws/provider.json`).
 pub fn aws_rate(meter: Meter, region: Option<&str>, per: Per, at_ms: u64) -> f64 {
@@ -1803,6 +1815,18 @@ mod faults;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The machines SuperCI's sums start from have their standard prices in us-east-1, on demand and spot (a reading
+    /// to fall back on), Windows with its licence; another region, or a machine with no row, has none.
+    #[test]
+    fn listed_machines_have_their_standard_prices() {
+        const T: u64 = 1_797_552_000_000;
+        assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", false, true, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", true, false, "us-east-1", T),
+            listed_usd_per_hour("g4dn.2xlarge", false, true, "us-east-1", T)], [Some(0.24344), Some(0.0723), Some(0.42744), Some(0.2467)]);
+        assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "eu-north-1", T), listed_usd_per_hour("m8g.large", true, false, "us-east-1", T), listed_usd_per_hour("x9.huge", false, false, "us-east-1", T)], [None, None, None]);
+        let spot = crate::catalog::named("aws").prices.iter().find(|p| p.at.capacity == Some("spot")).unwrap();
+        assert_eq!(spot.live, Some("aws-spot"));
+    }
 
     #[test]
     fn ec2_setup_info_uses_the_launch_region_and_never_crowds_out_the_runner() {

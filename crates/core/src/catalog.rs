@@ -58,7 +58,7 @@ pub enum Free { None, Minutes(u32), Plan(&'static [(&'static str, u32)]), PlanCr
 pub struct Where {
     pub offering: Option<&'static str>, pub os: Option<&'static str>, pub arch: Option<&'static str>, pub cpu: Option<u32>,
     pub region: Option<&'static str>, pub plan: Option<&'static str>, pub repos: Option<Repos>, pub gpu: Option<&'static str>, pub product: Option<&'static str>,
-    pub accounts_from_ms: Option<u64>, pub accounts_before_ms: Option<u64>,
+    pub capacity: Option<&'static str>, pub accounts_from_ms: Option<u64>, pub accounts_before_ms: Option<u64>,
 }
 
 /// What a price, rule or amount is asked for: a machine (at a size, for one with sizes to choose from), a region, the
@@ -67,7 +67,7 @@ pub struct Where {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ctx<'a> {
     pub machine: Option<&'a Machine>, pub cpu: Option<u32>, pub region: Option<&'a str>, pub plan: Option<&'a str>, pub repos: Option<Repos>,
-    pub gpu: Option<&'a str>, pub product: Option<&'a str>, pub account_from_ms: Option<u64>,
+    pub gpu: Option<&'a str>, pub product: Option<&'a str>, pub capacity: Option<&'a str>, pub account_from_ms: Option<u64>,
 }
 
 impl<'a> Ctx<'a> {
@@ -93,6 +93,7 @@ impl Where {
             && one(self.repos.is_some(), c.repos.is_some() && c.repos == self.repos, 1)
             && one(self.gpu.is_some(), c.gpu.or(m.and_then(|m| m.gpu)).is_some_and(|g| Some(g) == self.gpu), 1)
             && one(self.product.is_some(), c.product.is_some() && c.product == self.product, 1)
+            && one(self.capacity.is_some(), c.capacity.is_some() && c.capacity == self.capacity, 1)
             && one(self.accounts_from_ms.is_some(), c.account_from_ms.zip(self.accounts_from_ms).is_some_and(|(a, f)| a >= f), 1)
             && one(self.accounts_before_ms.is_some(), c.account_from_ms.zip(self.accounts_before_ms).is_some_and(|(a, b)| a < b), 1);
         ok.then_some(n)
@@ -305,7 +306,7 @@ impl Provider {
 
 /// Whole minutes, assumed where a provider says nothing (the build makes each say something).
 static ASSUMED: Billing = Billing {
-    at: Where { offering: None, os: None, arch: None, cpu: None, region: None, plan: None, repos: None, gpu: None, product: None, accounts_from_ms: None, accounts_before_ms: None },
+    at: Where { offering: None, os: None, arch: None, cpu: None, region: None, plan: None, repos: None, gpu: None, product: None, capacity: None, accounts_from_ms: None, accounts_before_ms: None },
     meter: None, increment_ms: 60_000, minimum_ms: 0, grace_ms: 0, scope: Scope::Job, boot_billed: None, waiting_billed: None, cancelled_billed: None, basis: Basis::Assumed, from_ms: 0, until_ms: None, source: "",
 };
 
@@ -323,7 +324,7 @@ impl Billing {
 mod tests {
     use super::*;
 
-    const W: Where = Where { offering: None, os: None, arch: None, cpu: None, region: None, plan: None, repos: None, gpu: None, product: None, accounts_from_ms: None, accounts_before_ms: None };
+    const W: Where = Where { offering: None, os: None, arch: None, cpu: None, region: None, plan: None, repos: None, gpu: None, product: None, capacity: None, accounts_from_ms: None, accounts_before_ms: None };
     const CAPS: Capabilities = Capabilities { nested_virt: None, docker: None, sudo: None, ipv6: None, fixed_outbound_address: None, macos: None, xcode: &[] };
     const M: Machine = Machine { id: "m", label: "m-2", aliases: &["m-old"], os: "linux", arch: "x64", ubuntu: "ubuntu24", cpu: 2, ram_gb: 8, sizes: Sizes::One, disk_gb: None, gpu: None,
         factor: 1.0, factor_per_cpu: false, caps: CAPS, public: None, by_label_only: false, from_ms: 0, until_ms: Some(1000) };
@@ -363,11 +364,11 @@ mod tests {
         assert_eq!(pick(rows[2..3].iter(), &m, 400), None);
         // Each thing a row can name.
         let fits = |w: Where, c: &Ctx| w.fit(c);
-        let full = Ctx { machine: Some(&ANY), cpu: Some(4), region: Some("eu"), plan: Some("team"), repos: Some(Repos::Public), gpu: None, product: Some("sandbox"), account_from_ms: Some(100) };
-        let all = Where { offering: Some("any"), os: Some("linux"), arch: Some("x64"), cpu: Some(4), region: Some("eu"), plan: Some("team"), repos: Some(Repos::Public), gpu: Some("t4"), product: Some("sandbox"), accounts_from_ms: Some(100), accounts_before_ms: Some(101) };
-        assert_eq!(fits(all, &full), Some(26));
+        let full = Ctx { machine: Some(&ANY), cpu: Some(4), region: Some("eu"), plan: Some("team"), repos: Some(Repos::Public), gpu: None, product: Some("sandbox"), capacity: Some("spot"), account_from_ms: Some(100) };
+        let all = Where { offering: Some("any"), os: Some("linux"), arch: Some("x64"), cpu: Some(4), region: Some("eu"), plan: Some("team"), repos: Some(Repos::Public), gpu: Some("t4"), product: Some("sandbox"), capacity: Some("spot"), accounts_from_ms: Some(100), accounts_before_ms: Some(101) };
+        assert_eq!(fits(all, &full), Some(27));
         for w in [Where { offering: Some("m"), ..W }, Where { os: Some("macos"), ..W }, Where { arch: Some("arm64"), ..W }, Where { cpu: Some(8), ..W }, Where { region: Some("us"), ..W },
-            Where { plan: Some("free"), ..W }, Where { repos: Some(Repos::Private), ..W }, Where { gpu: Some("h100"), ..W }, Where { product: Some("functions"), ..W },
+            Where { plan: Some("free"), ..W }, Where { repos: Some(Repos::Private), ..W }, Where { gpu: Some("h100"), ..W }, Where { product: Some("functions"), ..W }, Where { capacity: Some("on-demand"), ..W },
             Where { accounts_from_ms: Some(101), ..W }, Where { accounts_before_ms: Some(100), ..W }] {
             assert_eq!(fits(w, &full), None, "{w:?}");
             assert_eq!(fits(w, &Ctx::default()), None, "{w:?}");

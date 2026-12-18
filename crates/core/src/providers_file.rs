@@ -27,6 +27,7 @@ pub const RESETS: [&str; 3] = ["month", "billing-cycle", "never"];
 pub const HOLDERS: [&str; 2] = ["organization", "account"];
 pub const BASES: [&str; 3] = ["stated", "assumed", "measured"];
 pub const SCOPES: [&str; 2] = ["job", "machine"];
+pub const CAPACITIES: [&str; 2] = ["spot", "on-demand"];
 pub const REPOS: [&str; 2] = ["public", "private"];
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -140,6 +141,8 @@ pub struct Where {
     #[serde(default)] pub repos: Option<String>,
     #[serde(default)] pub gpu: Option<String>,
     #[serde(default)] pub product: Option<String>,
+    /// Spot or on-demand capacity (a cloud's machines).
+    #[serde(default)] pub capacity: Option<String>,
     #[serde(default)] pub accounts_from: Option<String>,
     #[serde(default)] pub accounts_before: Option<String>,
 }
@@ -364,6 +367,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if let Some(x) = &w.os { one_of("where: os", x, &OSES)? }
         if let Some(x) = &w.arch { one_of("where: arch", x, &ARCHES)? }
         if let Some(x) = &w.repos { one_of("where: repos", x, &REPOS)? }
+        if let Some(x) = &w.capacity { one_of("where: capacity", x, &CAPACITIES)? }
         if let Some(r) = &w.region { if !regions.contains(r.as_str()) { return Err(format!("where: region {r:?} is none of its regions")) } }
         for d in [&w.accounts_from, &w.accounts_before].into_iter().flatten() { day_ms(d)?; }
         Ok(())
@@ -378,9 +382,10 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         source(&p.source).map_err(on)?;
         let (from, _) = days(&p.from, &p.until).map_err(on)?;
         match (&p.amount, &p.live) {
-            (Some(a), None) => { nano(a).map_err(on)?; }
+            // (Live with an amount: the amount when it cannot be read.)
+            (Some(a), _) => { nano(a).map_err(on)?; }
             (None, Some(_)) => {}
-            _ => return Err(on("an amount, or live: where it is read when needed".into())),
+            (None, None) => return Err(on("an amount, or live: where it is read when needed".into())),
         }
         if let Some(c) = &p.currency { if c != "USD" && !currencies.contains(c) { return Err(on(format!("currency {c} has no rate in currencies.json"))) } }
         if !seen.insert((format!("{:?}", p.at), p.meter.clone(), p.per.clone(), from)) { return Err(on("another row for the same from the same day".into())) }
@@ -470,9 +475,9 @@ fn camel(x: &str) -> String { x.split(['_', '-']).map(|w| { let mut c = w.chars(
 fn list<T>(xs: &[T], f: impl Fn(&T) -> String) -> String { xs.iter().map(f).collect::<Vec<_>>().join(", ") }
 
 fn where_rust(w: &Where) -> String {
-    format!("Where {{ offering: {}, os: {}, arch: {}, cpu: {}, region: {}, plan: {}, repos: {}, gpu: {}, product: {}, accounts_from_ms: {}, accounts_before_ms: {} }}",
+    format!("Where {{ offering: {}, os: {}, arch: {}, cpu: {}, region: {}, plan: {}, repos: {}, gpu: {}, product: {}, capacity: {}, accounts_from_ms: {}, accounts_before_ms: {} }}",
         opt(&w.offering), opt(&w.os), opt(&w.arch), opt_n(w.cpu), opt(&w.region), opt(&w.plan), opt_n(w.repos.as_deref().map(|r| format!("Repos::{}", camel(r)))),
-        opt(&w.gpu), opt(&w.product), day(&w.accounts_from), day(&w.accounts_before))
+        opt(&w.gpu), opt(&w.product), opt(&w.capacity), day(&w.accounts_from), day(&w.accounts_before))
 }
 
 /// The providers as Rust: `RUNNER_SERVICES`, `OTHERS` and `CURRENCIES`, statics of `catalog`'s types. Logos are taken
@@ -669,7 +674,7 @@ mod tests {
             (Box::new(|f| f["prices"][0]["source"] = json!("nowhere")), "is none of its sources"),
             (Box::new(|f| f["prices"][0]["from"] = json!("then")), "is not a day"),
             (Box::new(|f| f["prices"][0]["amount"] = json!("cheap")), "not a decimal"),
-            (Box::new(|f| f["prices"][0]["live"] = json!("api")), "an amount, or live"),
+            (Box::new(|f| f["prices"][2]["where"]["capacity"] = json!("reserved")), "where: capacity"),
             (Box::new(|f| { f["prices"][2].as_object_mut().unwrap().remove("live"); }), "an amount, or live"),
             (Box::new(|f| f["prices"][1]["currency"] = json!("GBP")), "currency GBP"),
             (Box::new(|f| { let p = f["prices"][0].clone(); f["prices"].as_array_mut().unwrap().push(p); }), "the same day"),

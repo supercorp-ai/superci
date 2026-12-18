@@ -225,6 +225,13 @@
         "accounts_before": {
           "$ref": "#/$defs/day",
           "description": "Accounts made before this day."
+        },
+        "capacity": {
+          "enum": [
+            "spot",
+            "on-demand"
+          ],
+          "description": "Spot or on-demand capacity (a cloud's machines)."
         }
       }
     },
@@ -471,7 +478,7 @@
         },
         "live": {
           "type": "string",
-          "description": "Instead of an amount: read from the provider when needed."
+          "description": "Read from the provider when needed; with an amount, the amount is what to start from when it cannot be read."
         },
         "where": {
           "$ref": "#/$defs/where"

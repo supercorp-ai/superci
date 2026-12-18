@@ -4,7 +4,7 @@
   "name": "AWS",
   "type": "cloud",
   "website": "https://aws.amazon.com",
-  "notes": "Spot prices are read from AWS when a machine is started, and disk prices from its Price List when it can be read (gp3_* when not); on-demand is estimated from size.",
+  "notes": "Spot prices are read from AWS when a machine is started (the rows here are a reading to start from, when they cannot be), and disk prices from its Price List when it can be read (gp3 when not). Machines it has no row for are estimated from their CPUs and memory.",
   "regions": [
     {
       "id": "us-east-1",
@@ -75,7 +75,7 @@
   "sources": {
     "on-demand-prices-and-billing": {
       "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
-      "read_on": "2026-10-12"
+      "read_on": "2026-12-18"
     },
     "disk": {
       "url": "https://aws.amazon.com/ebs/pricing/",
@@ -84,10 +84,570 @@
     "public-ipv4-addresses-and-data-sent": {
       "url": "https://aws.amazon.com/vpc/pricing/",
       "read_on": "2026-10-12"
+    },
+    "on-demand-price-list": {
+      "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "read_on": "2026-12-18",
+      "quote": "US East (N. Virginia), Linux and Windows, as its price list published 2026-12-17"
+    },
+    "spot-prices": {
+      "url": "https://aws.amazon.com/ec2/spot/pricing/",
+      "read_on": "2026-10-12"
     }
   },
-  "offerings": [],
+  "offerings": [
+    {
+      "id": "m8a.large",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8a.large-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included."
+    },
+    {
+      "id": "m8a.xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8a.xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included."
+    },
+    {
+      "id": "m8a.2xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8a.2xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included."
+    },
+    {
+      "id": "m8a.4xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8a.4xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included."
+    },
+    {
+      "id": "m8a.8xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8a.8xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included."
+    },
+    {
+      "id": "m8g.large",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.2xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.4xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.8xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "g4dn.2xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "gpu": "t4",
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    }
+  ],
   "prices": [
+    {
+      "where": {
+        "offering": "m8a.large",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.12172",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.large",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0371",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.large-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.21372",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.large-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1042",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.24344",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0723",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.42744",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.2083",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.48688",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1663",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.85488",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.4167",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.97376",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.3386",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.70976",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.8334",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.94752",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.5978",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "3.41952",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.6668",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.large",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.08976",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.large",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0344",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.17952",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.074",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.2xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.35904",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.2xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1088",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.4xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.71808",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.4xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.2651",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.8xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.43616",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.8xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.5316",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "g4dn.2xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.752",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "g4dn.2xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.2467",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
     {
       "meter": "cpu",
       "per": "hour",

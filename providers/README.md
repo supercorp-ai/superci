@@ -19,12 +19,12 @@ may hold; editors check against it.
   Docker, sudo, IPv6, a fixed outbound address, macOS and Xcode versions.
 - `prices`, `billing`, `free`, `limits`: dated rows. Each holds from its `from` day until its `until`, or until a
   later row takes over. A row's `where` says what it is for: an offering, an OS, arch or size, a region, a plan,
-  public or private repositories, a GPU, a product, accounts made before or after a day. The row naming the most of
+  public or private repositories, a GPU, a product, spot or on-demand capacity, accounts made before or after a day. The row naming the most of
   what is asked wins; a row naming an offering wins over one naming its size.
 - A price is for a `meter` (`machine`, `unit`, `cpu`, `core`, `memory_gb`, `memory_gib`, `disk_gb`, `gpu`,
   `ipv4`, `data_sent_gb`) and a `per` (`each`, `second`, `minute`, `hour`, `month`). It is an exact decimal in US
   dollars, or in another `currency` with its rates in [`currencies.json`](currencies.json), or `live`: read from
-  the provider when needed.
+  the provider when needed (with an amount beside it to start from when it cannot be).
 - `billing`: how time is rounded: up to whole `increment_seconds`, at least `minimum_seconds`, the first
   `grace_seconds` past an increment not counted; whether the provider says so (`stated`), it is `assumed` (whole
   minutes, the most any bills) or a bill showed it (`measured`).
