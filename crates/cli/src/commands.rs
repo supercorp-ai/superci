@@ -1149,11 +1149,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 let name = superci_core::catalog::plan(&provider_word(&seen, account), plan).map_or("no plan said", |p| p.name);
                 apply!(d, args, format!("note {account}'s plan: {name}"), "/routing", &[field("action", "account_plan"), field("account", account), field("plan", plan)]);
                 if !["monthly-usd", "daily-usd", "aws-budget"].iter().any(|f| args.has(f)) {
-                    let v = view(&mut d)?;
+                    // (Read again for its plan as kept; what was read before, if it could not be: it was read once already.)
+                    let v = view(&mut d).unwrap_or(seen);
                     return Ok(Done { said: vec![bill_line(&v, account)], data: json!({ "ok": true, "cloud": account, "plan": v.routing().account_plan.get(account) }) })
                 }
             }
-            let seen = if args.has("plan") { view(&mut d)? } else { seen };
+            let seen = if args.has("plan") { view(&mut d).unwrap_or(seen) } else { seen };
             let now = seen.routing();
             let month = if free { String::new() } else { given_dollars(args, "monthly-usd", now.account_usd.get(account).copied())? };
             let day = given_dollars(args, "daily-usd", now.account_daily_usd.get(account).copied())?;

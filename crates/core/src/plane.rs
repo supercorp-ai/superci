@@ -3578,10 +3578,9 @@ impl<'a> ControlPlane<'a> {
         let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
         let predicted = if why.is_some() { crate::estimate::predicted(&rows, &estimates) } else { BTreeMap::new() };
         let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
-        let ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
         // (Those that failed it before last, each part in its rank.)
-        let (fresh, failed): (Vec<T>, Vec<T>) = ranked.into_iter().partition(|p| !j.failed_at.iter().any(|f| f == row(p)));
-        (fresh.into_iter().chain(failed).collect(), why, predicted)
+        let (fresh, failed): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|i| !j.failed_at.contains(&rows[*i]));
+        (fresh.into_iter().chain(failed).filter_map(|i| each[i].take()).collect(), why, predicted)
     }
 
     /// What each computer row's room is worth to `j`'s run (see `estimate::busy_minutes`): its jobs not queued yet, as its
