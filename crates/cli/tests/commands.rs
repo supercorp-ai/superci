@@ -253,6 +253,13 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     ok(&["queues", "update", "standard", "--default"]);
     // Already the default, with a change: the change alone.
     assert_eq!(ok(&["queues", "update", "standard", "--default", "--max-jobs=9"])["queue"]["max_jobs"], 9);
+    // Auto, at a minute's price; 0 the cheapest; back to the order, its price cleared.
+    let auto = ok(&["queues", "update", "standard", "--placement=auto", "--minute-usd=0.1"]);
+    assert_eq!((auto["queue"]["placement"].as_str(), auto["queue"]["minute_usd"].as_f64()), (Some("auto"), Some(0.1)), "{auto}");
+    assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "standard"]).stdout).contains("Placement: auto, where a job would come to least in money and minutes, a minute at $0.10."));
+    assert_eq!(ok(&["queues", "update", "standard", "--minute-usd=0"])["queue"]["minute_usd"].as_f64(), Some(0.0));
+    let order = ok(&["queues", "update", "standard", "--placement=order", "--minute-usd=none"]);
+    assert!(order["queue"]["placement"].is_null() && order["queue"]["minute_usd"].is_null(), "{order}");
     assert_eq!(ok(&["queues", "delete", "release", "--confirm"])["deleted"], "release");
     assert_eq!(names(&ok(&["queues", "list"])), vec!["standard".to_string()]);
     // Refused before anything is written.
@@ -264,6 +271,9 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
         (&["queues", "update", "standard"][..], "Say what to change"),
         (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
         (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),
+        (&["queues", "update", "standard", "--placement=fast"][..], "--placement is order or auto"),
+        (&["queues", "update", "standard", "--minute-usd=-1"][..], "--minute-usd is dollars a minute of waiting is worth"),
+        (&["queues", "update", "standard", "--minute-usd=inf"][..], "--minute-usd is dollars a minute of waiting is worth"),
         (&["queues", "delete", "standard"][..], "Add --confirm"),
         (&["queues", "retrieve"][..], "Say which: `superci queues retrieve standard`"),
         (&["queues", "update"][..], "Say which: `superci queues update release`"),

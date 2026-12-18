@@ -200,6 +200,14 @@ pub async fn seen(store: &dyn Store, job: &str, rows: &[Row], peak_mb: Option<u6
     Ok(Seen { job: mine, pairs, waits, peak_mb })
 }
 
+/// A place the job ran on that is no row of its queue now (GitHub's runners, before it moved): as a row, when it is a
+/// runner service's with a Linux machine of its CPUs in `arch`.
+fn elsewhere(p: &Place, arch: &str) -> Option<Row> {
+    let v = crate::vendors::vendor(&p.row)?;
+    let m = v.machines.iter().find(|m| m.cpu == p.cpu && m.arch == arch && m.os == "linux")?;
+    Some(Row { place: p.clone(), name: v.name.into(), provider: Some(v.word.into()), arch: arch.into(), ram_gb: m.ram_gb, cost: Cost::Unknown })
+}
+
 fn round_ms(s: f64) -> u64 { (s * 1000.0).round() as u64 }
 fn times(x: f64) -> String { if x >= 1.0 { format!("{x:.1}× faster") } else { format!("{:.1}× slower", 1.0 / x) } }
 fn runs(n: u32) -> String { if n == 1 { "1 run".into() } else { format!("{n} runs") } }
@@ -211,10 +219,11 @@ pub fn estimate(rows: &[Row], seen: &Seen, at_ms: u64) -> Vec<Estimate> {
 
 fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> Estimate {
     let own = seen.job.iter().find(|(p, _)| *p == r.place).map(|(_, s)| s).filter(|s| s.n > 0);
-    let name_of = |p: &Place| rows.iter().find(|x| x.place == *p).map_or_else(|| p.row.clone(), |x| x.name.clone());
+    let name_of = |p: &Place| rows.iter().find(|x| x.place == *p).map(|x| x.name.clone()).or_else(|| crate::vendors::vendor(&p.row).map(|v| v.name.to_string())).unwrap_or_else(|| p.row.clone());
     // (From each other row this job ran on: its time there, carried here by what is known of the two rows.)
     let carried = seen.job.iter().filter(|(p, s)| *p != r.place && s.n > 0).filter_map(|(p, s)| {
-        let there = rows.iter().find(|x| x.place == *p);
+        let there = rows.iter().find(|x| x.place == *p).cloned().or_else(|| elsewhere(p, &r.arch));
+        let there = there.as_ref();
         let pair = seen.pairs.iter().find(|(a, b, x)| *a == r.place && b == p && x.n >= PAIR_TRUSTED).map(|t| &t.2);
         if let Some(x) = pair {
             // (Log time here = log time there + log(here/there).)
@@ -261,6 +270,46 @@ fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> 
         fits: needs_gb.map(|g| g <= r.ram_gb as f64), needs_gb, failed, sure, why,
     }
 }
+
+/// Auto's price of a minute of waiting when its queue sets none (dollars): leaning cheaper.
+pub const MINUTE_USD: f64 = 0.05;
+
+/// The 80th percentile of a log-normal time against its median, in standard deviations.
+const P80: f64 = 0.8416;
+
+/// What a row would come to in all for Auto (dollars): its machine's cost, and the minutes until the job would end there
+/// (to start, then its 80th-percentile time) at `minute_usd` each, the share of its runs there that failed run again.
+/// None when its price or its time there is not known, or the job's memory would not fit.
+pub fn in_all(e: &Estimate, minute_usd: f64) -> Option<f64> {
+    let (usd, run) = (e.usd?, e.run_ms? as f64);
+    if e.fits == Some(false) { return None }
+    let p80 = e.high_ms.map_or(run, |h| run * (h as f64 / run.max(1.0)).powf(P80));
+    let failed = e.failed.map_or(0.0, |(f, n)| f as f64 / n.max(1) as f64);
+    Some((usd + minute_usd * (e.start_ms.unwrap_or(0) as f64 + p80) / 60_000.0) * (1.0 + failed))
+}
+
+/// Auto's order of `rows` (row words, in the queue's order): those whose sum is known, least first, then the rest as
+/// they were. With fewer than two known, the order as it is (nothing to weigh). And why, said in a line.
+pub fn ranked(rows: &[String], estimates: &[Estimate], minute_usd: f64) -> (Vec<usize>, Option<String>) {
+    let of = |row: &String| estimates.iter().find(|e| &e.row == row);
+    let sums: Vec<Option<f64>> = rows.iter().map(|r| of(r).and_then(|e| in_all(e, minute_usd))).collect();
+    let mut known: Vec<usize> = (0..rows.len()).filter(|i| sums[*i].is_some()).collect();
+    if known.len() < 2 { return ((0..rows.len()).collect(), None) }
+    known.sort_by(|a, b| sums[*a].partial_cmp(&sums[*b]).unwrap_or(std::cmp::Ordering::Equal));
+    let order: Vec<usize> = known.iter().copied().chain((0..rows.len()).filter(|i| sums[*i].is_none())).collect();
+    let said = |i: usize| {
+        let e = of(&rows[i]).expect("known");
+        let usd = e.usd.unwrap_or(0.0);
+        format!("{} · {} CPU ({}, {})", e.name, e.cpu, minutes(e.start_ms.unwrap_or(0) + e.run_ms.unwrap_or(0)), if usd == 0.0 { "free".into() } else { money(usd) })
+    };
+    let (first, next) = (known[0], known[1]);
+    let more = sums[next].unwrap_or(0.0) - sums[first].unwrap_or(0.0);
+    let why = format!("Auto: {} before {}, {} more in all at {} a minute", said(first), said(next), money(more), money(minute_usd));
+    (order, Some(why))
+}
+
+fn money(usd: f64) -> String { if usd >= 0.01 || usd == 0.0 { format!("${usd:.2}") } else { format!("${usd:.3}") } }
+fn minutes(ms: u64) -> String { let s = (ms + 500) / 1000; if s < 60 { format!("{s} s") } else { format!("{}m {:02}s", s / 60, s % 60) } }
 
 #[cfg(test)]
 mod tests {
@@ -341,5 +390,34 @@ mod tests {
         let (v, m) = crate::vendors::of_label("blacksmith-4vcpu-ubuntu-2404").unwrap();
         let svc = Cost::Service(v, m);
         assert_eq!((svc.usd(61_000, at), svc.per_minute(at)), (Some(v.usd(m, 61_000, at)), Some(v.usd_min(m, at))));
+    }
+
+    #[test]
+    fn auto_weighs_money_against_minutes_at_their_price() {
+        let e = |row: &str, usd: Option<f64>, run: Option<u64>, high: Option<u64>, start: Option<u64>| Estimate {
+            row: row.into(), name: row.to_uppercase(), cpu: 4, run_ms: run, low_ms: None, high_ms: high, start_ms: start, usd, usd_per_minute: None,
+            fits: Some(true), needs_gb: None, failed: None, sure: Sure::Some, why: String::new() };
+        // Free and slow, against 2 minutes sooner for 3 cents.
+        let (slow, fast) = (e("github", Some(0.0), Some(300_000), None, Some(5_000)), e("blacksmith", Some(0.03), Some(180_000), None, Some(1_000)));
+        assert!((in_all(&slow, 0.05).unwrap() - 0.05 * 305.0 / 60.0).abs() < 1e-12);
+        let rows = ["github".to_string(), "blacksmith".to_string(), "mac".to_string()];
+        let (order, why) = ranked(&rows, &[slow.clone(), fast.clone()], 0.05);
+        assert_eq!(order, [1, 0, 2]);
+        assert_eq!(why.as_deref(), Some("Auto: BLACKSMITH · 4 CPU (3m 01s, $0.03) before GITHUB · 4 CPU (5m 05s, free), $0.07 more in all at $0.05 a minute"));
+        // (At a cent a minute, free wins; at nothing, the cheapest.)
+        assert_eq!(ranked(&rows, &[slow.clone(), fast.clone()], 0.01).0, [0, 1, 2]);
+        assert_eq!(ranked(&rows, &[slow.clone(), fast.clone()], 0.0).0, [0, 1, 2]);
+        // The slow runs count: an 80th percentile past the median, and failures run again.
+        let spread = e("x", Some(0.0), Some(60_000), Some(120_000), None);
+        assert!((in_all(&spread, 1.0).unwrap() - 2f64.powf(P80)).abs() < 1e-9);
+        let failing = Estimate { failed: Some((1, 4)), ..e("x", Some(0.1), Some(60_000), None, None) };
+        assert!((in_all(&failing, 0.0).unwrap() - 0.125).abs() < 1e-12);
+        // Unknown: no price, no time, or memory that would not fit; with fewer than two known, the order as it is.
+        assert_eq!(in_all(&e("x", None, Some(1), None, None), 1.0), None);
+        assert_eq!(in_all(&e("x", Some(0.0), None, None, None), 1.0), None);
+        assert_eq!(in_all(&Estimate { fits: Some(false), ..slow.clone() }, 1.0), None);
+        assert_eq!(ranked(&rows, &[fast.clone()], 0.05), (vec![0, 1, 2], None));
+        assert_eq!(ranked(&rows, &[], 0.05), (vec![0, 1, 2], None));
+        assert_eq!((money(0.0), money(0.004), minutes(59_400), minutes(61_000)), ("$0.00".into(), "$0.004".into(), "59 s".into(), "1m 01s".into()));
     }
 }

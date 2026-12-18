@@ -1326,6 +1326,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     for (fields, shown) in [
         (vec![("part", "machine"), ("cpu", "2"), ("ram", "8")], "2 CPU"),
         (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "$0.00 of $20.00 today · 2 at once · up to 30 minutes a job"),
+        (vec![("part", "placement"), ("placement", "auto"), ("minute_usd", "0.1")], "Auto: least money and minutes, a minute at $0.10"),
+        (vec![("part", "placement"), ("placement", "order"), ("minute_usd", "")], "The order: the first runner with room"),
         (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("pins", "acme/eu-*")], "branches main, release/* · tags v* · events push · forks' pull requests refused · pinned here: acme/eu-*"),
     ] {
         let mut all = vec![("action", "update"), ("name", "release")];
@@ -1347,6 +1349,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "0")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_cpu", "x")], "max_cpu is a whole number above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "-1")], "That price is not understood"),
+        (vec![("action", "update"), ("name", "release"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "inf")], "That price is not understood"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_minutes", "0")], "max_minutes is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "nowhere")], "release: no runner called nowhere"),
         (vec![("action", "update"), ("name", "release"), ("part", "colour")], "Say what to change"),

@@ -282,6 +282,15 @@ impl<'a> ControlPlane<'a> {
             let Some(l) = each.next() else { break };
             if !bases.contains_key(&l.label) { let b = self.route_base(&l.label, run, outside.as_deref()).await; bases.insert(l.label.clone(), b); }
             let base = &bases[&l.label];
+            // (Auto, in its queue: its rows ranked for this job, by its key as its name.)
+            let (auto, said) = match base {
+                // (Its queue read as `route_base` read it: there is one.)
+                Base::Places(spec, places) => {
+                    let (queue, job) = (self.config.queue_for(spec.queue.as_deref()).unwrap_or_default(), Job { label: l.label.clone(), name: l.job.clone(), ..run.clone() });
+                    self.auto_order(&queue, &job, places.iter().collect(), |(row, _)| row.as_str()).await
+                }
+                _ => (vec![], None),
+            };
             let (mut legs, mut why) = (vec![], None);
             let mut legs_left = 0..l.count.unwrap_or(1);
             loop {
@@ -289,8 +298,8 @@ impl<'a> ControlPlane<'a> {
                 let to = match base {
                     Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None) }
                     Base::Given(label, place, note) => (label.clone(), place.clone(), note.clone()),
-                    Base::Places(spec, places) => match self.route_pick(&l.label, spec, places, run, &mut room).await {
-                        Ok((label, place, note)) => (label, Some(place), note),
+                    Base::Places(spec, _) => match self.route_pick(&l.label, spec, &auto, run, &mut room).await {
+                        Ok((label, place, note)) => (label, Some(place), Some([said.clone(), note].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty())),
                         Err(w) => { why.get_or_insert(w); (l.label.clone(), None, None) }
                     },
                 };
@@ -332,7 +341,7 @@ impl<'a> ControlPlane<'a> {
 
     /// The row one job takes, the first in order with room for it now, counting what the route gave the jobs before
     /// it: its label, the row, and a note of the rows full. With every row full, it waits at the first.
-    async fn route_pick(&self, asked: &str, spec: &Spec, places: &[(String, Runner)], run: &Job, room: &mut Room) -> std::result::Result<(String, String, Option<String>), String> {
+    async fn route_pick(&self, asked: &str, spec: &Spec, places: &[&(String, Runner)], run: &Job, room: &mut Room) -> std::result::Result<(String, String, Option<String>), String> {
         let (repo, public) = (run.repo.as_str(), run.public);
         // (A public repository not allowed on your own machines: only a runner service's row can take it.)
         let refused = public && !self.config.routing.allows_public(repo);

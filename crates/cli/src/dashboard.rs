@@ -977,7 +977,9 @@ pub fn choice_said(j: &serde_json::Value) -> Option<String> {
     let kinds = passed_over(j);
     let first = match kinds.as_slice() { [] => j["computer_note"].as_str().map(str::to_owned), [one] => Some(format!("Not the first choice: AWS had no spot {one}")), [most @ .., last] => Some(format!("Not the first choice: AWS had no spot {} or {last}", most.join(", "))) };
     // (And the runner services it passed over as it names SuperCI's label itself, first.)
-    match (j["route_note"].as_str(), first) { (Some(r), Some(f)) => Some(format!("{r}. {f}")), (Some(r), None) => Some(r.to_string()), (None, f) => f }
+    let first = match (j["route_note"].as_str(), first) { (Some(r), Some(f)) => Some(format!("{r}. {f}")), (Some(r), None) => Some(r.to_string()), (None, f) => f };
+    // (And Auto's choice, last.)
+    match (first, j["auto_note"].as_str()) { (Some(f), Some(a)) => Some(format!("{f}. {a}")), (f, a) => f.or(a.map(str::to_owned)) }
 }
 
 /// How a job's start went, step by step (see `Job::asks` and `MachineStart` in the control plane): from GitHub
@@ -4223,6 +4225,11 @@ impl Dashboard {
                         let got = (|| Ok::<_, String>((number("max_cpu")?, number("max_minutes")?, number("max_jobs")?, money("monthly_usd")?, money("daily_usd")?)))();
                         match got { Ok(l) => (q.max_cpu, q.max_minutes, q.max_jobs, q.monthly_usd, q.daily_usd) = l, Err(e) => return Ok(message(400, "That limit is not understood", &esc(&e))) }
                     }
+                    "placement" => {
+                        q.placement = (field("placement") == "auto").then(|| "auto".to_string());
+                        let v = field("minute_usd");
+                        q.minute_usd = if v.trim().is_empty() { None } else { match v.trim().parse::<f64>() { Ok(n) if n >= 0.0 && n.is_finite() => Some(n), _ => return Ok(message(400, "That price is not understood", "Dollars a minute of waiting is worth: 0.05, or 0 for the cheapest.")) } };
+                    }
                     "allow" => {
                         (q.allow.repos, q.allow.branches, q.allow.tags, q.allow.events, q.allow.workflows, q.pins) = (list("repos"), list("branches"), list("tags"), list("events"), list("workflows"), list("pins"));
                         q.allow.forks = field("forks") == "allow";
@@ -5407,6 +5414,11 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
         number("monthly_usd", "Monthly", money(q.monthly_usd), "At it none of its jobs starts.", true), number("daily_usd", "Daily", money(q.daily_usd), "Nor one that could cost more than is left of the day.", true),
         number("max_jobs", "Jobs at once", q.max_jobs.map(|n| n.to_string()), "The next waits.", false), number("max_cpu", "Largest machine (CPUs)", q.max_cpu.map(|n| n.to_string()), "Empty: the CI's.", false),
         number("max_minutes", "Longest job (minutes)", q.max_minutes.map(|n| n.to_string()), "Empty: the CI's.", false)));
+    // How its jobs pick a runner: the order, or Auto.
+    let minute = q.minute_usd.unwrap_or(superci_core::estimate::MINUTE_USD);
+    let placed_said = match q.auto() { Some(m) => format!("Auto: least money and minutes, a minute at {}", superci_core::plane::dollars(m)), None => "The order: the first runner with room".into() };
+    let placement = section("placement", "Placement", &esc(&placed_said), format!(r#"<div class="field"><span>Runner</span><span class="seg-any"><label><input type="radio" name="placement" value="order"{}> Follow the order</label><label><input type="radio" name="placement" value="auto"{}> Auto</label></span><small>Auto: of the runners its order allows, the one where a job would come to least, its machine's cost and the minutes it waits for it. Each job says why.</small></div><label class="field"><span>A minute of waiting is worth</span><span class="money">$<input type="number" name="minute_usd" min="0" step="0.01" value="{}"></span><small>0 for the cheapest, whatever the wait.</small></label>"#,
+        if q.auto().is_none() { " checked" } else { "" }, if q.auto().is_some() { " checked" } else { "" }, minute));
     // Who may use it: each rule any, or only the values chosen.
     let a = &q.allow;
     let mut who = vec![];
@@ -5441,7 +5453,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let latest = if jobs.is_empty() { format!(r#"<p class="note">None of its jobs among the latest. A label names it with {named}.</p>"#) } else { job_table(&jobs) };
     let all = format!(r#"<a class="chip" href="/?p=jobs&filter=queue%3A{}">All its jobs</a>"#, esc(&names.join(",")));
     // Its name as the page's title (renamed from the pencil beside it), what it takes and its label under it.
-    format!(r#"<div class="crumb">{}</div><div class="bar q-bar"><h1 class="page-title">{qn}</h1>{pencil}{}<span class="pick-end">{make_default}</span></div><div class="q-sub"><span class="note">{whom}{was}</span>{copy}</div>{note}<div class="cards">{runners}<section class="card" id="queue"><div class="card-head"><h2>Rules and limits</h2></div><div class="qsecs">{who}{limits}{machine}{delete}</div></section><section class="card" id="queue-jobs"><div class="card-head"><h2>Latest jobs</h2>{all}</div>{latest}</section></div>{rename}"#,
+    format!(r#"<div class="crumb">{}</div><div class="bar q-bar"><h1 class="page-title">{qn}</h1>{pencil}{}<span class="pick-end">{make_default}</span></div><div class="q-sub"><span class="note">{whom}{was}</span>{copy}</div>{note}<div class="cards">{runners}<section class="card" id="queue"><div class="card-head"><h2>Rules and limits</h2></div><div class="qsecs">{who}{limits}{placement}{machine}{delete}</div></section><section class="card" id="queue-jobs"><div class="card-head"><h2>Latest jobs</h2>{all}</div>{latest}</section></div>{rename}"#,
         back, if is_default { pill("good", "default") } else { String::new() })
 }
 
@@ -8030,6 +8042,7 @@ fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Val
         chips.push(if said.chars().count() > 28 { format!("{}…", said.chars().take(27).collect::<String>()) } else { said });
     }
     if a.forks && [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|l| !l.is_empty()) { chips.push("forks too".into()) }
+    if q.auto().is_some() { chips.push("auto".into()) }
     if let Some(n) = q.monthly_usd { chips.push(format!("{}/month", superci_core::plane::dollars(n))) }
     if let Some(n) = q.daily_usd { chips.push(format!("{}/day", superci_core::plane::dollars(n))) }
     if let Some(n) = q.max_jobs { chips.push(format!("{n} at once")) }
@@ -12471,6 +12484,9 @@ mod rest_tests {
         // (Runner services passed over for want of a route: said first, with what else it passed over.)
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: it takes a job through a route job", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a route job. No computer had room"));
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));
+        // (Auto's choice, last, or alone.)
+        assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room", "auto_note": "Auto: AWS first" })).as_deref(), Some("No computer had room. Auto: AWS first"));
+        assert_eq!(choice_said(&serde_json::json!({ "auto_note": "Auto: AWS first" })).as_deref(), Some("Auto: AWS first"));
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "computers", "machine_type": "4cpu-8gb", "computer": "build-box" })).1, "4 CPU · 8 GB · on build-box");
         assert_eq!((container_gb("4cpu-12gb"), container_gb("4cpu-12tb"), container_gb("basic")), (12.0, 0.0, 0.0));
         // A key's end, from a name that has none.
@@ -13133,7 +13149,8 @@ mod rest_tests {
         let raw = html("release", None);
         assert!(release.contains("Make default") && release.contains("Delete") && release.contains("Limits$12.25 of $200.00 this month · $0.00 of $20.50 today · 2 at once · up to 16 CPUs · up to 30 minutes a job")
             && release.contains("branches main · events push, merge_group, deployment · forks' pull requests allowed · pinned here: acme/eu-*") && release.contains("merge_group runs test code not merged yet.") && release.contains("Release"), "{release}");
-        assert!(raw.matches(r#"<details class="qsec""#).count() == 3 && raw.matches(r#"onsubmit="superciQueueSave(this)""#).count() == 3 && raw.contains(r#"value="20.50""#) && raw.contains(r#"value="200""#), "{raw}");
+        assert!(release.contains("PlacementThe order: the first runner with room") && raw.contains(r#"<input type="radio" name="placement" value="order" checked>"#) && raw.contains(r#"name="minute_usd" min="0" step="0.01" value="0.05""#), "{raw}");
+        assert!(raw.matches(r#"<details class="qsec""#).count() == 4 && raw.matches(r#"onsubmit="superciQueueSave(this)""#).count() == 4 && raw.contains(r#"value="20.50""#) && raw.contains(r#"value="200""#), "{raw}");
         assert!(raw.contains(r#"<option value="8" selected>8</option>"#) && raw.contains(r#"<option value="arm64" selected>arm64</option>"#) && raw.contains(r#"<input type="checkbox" name="nospot" checked>"#)
             && raw.contains(r#"<input type="hidden" name="family" value="m8g">"#) && raw.contains(r#"<option value="eu-north-1" selected>Europe (Stockholm) (eu-north-1)</option>"#) && raw.contains(r#"<option value="us-east-1">"#)
             && raw.contains(r#"<option value="xx-nowhere-9">xx-nowhere-9</option>"#) && raw.matches(r#"<option value="eu-north-1""#).count() == 1, "{raw}");
@@ -13296,7 +13313,9 @@ mod rest_tests {
         // (One of 28 letters exactly: whole.)
         let exact: Queue = serde_json::from_value(serde_json::json!({ "name": "release", "allow": { "branches": ["release/2026-12-04-xy"] } })).unwrap();
         let head = plain(&queue_head(&exact, false, &serde_json::json!({})));
-        assert!(head.contains("branch release/2026-12-04-xy") && !head.contains('…'), "{head}");
+        assert!(head.contains("branch release/2026-12-04-xy") && !head.contains('…') && !head.contains("auto"), "{head}");
+        let auto = Queue { placement: Some("auto".into()), ..exact };
+        assert!(plain(&queue_head(&auto, false, &serde_json::json!({}))).contains("auto"));
     }
 
     /// Routing and Providers as they load: the runners' rows, and the providers' picks under the page's title.

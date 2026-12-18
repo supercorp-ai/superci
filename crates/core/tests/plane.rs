@@ -6808,6 +6808,26 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     run(event(21, "lint", "superci/cpu=2", "queued", "", 0));
     let log = json(&run(get("/job/log?id=21").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert!(log["estimates"].as_array().unwrap().iter().all(|x| x["run_ms"].is_null() && x["why"] == "no runs of this job yet" && x["usd_per_minute"].is_f64()), "{log}");
+    // Auto: on-demand first in the order, and spot as fast for less: spot runs it, saying why. Followed, the order.
+    let mut auto = config.clone();
+    auto.routing.order = vec![Pool::of("aws-on-demand"), Pool::of("aws")];
+    auto.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), placement: Some("auto".into()), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let started = |config: &Config, id: u64, name: &str| {
+        let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(plane.handle(event(id, name, "superci/cpu=2", "queued", "", 0)));
+        serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:{id}")]).unwrap()
+    };
+    // (Its runs were on GitHub's runner, before: carried to AWS's rows at the same CPUs.)
+    let j = started(&auto, 22, "test");
+    assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool(), j["auto_note"].as_str()),
+        (Some("aws"), None, Some("Auto: AWS · 2 CPU (3m 20s, $0.002) before AWS on-demand · 2 CPU (3m 20s, $0.007), $0.005 more in all at $0.05 a minute")), "{j}");
+    auto.records.queues[0].placement = None;
+    let j = started(&auto, 23, "test");
+    assert_eq!((j["cloud"].as_str(), j["on_demand"].as_bool(), j.get("auto_note")), (Some("aws"), Some(true), None), "{j}");
+    // Auto with nothing known of a job: the order.
+    auto.records.queues[0].placement = Some("auto".into());
+    let j = started(&auto, 24, "lint");
+    assert_eq!((j["on_demand"].as_bool(), j.get("auto_note")), (Some(true), None), "{j}");
 }
 
 /// Each kind of row a job may have, with the machine it would get there: your computers (free), Cloudflare's and
@@ -10808,6 +10828,43 @@ fn route_github(r: &Request, body: &str) -> Option<Response> {
     }
 }
 
+/// Auto in a route: each job's rows ranked for it, by what it would come to on each; why said with its route.
+#[test]
+fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, route_job_message("acme/app", true)),
+        _ if route_github(r, body).is_some() => route_github(r, body),
+        ("GET", "https://api.github.com/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": "free" } })),
+        ("GET", u) if u.starts_with("https://api.github.com/orgs/acme/installations") => answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }] })),
+        ("DELETE", u) if u.contains("/actions/runners/") => Some(Response::new(204, "application/json", "")),
+        _ => None,
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
+    config.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), placement: Some("auto".into()), minute_usd: Some(1.0), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let run = |config: &Config, r: Request| run_label(&store, &clouds, &wakes, &cache, config, r);
+    // build ran three times on Blacksmith's 4 vCPUs: a minute each, after five minutes' wait for it.
+    for id in 1..4 {
+        run(&config, signed_event(serde_json::json!({ "action": "completed", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+            "workflow_job": { "id": 100 + id, "run_id": 3, "name": "build", "labels": ["blacksmith-4vcpu-ubuntu-2404"], "runner_name": "r", "conclusion": "success",
+                "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:05:00Z", "completed_at": "2026-12-14T10:06:00Z", "steps": [] } })));
+    }
+    // A minute of waiting worth a dollar: Cloudflare's containers (as fast, by CPUs, and no wait known) before it.
+    route_lists("build: superci/cpu=4\nlint: superci/cpu=4");
+    assert_eq!(run(&config, labelled("queued", 1, "acme/app", None, "superci/route")).status, 202);
+    let done = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).last().unwrap_or_default();
+    let out = serde_json::from_str::<serde_json::Value>(done["outputs"]["runs-on"]["value"].as_str().unwrap_or("null")).unwrap();
+    // (lint, never run: the order.)
+    assert_eq!(out, serde_json::json!({ "build": "superci/cpu=4", "lint": "blacksmith-4vcpu-ubuntu-2404" }));
+    let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:1"]).unwrap();
+    assert_eq!((r["routes"][0]["note"].as_str(), r["routes"][1].get("note")),
+        (Some("Auto: Cloudflare · 4 CPU (1m 00s, $0.007) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.66 more in all at $1.00 a minute"), None), "{r}");
+}
+
 #[test]
 fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     use std::cell::Cell;
@@ -11442,6 +11499,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_jobs_event_reads_the_live_jobs_once,
         every_job_that_ends_leaves_a_record_of_where_its_time_went,
         a_job_says_what_it_would_take_on_each_row_from_what_ended,
+        a_route_with_auto_ranks_each_jobs_runners_and_says_why,
         each_kind_of_row_says_its_machine_and_price
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)

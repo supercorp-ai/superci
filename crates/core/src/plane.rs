@@ -382,6 +382,8 @@ pub struct Job {
     /// The runner services before the row it ran on, passed over as the job names SuperCI's label itself, not
     /// through a route job ("Blacksmith passed over: …").
     #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
+    /// In a queue with Auto: why its row came first ("Auto: Blacksmith · 2 CPU $0.09 (…) before GitHub · 4 CPU $0.16 (…)").
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub auto_note: Option<String>,
     pub error: Option<String>, pub seen_in_progress: bool,
     /// The label it asked for (`superci`, `superci/cpu=8/arch=arm64`): what machine, and what its runner registers as.
     #[serde(default)] pub label: String,
@@ -1073,6 +1075,10 @@ pub struct Queue {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_jobs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub monthly_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub daily_usd: Option<f64>,
+    /// How its jobs pick among the rows its order allows: by the order (none), or `auto`, by what each would come to in
+    /// money and minutes (see `estimate::in_all`), a minute at `minute_usd` dollars (none: `estimate::MINUTE_USD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub minute_usd: Option<f64>,
     #[serde(default)] pub allow: Allow,
     /// Repositories that run in no other queue (`acme/eu-app`, `acme/*`): pinned here (and to any other queue that pins
     /// them too), so their jobs never land elsewhere, whatever their label says.
@@ -1082,6 +1088,11 @@ pub struct Queue {
     /// What a newer SuperCI keeps on a queue that this one does not know (a rule, a limit): this one refuses the
     /// queue's jobs rather than run them without it (see `Config::queue_for`).
     #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Queue {
+    /// With Auto: what a minute of waiting is worth (dollars). None: it follows the order.
+    pub fn auto(&self) -> Option<f64> { (self.placement.as_deref() == Some("auto")).then(|| self.minute_usd.unwrap_or(crate::estimate::MINUTE_USD)) }
 }
 
 /// Who may use a queue: all must hold; an empty one is anyone this CI takes jobs from. Never a fork's run unless
@@ -3523,6 +3534,20 @@ impl<'a> ControlPlane<'a> {
         Ok(crate::estimate::estimate(&rows, &seen, self.clock.now_ms()))
     }
 
+    /// Auto (a queue's `placement`): the places the order allows, ranked by what the job would come to on each (see
+    /// `estimate::ranked`), with why; those that failed it before still last. As they are with nothing to weigh them,
+    /// or its estimates not read.
+    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>) {
+        let Some(minute_usd) = queue.auto() else { return (places, None) };
+        let Ok(estimates) = self.estimates(j).await else { return (places, None) };
+        let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
+        let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd);
+        let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
+        let mut ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
+        ranked.sort_by_key(|p| j.failed_at.iter().any(|f| f == row(p)));
+        (ranked, why)
+    }
+
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
     async fn keep_record(&self, payload: &serde_json::Value) {
         let Some(mut r) = crate::history::of_event(payload) else { return };
@@ -4982,7 +5007,12 @@ impl<'a> ControlPlane<'a> {
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
-                Placement::Run(p, passed) => { (job.computer_note, job.route_note) = (passed.computer, passed.route); p },
+                Placement::Run(p, passed) => {
+                    (job.computer_note, job.route_note) = (passed.computer, passed.route);
+                    let (p, why) = self.auto_order(&queue, job, p, |(c, _, _)| c.as_str()).await;
+                    job.auto_note = why;
+                    p
+                }
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
                     job.error = Some(why);
