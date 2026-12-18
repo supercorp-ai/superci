@@ -1719,6 +1719,9 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
         .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|j| j["joins"][0]["host"].as_str().map(str::to_string)) }).expect("joined");
     let _ = first.kill();
     let _ = first.wait();
+    // (And one its control plane gave it, taken: a job running that its control plane did not give is stopped.)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    served.store.0.lock().unwrap().insert(format!("hwork:{host}:a"), serde_json::json!({ "name": "a", "job": "job:1", "work": {}, "cpu": 1, "ram_gb": 1, "disk_gb": 1, "at_ms": now, "taken_ms": now, "counted_mb": 1024 }).to_string());
     // (A disk of the image before, made and bootable, that no job boots: it goes before the new one is tried, as its
     // room is what the new one needs; one a running job boots stays.)
     for d in ["disks/older.ext4", "disks/running.ext4"] { std::fs::create_dir_all(folder.join("disks")).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
