@@ -103,7 +103,7 @@
       "os": "windows",
       "arch": "x64",
       "cpu": 2,
-      "ram_gb": 7,
+      "ram_gb": 8,
       "units_per_minute": 2.0,
       "source": "sizes",
       "from": "2026-01-01"
