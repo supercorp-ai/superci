@@ -1,0 +1,30 @@
+# Tests named, from a computer's working tree, on a Linux machine: what this computer cannot run (the host's
+# and the image reader's tests are Linux-only). Not a GitHub workflow (outside .github/workflows); run with
+#   superci runs create --workflow=.github/tests-here.yml --event=workflow_dispatch --input=crate=superci-host --input=names='a_disk_not_made'
+# Unmeasured: for trying a fix; Coverage measures it after.
+name: Tests here
+on:
+  workflow_dispatch:
+    inputs:
+      crate: { required: true }
+      names: { required: true }
+jobs:
+  tests:
+    runs-on: superci/cpu=2
+    timeout-minutes: 30
+    env:
+      CRATE: ${{ inputs.crate }}
+      NAMES: ${{ inputs.names }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests-here
+      - name: The tests named
+        shell: bash
+        run: |
+          read -ra names <<< "$NAMES"
+          code=0
+          for n in "${names[@]}"; do cargo test -p "$CRATE" --no-fail-fast -- --test-threads=4 "$n" || code=1; done
+          exit $code

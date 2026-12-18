@@ -404,7 +404,8 @@ async fn what_containerd_asks_amiss_or_leaves_midway_is_answered_as_containerd_d
     let _ = l.message().await;
     drop(l);
     let mut content = s.content().await;
-    for i in 0..700 { write(&mut content, vec![msg(Commit, &format!("w{i}"), 0, "", 0, format!("blob {i}").as_bytes())]).await.unwrap(); }
+    // (Each with the same large label as the snapshots: more than the transport holds, so the walk is still going.)
+    for i in 0..700 { write(&mut content, vec![capi::WriteContentRequest { labels: big.clone(), ..msg(Commit, &format!("w{i}"), 0, "", 0, format!("blob {i}").as_bytes()) }]).await.unwrap(); }
     let mut l = content.list(capi::ListContentRequest::default()).await.unwrap().into_inner();
     let mut n = 0;
     while let Some(m) = l.message().await.unwrap() { n += m.info.len() }

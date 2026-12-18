@@ -314,7 +314,8 @@ mod tests {
         let (_, big) = of_label("blacksmith-8vcpu-ubuntu-2404").unwrap();
         assert_eq!((bs.minutes(big, 60_000, T), bs.minutes(big, 0, T)), (4.0, 0.0));
         let (gh, mac) = of_label("macos-15").unwrap();
-        assert_eq!(gh.minutes(mac, 90_000, T), 20.0);
+        // (Two minutes, as GitHub rounds them, each 10.3333 of Linux's: its $0.062 a minute to Linux's $0.006.)
+        assert!((gh.minutes(mac, 90_000, T) - 20.6666).abs() < 1e-9, "{}", gh.minutes(mac, 90_000, T));
         assert_eq!(of_label("ubuntu-latest"), None);
         assert_eq!([github_free_minutes("free", T), github_free_minutes("team", T), github_free_minutes("pro", T), github_free_minutes("enterprise", T), github_free_minutes("other", T)], [2000, 3000, 3000, 50_000, 0]);
     }

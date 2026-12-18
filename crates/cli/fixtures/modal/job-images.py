@@ -94,6 +94,10 @@ for image in [None, "ghcr.io/acme/ci:1"]:
         modal.Secret.from_name.assert_called_once_with("ghcr-read")
     else:
         modal.Image.from_registry.assert_not_called()
+# (A launcher asked by a control plane before 0.26.0, which sends no cores: Modal's cores of two CPUs each, as it was.)
+if kind == "launcher":
+    call, _ = launched(None, cpu=4, cores=None)
+    assert call.kwargs["cpu"] == (2.0, 2.0), call
 # An image Modal could not make fails the job, saying why; the same with no image of its own is Modal's to say.
 _, said = launched(RemoteError("Image build for im-1 failed. See build logs for more details."), image="ghcr.io/acme/ci:1")
 assert said["error"].startswith("Modal could not start from the image ghcr.io/acme/ci:1:") and said.get("status", 400) == 400, said

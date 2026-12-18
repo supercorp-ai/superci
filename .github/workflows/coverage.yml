@@ -14,26 +14,22 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: Every test, the browser suite alone, or the end-to-end suites (browser and CLI)
+        description: Every test, the browser suite alone, the end-to-end suites (browser and CLI), or only the tests named below (unmeasured, in minutes)
         type: choice
-        options: [all, browser, e2e]
+        options: [all, browser, e2e, named]
         default: all
-      mutants:
-        description: After the run, its mutants tested (every test of every crate only); what this branch changed since main, or all
-        type: choice
-        options: [none, changed, all]
-        default: none
-      files:
-        description: With mutants, only these source files' mutants (paths, space between)
+      names:
+        description: With named, the tests to run (parts of their names, space between), on one machine with KVM
         type: string
         default: ""
 
 permissions:
   contents: read
 
-# (Each push to main measured; one pushed meanwhile waits for it, the newest of those waiting run next.)
+# (Each push to main measured; one pushed meanwhile waits for it, the newest of those waiting run next. Named tests
+# queue apart: they never wait for a whole run.)
 concurrency:
-  group: coverage-${{ github.event_name }}-${{ github.ref }}
+  group: coverage-${{ github.event_name }}-${{ github.ref }}${{ inputs.tests == 'named' && '-named' || '' }}
   cancel-in-progress: false
 
 env:
@@ -52,10 +48,10 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
     target/vm
-  # How many parts every test is measured in, side by side (the mutants' shares are listed below). Each part spends about
+  # How many parts every test is measured in, side by side. Each part spends about
   # 7 minutes on its own setup (the instrumented workspace, its build) whatever its share, so more parts cut a round
   # less than in proportion: 56 took the slowest part from about 20 minutes to about 13. GitHub lets the organization
-  # run 120 jobs at once: a run here and the Test workflow together stay under it (mutants run apart).
+  # run 120 jobs at once: a run here and the Test workflow together stay under it.
   PARTS: "56"
   # Keep the fan-out fixed. The last part can run on a computer or a hosted ARM64 runner.
   ARM_PARTS: "1"
@@ -129,7 +125,8 @@ jobs:
   # dealt into eight shards.
   prepare:
     needs: [superci-tested, tested]
-    if: needs.tested.outputs.by == ''
+    # (Named tests run whatever was measured before: they need the programs it builds.)
+    if: needs.tested.outputs.by == '' || inputs.tests == 'named'
     runs-on: ${{ fromJSON(needs.superci-tested.outputs.runs-on).prepare }}
     timeout-minutes: 45
     outputs:
@@ -250,7 +247,7 @@ jobs:
 
   shard:
     needs: [prepare, superci]
-    if: (inputs.tests || 'all') != 'all'
+    if: (inputs.tests || 'all') != 'all' && inputs.tests != 'named'
     name: shard (${{ matrix.shard }}, ${{ matrix.arch }})
     # (Where the route job placed them: the browser shards on machines with KVM, the rest on arm64.)
     runs-on: ${{ fromJSON(needs.superci.outputs.runs-on)[matrix.arch == 'x64' && 'browser' || 'shard'][matrix.leg] }}
@@ -314,9 +311,10 @@ jobs:
     uses: ./.github/workflows/route.yml
     with:
       jobs: |
-        ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4, count: 47 }' || (needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
+        ${{ inputs.tests == 'named' && 'named: superci/cpu=4/nested-virt=true' || '' }}
+        ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4, count: 47 }' || (inputs.tests != 'named' && needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
         ${{ (inputs.tests || 'all') == 'all' && 'arm64: { runs-on: superci/arch=arm64/image=ubuntu26/cpu=4, count: 1 }' || '' }}
-        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/nested-virt=true, count: 8 }' || (needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
+        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/nested-virt=true, count: 8 }' || (inputs.tests != 'named' && needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
 
   # Only the x64 parts split the fault sweeps. One sweep changes a Docker machine's layer
   # store. Each fault must still run once even when some parts have no VM kit or Chrome.
@@ -363,10 +361,6 @@ jobs:
           SUPERCI_SWEEP_FAULTS: "1"
           SUPERCI_SWEEP_SLICE: ${{ matrix.slice }}
           SUPERCI_BUILT: ${{ github.workspace }}
-          # (The values its mutants' verdicts read, recorded as the tests run: a mutant no test infects is decided
-          # without running. With 4.29.17 one that overflowed, `now * 31 * 86_400_000` for `now + …`, panicked in the
-          # code under test.)
-          SUPERCOV_MUTANTS: "1"
         shell: bash
         run: |
           parts="$RUNNER_TEMP/parts"
@@ -404,12 +398,40 @@ jobs:
           if-no-files-found: ignore
 
   # The shards' runs, as one: what the tests reach, and each file's conditions still to show.
+  # Only the tests named, as a fix to them is tried: no measuring, no other part, a few minutes from the push.
+  named:
+    needs: [prepare, superci]
+    if: inputs.tests == 'named'
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).named }}
+    timeout-minutes: 30
+    env:
+      SUPERCI_BUILT: ${{ github.workspace }}
+      SUPERCI_LAYERS_E2E: "1"
+      IMAGES: mirror.gcr.io/library
+      SUPERCI_BROWSER_WAIT_S: "120"
+      NAMES: ${{ inputs.names }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/suite
+        with:
+          programs: ${{ needs.prepare.outputs.programs }}
+          rust-cache: coverage-all
+      - name: The tests named
+        shell: bash
+        run: |
+          read -ra names <<< "$NAMES"
+          (( ${#names[@]} > 0 )) || { echo "Name a test (the names input)."; exit 1; }
+          # (Each name a filter of its own: a run of the test binaries per name, every one that holds it run.)
+          code=0
+          for n in "${names[@]}"; do cargo test --workspace --no-fail-fast -- --test-threads=4 "$n" || code=1; done
+          exit $code
+
   merge:
     name: 100% coverage
     needs: [superci-tested, tested, shard, all]
     # (Also when a shard was cut off at its time limit: the others' runs, merged, still say what they reach. And when
     # this code was tested already: passed at once, see `tested`.)
-    if: ${{ always() && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
+    if: ${{ always() && inputs.tests != 'named' && (needs.tested.outputs.by != '' || needs.shard.result != 'skipped' || needs.all.result != 'skipped') }}
     runs-on: ${{ fromJSON(needs.superci-tested.outputs.runs-on).merge }}
     timeout-minutes: 20
     steps:
@@ -485,12 +507,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && needs.tested.outputs.by == ''
         with:
-          name: coverage
-          path: .supercov/runs
-          include-hidden-files: true
-      - uses: actions/upload-artifact@v4
-        if: always() && needs.tested.outputs.by == ''
-        with:
           name: gaps
           path: gaps
       # This tree passed every test, measured: kept a month, for `tested` to find.
@@ -503,162 +519,3 @@ jobs:
           name: tested-${{ needs.tested.outputs.tree }}
           path: mark
           retention-days: 30
-
-  # Decide ownership once before starting workers. Only exact SuperCI core tests
-  # can go to the ARM64 share. A core mutation can also be exercised through Chrome.
-  # Where the mutation plan, the arm64 share and the merge of results run: placed once coverage is merged, the Mac
-  # while it has room, else GitHub's own runners. (The x64 share runs every suite, the VM tests too: GitHub's x64
-  # runners, named directly.)
-  superci-mutants:
-    needs: merge
-    if: ${{ !cancelled() && (inputs.tests || 'all') == 'all' && (inputs.mutants || 'none') != 'none' && (needs.merge.result == 'success' || needs.merge.result == 'failure') }}
-    uses: ./.github/workflows/route.yml
-    with:
-      jobs: |
-        mutation-plan: superci/arch=arm64/image=ubuntu26
-        mutants: superci/arch=arm64/image=ubuntu26/disk=20
-        mutants-merge: superci/arch=arm64/image=ubuntu26
-
-  mutation-plan:
-    needs: [merge, superci-mutants]
-    if: ${{ !cancelled() && needs.superci-mutants.result == 'success' }}
-    runs-on: ${{ fromJSON(needs.superci-mutants.outputs.runs-on).mutation-plan }}
-    timeout-minutes: 15
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      count: ${{ steps.plan.outputs.count }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        # (A download that stalls fails in minutes, never holds the queue for hours.)
-        timeout-minutes: 10
-        with:
-          name: coverage
-          path: .supercov/runs
-      - id: plan
-        env:
-          FILES: ${{ inputs.files }}
-        shell: bash
-        run: |
-          set -- --plan --json --plan-shards 96
-          if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
-          for f in $FILES; do set -- "$@" --file "$f"; done
-          npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
-          # Keep at least half the VM disk for tools, Cargo, the switched builds and results.
-          arch=x64
-          mib=$(du -sm .supercov/runs | cut -f1)
-          if (( mib > 0 && mib <= 10240 )); then arch=arm64; fi
-          python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" "$arch" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mutation-owners
-          path: ${{ runner.temp }}/owners.json
-          if-no-files-found: error
-
-  mutants:
-    needs: [prepare, superci-mutants, mutation-plan]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.mutation-plan.result == 'success' && needs.mutation-plan.outputs.matrix != '[]' }}
-    # Only the portable core share can use a computer. Ask for its entire disk
-    # requirement up front, before an offer, so smaller VMs stay available.
-    runs-on: ${{ matrix.arch == 'arm64' && fromJSON(needs.superci-mutants.outputs.runs-on).mutants || 'ubuntu-26.04' }}
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.mutation-plan.outputs.matrix) }}
-    env:
-      SUPERCI_BUILT: ${{ github.workspace }}
-      SUPERCI_LAYERS_E2E: "1"
-      IMAGES: mirror.gcr.io/library
-      SUPERCI_BROWSER_WAIT_S: "120"
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        if: matrix.arch == 'arm64'
-      - uses: ./.github/actions/suite
-        if: matrix.arch == 'x64'
-        with:
-          programs: ${{ needs.prepare.outputs.programs }}
-          rust-cache: coverage-all
-      - uses: actions/download-artifact@v4
-        # (A download that stalls fails in minutes, never holds the queue for hours.)
-        timeout-minutes: 10
-        with:
-          name: coverage
-          path: .supercov/runs
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 10
-        with:
-          name: mutation-owners
-          path: ${{ runner.temp }}
-      - name: Test share ${{ matrix.shard }}
-        env:
-          FILES: ${{ inputs.files }}
-          SHARD: ${{ matrix.shard }}
-        shell: bash
-        run: |
-          set -- --shard "$SHARD/${{ needs.mutation-plan.outputs.count }}" --shard-plan "$RUNNER_TEMP/owners.json" --budget 19800 --json
-          if [ "${{ inputs.mutants || 'none' }}" = changed ]; then set -- "$@" --diff origin/main; fi
-          for f in $FILES; do set -- "$@" --file "$f"; done
-          mkdir -p share
-          cargo_args=(--workspace)
-          if [[ "${{ matrix.arch }}" == arm64 ]]; then
-            # Only core libtest candidates, no browser, worker, Docker or VM kit.
-            cargo_args=(-p superci-core)
-            export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
-            df -h .
-          fi
-          code=0
-          npx -y supercov@latest runs latest mutants test "$@" -- cargo test "${cargo_args[@]}" --no-fail-fast > "share/summary-$SHARD.json" || code=$?
-          # Preserve partial progress for a later pass if this worker ran out of time.
-          if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
-            for file in .supercov/runs/*/strong-mutation.json; do
-              if [ -f "$file" ]; then cp "$file" "share/strong-$SHARD.json"; fi
-            done
-          fi
-          jq '.summary' "share/summary-$SHARD.json"
-          npx -y supercov@latest runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
-          jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
-          exit "$code"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mutants-${{ matrix.shard }}
-          path: share
-          if-no-files-found: error
-
-  mutants-merge:
-    needs: [superci-mutants, mutants]
-    if: ${{ !cancelled() && needs.mutants.result != 'skipped' }}
-    runs-on: ${{ fromJSON(needs.superci-mutants.outputs.runs-on).mutants-merge }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
-        # (A download that stalls fails in minutes, never holds the queue for hours.)
-        timeout-minutes: 10
-        with:
-          name: mutation-owners
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 10
-        with:
-          pattern: mutants-*
-          path: share
-          merge-multiple: true
-      - name: Account for every mutation
-        shell: bash
-        run: python3 .github/mutation-plan.py collect "$RUNNER_TEMP/owners.json" share mutants | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mutants
-          path: |
-            mutants
-            share

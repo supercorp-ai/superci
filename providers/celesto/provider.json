@@ -16,8 +16,8 @@
     },
     "pricing": {
       "url": "https://celesto.ai/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Add $2.01 or more in Settings → Billing, in one-cent increments."
+      "read_on": "2026-12-19",
+      "quote": "View your balance, trial eligibility, and top-up options in Billing."
     }
   },
   "offerings": [
@@ -255,8 +255,9 @@
       "unit": "usd",
       "min_amount": "2.01",
       "from": "2026-12-18",
+      "until": "2026-12-19",
       "source": "pricing",
-      "notes": "Prepaid credit in one-cent steps; no maximum said."
+      "notes": "Prepaid credit in one-cent steps, from $2.01, as its page said on 2026-12-18; on 2026-12-19 it no longer said a smallest top-up (only that top-ups are in Billing)."
     }
   ],
   "discounts": [

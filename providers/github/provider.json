@@ -116,7 +116,7 @@
       "arch": "x64",
       "cpu": 2,
       "ram_gb": 8,
-      "units_per_minute": 2.0,
+      "units_per_minute": 1.6667,
       "source": "sizes",
       "from": "2026-01-01"
     },
@@ -127,7 +127,7 @@
       "arch": "arm64",
       "cpu": 3,
       "ram_gb": 7,
-      "units_per_minute": 10.0,
+      "units_per_minute": 10.3333,
       "source": "sizes",
       "from": "2026-01-01"
     },

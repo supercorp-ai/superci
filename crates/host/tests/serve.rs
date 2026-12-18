@@ -86,7 +86,11 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     served.connect_github();
     let folder = temp("vms");
     let program = vm(&folder, true);
-    let (mut child, rx) = serving_with(&served, &folder, &["--jobs=2", "--cpus=1", "--memory-gb=4"], &[("SUPERCI_HOST_VM", &program)]);
+    // (Its machine said to let no VM start VMs, whatever the machine running this test lets: no nested-virt jobs.)
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("nested"), "N\n").unwrap();
+    let nested = folder.join("nested").display().to_string();
+    let (mut child, rx) = serving_with(&served, &folder, &["--jobs=2", "--cpus=1", "--memory-gb=4"], &[("SUPERCI_HOST_VM", &program), ("SUPERCI_HOST_NESTED", &nested)]);
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
     line_with(&rx, "This computer is");
     // Its room said: two jobs, each at most 1 CPU and 4 GB.
@@ -101,6 +105,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     let available = host["machine"]["memory_mb"].as_u64().unwrap() / 2;
     assert_eq!(room["memory_mb"], available);
     assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == available.min(4096) && room["job_disk_gb"] == 60, "{room}");
+    assert!(room.get("nested_virt").is_none(), "{room}");
 
     // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
     let label = if cfg!(target_arch = "aarch64") { "superci/arch=arm64" } else { "superci" };
@@ -1652,7 +1657,7 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     let reg = registry(images(), None, "");
     let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free)]);
     let folder = temp("made");
-    for d in ["disks/other.ext4", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
+    for d in ["disks/other.ext4", "disks/other.part", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
     for d in ["disks/other.build", "disks/other.ext4.kernel", "disks/running.ext4.kernel"] { std::fs::create_dir_all(folder.join(d)).unwrap() }
     for (job, kept) in [("a", Some(serde_json::json!({ "disk": folder.join("disks/running.ext4") }).to_string())), ("b", Some("not json".to_string())), ("c", None)] {
         std::fs::create_dir_all(folder.join("jobs").join(job)).unwrap();

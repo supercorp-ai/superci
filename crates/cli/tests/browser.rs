@@ -2522,9 +2522,12 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
         .map(|(name, value)| (name.clone(), value.clone()));
     until("the old plane has its renewed device key", || old_key().is_some());
     let (old_name, old_value) = old_key().unwrap();
+    // (A Modal control plane from before 0.26.0: its jobs' cores change, so the update is approved first.)
+    let (status, _, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
+    assert!(status == 409 && common::words(&said).contains("Approve and update"), "{status} {}", common::words(&said));
     for (confirm, aws) in [(false, serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true })), (true, serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false }))] {
         *runners.lock().unwrap() = aws.clone();
-        let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
+        let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003"), ("approve", "modal-cores")]);
         assert!(status == 303, "{aws}: {status} {to} {}", common::words(&said));
         // The second deployment becomes healthy after the update has been submitted.
         switched.store(confirm, std::sync::atomic::Ordering::SeqCst);
@@ -16949,6 +16952,11 @@ fn a_control_plane_is_updated_from_its_page_its_launchers_with_it_or_said_as_not
         b.goto(&format!("{link}&p=planes"));
         b.wait(&format!("document.querySelector('form[action=\"/plane/update\"] button') && {}", shows("Control plane")));
         b.eval("document.querySelector('form[action=\"/plane/update\"] button').click()");
+        // (With a Modal launcher, from before 0.26.0: its jobs' new cores approved first, on the page that asks.)
+        if launchers.is_some_and(|l| l.contains("modal")) {
+            b.wait(&page_shows("Approve and update"));
+            b.eval("document.querySelector('input[name=\"approve\"]').form.querySelector('button').click()");
+        }
         b.wait(&format!("{} || {}", page_shows("Updating to"), page_shows(said)));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {

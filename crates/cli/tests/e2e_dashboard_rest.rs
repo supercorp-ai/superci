@@ -645,8 +645,9 @@ fn a_key_is_taken_out_of_a_control_plane_in_cloudflare_or_modal_with_its_sign_in
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A control plane in Cloudflare from before the new names, its launchers said as agents: its update writes them as
-/// LAUNCHERS first, and stops there when Cloudflare will not keep that: nothing is deployed.
+/// A control plane in Cloudflare from before the new names, its launchers said as agents: its update (with a Modal
+/// launcher, once approved) writes them as LAUNCHERS first, and stops there when Cloudflare will not keep that: nothing
+/// is deployed.
 #[test]
 fn an_update_that_cannot_move_a_control_planes_old_names_stops_before_deploying() {
     let served = serve(|_| {});
@@ -662,7 +663,13 @@ fn an_update_that_cannot_move_a_control_planes_old_names_stops_before_deploying(
     kept_as(&home, |k| k["plane"]["Cloudflare"]["url"] = plane.clone().into());
     served.aws.fail("/secrets|LAUNCHERS", 500, CF_FAILED, None);
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    // (Its jobs on Modal get more cores from 0.26.0: asked first, in the dashboard and in a terminal; nothing written.)
     let (status, said) = sent(&link, "/plane/update", &[("plane", superci_testkit::PLANE)]);
+    assert!(status == 409 && said.contains("Approve Modal") && said.contains("superci/cpu=1/ram=8") && said.contains("Approve and update"), "{status} {said}");
+    assert!(said.contains("superci planes update --confirm"), "{said}");
+    assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["asked"].as_str().is_some_and(|s| s.contains("LAUNCHERS"))), "nothing written");
+    // Approved: updated.
+    let (status, said) = sent(&link, "/plane/update", &[("plane", superci_testkit::PLANE), ("approve", "modal-cores")]);
     assert!(status == 303, "{status} {said}");
     // (Its launchers written first, refused: nothing deployed after.)
     until("its launchers refused", || served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["status"] == 500 && a["asked"].as_str().is_some_and(|s| s.contains("LAUNCHERS"))));

@@ -76,11 +76,12 @@ runs:
       shell: bash
       run: bash .github/public-resolvers.sh
     # (The layer store's tests make EROFS files as the converter does, and serve them as root; containerd's own suites
-    # are run against it with Go.)
+    # are run against it with Go. No cache of its own: its restore once hung a part for its whole hour, and a step here
+    # can have no timeout; the suites' modules are fetched as they are needed.)
     - uses: actions/setup-go@v6
       with:
         go-version-file: crates/layers/conformance/go.mod
-        cache-dependency-path: crates/layers/conformance/go.sum
+        cache: false
     # (KVM, Cloud Hypervisor and GitHub's kernel, for the VM tests.)
     - uses: ./.github/actions/vm-kit
       if: runner.arch == 'X64'
