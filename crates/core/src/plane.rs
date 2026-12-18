@@ -3577,6 +3577,8 @@ impl<'a> ControlPlane<'a> {
             let left = ((secs * 1000.0) as u64).saturating_sub(o.started_ms.map_or(0, |s| now.saturating_sub(s)));
             if left > pace.ms { pace = crate::estimate::Pace { ms: left, job: o.name.clone() } }
         }
+        // (Or, longer, what its workflow's runs usually leave it: the time before its run would end later.)
+        if let Some(usual) = crate::estimate::shape(self.store, &j.repo, &j.workflow).await?.budget(&j.name).filter(|u| u.ms > pace.ms) { pace = usual }
         Ok(pace)
     }
 
@@ -3589,6 +3591,15 @@ impl<'a> ControlPlane<'a> {
         }
         let now = self.clock.now_ms();
         let _ = crate::history::keep(self.store, &r, now).await;
+        // (Its workflow's shape: when it was queued after its run began, the run's first job queued as far as known,
+        // and how long from then to its end. Its successes alone.)
+        if r.run_id > 0 && r.conclusion.as_deref() == Some("success") {
+            let begun = format!("runstart:{}:{}", r.run_id, r.attempt);
+            let first = get_json::<u64>(self.store, &begun).await.ok().flatten().filter(|f| *f <= r.queued_ms);
+            if first.is_none() { let _ = self.store.put_until(&begun, crate::io::json(&r.queued_ms), now + JOB_KEPT_MS).await; }
+            let offset = r.queued_ms - first.unwrap_or(r.queued_ms);
+            let _ = crate::estimate::shape_add(self.store, &r.repo, &r.workflow, &r.name, offset, r.ended_ms.saturating_sub(r.queued_ms), now).await;
+        }
         // (A route's job: the name GitHub gave the key it was listed by, when its label went to that key alone in its run.)
         if r.run_id > 0 {
             let by: Vec<String> = r.labels.iter().map(|l| format!("{}{}:{}:", route_jobs::ROUTED, r.run_id, crate::estimate::key_part(l))).collect();

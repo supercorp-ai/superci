@@ -10900,7 +10900,10 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     assert_eq!(store.0.borrow().get("routename:acme%2Fapp/route-record/compile/").map(String::as_str), Some("Compile (linux)"));
     assert_eq!(run(&config, labelled("queued", 2, "acme/app", None, "superci/route")).status, 202);
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:2"]).unwrap();
-    assert!(r["routes"][2]["note"].as_str().is_some_and(|n| n.starts_with("Auto: Cloudflare · 2 CPU (1m 00s, ")), "{r}");
+    // (Its runs and build's usually take 6 minutes side by side: either faster alone ends the run no sooner, so each
+    // the cheaper, Blacksmith's free minutes.)
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 00s, $0.004), $0.004 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert!(r["routes"][0]["note"].as_str().is_some_and(|n| n.starts_with("Auto: Blacksmith · 4 CPU") && n.ends_with("its run waits 6m 00s for Compile (linux) anyway")), "{r}");
 }
 
 #[test]

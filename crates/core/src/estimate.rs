@@ -329,9 +329,56 @@ pub fn in_all(e: &Estimate, minute_usd: f64, pace_ms: u64) -> Option<f64> {
     Some((usd * e.worth + minute_usd * late / 60_000.0) * (1.0 + failed))
 }
 
-/// What a job's run still waits for besides it: the longest its other jobs have left (ms), and which.
+/// What a job's run still waits for besides it: the longest its other jobs have left (ms), and which (none: the time
+/// the job has before its run would end later than it usually does).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pace { pub ms: u64, pub job: String }
+
+/// A workflow's runs as they usually go (`estimateshape:<repo>/<workflow>/`), learned as its jobs end: each job by its
+/// name, when it is queued after its run begins and how long it takes from then to its end (ms, moving means over the
+/// last 20). Which jobs a run waits for, `needs` and all, without reading the workflow.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Shape { pub jobs: std::collections::BTreeMap<String, Part> }
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Part { pub offset_ms: f64, pub took_ms: f64, pub n: u32, pub last_ms: u64 }
+
+impl Shape {
+    /// One more of its jobs ended; those not seen in 30 days left out.
+    pub fn add(&mut self, name: &str, offset_ms: u64, took_ms: u64, at_ms: u64) {
+        self.jobs.retain(|_, p| p.last_ms + KEPT_MS > at_ms);
+        let p = self.jobs.entry(name.to_string()).or_default();
+        p.n = p.n.saturating_add(1);
+        let w = p.n.min(WINDOW) as f64;
+        (p.offset_ms, p.took_ms, p.last_ms) = (p.offset_ms + (offset_ms as f64 - p.offset_ms) / w, p.took_ms + (took_ms as f64 - p.took_ms) / w, at_ms);
+    }
+    /// How long a job of it may take from being queued before its run would end later than its other jobs make it,
+    /// and the one that ends last of them: the critical path's slack. Jobs queued as it usually ends (or later) are
+    /// taken to come after it, `needs` or not: their part is added to its own, never counted as slack. None: not in it.
+    pub fn budget(&self, name: &str) -> Option<Pace> {
+        let me = self.jobs.get(name)?;
+        let ends = me.offset_ms + me.took_ms;
+        let after = |p: &Part| p.offset_ms >= me.offset_ms + 0.9 * me.took_ms;
+        let tail = self.jobs.iter().filter(|(n, p)| *n != name && after(p)).map(|(_, p)| p.offset_ms + p.took_ms - ends).fold(0.0, f64::max);
+        let Some((last, end)) = self.jobs.iter().filter(|(n, p)| *n != name && !after(p)).map(|(n, p)| (n, p.offset_ms + p.took_ms)).max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            return Some(Pace::default())
+        };
+        Some(Pace { ms: (end - me.offset_ms - tail).max(0.0) as u64, job: last.clone() })
+    }
+}
+
+fn shape_key(repo: &str, workflow: &str) -> String { format!("estimateshape:{}/{}/", key_part(repo), key_part(workflow)) }
+
+/// A workflow's runs as they usually go.
+pub async fn shape(store: &dyn Store, repo: &str, workflow: &str) -> Result<Shape> { Ok(get_json::<Shape>(store, &shape_key(repo, workflow)).await?.unwrap_or_default()) }
+
+/// A job of a run that ended, learned into its workflow's shape: queued `offset_ms` after its run began, `took_ms`
+/// from then to its end.
+pub async fn shape_add(store: &dyn Store, repo: &str, workflow: &str, name: &str, offset_ms: u64, took_ms: u64, now: u64) -> Result<()> {
+    let mut s = shape(store, repo, workflow).await?;
+    s.add(name, offset_ms, took_ms, now);
+    store.put_until(&shape_key(repo, workflow), crate::io::json(&s), now + KEPT_MS).await
+}
 
 /// Auto's order of `rows` (row words, in the queue's order): those whose sum is known, least first, then the rest as
 /// they were. With fewer than two known, the order as it is (nothing to weigh). And why, said in a line.
@@ -469,6 +516,29 @@ mod tests {
         assert_eq!(in_all(&Estimate { fits: Some(false), ..slow.clone() }, 1.0, 0), None);
         assert_eq!(ranked(&rows, &[fast.clone()], 0.05, &Pace::default()), (vec![0, 1, 2], None));
         assert_eq!(ranked(&rows, &[], 0.05, &Pace::default()), (vec![0, 1, 2], None));
+        // A workflow's shape: build and lint at once, test after build, and two shards of e2e beside them. The run's
+        // end is e2e-1's: test has 2 minutes, build its own 2 and test's 5 less; e2e-2 a minute; lint (test queued past
+        // its end, taken to follow it) none; e2e-1 none, ending it.
+        let mut s = Shape::default();
+        for _ in 0..3 {
+            s.add("build", 0, 120_000, 1); s.add("lint", 0, 60_000, 1); s.add("test", 120_000, 300_000, 1);
+            s.add("e2e-1", 0, 540_000, 1); s.add("e2e-2", 0, 480_000, 1);
+        }
+        assert_eq!(s.budget("test"), Some(Pace { ms: 420_000, job: "e2e-1".into() }));
+        assert_eq!(s.budget("build"), Some(Pace { ms: 240_000, job: "e2e-1".into() }));
+        assert_eq!(s.budget("e2e-2"), Some(Pace { ms: 540_000, job: "e2e-1".into() }));
+        assert_eq!(s.budget("lint"), Some(Pace { ms: 180_000, job: "e2e-1".into() }));
+        assert_eq!(s.budget("e2e-1"), Some(Pace { ms: 480_000, job: "e2e-2".into() }));
+        assert_eq!((Shape { jobs: [("a".to_string(), Part { offset_ms: 0.0, took_ms: 1.0, n: 1, last_ms: 1 })].into() }.budget("a"), s.budget("nope")), (Some(Pace::default()), None));
+        // (Past the window, a twentieth of the way; a job not seen in 30 days, gone.)
+        let mut w = Shape::default();
+        for _ in 0..30 { w.add("a", 0, 100, 1) }
+        w.add("a", 0, 2100, 2);
+        assert_eq!(w.jobs["a"].took_ms, 200.0);
+        w.add("b", 0, 1, KEPT_MS + 1);
+        assert_eq!(w.jobs.keys().collect::<Vec<_>>(), ["a", "b"]);
+        w.add("b", 0, 1, KEPT_MS + 2);
+        assert_eq!(w.jobs.keys().collect::<Vec<_>>(), ["b"]);
         // Its estimates checked: a miss is more than half off either way; past ten, each moves the share a tenth.
         let mut m = Misses::default();
         for (p, took) in [(100, 151), (100, 49), (100, 150), (100, 50)] { m.add(p, took) }
