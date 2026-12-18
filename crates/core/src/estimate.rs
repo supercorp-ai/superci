@@ -493,6 +493,9 @@ mod tests {
         run(learn(&store, &job, &bs, true, 30_000, 0, 3)).unwrap();
         let p = run(pair(&store, &aws, &bs)).unwrap().unwrap();
         assert!(p.n == 1 && pairs(&store) == 1, "{p:?}");
+        // (AWS took twice Blacksmith's time: the ratio's log, either way round.)
+        let back = run(pair(&store, &bs, &aws)).unwrap().unwrap();
+        assert!((p.mean - 2f64.ln()).abs() < 1e-9 && (back.mean + 2f64.ln()).abs() < 1e-9 && back.n == 1, "{p:?} {back:?}");
         store.0.borrow_mut().insert(format!("estimate:{job}nocpu"), "{}".into());
         store.0.borrow_mut().insert(format!("estimate:{job}aws/8"), "not json".into());
         assert_eq!(run(summaries(&store, &job)).unwrap().len(), 2);
@@ -513,6 +516,9 @@ mod tests {
         for x in [0.0, 1.0, 2.0] { p.add(x) }
         assert!((p.mean - 1.0).abs() < 1e-12 && (p.var - 2.0 / 3.0).abs() < 1e-12, "{p:?}");
         assert!((s.seconds() - 100.0).abs() < 1e-9 && s.var.abs() < 1e-12);
+        // (Times doubling each run: their log's spread, as the pair's above in steps of log 2.)
+        let d = ran(&[100, 200, 400]);
+        assert!((d.seconds() - 200.0).abs() < 1e-9 && (d.var - 2.0 / 3.0 * 2f64.ln().powi(2)).abs() < 1e-12, "{d:?}");
         let mut s = ran(&[60; 40]);
         s.add(true, 120_000, 0, 99);
         // (Past the window a new run moves the mean by a twentieth.)
@@ -565,6 +571,44 @@ mod tests {
         // A peak too big for the small Mac's 8 GB.
         let e = estimate(&rows, &Seen { job: vec![(gh.place.clone(), gh_runs)], pairs: vec![], waits: vec![], peak_mb: Some(9000) }, at);
         assert_eq!((e[0].fits, e[3].fits), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn each_estimates_spread_is_its_evidences() {
+        let at = 1_766_000_000_000;
+        let (gh, bs, mac, mac2) = (row("github", 4, Some("github"), Cost::Free), row("blacksmith", 4, Some("blacksmith"), Cost::Free), row("mac", 8, None, Cost::Free), row("mac2", 2, None, Cost::Free));
+        let rows = [gh.clone(), bs.clone(), mac.clone(), mac2.clone()];
+        // GitHub: 80, 100, 125 s (a log mean of 100 s); a pair says the Mac is twice as fast, seen on 4 jobs; one
+        // failure on GitHub besides; the Mac's own run of 40 s weighed against the pair's carried 50 s.
+        let mut gh_runs = ran(&[80, 100, 125]);
+        gh_runs.add(false, 1, 5000, 9);
+        let g = gh_runs.var;
+        assert!((g - 2.0 / 3.0 * 1.25f64.ln().powi(2)).abs() < 1e-12);
+        let pair = Pair { n: 4, mean: 0.5f64.ln(), var: 0.01 };
+        let seen = |mac_runs: Option<Summary>| Seen { job: [(gh.place.clone(), gh_runs.clone())].into_iter().chain(mac_runs.map(|s| (mac.place.clone(), s))).collect(),
+            pairs: vec![(mac.place.clone(), gh.place.clone(), pair.clone())], waits: vec![], peak_mb: None };
+        let spread = |e: &Estimate, mean: f64, var: f64| (e.run_ms, e.low_ms, e.high_ms) == (Some(round_ms(mean.exp())), Some(round_ms((mean - var.sqrt()).exp())), Some(round_ms((mean + var.sqrt()).exp())));
+        let e = estimate(&rows, &seen(None), at);
+        // (Its own three runs: their spread; sure enough to say, not sure; one in four failed.)
+        assert!(spread(&e[0], 100f64.ln(), g) && e[0].sure == Sure::Some && e[0].failed == Some((1, 4)), "{:?}", e[0]);
+        // (The benchmarks: GitHub's spread and both machines' own.)
+        let (here, there) = (crate::catalog::speed_of("blacksmith", "x64", 4).unwrap(), crate::catalog::speed_of("github", "x64", 4).unwrap());
+        let bench = g + here.spread.unwrap_or(0.15).powi(2) + there.spread.unwrap_or(0.15).powi(2);
+        assert!(spread(&e[1], 100f64.ln() - (here.speed / there.speed).ln(), bench), "{:?}", e[1]);
+        // (The pair: its spread and GitHub's; sure enough, from a pair.)
+        assert!(spread(&e[2], 50f64.ln(), g + 0.01) && e[2].sure == Sure::Some, "{:?}", e[2]);
+        // (By CPUs: GitHub's spread and the guess's.)
+        assert!(spread(&e[3], 100f64.ln() - 0.5f64.sqrt().ln(), g + 0.35f64.powi(2)) && e[3].sure == Sure::Low, "{:?}", e[3]);
+        // (The Mac's own one run, 40 s, against the pair's 50 s at two runs' worth: a third of the way.)
+        let e = estimate(&rows, &seen(Some(ran(&[40]))), at);
+        let (m, v) = ((40f64.ln() + 2.0 * 50f64.ln()) / 3.0, (0.15f64.powi(2) + 2.0 * (g + 0.01)) / 3.0);
+        assert!(spread(&e[2], m, v) && e[2].sure == Sure::Some && e[2].why.starts_with("1 run here; "), "{:?}", e[2]);
+        // (Two own runs and the CPUs' guess: a run's worth of guess, sure enough from its own two.)
+        let mac2_runs = ran(&[30, 30]);
+        let e = estimate(&rows, &Seen { job: vec![(gh.place.clone(), gh_runs.clone()), (mac2.place.clone(), mac2_runs.clone())], pairs: vec![], waits: vec![], peak_mb: None }, at);
+        let carried = 100f64.ln() - 0.5f64.sqrt().ln();
+        let (m, v) = ((2.0 * 30f64.ln() + 0.5 * carried) / 2.5, (2.0 * 0.15f64.powi(2) + 0.5 * (g + 0.35f64.powi(2))) / 2.5);
+        assert!(spread(&e[3], m, v) && e[3].sure == Sure::Some, "{:?}", e[3]);
     }
 
     #[test]

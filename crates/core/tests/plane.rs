@@ -2262,8 +2262,16 @@ fn a_runner_or_account_kept_free_only_takes_jobs_while_its_clouds_free_usage_las
     assert_eq!(place(&config, 64)["state"], "launched");
     // What each cloud gives: Cloudflare what Workers Paid includes, Modal its credits, AWS nothing; a bill read, its word.
     use superci_core::plane::{cloudflare_included_usd, free_used, modal_credits_usd};
-    assert!((0.7..0.75).contains(&cloudflare_included_usd(0)));
-    assert_eq!([free_used("cloudflare", None, 0.5, 0), free_used("cloudflare", None, 0.8, 0), free_used("modal", None, 29.0, 0), free_used("modal", None, modal_credits_usd(0), 0), free_used("aws", None, 0.0, 0), free_used("aws", Some(0.0), 9.0, 0), free_used("modal", Some(0.01), 0.0, 0)],
+    // (375 vCPU-minutes, 25 GiB-hours and 200 GB-hours at Cloudflare's list prices; what is sent is not counted.)
+    assert!((cloudflare_included_usd(0) - (22_500.0 * 0.00002 + 90_000.0 * 0.0000025 + 720_000.0 * 0.00000007)).abs() < 1e-9, "{}", cloudflare_included_usd(0));
+    // (Measured use at list prices: CPU seconds, GiB- and GB-seconds, GB sent; billed: only what is past the included.)
+    use superci_core::plane::{cloudflare_billed_usd, cloudflare_measured_usd};
+    let gib = 1_073_741_824.0;
+    assert!((cloudflare_measured_usd(45.0, 1e12, 2e12, 1e8, 0) - (45.0 * 0.00002 + 1e12 / gib * 0.0000025 + 2000.0 * 0.00000007 + 0.1 * 0.025)).abs() < 1e-12);
+    let past = cloudflare_billed_usd(22_600.0, (90_000.0 + 1000.0) * gib, (720_000.0 + 1000.0) * 1e9, 1002e9, 0);
+    assert!((past - (100.0 * 0.00002 + 1000.0 * 0.0000025 + 1000.0 * 0.00000007 + 2.0 * 0.025)).abs() < 1e-9, "{past}");
+    assert_eq!(cloudflare_billed_usd(22_500.0, 1.0, 2.0, 3.0, 0), 0.0);
+        assert_eq!([free_used("cloudflare", None, 0.5, 0), free_used("cloudflare", None, 0.8, 0), free_used("modal", None, 29.0, 0), free_used("modal", None, modal_credits_usd(0), 0), free_used("aws", None, 0.0, 0), free_used("aws", Some(0.0), 9.0, 0), free_used("modal", Some(0.01), 0.0, 0)],
         [false, true, false, true, true, false, true]);
     // An account all of whose runners are free only (AWS's spot and on-demand machines; AWS gives nothing for this):
     // said once, for the account.
@@ -2894,6 +2902,9 @@ fn a_preempted_modal_function_is_run_again_once_further_down_the_order_and_count
     let j = job(&store, 7);
     assert_eq!((j["machine_id"].as_str(), j["machine_type"].as_str()), (Some(format!("fc-{runner}").as_str()), Some("8cpu-16gb-function")));
     assert!((j["usd_per_hour"].as_f64().unwrap() - modal_function_usd_per_hour(8, 16, 0)).abs() < 1e-9 && modal_function_usd_per_hour(8, 16, 0) * 2.9 < modal_usd_per_hour(8, 16, 0), "{j}");
+    // (A Function's hour at Modal's list prices: 8 cores and 16 GiB.)
+    let function = 3600.0 * (8.0 * 0.0000131 + 16.0 * 0.00000222);
+    assert!((modal_function_usd_per_hour(8, 16, 0) - function).abs() < 1e-9, "{} {function}", modal_function_usd_per_hour(8, 16, 0));
     // An image of the control plane's own: its Function, by its address and Secret.
     run(labelled("queued", 6, "acme/app", None, "superci/image=rust-ci"));
     assert!(own.0.borrow().last().unwrap().contains(" ghcr.io/acme/ci:1|ghcr-read "), "{:?}", own.0.borrow());

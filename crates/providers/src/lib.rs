@@ -1388,12 +1388,19 @@ mod tests {
             (Box::new(|f| f["prices"].as_array_mut().unwrap().push(json!({ "meter": "start", "per": "each", "tiers": [{ "up_to": 1, "amount": "1" }, { "up_to": 1, "amount": "2" }, { "amount": "3" }], "from": "2026-12-01", "source": "pricing" }))), "tiers: each an amount"),
             (Box::new(|f| f["fees"][2]["max"] = json!(1)), ""),
             (Box::new(|f| f["multipliers"][0]["up_to"] = json!(1.15)), "above factor"),
+            // (At most as long as allowed, and a top-up's most at its least: fine.)
+            (Box::new(|f| f["limits"][2]["named"][0]["what"] = json!("x".repeat(60))), ""),
+            (Box::new(|f| f["fees"][6]["name"] = json!("x".repeat(60))), ""),
+            (Box::new(|f| f["packs"][1]["max_amount"] = json!("5")), ""),
+            (Box::new(|f| f["packs"][1]["max_amount"] = json!("4.99")), "max_amount is not below"),
+            (Box::new(|f| f["multipliers"][1]["where"]["class"] = json!("x".repeat(40))), ""),
+            (Box::new(|f| f["multipliers"][1]["where"]["class"] = json!("x".repeat(41))), "where: class"),
         ];
         for (i, (change, says)) in cases.iter().enumerate() {
             let mut f = nuanced();
             change(&mut f);
             let e = said(&f);
-            assert!(e.contains(says), "case {i}: {e:?} does not say {says:?}");
+            assert!(if says.is_empty() { e.is_empty() } else { e.contains(says) }, "case {i}: {e:?} does not say {says:?}");
         }
     }
 
@@ -1492,7 +1499,7 @@ mod tests {
             (Box::new(|f| f["discounts"][0]["source"] = json!("nowhere")), "is none of its sources"),
             (Box::new(|f| f["discounts"][0]["until"] = json!("2026-01-01")), "is not after"),
         ];
-        for (i, (change, want)) in cases.iter().enumerate() { let mut f = charged(); change(&mut f); let got = said(&f); assert!(got.contains(want), "case {i}: {got:?} wants {want:?}") }
+        for (i, (change, want)) in cases.iter().enumerate() { let mut f = charged(); change(&mut f); let got = said(&f); assert!(if want.is_empty() { got.is_empty() } else { got.contains(want) }, "case {i}: {got:?} wants {want:?}") }
     }
 
     #[test]
@@ -1505,8 +1512,9 @@ mod tests {
         assert_eq!(said(&priced), "");
         priced["prices"][0]["source"] = "nowhere".into();
         assert!(said(&priced).contains("none of its sources"), "{}", said(&priced));
-        for (c, why) in [(json!({}), "says what SuperCI will do there"), (Value::Null, "says what SuperCI will do there"), (json!({ "runners": "" }), "short"), (json!({ "runners": "x".repeat(81) }), "short")] {
-            assert!(said(&soon(c.clone())).contains(why), "{c}: {}", said(&soon(c.clone())))
+        for (c, why) in [(json!({}), "says what SuperCI will do there"), (Value::Null, "says what SuperCI will do there"), (json!({ "runners": "" }), "short"), (json!({ "runners": "x".repeat(81) }), "short"), (json!({ "runners": "x".repeat(80) }), "")] {
+            let got = said(&soon(c.clone()));
+            assert!(if why.is_empty() { got.is_empty() } else { got.contains(why) }, "{c}: {got}")
         }
         assert!(said(&json!({ "id": "acme", "name": "Acme", "type": "cloud", "website": "https://acme.example", "status": "soon", "coming": { "runners": "x" } })).contains("status"));
         assert!(spoiled(|f| f["coming"] = json!({ "runners": "x" })).contains("whose status is coming"));
@@ -1688,7 +1696,7 @@ mod tests {
             (Box::new(|f| f["families"] = json!([{ "family": "m7i", "threads_per_core": 0, "source": "pricing" }])), "threads_per_core is above 0"),
             (Box::new(|f| f["families"] = json!([{ "family": "m7i", "threads_per_core": 2, "source": "nowhere" }])), "is none of its sources"),
         ];
-        for (i, (change, want)) in cases.iter().enumerate() { let got = spoiled(change); assert!(got.contains(want), "case {i}: {got:?} wants {want:?}") }
+        for (i, (change, want)) in cases.iter().enumerate() { let got = spoiled(change); assert!(if want.is_empty() { got.is_empty() } else { got.contains(want) }, "case {i}: {got:?} wants {want:?}") }
         assert!(read(&Folder { logo: Some("logo.gif".into()), ..folder(&service()) }, &eur()).unwrap_err().contains("logo.svg or logo.png beside it"));
         assert!(read(&Folder { name: "acme".into(), json: json!({ "id": "Acme" }).to_string(), logo: None }, &eur()).is_err());
         let mut upper = service();
