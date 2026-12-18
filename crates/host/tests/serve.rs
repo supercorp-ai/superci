@@ -1712,6 +1712,13 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     let folder = temp("roomless");
     let free = temp("roomless-free").join("free");
     std::fs::write(&free, "5").unwrap();
+    // (Joined first, so the running job below is one of the CI it serves: a job of a CI it does not is stopped.)
+    let (mut first, rx) = serving_with(&served, &folder, &["--disk-gb=1"], &[("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    let host = (0..200).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); std::fs::read_to_string(folder.join("host.json")).ok()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|j| j["joins"][0]["host"].as_str().map(str::to_string)) }).expect("joined");
+    let _ = first.kill();
+    let _ = first.wait();
     // (A disk of the image before, made and bootable, that no job boots: it goes before the new one is tried, as its
     // room is what the new one needs; one a running job boots stays.)
     for d in ["disks/older.ext4", "disks/running.ext4"] { std::fs::create_dir_all(folder.join("disks")).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
@@ -1721,14 +1728,13 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     // starts, at the same time as the disk is looked at, and its disk with it. Longer than a loaded computer takes to get
     // there; ended by the test.)
     let mut job = locked_job_for(&folder.join("jobs/a"), "300");
-    std::fs::write(folder.join("jobs/a/state.json"), serde_json::json!({ "name": "a", "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 4102444800000u64, "version": "0" }).to_string()).unwrap();
+    std::fs::write(folder.join("jobs/a/state.json"), serde_json::json!({ "name": "a", "host": host, "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 4102444800000u64, "version": "0" }).to_string()).unwrap();
     let (reg, kit) = (registry(images(), None, ""), saying_kit("build: /dev/vda made"));
     // (Its builder VM a second long: its step is seen by its control plane meanwhile.)
     let ch = kit.join("cloud-hypervisor");
     std::fs::write(&ch, std::fs::read_to_string(&ch).unwrap().replacen("\n", "\nsleep 1\n", 1)).unwrap();
     let (mut child, rx) = serving_with(&served, &folder, &[&format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--disk-gb=1"],
         &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", free.to_str().unwrap()), ("SUPERCI_HOST_KVM", free.to_str().unwrap())]);
-    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
     let not_made = line_with(&rx, "The job image's disk was not made");
     assert!(not_made.contains("5 GB is free here. Free some room"), "{not_made}");
     let disks = || { let mut d: Vec<String> = std::fs::read_dir(folder.join("disks")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); d.sort(); d };
