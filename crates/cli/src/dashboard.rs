@@ -804,29 +804,32 @@ fn duration(j: &serde_json::Value) -> String {
 /// Jobs as a table: what the job is (its name, repository and workflow), the runner it got, how long it ran, what it
 /// cost, how it ended, and when. Each row opens the job on its code host.
 fn job_table(jobs: &[serde_json::Value]) -> String {
-    // (Its queue under its runner, when the jobs shown went to more than one.)
-    let queues: HashSet<&str> = jobs.iter().filter_map(|j| j["queue"].as_str()).filter(|q| !q.is_empty()).collect();
+    use superci_core::icons::icon;
+    let now = now_ms();
     let rows = jobs.iter().map(|j| {
-        let s = |k: &str| j[k].as_str().unwrap_or_default().to_string();
-        let state = s("state");
+        let state = j["state"].as_str().unwrap_or_default();
         let (kind, word) = job_ended(j);
-        let (title, sub) = job_names(j);
-        let host = if j["provider"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
-        let (runner_logo, runner) = runner_text(j);
-        // (Its size and machine type; the rest of it on hover.)
-        let short = runner.split(" · ").take(2).collect::<Vec<_>>().join(" · ");
-        let runner = if runner.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span title="{}">{}</span>"#, logo(&runner_logo, 16), esc(&runner), esc(&short)) };
-        let runner = match j["queue"].as_str().filter(|q| !q.is_empty() && queues.len() > 1) { Some(q) => format!(r#"{runner}<small class="jt-queue">{}</small>"#, esc(q)), None => runner };
-        let took = duration(j);
-        let cost = job_cost(j).filter(|c| *c > 0.0).map(|c| cost_text(j, c)).unwrap_or_default();
+        let name = j["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| job_names(j).0);
+        let repo = j["repo"].as_str().unwrap_or_default();
+        let workflow = j["workflow"].as_str().filter(|w| !w.is_empty()).unwrap_or(repo.rsplit('/').next().unwrap_or(repo));
+        let host = if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
+        let (cloud, prov) = runs_view::ran_on(j);
+        // (Its machine, on hover.)
+        let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&cloud, 14), esc(&runner_text(j).1), esc(&prov)) };
+        let at = j["at_ms"].as_u64().unwrap_or(now);
+        let started = j["started_ms"].as_u64();
+        let stop = j["ended_ms"].as_u64().unwrap_or(now);
+        let wait = if started.is_some() || state == "waiting" { span(started.unwrap_or(stop).saturating_sub(at)) } else { "—".into() };
+        let run = started.map(|s| span(stop.saturating_sub(s))).unwrap_or_else(|| "—".into());
+        let cost = job_cost(j).filter(|c| *c > 0.0).map(|c| cost_text(j, c)).unwrap_or_else(|| if started.is_some() { "$0.00".into() } else { "—".into() });
         let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&plain_reason(j))) }
             else { off_spot(j).map(|(why, _)| format!(r#"<small class="jt-why open">{}</small>"#, esc(&why)))
                 // (Or that its machine was not the first choice: quietly, it is no fault.)
                 .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&said)))).unwrap_or_default() };
-        format!(r#"<a class="jt-row" href="{}"><span class="jt-job"><strong>{}</strong><small>{host}{}</small>{why}</span><span class="jt-runner">{runner}</span><span class="jt-num">{took}</span><span class="jt-num">{cost}</span><span class="jt-state {kind}"><i></i>{word}</span><span class="jt-when">{}</span></a>"#,
-            esc(&job_page_link(j)), esc(&title), esc(&sub), ago(j["at_ms"].as_u64().unwrap_or_default()))
+        format!(r#"<a class="jl-row" href="{}" title="{word}"><span class="jl-job">{}<span><strong>{}</strong>{why}</span></span><span class="jl-wf"><strong>{}</strong><small>{host}{}</small></span><span class="jl-prov">{provider}</span><span class="jl-q">{}</span><span class="fig">{wait}</span><span class="fig">{run}</span><span class="fig">{cost}</span><span class="fig faint">{}</span><span class="j-open"><span class="open-job">Open job{}</span></span></a>"#,
+            esc(&job_page_link(j)), runs_view::state_icon(kind), esc(&name), esc(workflow), esc(repo), esc(j["queue"].as_str().unwrap_or("—")), ago(at), icon("ArrowRight", false))
     }).collect::<String>();
-    format!(r#"<div class="jt"><div class="jt-head"><span>Job</span><span>Runner</span><span class="jt-num">Time</span><span class="jt-num">Cost</span><span>Status</span><span class="jt-when"></span></div>{rows}</div>"#)
+    format!(r#"<div class="jl"><div class="jl-row jl-head"><span>Job</span><span>Workflow</span><span>Provider</span><span class="jl-q">Queue</span><span class="fig">Wait</span><span class="fig">Run</span><span class="fig">Est. cost</span><span class="fig">Queued</span><span class="j-open"></span></div>{rows}</div>"#)
 }
 
 /// A span of time in words: "45s", "6m 12s", "25m".
@@ -2472,7 +2475,7 @@ impl Dashboard {
         let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(message(503, "The control plane did not answer yet", "Try again in a few seconds.")) };
         // (Renamed: shown, and gone back to, by its new name.)
         let now = want.as_ref().map_or(name, |w| w.name.as_str()).to_string();
-        let back = |gone: bool| Response::redirect(&if gone || to_runners { "/?p=routing".to_string() } else { format!("/?p=queue&name={now}") });
+        let back = |gone: bool| Response::redirect(&if gone { "/?p=routing".to_string() } else if to_runners { format!("/?p=routing&q={now}") } else { format!("/?p=queue&name={now}") });
         match queue_write(&status, action, name, want, make_default) {
             Err((code, heading, text)) => Ok(message(code, heading, &esc(&text))),
             Ok(QueueWrite::Machine(spec)) => {
@@ -5042,11 +5045,11 @@ mark();load()})();</script>"#;
             "providers" => (format!("{}{}", self.providers_page(current), if current.is_some_and(|v| v.clouds().iter().any(|c| c == "aws")) { String::new() } else { self.aws_account_section_for(current) }), self.modal_pending.is_some()),
             "provider" => (self.provider_page(current), false),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
-            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(false), self.listed_card("jobs", current)), false),
+            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1></div><div class="cards list-page">{}</div>"#, with_tabs(&self.listed_card("jobs", current), false)), false),
             "job" => (self.job_page(current), false),
             "run" => (self.run_page(current), false),
             "usage" => (match current { Some(v) => usage_view::usage_page(v, &usage_shown(), &lock(&USAGE_BY).clone()), None => self.overview_page(current).0 }, false),
-            "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1>{}</div><div class="cards">{}</div>"#, jobs_tabs(true), self.listed_card("runs", current)), false),
+            "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1></div><div class="cards list-page">{}</div>"#, with_tabs(&self.listed_card("runs", current), true)), false),
             "planes" => (self.planes_page(views), self.deploy_running()),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
@@ -5346,12 +5349,12 @@ mark();load()})();</script>"#;
 /// A queue's page (see `Dashboard::queue_page`), as it is for a control plane's view, the queue named and a note to
 /// show.
 fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> String {
-    let back = r#"<a class="chip" href="/?p=routing">‹ Routing</a>"#;
-    let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Queue</h1>{back}</div>"#) };
+    let back = &format!(r#"<a class="crumb" href="/?p=routing">{}Routing</a>"#, superci_core::icons::icon("ArrowLeft", false));
+    let Some(v) = v else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Queue</h1></div>"#) };
     let (queues, default) = view_queues(v);
     // (By a name it had, too: a link from before it was renamed.)
     let Some(q) = queues.iter().find(|q| q.name == name).or_else(|| queues.iter().find(|q| q.was.iter().any(|w| w == name))) else {
-        return format!(r#"<div class="bar"><h1 class="page-title">Queue</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such queue", &format!("{} is no queue of this CI.", esc(name)), ""))
+        return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Queue</h1></div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such queue", &format!("{} is no queue of this CI.", esc(name)), ""))
     };
     let is_default = q.name == default;
     let label = v.label();
@@ -5396,7 +5399,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let runners = if is_default {
         let steps: String = q.order.iter().map(|w| { let pool = v.routing().pool(w).cloned().unwrap_or_else(|| Pool::of(w)); let (logo_key, name, what) = pool_text(v, &pool);
             format!(r#"<li class="pool route still-route">{}<span class="pool-main"><strong>{}</strong><small>{}</small></span></li>"#, logo(&logo_key, 28), esc(&name), esc(&what)) }).collect();
-        format!(r#"<section class="card" id="queue-runners"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=routing">Change in Routing ›</a></div><div class="q-note"><span class="q-how">Tried in this order: the first with room takes the job.</span></div>{}</section>"#,
+        format!(r#"<section class="card" id="queue-runners"><div class="card-head"><h2>Runners</h2><a class="button secondary sm" href="/?p=routing">Change in Routing</a></div><div class="q-note"><span class="q-how">Tried in this order: the first with room takes the job.</span></div>{}</section>"#,
             if steps.is_empty() { r#"<p class="note">None yet: its jobs fail until one is added.</p>"#.to_string() } else { format!(r#"<ol class="pools route-list">{steps}</ol>"#) })
     } else {
         own_queue_card(v, None, q, r#"<h2>Runners</h2><span class="order-note" aria-live="polite"></span>"#, r#"<span class="q-how">Tried in this order: the first with room takes the job. Drag to reorder.</span>"#, false)
@@ -5545,7 +5548,7 @@ impl Dashboard {
     /// An account's own page: what it is, its runners (their settings, the queues they are in), what it allows and
     /// its settings, each a line opened in place; removing it, last.
     fn provider_page(&self, v: Option<&PlaneView>) -> String {
-        let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
+        let back = &format!(r#"<a class="crumb" href="/?p=providers">{}Providers</a>"#, superci_core::icons::icon("ArrowLeft", false));
         let word = self.provider_shown.clone();
         // (Your own computers' page, by the provider's word or a runner of computers' own: its card opens it.)
         if let Some(v) = v.filter(|v| v.records().provider_of(&word) == superci_core::hosts::PROVIDER) { return computers_page(v, &self.status_key) }
@@ -5557,7 +5560,7 @@ impl Dashboard {
                 return service_page(v, x, i, &p, &self.quotas, self.aws_look(), repos.as_deref())
             } }
         }
-        let Some(v) = v.filter(|v| v.clouds().contains(&word)) else { return format!(r#"<div class="bar"><h1 class="page-title">Provider</h1>{back}</div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such provider", "It is not one of this CI's accounts.", "")) };
+        let Some(v) = v.filter(|v| v.clouds().contains(&word)) else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Provider</h1></div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such provider", "It is not one of this CI's accounts.", "")) };
         let provider = v.records().provider_of(&word).to_string();
         let (title, sub) = self.provider_said(v, &word);
         let (queues, _) = view_queues(v);
@@ -5627,8 +5630,8 @@ impl Dashboard {
         };
         let here = v.plane.cloud() == provider && word == provider;
         let plane_note = if here { r#" · <a href="/?p=planes">runs the control plane</a>"# } else { "" };
-        format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{}</div><div class="q-sub"><span class="note">{}{plane_note}</span></div>
-<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=routing">Routing ›</a></div><p class="note">What this provider gives jobs. Which queues use each is set in Routing.</p><ol class="pools route-list">{rows}</ol></section>{}{settings}</div>{dialogs}{account_dialogs}"#,
+        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{}</div><div class="q-sub"><span class="note">{}{plane_note}</span></div>
+<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="button secondary sm" href="/?p=routing">Routing</a></div><p class="note">What this provider gives jobs. Which queues use each is set in Routing.</p><ol class="pools route-list">{rows}</ol></section>{}{settings}</div>{dialogs}{account_dialogs}"#,
             logo(&provider, 32), esc(&title), self.provider_state(v, &word), esc(&sub),
             if facts.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>{}</h2></div>{facts}</section>"#, if provider == "aws" { "What AWS allows it" } else { "About it" }) })
     }
@@ -5850,7 +5853,15 @@ impl Dashboard {
             (false, true) => format!(r#"<section class="card"><div class="card-head"><h2>{} In GitLab CI</h2>{switch}</div><ol class="use-steps gl only">{gl_steps}</ol><p class="note">Using GitHub too? <a href="/?p=repos">Connect it on Repositories</a>.</p></section>"#, logo("gitlab", 18)),
             (false, false) => format!(r#"<section class="card">{}</section>"#, empty_state(&icon("play"), "Connect GitHub or GitLab first", "Then this page shows how its workflows use your runners.", r#"<a class="button primary" href="/?p=repos">Repositories</a>"#)),
         };
-        format!(r#"{bar}<div class="cards">{default_card}{usage}</div>{picker}{prompt}"#)
+        // Two columns: what a job gets (its machine, its queues) on the left, the workflow's lines on the right, each
+        // snippet as a file with its lines numbered.
+        let queue_rows: String = queues.iter().map(|q| {
+            let runs_on = if q.name == default_q { v.label() } else { format!("{}/queue={}", v.label(), q.name) };
+            format!(r#"<a class="wf-q" href="/?p=routing&q={0}">{1}<span><strong>{0}</strong><small>{2}</small></span><code>{3}</code></a>"#, esc(&q.name), superci_core::icons::icon("Stack", false), if q.auto().is_some() { "Auto" } else { "In order" }, esc(&runs_on))
+        }).collect();
+        let left = format!(r#"<div class="wf-left"><h2 class="list-title">Job settings</h2>{default_card}<h2 class="list-title">Queues</h2><div class="wf-qs">{queue_rows}</div><div class="wf-do"><a class="button secondary sm" href="/?p=routing">Preview routing{}</a><a class="button secondary sm" href="https://superci.dev/docs/runs-from-a-computer" target="_blank" rel="noopener">{}Runs from a computer</a></div></div>"#,
+            superci_core::icons::icon("ArrowRight", false), superci_core::icons::icon("TerminalWindow", false));
+        format!(r#"{bar}<div class="wf-two">{left}<div class="wf-right">{}</div></div>{picker}{prompt}"#, code_windows(&usage))
     }
 
     /// Every control plane known here, each with what it is called, the organizations it serves, where it lives and
@@ -5908,15 +5919,25 @@ impl Dashboard {
             dialogs.push_str(&format!(r#"<dialog class="dlg" id="remove-workspace" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Remove {called}?</strong><small>Its sign-ins are forgotten on this computer. Its control plane and runners keep working: nothing with its providers is deleted.</small></span>{close}</div><form method="post" action="/workspaces/remove" class="limit-do"><input type="hidden" name="w" value="{name}"><button class="button danger sm">Remove from this computer</button></form></div></dialog>"#, logo(ICON_REMOVE)));
         }
         let here = format!(r#"<section class="card dm-card">{}</section>{dialogs}"#, rows.concat());
-        let Some(v) = v else { return format!(r#"{bar}<div class="cards">{here}</div>"#) };
-        // The public repositories GitHub's App is installed on (none when GitHub is not connected).
-        let public = if v.github { cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())) } else { Some(vec![]) };
-        // What the cache keeps (a control plane from before has none to say).
-        let caches = if v.aws { cloudflare::plane_get(v.plane.url(), &self.status_key, "/caches").ok() } else { None };
+        // Its tabs: the CI's own settings, its cache, who reaches it, and this workspace on this computer.
+        let tab = lock(&SETTINGS_TAB).clone();
+        let tabs_of = |list: &[(&str, &str)], on: &str| format!(r#"<nav class="seg seg-links set-tabs" aria-label="Settings">{}</nav>"#, list.iter().map(|(id, label)| format!(r#"<a href="/?p=settings&tab={id}" aria-current="{}">{label}</a>"#, *id == on)).collect::<String>());
+        let Some(v) = v else { return format!(r#"{bar}{}<div class="cards">{here}</div>"#, tabs_of(&[("workspace", "Workspace")], "workspace")) };
+        let list = [("general", "General"), ("cache", "Cache"), ("access", "Access"), ("workspace", "Workspace")];
+        let tab = if list.iter().any(|(id, _)| *id == tab) { tab } else { "general".to_string() };
+        let tabs = tabs_of(&list, &tab);
+        // (Only the tab shown asks the control plane for what it needs.)
+        match tab.as_str() {
+            "workspace" => return format!(r#"{bar}{tabs}<div class="cards">{here}</div>"#),
+            "general" => return format!(r#"{bar}{tabs}<div class="cards">{}{}</div>"#, called_card(v), limits_card(v, if v.github { cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())) } else { Some(vec![]) })),
+            "cache" => return format!(r#"{bar}{tabs}<div class="cards">{}</div>"#, { let c = if v.aws { cloudflare::plane_get(v.plane.url(), &self.status_key, "/caches").ok() } else { None }; let card = cache_card(v, c.as_ref()); if card.is_empty() { format!(r#"<section class="card">{}</section>"#, empty_state(&icon("box"), "No cache here", "The cache keeps GitHub's cache for jobs on AWS, in a bucket of yours. It comes with an AWS provider.", "")) } else { card } }),
+            _ => {}
+        }
         let keys = cloudflare::plane_get(v.plane.url(), &self.status_key, "/keys").ok();
         // The secrets it keeps for runs from a computer (a control plane from before keeps none).
         let secrets = if view::older(v.version.as_deref(), "0.19.13") { None } else { cloudflare::plane_get(v.plane.url(), &self.status_key, "/secrets").ok() };
-        format!(r#"{bar}<div class="cards">{}{}{}{}{}{here}</div>"#, called_card(v), limits_card(v, public), cache_card(v, caches.as_ref()), secrets_card(secrets.as_ref()), self.keys_card(keys.as_ref()))
+        // Access: who reaches it, and the secrets runs from a computer get.
+        format!(r#"{bar}{tabs}<div class="cards">{}{}</div>"#, self.keys_card(keys.as_ref()), secrets_card(secrets.as_ref()))
     }
 
     /// The keys this CI takes: each computer's that looks after it (which one, when it was made and last used) and
@@ -5947,14 +5968,14 @@ impl Dashboard {
     /// the job it waited for last, and its jobs here (each opening its own page). Its page at GitHub or GitLab is a
     /// line of it; a run from a computer has none.
     fn run_page(&self, v: Option<&PlaneView>) -> String {
-        let back = r#"<a class="chip" href="/?p=runs">‹ Runs</a>"#;
-        let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Run</h1>{back}</div>"#) };
+        let back = &format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
+        let Some(v) = v else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Run</h1></div>"#) };
         let (repo, id, attempt) = self.run_shown.clone();
         let jobs: Vec<serde_json::Value> = v.jobs().iter().map(|j| with_hosts(v, j)).collect();
         let runs = runs_of(&jobs);
         let found = runs.into_iter().find(|r| r["repo"].as_str() == Some(repo.as_str()) && r["id"].as_u64().is_some_and(|n| n.to_string() == id) && r["attempt"].as_u64().unwrap_or(0).to_string() == if attempt.is_empty() { "0" } else { attempt.as_str() });
         let Some(r) = found else {
-            return format!(r#"<div class="bar"><h1 class="page-title">Run</h1>{back}</div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
+            return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Run</h1></div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
         };
         let (title, sub) = run_names(&r);
         let (kind, word) = run_state(&r);
@@ -6010,12 +6031,12 @@ impl Dashboard {
     /// (looked at again every few seconds while it runs). Its page at GitHub or GitLab is a line of it; a run from a
     /// computer has none, so this is where it is followed.
     fn job_page(&self, v: Option<&PlaneView>) -> String {
-        let back = r#"<a class="chip" href="/?p=jobs">‹ Jobs</a>"#;
-        let Some(v) = v else { return format!(r#"<div class="bar"><h1 class="page-title">Job</h1>{back}</div>"#) };
+        let back = &format!(r#"<a class="crumb" href="/?p=jobs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
+        let Some(v) = v else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div>"#) };
         let (id, gl) = self.job_shown.clone();
         let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl.as_str())));
         let Some(j) = found.map(|j| with_hosts(v, &j)) else {
-            return format!(r#"<div class="bar"><h1 class="page-title">Job</h1>{back}</div><div class="cards">{}</div>"#, empty_state(&icon("jobs"), "Not among the latest jobs", "The control plane keeps the latest jobs; this one is not among them.", ""))
+            return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div><div class="cards">{}</div>"#, empty_state(&icon("jobs"), "Not among the latest jobs", "The control plane keeps the latest jobs; this one is not among them.", ""))
         };
         let (title, sub) = job_names(&j);
         let (kind, word) = job_ended(&j);
@@ -6059,7 +6080,7 @@ impl Dashboard {
         // opened), that reads its log itself while the job goes on (see `log_view` and `superciLog`).
         let gl = if j["provider"] == "gitlab" { j["gitlab"].as_str().unwrap_or_default().to_string() } else { String::new() };
         let host = match j["provider"].as_str().unwrap_or_default() { "gitlab" => "gitlab", "local" => "local", _ => "github" };
-        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><input class="log-search" type="search" placeholder="Search" aria-label="Search the log" data-log-search><button type="button" class="chip" data-log-times>Times</button><a class="chip" href="/job/raw?id={id}&amp;gl={gl}">Raw log</a></div></div><div class="log-steps" data-log-steps><p class="note"><span class="mini-spin"></span> Reading its log…</p></div></section>"#);
+        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><input class="log-search" type="search" placeholder="Search" aria-label="Search the log" data-log-search><button type="button" class="chip" data-log-times>Times</button><a class="chip" href="/job/raw?id={id}&amp;gl={gl}">Raw log</a></div></div><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div></section>"#, sk_rows(7, 1).replace("sk-rows", "sk-rows log-sk"));
         // (The new design: back to its run, its links; its name and how it stands, where it is from; one line of where
         // it ran and how long; its details a press away; then its log.)
         let _ = sub;
@@ -6087,7 +6108,17 @@ impl Dashboard {
         let details = format!(r#"{details}<section class="decide" data-estimates data-keep="decide-{}" data-ran-row="{}" data-ran-cpu="{}" hidden><div class="decide-head">{}<strong>Placement</strong><span class="lim">{strategy}</span>{}<span class="faint decide-note">Estimates as of now</span></div><div class="dec-row dec-cols"><span>Runner</span><span></span><span class="fig">Est. finish</span><span class="fig">Est. cost</span><span class="fig">Decision</span></div><div data-estimates-rows></div>{}</section>"#,
             esc(j["job_id"].as_u64().map(|n| n.to_string()).as_deref().unwrap_or_default()), esc(&ran_row), j["cpu"].as_u64().unwrap_or(0), ico("SlidersHorizontal", false), j["queue"].as_str().filter(|q| !q.is_empty()).map(|q| format!(r#"<span class="faint">{}{}</span>"#, ico("Stack", false), esc(q))).unwrap_or_default(),
             [j["route_note"].as_str(), j["auto_note"].as_str()].into_iter().flatten().map(|n| format!(r#"<p class="decide-why">{}</p>"#, esc(n))).collect::<String>());
-        let why = if why.is_empty() { why } else { format!(r#"<div class="job-why">{why}</div>"#) };
+        // Waiting for a machine: no log yet, but what it waits for, in the middle of the page.
+        let waiting = j["state"] == "waiting" && j["started_ms"].is_null();
+        let log = if !waiting { log } else {
+            let (cloud, prov) = runs_view::ran_on(&j);
+            let reason = plain_reason(&j);
+            format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p></section>"#,
+                if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&cloud, 30) }, ico("Clock", true),
+                if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
+                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) })
+        };
+        let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) };
         format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1><span class="pill {}">{word}</span></div><div class="meta-line"><span>{host_logo}{}</span>{branch}<span>{}{}</span></div>{strip}{details}{why}{log}"#,
             if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", "open" => "open", _ => "" },
             esc(j["repo"].as_str().unwrap_or_default()), ico("Clock", false), runs_view::clock(j["at_ms"].as_u64().unwrap_or_default(), true))
@@ -6095,7 +6126,7 @@ impl Dashboard {
 
     /// GitLab's settings: the projects whose jobs run here (each turned on or off, or all at once), and the connection.
     fn gitlab_page(&self, v: Option<&PlaneView>) -> String {
-        let bar = r#"<div class="bar"><h1 class="page-title">GitLab</h1><a class="chip" href="/?p=repos">Back to repositories</a></div>"#;
+        let bar = &format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">GitLab</h1></div>"#, superci_core::icons::icon("ArrowLeft", false));
         // The connection asked for (by its name; nothing: the first).
         let which = self.gitlab_shown.clone();
         let Some(url) = v.and_then(|v| v.gitlabs().into_iter().find(|(id, ..)| *id == which)).map(|(_, url, _)| url) else { return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&logo("gitlab", 40), "GitLab is not connected", "Connect it on Repositories.", r##"<a class="button primary" href="/?p=repos#gitlab">Repositories</a>"##)) };
@@ -6560,7 +6591,15 @@ impl Dashboard {
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="leave" onclick="if(event.target===this)this.close()"><form method="post" action="/plane/leave" class="dlg-body" onsubmit="var b=this.querySelector('.danger');b.disabled=true;b.textContent='Stopping…'"><div class="dlg-head"><span class="logo warn-mark">{ICON_ALERT}</span><span><strong>Stop using SuperCI?</strong><small>For good, from every provider</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><ul class="checks stays"><li>–<span>GitHub's App is uninstalled and GitLab's projects stop sending jobs here (their webhooks and SuperCI's runners are removed).</span></li><li>–<span>Every control plane is deleted, with its history, and the launchers and AWS roles made for them.</span></li><li>–<span>Jobs with <code>runs-on: superci</code> then wait for a runner: change them back first.</span></li></ul><label class="field"><span>Type <code>superci</code> to confirm</span><input type="text" name="confirm" autocomplete="off" required pattern="superci"></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button danger sm">Stop using SuperCI</button></div></form></dialog>"#));
         let state = if matches!(v.plane, Plane::Seen { .. }) { signin_button(v.plane.cloud(), &format!("Sign in with {}", provider_name(v.plane.cloud())), false) } else { state };
         let leave = if signed_in(v) { menu(&[("Stop using SuperCI…", "leave".to_string())]) } else { String::new() };
-        let mut rows = row(" current", v, format!(r#"{state}{}{leave}"#, pill("accent", "In use")));
+        // The one in use, as the page's head: the CI's name, where it runs and its address, how it stands.
+        let hero = {
+            let place = match &v.plane { Plane::Aws { account_id, region, .. } => format!("AWS · {account_id} · {}", superci_core::page::region_said(region, "\u{1}").split('\u{1}').next().unwrap_or(region)), _ => v.plane.place() };
+            let sub = busy(v).map(|(sub, _)| sub).unwrap_or_else(|| format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: GitHub and GitLab send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://"))));
+            let health = if !v.online { String::new() } else { format!(r#"<span class="hero-ok">{}Operational</span>"#, superci_core::icons::icon("CheckCircle", true)) };
+            format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>{}</strong><small>{}{}</small><small>{sub}</small></span><span class="pick-end">{health}{state}{leave}</span></section>"#,
+                esc(&self.called_as(Some(v))), logo(provider(v), 16), esc(&place))
+        };
+        let mut rows = String::new();
 
         // Set up before: to move to (or moving to).
         for (i, o) in views.iter().enumerate().filter(|(i, _)| *i != used) {
@@ -6640,8 +6679,8 @@ impl Dashboard {
         let ended = match &self.flash { Some(f) => format!(r#"{ended}<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => ended };
         let (perms, perm_dialogs) = if v.online { self.permissions_card(v) } else { (String::new(), String::new()) };
         let dialogs = format!("{dialogs}{perm_dialogs}");
-        format!(r#"{}{bar}{ended}<p class="note" style="margin:-4px 0 18px">GitHub and GitLab send their jobs to the control plane in use. It runs with one of your providers.</p><div class="picks page wide">{rows}</div>{setup}{}{perms}{}{dialogs}"#,
-            if moving || self.deploy_running() { r#"<div data-refresh="2"></div>"# } else { "" }, "", self.found_card())
+        format!(r#"{}{bar}{ended}{hero}{}{setup}{}{perms}{}{dialogs}"#,
+            if moving || self.deploy_running() { r#"<div data-refresh="2"></div>"# } else { "" }, if rows.is_empty() { String::new() } else { format!(r#"<h2 class="list-title">Other control planes</h2><div class="picks page wide">{rows}</div>"#) }, "", self.found_card())
     }
 
     /// Move here's confirmation: what comes along, what needs a sign-in first, what stays; then Move.
@@ -6986,7 +7025,7 @@ fn computer_runners(records: &Records) -> Vec<String> {
 
 /// Your own computers: the command that joins one, those waiting for an approval, those joined.
 fn computers_page(v: &PlaneView, key: &str) -> String {
-    let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
+    let back = &format!(r#"<a class="crumb" href="/?p=providers">{}Providers</a>"#, superci_core::icons::icon("ArrowLeft", false));
     let got = cloudflare::plane_get(v.plane.url(), key, "/hosts").unwrap_or_default();
     let runners = computer_runners(&v.records());
     let size = |h: &serde_json::Value| format!("{} · {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
@@ -7033,7 +7072,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     let again = format!(r#"<div data-refresh="{}"></div>"#, if waiting.is_empty() && !joined.is_empty() { 10 } else { 3 });
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="pools">{waiting}</ul></section>"#) };
     let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="pools">{joined}</ul>"#) };
-    format!(r#"{again}<div class="bar"><h1 class="page-title">Your own computers</h1>{back}</div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
+    format!(r#"{again}<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Your own computers</h1></div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
         esc(&command), esc(&format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>())))
 }
 
@@ -7083,35 +7122,56 @@ fn leave(url: &str, cloud: &str) -> Response {
 /// A list row that is still being read.
 const SK_ROWS: &str = r#"<div class="row sk-row"><span class="dot"></span><span><span class="sk w40"></span><span class="sk w30 thin"></span></span><span class="sk pillish"></span></div>"#;
 
+/// A page's snippets as files: a head naming it (a workflow's or `.gitlab-ci.yml`), its lines numbered, the lines
+/// to change marked.
+fn code_windows(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(a) = rest.find(r#"<pre class="snippet labels">"#) {
+        let Some(b) = rest[a..].find("</pre>").map(|b| a + b) else { break };
+        let body = &rest[a + r#"<pre class="snippet labels">"#.len()..b];
+        let file = if body.contains("tags:") { ".gitlab-ci.yml" } else { ".github/workflows/ci.yml" };
+        let lines: String = body.split('\n').map(|l| format!(r#"<span class="cl{}">{l}</span>"#, if l.contains(r#"class="hl""#) { " on" } else { "" })).collect();
+        out.push_str(&rest[..a]);
+        out.push_str(&format!(r#"<div class="code-win"><div class="code-file">{}{file}</div><pre class="code-lines">{lines}</pre></div>"#, superci_core::icons::icon("FileCode", false)));
+        rest = &rest[b + 6..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Loading rows: a mark, then `cols` bars of differing widths, the last one at the end; each row a little unlike the
+/// one before, as real rows are.
+pub(crate) fn sk_rows(n: usize, cols: usize) -> String {
+    const W: [u8; 7] = [62, 48, 74, 55, 68, 44, 58];
+    let rows: String = (0..n).map(|r| {
+        let bars: String = (0..cols).map(|c| format!(r#"<span class="sk" style="width:{}%"></span>"#, W[(r * 3 + c * 2) % W.len()] - if c == 0 { 0 } else { 14 })).collect();
+        format!(r#"<div class="skr" style="grid-template-columns:16px minmax(0,1.6fr){}"><i class="sk sk-ic"></i>{bars}</div>"#, " minmax(0,1fr)".repeat(cols.saturating_sub(1)))
+    }).collect();
+    format!(r#"<div class="sk-rows">{rows}</div>"#)
+}
+
 /// A page while its live part is on its way: its own title, and the shapes of what will be there (Overview's figures and
 /// jobs, other pages' lists). After a moment it says what it is waiting for.
 fn skeleton(section: &str, title: &str) -> String {
-    // A provider-like row: logo, two lines, an action.
-    const SK_PICK: &str = r#"<div class="pick act sk-pick"><span class="sk logo-sk"></span><span><span class="sk w30"></span><span class="sk w60 thin"></span></span><span class="sk pillish"></span></div>"#;
-    let card = |heading: &str, loading: bool, body: String| format!(r#"<section class="card"><div class="card-head"><h2>{heading}</h2>{}</div>{body}</section>"#, if loading { LOADING } else { "" });
+    // (The new design's shapes: hairline rows of shimmering bars, as wide as what will be there.)
+    let rows = |n: usize, cols: usize| sk_rows(n, cols);
+    let sec = |inner: String| format!(r#"<section class="sk-sec"><span class="sk sk-h"></span>{inner}</section>"#);
+    let tools = |a: &str| format!(r#"<div class="sk-tools"><span class="sk sk-btn {a}"></span><span class="sk sk-btn"></span>{LOADING}</div>"#);
     let body = match section {
         "overview" => format!(r#"<div class="cards">{}</div>"#, overview_skeleton_cards()),
-        "repos" => format!(r#"<div class="cards">{}</div>"#,
-            card("Where jobs come from", true, format!(r#"<span class="sk w70 thin"></span><div class="picks">{}</div>"#, SK_PICK.repeat(3)))),
-        "gitlab" => format!(r#"<div class="cards">{}{}</div>"#, card("Projects", true, format!(r#"<span class="sk w70 thin"></span><div class="rows">{}</div>"#, SK_ROWS.repeat(5))), card("Connection", false, format!(r#"<div class="picks">{SK_PICK}</div>"#))),
-        "routing" => format!(r#"<div class="cards">{}</div>"#,
-            card("Runner providers", true, format!(r#"<span class="sk w70 thin"></span><ol class="pools">{}</ol>"#,
-                r#"<li class="pool sk-pool"><span class="grip"></span><span class="sk logo-sk"></span><span class="pool-main"><span class="sk w30"></span><span class="sk w60 thin"></span></span><span class="sk pillish"></span><span></span></li>"#.repeat(2)))),
-        "workflows" => format!(r#"<div class="cards"><section class="card dm-card"><div class="default-machine">{}</div></section>{}</div>"#,
-            r#"<span class="sk logo-sk"></span><span class="dm-main"><span class="sk w30"></span><span class="sk w60 thin"></span></span><span class="sk pillish"></span><span></span>"#,
-            card("In your workflows", true, r#"<span class="sk w60"></span><span class="sk block"></span><span class="sk w70 thin"></span>"#.to_string())),
-        "settings" => format!(r#"<div class="cards"><section class="card dm-card">{}</section>{}</div>"#,
-            r#"<div class="default-machine"><span class="sk logo-sk"></span><span class="dm-main"><span class="sk w30"></span><span class="sk w60 thin"></span></span><span class="sk pillish"></span><span></span></div>"#.repeat(2),
-            card("Limits", true, r#"<span class="sk w60"></span><span class="sk w70 thin"></span><span class="sk w60"></span><span class="sk w70 thin"></span>"#.to_string())),
-        "jobs" | "runs" => format!(r#"<div class="cards">{}</div>"#, card(if section == "runs" { "Recent runs" } else { "Recent jobs" }, true, format!(r#"<div class="rows">{}</div>"#, SK_ROWS.repeat(6)))),
-        "planes" => format!(r#"<div class="cards">{}</div>"#,
-            card("Your control plane", true, format!(r#"<span class="sk w70 thin"></span><div class="picks">{SK_PICK}</div><span class="sk w70 thin"></span>"#))),
-        "changes" => format!(r#"<div class="cards">{}</div>"#,
-            card("", true, r#"<span class="sk w30"></span><span class="sk w70 thin"></span><span class="sk w60 thin"></span><span class="sk w70 thin"></span><span class="sk w30"></span><span class="sk w60 thin"></span><span class="sk w70 thin"></span>"#.to_string())),
-        "providers" | "plane" => format!(r#"<p class="note" style="margin-bottom:22px"><span class="sk w60 thin"></span></p><div class="picks page">{}</div>"#, SK_PICK.repeat(4)),
-        _ => format!(r#"<div class="cards">{}</div>"#, card("", true, format!(r#"<div class="rows">{}</div>"#, SK_ROWS.repeat(4)))),
+        "routing" => format!("{}{}", tools("wide"), rows(6, 3)),
+        "job" | "run" => format!(r#"<div class="sk-job"><span class="sk sk-h"></span><span class="sk sk-btn wide"></span><div class="sk-strip">{}</div></div>{LOADING}{}"#, r#"<span class="sk"></span>"#.repeat(5), rows(8, if section == "job" { 1 } else { 5 }).replace("sk-rows", if section == "job" { "sk-rows log-sk" } else { "sk-rows" })),
+        "jobs" | "runs" => format!("{}{}", tools("seg"), rows(10, 5)),
+        "settings" => format!("{}{}{}", tools("seg"), sec(rows(3, 2)), sec(rows(3, 2))),
+        "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
+        "workflows" => format!(r#"<div class="sk-two"><div>{}</div><div><span class="sk sk-h"></span><span class="sk block tall"></span></div></div>{LOADING}"#, sec(rows(4, 2))),
+        "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
+        "changes" => format!("{LOADING}{}", rows(8, 2)),
+        "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
+        _ => format!("{LOADING}{}", rows(6, 3)),
     };
-    let bar = if section == "providers" { format!(r#"<div class="bar"><h1 class="page-title">{}</h1><span class="note">{LOADING}</span></div>"#, esc(title)) } else { format!(r#"<div class="bar"><h1 class="page-title">{}</h1></div>"#, esc(title)) };
+    let bar = format!(r#"<div class="bar"><h1 class="page-title">{}</h1></div>"#, esc(title));
     // Marked as loading this page: one loading answer after another keeps the one shown (its shimmer runs on).
     format!(r#"<div data-loading="{section}">{bar}{body}</div>"#)
 }
@@ -7529,7 +7589,7 @@ fn prov_figs(v: &PlaneView, its: impl Fn(&str) -> bool) -> (usize, usize) {
 /// it (its free amount, each organization's minutes and App, what it cost past its free amount, its machines and
 /// their prices), its spend, and removing it, last.
 fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usize, p: &superci_core::plane::Pool, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>, repos: Option<&[String]>) -> String {
-    let back = r#"<a class="chip" href="/?p=providers">‹ Providers</a>"#;
+    let back = &format!(r#"<a class="crumb" href="/?p=providers">{}Providers</a>"#, superci_core::icons::icon("ArrowLeft", false));
     let order = v.order();
     let p = p.clone();
     let current = order.iter().map(|p| p.cloud.clone()).collect::<Vec<_>>().join(",");
@@ -7566,8 +7626,8 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     let carriers = format!("{}{}", route_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
     let (_, top_state) = vendor_state(v, x.word, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
-    format!(r#"<div class="crumb">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
-<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="chip" href="/?p=routing">Routing ›</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section>{carriers}<section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
+    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
+<div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="button secondary sm" href="/?p=routing">Routing</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section>{carriers}<section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
         logo(x.word, 32), esc(x.name), esc(&service_what(x)))
 }
 
@@ -7755,8 +7815,10 @@ fn as_many_as_allowed(provider: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, name: &str, what: &str, state: String, remove: String) -> String {
     let menu = step_menu(v, p, dialog, name, &remove);
-    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{}</small></span>{menu}</div></li>"#,
-        esc(&p.cloud), logo(logo_key, 28), esc(name), esc(what))
+    // (Its availability: what holds it, or ready.)
+    let state = if state.is_empty() { r#"<span class="avail ok">Ready</span>"#.to_string() } else { state };
+    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what">{}</span><span class="step-state">{state}</span>{menu}</div></li>"#,
+        esc(&p.cloud), logo(logo_key, 22), esc(name), esc(what))
 }
 
 /// A runner's gear: what holds it (its jobs at once, its spend this month against its budget), its settings
@@ -7905,7 +7967,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
     // (The default queue's card, when there are several: its name, what it takes and its page, in place of the title.)
     let (head, note) = as_queue.unwrap_or_else(|| (r#"<h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span>"#.to_string(),
         "Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.".to_string()));
-    format!(r#"<section class="card"><div class="card-head">{head}</div><div class="q-note">{note}</div>{waiting}<ol class="pools route-list" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown),
+    format!(r#"<section class="card"><div class="card-head">{head}</div><div class="q-note">{note}</div>{waiting}<div class="route-cols"><span>Runner</span><span>Machine</span><span>Availability</span></div><ol class="pools route-list" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown),
         // (Runners taken out, added back from its Add dialog, as another queue's are; and the vendors not in it, each
         // added at the end with a click, while the queue has no rules to keep its jobs from them.)
         add_runner("add-default", &default_name, &out))
@@ -8101,8 +8163,16 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
     let s = v.status.clone().unwrap_or_default();
     let (queues, default) = view_queues(v);
     let label = v.label();
-    queues.iter().map(|q| {
-        let head = queue_head(q, q.name == default, &s);
+    let picked = lock(&ROUTING_Q).clone();
+    let picked = if queues.iter().any(|q| q.name == picked) { picked } else { default.clone() };
+    // The picker: every queue, its strategy and how many runners it tries.
+    let rows: String = queues.iter().map(|q| format!(r#"<a href="/?p=routing&q={0}" aria-current="{1}">{2}<span>{0}</span><small>{3} · {4}</small></a>"#, esc(&q.name), q.name == picked,
+        superci_core::icons::icon("Stack", false), if q.auto().is_some() { "Auto" } else { "In order" },
+        { let n = if q.name == default { v.order().iter().filter(|p| !p.off).count() } else { q.order.len() }; if n == 1 { "1 runner".to_string() } else { format!("{n} runners") } })).collect();
+    let picker = format!(r#"<details class="menu q-pick"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{rows}</div></details>"#,
+        superci_core::icons::icon("Stack", false), esc(&picked), superci_core::icons::icon("ArrowsLeftRight", false));
+    queues.iter().filter(|q| q.name == picked).map(|q| {
+        let head = queue_head(q, q.name == default, &s, &picker);
         let runs_on = if q.name == default { format!("runs-on: {label}") } else { format!("runs-on: {label}/queue={}", q.name) };
         let note = format!(r#"<span class="q-label"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></span>{}"#,
             esc(&runs_on), if q.name == default { r#"<span class="q-how">Jobs whose label names no queue.</span>"# } else { "" });
@@ -8111,7 +8181,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
 }
 
 /// A queue's card head: its name (to its page), whether it is the default, and what holds its jobs, in chips.
-fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Value) -> String {
+fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Value, picker: &str) -> String {
     let mut chips = vec![];
     let now = crate::commands::queue_now(&q.name, s);
     if !now.is_empty() { chips.push(now) }
@@ -8131,8 +8201,9 @@ fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Val
     let chips: String = chips.iter().map(|c| format!(r#"<span class="lim">{}</span>"#, esc(c))).collect();
     // (The default queue's order note is the page's own: what saving the order says.)
     let strategy = if q.auto().is_some() { format!(r#"<span class="strategy auto">{}Auto</span>"#, superci_core::icons::icon("Lightning", true)) } else { format!(r#"<span class="strategy">{}In order</span>"#, superci_core::icons::icon("FlowArrow", false)) };
-    format!(r#"<a class="q-head" href="/?p=queue&name={0}">{3}<h2>{0}</h2>{1}{strategy}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a><span class="pick-end">{chips}<span class="order-note"{2} aria-live="polite"></span></span>"#,
-        esc(&q.name), if default { pill("good", "default") } else { String::new() }, if default { r#" id="order-note""# } else { "" }, superci_core::icons::icon("Stack", false))
+    // (The picker, then its settings and how a workflow names it, on its own page.)
+    format!(r#"<div class="q-head">{picker}{1}{strategy}</div><span class="pick-end">{chips}<span class="order-note"{2} aria-live="polite"></span><a class="button secondary sm" href="/?p=queue&name={0}">{3}Queue settings</a><a class="button secondary sm" href="/?p=workflows">{4}Use in workflow</a></span>"#,
+        esc(&q.name), if default { pill("good", "default") } else { String::new() }, if default { r#" id="order-note""# } else { "" }, superci_core::icons::icon("SlidersHorizontal", false), superci_core::icons::icon("Code", false))
 }
 
 /// A queue other than the default, as its card: its runners in its order, each row as the default's shows it (its
@@ -8155,7 +8226,7 @@ fn own_queue_card(v: &PlaneView, look: Option<&aws::Look>, q: &superci_core::pla
         route_step(v, &pool, settings.get(w.as_str()).copied().filter(|_| to_runners), &logo_key, &name, &what, state, remove)
     }).collect();
     let list = if q.order.is_empty() { r#"<p class="note">No runners yet: its jobs fail until one is added.</p>"#.to_string() }
-        else { format!(r#"<ol class="pools route-list" data-order="{}" data-queue="{name_q}">{rows}</ol>"#, esc(&q.order.join(","))) };
+        else { format!(r#"<div class="route-cols"><span>Runner</span><span>Machine</span><span>Availability</span></div><ol class="pools route-list" data-order="{}" data-queue="{name_q}">{rows}</ol>"#, esc(&q.order.join(","))) };
     // The order's runners it does not have, each added at its end with a click.
     // (A runner service's not for a queue with rules or pinned repositories: its machine would take any job with the label.)
     let kept = q.allow.has_rules() || !q.pins.is_empty();
@@ -8702,6 +8773,10 @@ static LOG_VIEWS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static USAGE_SHOWN: Mutex<String> = Mutex::new(String::new());
 /// The Usage page's breakdown, as its tab last said: provider, queue or repo.
 static USAGE_BY: Mutex<String> = Mutex::new(String::new());
+/// The tab Settings shows (empty: General).
+static SETTINGS_TAB: Mutex<String> = Mutex::new(String::new());
+/// The queue Routing shows (empty: the default).
+static ROUTING_Q: Mutex<String> = Mutex::new(String::new());
 
 fn usage_shown() -> String { let p = lock(&USAGE_SHOWN).clone(); if ["week", "month"].contains(&p.as_str()) { p } else { "day".into() } }
 
@@ -8865,15 +8940,20 @@ impl Dashboard {
         let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { runs_view::run_list(&runs, &jobs) } }
             else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
         let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
-        let more = if more { format!(r#"<div class="card-foot end"><a class="chip" href="/?p={list}&filter={}&after={}">Show more ›</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(next.as_str().map_or_else(|| next.to_string(), str::to_string).as_bytes()).collect::<String>()) } else { String::new() };
+        let more = if more { format!(r#"<div class="card-foot end"><a class="button secondary sm" href="/?p={list}&filter={}&after={}">Show more</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(next.as_str().map_or_else(|| next.to_string(), str::to_string).as_bytes()).collect::<String>()) } else { String::new() };
         let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
         head(format!("{body}{more}{older}"))
     }
 }
 
+/// A list's card with the two ways to look in place of its title.
+fn with_tabs(card: &str, runs: bool) -> String {
+    match (card.find("<h2>"), card.find("</h2>")) { (Some(a), Some(b)) if a < b => format!("{}{}{}", &card[..a], jobs_tabs(runs), &card[b + 5..]), _ => card.to_string() }
+}
+
 /// The Jobs page's two ways to look: job by job, or by the run they are of.
 fn jobs_tabs(runs: bool) -> String {
-    format!(r#"<div class="tabs" role="tablist"><a class="tab" role="tab" href="/?p=runs" aria-selected="{runs}">By run</a><a class="tab" role="tab" href="/?p=jobs" aria-selected="{}">By job</a></div>"#, !runs)
+    format!(r#"<nav class="seg seg-links" aria-label="Runs or jobs"><a href="/?p=runs" aria-current="{runs}">Runs</a><a href="/?p=jobs" aria-current="{}">Jobs</a></nav>"#, !runs)
 }
 
 /// The latest runs, of the jobs the control plane keeps.
@@ -9303,6 +9383,9 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
         if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
         if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
+        // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
+        if q("p") == "settings" && !q("tab").is_empty() { *lock(&SETTINGS_TAB) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
+        if q("p") == "routing" && !q("q").is_empty() { *lock(&ROUTING_Q) = q("q").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
             lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
@@ -11791,7 +11874,7 @@ mod tests {
         // Three figures (no "did not run" headline, no count in the footer); All jobs as a button.
         assert!(!html.contains("jobs did not run") && html.contains(r#"<div class="kpi-num">6</div><div class="kpi-cap">jobs</div>"#) && html.contains(r#"<div class="kpi-sub">3 ran<span class="sep">·</span><span class="bad-text">2 did not</span>"#)
             && html.matches(r#"<svg class="spark""#).count() == 3 && html.contains("<h2>Latest</h2>") && html.contains(">9 s</div>"));
-        assert!(html.contains(r#"<a class="chip" href="/?p=jobs">All jobs ›</a>"#) && !html.contains("jobs in the last day</span>"));
+        assert!(html.contains(r#"<a class="button secondary sm" href="/?p=jobs">All jobs</a>"#) && !html.contains("jobs in the last day</span>"));
         assert!(html.contains("this hour: ") && html.contains(r#"class="vs""#) && !html.contains(r#"class="ring"#));
         // What went wrong is said in each job's row, in plain words (no separate list).
         assert!(!html.contains("Needs a look") && html.contains(r#"jt-why bad" title="Cloudflare could not keep its container running">Cloudflare could not keep its container running"#) && !html.contains("JsValue") && !html.contains("502"));
@@ -11825,7 +11908,7 @@ mod tests {
         preview("overview-runs", &html);
         // Runs counted, their jobs beside them; the latest runs listed, all of them a click away.
         assert!(html.contains(r#"<div class="kpi-num">2</div><div class="kpi-cap">runs</div>"#) && html.contains(r#"<div class="kpi-sub">3 jobs</div>"#), "{html}");
-        assert!(html.contains(r#"<a class="chip" href="/?p=runs">All runs ›</a>"#) && html.matches(r#"class="jt-row" href="/?p=run&amp;"#).count() == 2, "{html}");
+        assert!(html.contains(r#"<a class="button secondary sm" href="/?p=runs">All runs</a>"#) && html.matches(r#"class="jt-row" href="/?p=run&amp;"#).count() == 2, "{html}");
         // A control plane that does not count runs yet: jobs, as before; an hour of jobs that ran and one that did not, one
         // bar on the other.
         let older = d.render("overview", &[view(false)], None);
