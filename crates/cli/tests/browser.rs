@@ -3154,10 +3154,11 @@ fn a_jobs_log_is_read_in_steps_searched_and_shown_with_its_times() {
     b.wait("document.querySelector('details.lstep')");
     assert_eq!(b.text("details.lstep summary"), "Run make test 7s");
     assert!(b.eval("document.querySelector('details.lstep').classList.contains('success')") == true);
-    // What it would take on each row of its queue, drawn with its log: no runs of it counted yet, Cloudflare's price.
+    // What it would take on each row of its queue, drawn with its log: from its own run, ended (its time as it took).
     b.wait("!document.querySelector('[data-estimates]').hidden");
     assert_eq!(b.text("[data-estimates] .limit strong"), "Cloudflare · 4 CPU");
-    assert_eq!(b.text("[data-estimates] .limit small"), "$0.0067 a minute · no runs of this job yet");
+    let said = b.text("[data-estimates] .limit small");
+    assert!(said.contains("$0.0001 · starts in about") && said.ends_with(" · 1 run here"), "{said}");
     // A step that passed is closed; opened, its lines, in colour.
     b.click("details.lstep summary", "");
     b.wait("document.querySelector('details.lstep').open");
@@ -15685,7 +15686,8 @@ mod dashboard_suite_in_browser {
         assert_eq!((step["name"].as_str(), step["state"].as_str(), step["lines"].as_array().map(Vec::len)), (Some("Run make test"), Some("success"), Some(12)));
         assert_eq!(step["lines"][11], serde_json::json!(["10:00:01", "", r#"<span class="a32">test 12 passed</span>"#]));
         // With what it would take on each row of its queue.
-        assert_eq!(view["estimates"], serde_json::json!([{ "row": "cloudflare", "name": "Cloudflare · 4 CPU", "text": "$0.0067 a minute · no runs of this job yet", "sure": "none" }]));
+        let e = &view["estimates"];
+        assert!(e.as_array().map(Vec::len) == Some(1) && e[0]["row"] == "cloudflare" && e[0]["name"] == "Cloudflare · 4 CPU" && e[0]["sure"] == "low" && e[0]["text"].as_str().is_some_and(|t| t.ends_with(" · 1 run here")), "{e}");
         assert!(shown.contains("On each row An estimate: the order decides where it runs"), "{shown}");
         // And as it is, to save.
         let (status, raw) = part(&link, &format!("/job/raw?id={id}"));

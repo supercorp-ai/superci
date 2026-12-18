@@ -530,8 +530,10 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let job = json(&home, &["jobs", "retrieve", &job_id, "--bytes=200"]).1;
     assert_eq!((job["record"]["started_ms"].as_u64(), job["moved"]["more"].as_u64()), (Some(75_000), Some(3)), "{job}");
     assert!(text(&["jobs", "retrieve", &job_id]).contains("It moved 3 more, not counted here."));
-    // What it would take on each row of its queue: none of its runs yet, the row's price; then from three runs there.
-    assert!(text(&["jobs", "retrieve", &job_id]).contains("On each row of its queue (an estimate: the order decides where it runs):\n  Cloudflare · 4 CPU: $0.0067 a minute · no runs of this job yet"));
+    // What it would take on each row of its queue: from its own run; then from three runs there.
+    // (Its own run, ended, taught it: its time there, as the run took it.)
+    let said = text(&["jobs", "retrieve", &job_id]);
+    assert!(said.contains("On each row of its queue (an estimate: the order decides where it runs):\n  Cloudflare · 4 CPU: ") && said.contains(" · 1 run here\n"), "{said}");
     served.store.0.lock().unwrap().insert("estimate:local%2Fcheckout/.github%2Fworkflows%2Fci.yml/tests/cloudflare/4".into(),
         serde_json::json!({ "n": 3, "mean": 90f64.ln(), "var": 0.0, "failed": 1, "wait_ms": 5000.0, "last_ms": 1 }).to_string());
     let said = text(&["jobs", "retrieve", &job_id]);

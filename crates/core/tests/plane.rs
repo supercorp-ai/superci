@@ -9356,6 +9356,18 @@ fn a_runs_jobs_end_as_their_runners_say_or_when_they_run_out_of_time_or_are_canc
         runner_says(&plane, &token, usize::MAX, said);
         assert_eq!(result(&id), want, "{said}");
     }
+    // (Its failures teach its estimates, under its file's path where its workflow has no name; skipped and cancelled
+    // ones, nothing.)
+    let learned = |k: &str| serde_json::from_str::<serde_json::Value>(store.0.borrow().get(k).map(String::as_str).unwrap_or("null")).unwrap();
+    assert_eq!((learned("estimate:acme%2Fapp/.github%2Fworkflows%2Fci.yml/a/aws/4")["failed"].as_u64(), learned("estimate:acme%2Fapp/.github%2Fworkflows%2Fci.yml/a/aws/4")["n"].as_u64()), (Some(2), Some(0)));
+    // A success, its time on AWS; its workflow's name, what it is kept under (as GitHub names it).
+    let (id, token) = new_run("name: CI\njobs:\n  a:\n    runs-on: superci\n    steps:\n      - run: echo\n");
+    runner_says(&plane, &token, 8, "succeeded");
+    clock.0.set(clock.0.get() + 90_000);
+    runner_says(&plane, &token, usize::MAX, "succeeded");
+    assert_eq!(result(&id), "success");
+    let s = learned("estimate:acme%2Fapp/CI/a/aws/4");
+    assert_eq!(s["n"].as_u64(), Some(1), "{s}");
     // Past its timeout-minutes: its machine ended, and it fails.
     let (id, token) = new_run("jobs:\n  a:\n    runs-on: superci\n    timeout-minutes: 1\n    steps:\n      - run: echo\n");
     runner_says(&plane, &token, 8, "succeeded");

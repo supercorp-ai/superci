@@ -383,6 +383,9 @@ pub struct Job {
     /// through a route job ("Blacksmith passed over: …").
     #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
     /// In a queue with Auto: why its row came first ("Auto: Blacksmith · 2 CPU $0.09 (…) before GitHub · 4 CPU $0.16 (…)").
+    /// A run from a computer's job: its workflow's name, as GitHub would say it, where `workflow` is its file's path
+    /// (none: the same). What its estimates are kept under.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub workflow_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub auto_note: Option<String>,
     /// What Auto took its time to be on each row it weighed (ms), checked where it ran as it ends.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub auto_predicted: BTreeMap<String, u64>,
@@ -1745,6 +1748,9 @@ fn lost_said(provider: &str) -> (&'static str, &'static str) {
 }
 
 fn capacity_of(cloud: &str) -> Capacity { if cloud == "cloudflare" { Capacity::cloudflare() } else { Capacity::modal() } }
+
+/// A job's workflow as GitHub's events name it: what its estimates are kept under.
+fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workflow) }
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -3531,8 +3537,8 @@ impl<'a> ControlPlane<'a> {
         if j.on_gitlab() { return Ok(vec![]) }
         let rows = self.estimate_rows(j).await?;
         if rows.is_empty() { return Ok(vec![]) }
-        let key = crate::estimate::job_key(&j.repo, &j.workflow, &j.name);
-        let peak = crate::history::memory_peak(self.store, &j.repo, &j.workflow, &j.name).await?;
+        let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
+        let peak = crate::history::memory_peak(self.store, &j.repo, workflow_of(j), &j.name).await?;
         let seen = crate::estimate::seen(self.store, &key, &rows, peak).await?;
         Ok(crate::estimate::estimate(&rows, &seen, self.clock.now_ms()))
     }
@@ -3544,7 +3550,7 @@ impl<'a> ControlPlane<'a> {
     /// estimates missed by more than half more often than not lately follows the order, saying so.
     pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
         let Some(minute_usd) = queue.auto() else { return (places, None, BTreeMap::new()) };
-        let key = crate::estimate::job_key(&j.repo, &j.workflow, &j.name);
+        let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
         if crate::estimate::misses(self.store, &key).await.is_ok_and(|m| m.untrusted()) {
             return (places, Some("Auto: its estimates missed by more than half lately, so the order".into()), BTreeMap::new())
         }
@@ -3570,7 +3576,7 @@ impl<'a> ControlPlane<'a> {
         let now = self.clock.now_ms();
         for o in self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()) {
             if !(active(&o) || o.state == "waiting") { continue }
-            let all = crate::estimate::summaries(self.store, &crate::estimate::job_key(&o.repo, &o.workflow, &o.name)).await?;
+            let all = crate::estimate::summaries(self.store, &crate::estimate::job_key(&o.repo, workflow_of(&o), &o.name)).await?;
             let mine = all.iter().filter(|(_, s)| s.n > 0);
             let here = mine.clone().find(|(p, _)| p.row == o.cloud && o.cpu == Some(p.cpu));
             let Some(secs) = here.map(|(_, s)| s.seconds()).or_else(|| mine.map(|(_, s)| s.seconds()).min_by(f64::total_cmp)) else { continue };
@@ -3578,8 +3584,18 @@ impl<'a> ControlPlane<'a> {
             if left > pace.ms { pace = crate::estimate::Pace { ms: left, job: o.name.clone() } }
         }
         // (Or, longer, what its workflow's runs usually leave it: the time before its run would end later.)
-        if let Some(usual) = crate::estimate::shape(self.store, &j.repo, &j.workflow).await?.budget(&j.name).filter(|u| u.ms > pace.ms) { pace = usual }
+        if let Some(usual) = crate::estimate::shape(self.store, &j.repo, workflow_of(j)).await?.budget(&j.name).filter(|u| u.ms > pace.ms) { pace = usual }
         Ok(pace)
+    }
+
+    /// A run from a computer's job that ended, learned for its estimates (see `keep_record` for GitHub's): a success or
+    /// a failure, on a machine of SuperCI's that began it.
+    async fn learn_ended(&self, j: &Job, conclusion: Option<&str>) {
+        let ok = match conclusion { Some("success") => true, Some("failure") => false, _ => return };
+        let (Some(cpu), Some(began), Some(ended)) = (j.cpu, j.started_ms, j.ended_ms) else { return };
+        let row = if j.cloud == "aws" && j.on_demand { AWS_ON_DEMAND.to_string() } else { j.cloud.clone() };
+        let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
+        let _ = crate::estimate::learn(self.store, &key, &crate::estimate::Place { row, cpu }, ok, ended.saturating_sub(began), began.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)), self.clock.now_ms()).await;
     }
 
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
@@ -6675,6 +6691,7 @@ impl<'a> ControlPlane<'a> {
             "workflow": wf.get("name").and_then(|n| n.text()).unwrap_or(&path), "run_id": run_id.to_string(), "run_number": "1", "run_attempt": "1",
             "server_url": "https://github.com", "api_url": "https://api.github.com", "graphql_url": "https://api.github.com/graphql", "job": key_name, "retention_days": "1" });
         run_event(&mut github, run);
+        let workflow_name = github["workflow"].as_str().filter(|n| *n != path).map(str::to_string);
         let service = format!("{plane_url}/runner/{token}/");
         let vars: Vec<(String, String)> = serde_json::from_value(run["vars"].clone()).unwrap_or_default();
         let display = inst["name"].as_str().map(str::to_string);
@@ -6694,7 +6711,7 @@ impl<'a> ControlPlane<'a> {
         // is written yet; its run ends it, saying why.)
         let message = crate::runner_service::job_message(&given).map_err(|e| format!("{JOB_REFUSED}{e}"))?;
         put_json(self.store, &format!("rjob:{token}"), &crate::runner_service::HandedJob { message, tree: run["tree"].as_str().map(str::to_string), parts: run["parts"].as_u64().unwrap_or(0) as u32, layered: run["layered"] == true, at_ms: now, job_id, ..Default::default() }).await?;
-        let mut job = Job { job_id, run_id, repo: repository, state: "launching".into(), at_ms: now, label, name: display.as_deref().unwrap_or(key_name).to_string(), workflow: path, provider: "local".into(),
+        let mut job = Job { job_id, run_id, repo: repository, state: "launching".into(), at_ms: now, label, name: display.as_deref().unwrap_or(key_name).to_string(), workflow_name, workflow: path, provider: "local".into(),
             local: Some(token.to_string()), queued_ms: Some(now), by: run["by"].as_str().map(str::to_string), no_spot: inst["off_spot"] == true, api_only: run["runners"] == "api", ..Default::default() };
         // (Its id is new, and the job is this request's alone: taken in the run's record, written over what was read.)
         self.store.put(&job_key(&job), crate::io::json(&job)).await?;
@@ -6937,6 +6954,8 @@ impl<'a> ControlPlane<'a> {
                     let ev = github::JobEvent { action: "completed".into(), job_id: job.job_id, run_id: job.run_id, attempt: 1, created_ms: job.queued_ms, started_ms: None, repo: job.repo.clone(), installation_id: 0,
                         runner_name: Some(after.runner.clone()), conclusion: Some(conclusion), name: job.name.clone(), workflow: job.workflow.clone(), label: job.label.clone(), spec: Ok(Spec::default()), public: false, repo_id: None, branch: None, default_branch: None };
                     self.completed(plane_url, &ev).await?;
+                    // (It teaches estimates, as a GitHub job that ends does: where it ran, and its time there.)
+                    if let Some(j) = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await? { self.learn_ended(&j, ev.conclusion.as_deref()).await }
                     // (The run it is a job of moves on: the jobs that needed it may start.)
                     if let Err(e) = self.advance_run(plane_url, job.run_id).await { let _ = self.store.put_until(&format!("run-error:{}", job.run_id), e, self.clock.now_ms() + 2 * 86_400_000).await; }
                 }
