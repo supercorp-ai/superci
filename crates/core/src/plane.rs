@@ -765,21 +765,20 @@ pub struct Hour {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub wait_slowest_ms: Option<u64>,
 }
 
-/// How finely an hour keeps its jobs' waits: in steps of 10% from 100 ms, so a step's middle is within 5% of any
-/// wait in it.
+/// How finely an hour keeps its jobs' waits: in steps of 10% from 1 ms, so a step's middle is within 5% of any wait
+/// in it (and half a millisecond, as it is rounded to one).
 const WAIT_STEP: f64 = 1.1;
-const WAIT_FLOOR_MS: f64 = 100.0;
 
-/// The step a wait is in (see `WAIT_STEP`): 0 under 100 ms.
+/// The step a wait is in (see `WAIT_STEP`): 0 for none at all.
 pub fn wait_step(ms: u64) -> u16 {
-    if (ms as f64) < WAIT_FLOOR_MS { return 0 }
-    ((ms as f64 / WAIT_FLOOR_MS).ln() / WAIT_STEP.ln()).floor() as u16 + 1
+    if ms == 0 { return 0 }
+    ((ms as f64).ln() / WAIT_STEP.ln()).floor() as u16 + 1
 }
 
 /// A step's middle (see `wait_step`).
 fn wait_of_step(step: u16) -> u64 {
-    if step == 0 { return WAIT_FLOOR_MS as u64 / 2 }
-    (WAIT_FLOOR_MS * WAIT_STEP.powf(step as f64 - 0.5)).round() as u64
+    if step == 0 { return 0 }
+    WAIT_STEP.powf(step as f64 - 0.5).round() as u64
 }
 
 impl Hour {

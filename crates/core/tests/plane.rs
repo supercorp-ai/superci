@@ -12526,6 +12526,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more,
         a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued,
         a_busy_days_record_stays_small_and_says_its_median_wait_within_five_percent,
+        a_median_wait_of_a_few_milliseconds_is_within_five_percent_too,
         an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
@@ -13525,6 +13526,19 @@ fn a_busy_days_record_stays_small_and_says_its_median_wait_within_five_percent()
     let (median, exact) = (day.wait_median_ms().unwrap() as f64, all[all.len() / 2] as f64);
     assert!((median - exact).abs() <= exact * 0.05, "{median} {exact}");
     assert_eq!((day.jobs, day.wait_fastest_ms, day.wait_slowest_ms), (20_000, all.first().copied(), all.last().copied()));
+}
+
+/// A day's median wait is within 5% however short the waits: a job that waited none is in a step of its own, and the
+/// steps of 10% start at 1 ms.
+#[test]
+fn a_median_wait_of_a_few_milliseconds_is_within_five_percent_too() {
+    use superci_core::plane::Hour;
+    let median = |waits: &[u64]| { let mut h = Hour::default(); waits.iter().for_each(|w| h.wait(*w)); h.wait_median_ms() };
+    assert_eq!((median(&[0, 0, 5]), median(&[]), median(&[7])), (Some(0), None, Some(7)));
+    for (waits, exact) in [(vec![0, 20, 100], 20u64), (vec![1, 3, 9], 3), (vec![50, 60, 70, 80], 70), (vec![15_000, 17_325, 90_000], 17_325)] {
+        let m = median(&waits).unwrap();
+        assert!(m.abs_diff(exact) as f64 <= exact as f64 * 0.05 + 0.5, "{waits:?}: {m} for {exact}");
+    }
 }
 
 /// A day's record an older control plane wrote, with every job's wait listed, is rewritten as steps when a job's
