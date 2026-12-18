@@ -9,15 +9,24 @@
   "sources": {
     "prices-and-billing": {
       "url": "https://docs.github.com/en/billing/reference/actions-runner-pricing",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18"
     },
     "sizes": {
       "url": "https://docs.github.com/en/actions/reference/runners/github-hosted-runners",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18"
     },
     "larger-runners": {
       "url": "https://docs.github.com/en/actions/reference/runners/larger-runners",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18"
+    },
+    "included-usage": {
+      "url": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+      "read_on": "2026-12-18",
+      "quote": "expressed as a monetary amount, not a fixed number of minutes"
+    },
+    "limits": {
+      "url": "https://docs.github.com/en/actions/reference/limits",
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [
@@ -161,7 +170,8 @@
           8,
           16,
           32,
-          64
+          64,
+          96
         ]
       },
       "ram_gb_per_cpu": 4,
@@ -180,6 +190,81 @@
       "source": "larger-runners",
       "from": "2026-01-01",
       "notes": "The GPU larger runner: named by its owner."
+    },
+    {
+      "id": "ubuntu-slim",
+      "label": "ubuntu-slim",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 5,
+      "units_per_minute": 0.3333,
+      "by_label_only": true,
+      "source": "sizes",
+      "notes": "A container, not a machine: jobs of 15 minutes at most.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "windows-arm64",
+      "os": "windows",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "units_per_minute": 1.6667,
+      "source": "sizes",
+      "notes": "The standard Windows arm64 runner.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "larger-windows-arm64",
+      "os": "windows",
+      "arch": "arm64",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "source": "larger-runners",
+      "notes": "Larger runners: named by their owners, billed from the first minute (no free minutes).",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "macos-large-x64",
+      "os": "macos",
+      "arch": "x64",
+      "cpu": 12,
+      "ram_gb": 30,
+      "source": "larger-runners",
+      "notes": "macOS Large (Intel).",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "macos-xlarge-arm64",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 5,
+      "ram_gb": 14,
+      "source": "larger-runners",
+      "notes": "macOS XLarge (M2 Pro).",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "gpu-windows-x64",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 28,
+      "gpu": "t4",
+      "source": "larger-runners",
+      "notes": "The Windows GPU larger runner: named by its owner.",
+      "from": "2026-01-01"
     }
   ],
   "prices": [
@@ -430,6 +515,140 @@
       "amount": "0.062",
       "from": "2026-01-01",
       "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 96
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.552",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.014",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.026",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.050",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.098",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "arm64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.194",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "windows-arm64"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.010",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-slim"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "macos-large-x64"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.077",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "macos-xlarge-arm64"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.102",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "gpu-windows-x64"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.102",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
     }
   ],
   "billing": [
@@ -442,13 +661,7 @@
   ],
   "free": [
     {
-      "kind": "plan_minutes",
-      "minutes_by_plan": {
-        "free": 2000,
-        "pro": 3000,
-        "team": 3000,
-        "enterprise": 50000
-      },
+      "kind": "plan_credit",
       "resets": "month",
       "offerings": [
         "ubuntu-26.04",
@@ -456,17 +669,34 @@
         "ubuntu-24.04-arm",
         "ubuntu-26.04-arm",
         "windows-2025",
-        "macos-15"
+        "macos-15",
+        "ubuntu-slim",
+        "windows-arm64"
       ],
       "from": "2026-01-01",
-      "source": "prices-and-billing"
+      "source": "included-usage",
+      "credit_usd_by_plan": {
+        "enterprise": "300",
+        "free": "12",
+        "pro": "18",
+        "team": "18"
+      },
+      "notes": "Free in public repositories. Its page gives no day for the change from minutes to dollars; the amounts are the same ($12 is 2,000 minutes at $0.006)."
     }
   ],
   "limits": [
     {
       "longest_job_minutes": 360,
       "from": "2026-01-01",
-      "source": "prices-and-billing"
+      "source": "limits"
+    },
+    {
+      "where": {
+        "offering": "ubuntu-slim"
+      },
+      "longest_job_minutes": 15,
+      "from": "2026-01-01",
+      "source": "sizes"
     }
   ]
 }

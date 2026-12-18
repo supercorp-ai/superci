@@ -8,9 +8,19 @@
   "runs_from_a_computer": false,
   "spend_cap": "provider-stops",
   "sources": {
-    "prices-and-billing": {
+    "prices": {
       "url": "https://avrea.com/pricing",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18",
+      "quote": "Runners are billed by the second at the per-minute rates above."
+    },
+    "labels": {
+      "url": "https://docs.avrea.com/runners/",
+      "read_on": "2026-12-18"
+    },
+    "billing": {
+      "url": "https://docs.avrea.com/billing/",
+      "read_on": "2026-12-18",
+      "quote": "Free minutes are measured on a 2 vCPU Linux x86 runner."
     }
   },
   "offerings": [
@@ -22,7 +32,8 @@
       "image": "ubuntu24",
       "cpu": 2,
       "ram_gb": 8,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "labels"
     },
     {
       "id": "avrea-ubuntu-24.04-4-vcpu",
@@ -33,7 +44,8 @@
       "cpu": 4,
       "ram_gb": 16,
       "units_per_minute": 2.0,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "labels"
     },
     {
       "id": "avrea-ubuntu-24.04-8-vcpu",
@@ -44,39 +56,837 @@
       "cpu": 8,
       "ram_gb": 32,
       "units_per_minute": 4.0,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "labels"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-1-vcpu",
+      "label": "avrea-ubuntu-24.04-1-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 4,
+      "units_per_minute": 0.5,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-4-vcpu-8gb",
+      "label": "avrea-ubuntu-24.04-4-vcpu-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-8-vcpu-16gb",
+      "label": "avrea-ubuntu-24.04-8-vcpu-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-16-vcpu",
+      "label": "avrea-ubuntu-24.04-16-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-32-vcpu",
+      "label": "avrea-ubuntu-24.04-32-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-1-vcpu",
+      "label": "avrea-ubuntu-26.04-1-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 1,
+      "ram_gb": 4,
+      "units_per_minute": 0.5,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-2-vcpu",
+      "label": "avrea-ubuntu-26.04-2-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-4-vcpu-8gb",
+      "label": "avrea-ubuntu-26.04-4-vcpu-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-4-vcpu",
+      "label": "avrea-ubuntu-26.04-4-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-8-vcpu-16gb",
+      "label": "avrea-ubuntu-26.04-8-vcpu-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 16,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-8-vcpu",
+      "label": "avrea-ubuntu-26.04-8-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-16-vcpu",
+      "label": "avrea-ubuntu-26.04-16-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-32-vcpu",
+      "label": "avrea-ubuntu-26.04-32-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-1-vcpu",
+      "label": "avrea-ubuntu-22.04-1-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 1,
+      "ram_gb": 4,
+      "units_per_minute": 0.5,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-2-vcpu",
+      "label": "avrea-ubuntu-22.04-2-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-4-vcpu-8gb",
+      "label": "avrea-ubuntu-22.04-4-vcpu-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-4-vcpu",
+      "label": "avrea-ubuntu-22.04-4-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-8-vcpu-16gb",
+      "label": "avrea-ubuntu-22.04-8-vcpu-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-8-vcpu",
+      "label": "avrea-ubuntu-22.04-8-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-16-vcpu",
+      "label": "avrea-ubuntu-22.04-16-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-22.04-32-vcpu",
+      "label": "avrea-ubuntu-22.04-32-vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-1-vcpu",
+      "label": "avrea-ubuntu-24.04-arm-1-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 4,
+      "units_per_minute": 0.5,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-2-vcpu",
+      "label": "avrea-ubuntu-24.04-arm-2-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-4-vcpu-8gb",
+      "label": "avrea-ubuntu-24.04-arm-4-vcpu-8gb",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-4-vcpu",
+      "label": "avrea-ubuntu-24.04-arm-4-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-8-vcpu-16gb",
+      "label": "avrea-ubuntu-24.04-arm-8-vcpu-16gb",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-8-vcpu",
+      "label": "avrea-ubuntu-24.04-arm-8-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-24.04-arm-16-vcpu",
+      "label": "avrea-ubuntu-24.04-arm-16-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-1-vcpu",
+      "label": "avrea-ubuntu-26.04-arm-1-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 1,
+      "ram_gb": 4,
+      "units_per_minute": 0.5,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-2-vcpu",
+      "label": "avrea-ubuntu-26.04-arm-2-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-4-vcpu-8gb",
+      "label": "avrea-ubuntu-26.04-arm-4-vcpu-8gb",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-4-vcpu",
+      "label": "avrea-ubuntu-26.04-arm-4-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-8-vcpu-16gb",
+      "label": "avrea-ubuntu-26.04-arm-8-vcpu-16gb",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 16,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-8-vcpu",
+      "label": "avrea-ubuntu-26.04-arm-8-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-ubuntu-26.04-arm-16-vcpu",
+      "label": "avrea-ubuntu-26.04-arm-16-vcpu",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-macos-26-8-vcpu",
+      "label": "avrea-macos-26-8-vcpu",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 24,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "avrea-macos-27-8-vcpu"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-macos-26-16-vcpu",
+      "label": "avrea-macos-26-16-vcpu",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 16,
+      "ram_gb": 48,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "avrea-macos-27-16-vcpu"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-windows-2025-2-vcpu",
+      "label": "avrea-windows-2025-2-vcpu",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-windows-2025-4-vcpu",
+      "label": "avrea-windows-2025-4-vcpu",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-windows-2025-8-vcpu",
+      "label": "avrea-windows-2025-8-vcpu",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "avrea-windows-2025-16-vcpu",
+      "label": "avrea-windows-2025-16-vcpu",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "by_label_only": true,
+      "source": "labels",
+      "from": "2026-12-18"
     }
   ],
   "prices": [
     {
       "where": {
-        "offering": "avrea-ubuntu-24.04-2-vcpu"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 1
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.004",
-      "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "from": "2026-12-18",
+      "source": "prices"
     },
     {
       "where": {
-        "offering": "avrea-ubuntu-24.04-4-vcpu"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.008",
-      "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "from": "2026-12-18",
+      "source": "prices"
     },
     {
       "where": {
-        "offering": "avrea-ubuntu-24.04-8-vcpu"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.016",
-      "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 1
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.096",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-4-vcpu-8gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-8-vcpu-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-26.04-4-vcpu-8gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-26.04-8-vcpu-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-22.04-4-vcpu-8gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-22.04-8-vcpu-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-arm-4-vcpu-8gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.018",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-24.04-arm-8-vcpu-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.036",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-26.04-arm-4-vcpu-8gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.018",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "avrea-ubuntu-26.04-arm-8-vcpu-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.036",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.16",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-18",
+      "source": "prices"
     }
   ],
   "billing": [
@@ -84,7 +894,7 @@
       "increment_seconds": 1.0,
       "basis": "stated",
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "prices"
     }
   ],
   "free": [
@@ -92,15 +902,19 @@
       "kind": "credit",
       "credit_usd": "12",
       "resets": "month",
+      "per": "organization",
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "prices",
+      "notes": "3,000 minutes of a 2-vCPU Linux x64 runner."
     }
   ],
   "limits": [
     {
       "longest_job_minutes": 120,
+      "concurrent_cpus": 64,
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "billing",
+      "notes": "Without a payment method: 2 hours a job and 64 vCPUs at once; with one, 4 hours, and more vCPUs as use grows."
     }
   ]
 }

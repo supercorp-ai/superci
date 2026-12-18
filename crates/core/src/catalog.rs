@@ -51,7 +51,7 @@ pub enum Holder { Organization, Account }
 /// A free amount: none, minutes, minutes by the organization's plan, credit, a trial (minutes over some days), or
 /// usage included (meter, what of it, how much in billionths).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Free { None, Minutes(u32), Plan(&'static [(&'static str, u32)]), Credit { usd: Nano }, Trial { minutes: u32, days: u32 }, Included(&'static [(Meter, Per, Nano)]) }
+pub enum Free { None, Minutes(u32), Plan(&'static [(&'static str, u32)]), PlanCredit(&'static [(&'static str, Nano)]), Credit { usd: Nano }, Trial { minutes: u32, days: u32 }, Included(&'static [(Meter, Per, Nano)]) }
 
 /// What a row is for; all it names must hold for what is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -148,7 +148,9 @@ pub enum Sizes { One, Choose { cpu: &'static [u32], ram_gb_per_cpu: (f64, f64) }
 pub struct Machine {
     pub id: &'static str, pub label: &'static str, pub aliases: &'static [&'static str], pub os: &'static str, pub arch: &'static str, pub ubuntu: &'static str,
     pub cpu: u32, pub ram_gb: u32, pub sizes: Sizes, pub disk_gb: Option<u32>, pub gpu: Option<&'static str>,
-    pub factor: f64, pub factor_per_cpu: bool, pub caps: Capabilities, pub public: Option<(u32, u32)>, pub from_ms: u64, pub until_ms: Option<u64>,
+    pub factor: f64, pub factor_per_cpu: bool, pub caps: Capabilities, pub public: Option<(u32, u32)>,
+    /// Reached only by naming its label, never picked for a size asked.
+    pub by_label_only: bool, pub from_ms: u64, pub until_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,6 +252,8 @@ impl Machine {
 impl Provider {
     /// Its offerings with a label of their own and one size: those a job asks for by name.
     pub fn labeled(&'static self) -> impl Iterator<Item = &'static Machine> { self.machines.iter().filter(|m| !m.label.is_empty() && m.sizes == Sizes::One) }
+    /// Its machines SuperCI picks for a size asked (those named by a label, less those reached only by naming it).
+    pub fn picked(&'static self) -> impl Iterator<Item = &'static Machine> { self.labeled().filter(|m| !m.by_label_only) }
     /// An offering by its id.
     pub fn offering(&'static self, id: &str) -> Option<&'static Machine> { self.machines.iter().find(|m| m.id == id) }
     /// The price for a meter at a time.
@@ -276,7 +280,7 @@ impl Provider {
     /// The price a minute of its machine of the fewest CPUs at least `cpu` (more than any: its biggest), of those of
     /// one size (GitLab's).
     pub fn by_cpu_usd(&'static self, cpu: u32, at_ms: u64) -> Nano {
-        let mut ms: Vec<&Machine> = self.machines.iter().filter(|m| m.sizes == Sizes::One && m.gpu.is_none()).collect();
+        let mut ms: Vec<&Machine> = self.machines.iter().filter(|m| m.sizes == Sizes::One && m.gpu.is_none() && m.os == "linux" && m.arch == "x64").collect();
         ms.sort_by_key(|m| m.cpu);
         ms.iter().find(|m| m.cpu >= cpu).or(ms.last()).map_or(0, |m| self.machine_usd(m, m.cpu, at_ms))
     }
@@ -322,7 +326,7 @@ mod tests {
     const W: Where = Where { offering: None, os: None, arch: None, cpu: None, region: None, plan: None, repos: None, gpu: None, product: None, accounts_from_ms: None, accounts_before_ms: None };
     const CAPS: Capabilities = Capabilities { nested_virt: None, docker: None, sudo: None, ipv6: None, fixed_outbound_address: None, macos: None, xcode: &[] };
     const M: Machine = Machine { id: "m", label: "m-2", aliases: &["m-old"], os: "linux", arch: "x64", ubuntu: "ubuntu24", cpu: 2, ram_gb: 8, sizes: Sizes::One, disk_gb: None, gpu: None,
-        factor: 1.0, factor_per_cpu: false, caps: CAPS, public: None, from_ms: 0, until_ms: Some(1000) };
+        factor: 1.0, factor_per_cpu: false, caps: CAPS, public: None, by_label_only: false, from_ms: 0, until_ms: Some(1000) };
     const ANY: Machine = Machine { id: "any", label: "any-{cpu}x{ram_gb}", sizes: Sizes::Choose { cpu: &[2, 4, 8], ram_gb_per_cpu: (2.0, 4.0) }, factor: 0.5, factor_per_cpu: true, gpu: Some("t4"), until_ms: None, ..M };
     const fn price(at: Where, amount: Nano, from_ms: u64, until_ms: Option<u64>) -> Price { Price { at, meter: Meter::Machine, per: Per::Minute, amount, currency: "USD", live: None, from_ms, until_ms, source: "s" } }
 
@@ -404,7 +408,7 @@ mod tests {
         // Billing: a meter's own rule, else the provider's; free amounts; included usage; limits.
         assert_eq!((named("aws").billing(Meter::Cpu, &Ctx::default(), 0).minimum_ms, named("cloudflare").billing(Meter::Cpu, &Ctx::default(), 0).increment_ms), (60_000, 10));
         assert_eq!((gh.free(&Ctx::default(), 0), gh.free(&Ctx::machine(ubuntu), 0), gh.free(&Ctx { machine: gh.offering("gpu-linux-x64"), ..Ctx::default() }, 0)).2, Free::None);
-        assert!(matches!(gh.free(&Ctx::machine(ubuntu), 0), Free::Plan(_)));
+        assert!(matches!(gh.free(&Ctx::machine(ubuntu), 0), Free::PlanCredit(_)));
         assert_eq!((named("cloudflare").included(Meter::Cpu, 0), named("cloudflare").included(Meter::Gpu, 0), named("aws").included(Meter::Cpu, 0)), (Some((Per::Minute, 375_000_000_000)), None, None));
         assert_eq!((named("modal").free_row(&Ctx::default(), 0).map(|r| r.resets), named("aws").free_row(&Ctx::default(), 0)), (Some(Resets::Month), None));
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));

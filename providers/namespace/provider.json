@@ -8,9 +8,18 @@
   "runs_from_a_computer": true,
   "spend_cap": "provider-stops",
   "sources": {
-    "prices-and-billing": {
+    "plans": {
       "url": "https://namespace.so/pricing",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18"
+    },
+    "billing": {
+      "url": "https://namespace.so/docs/workspaces/billing-and-limits",
+      "read_on": "2026-12-18",
+      "quote": "additional unit minutes are charged at $0.0015 / unit minute"
+    },
+    "labels": {
+      "url": "https://namespace.so/docs/reference/github-actions/runner-configuration",
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [
@@ -22,7 +31,10 @@
       "image": "ubuntu22",
       "cpu": 4,
       "ram_gb": 16,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "labels",
+      "units_per_minute": 8.0,
+      "notes": "A runner profile, set in Namespace's dashboard; its default is 4 vCPUs and 16 GB."
     },
     {
       "id": "namespace-profile-default-arm64",
@@ -32,29 +44,246 @@
       "image": "ubuntu22",
       "cpu": 4,
       "ram_gb": 16,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "labels",
+      "units_per_minute": 8.0,
+      "notes": "A runner profile, set in Namespace's dashboard; its default is 4 vCPUs and 16 GB."
+    },
+    {
+      "id": "nscloud-ubuntu-24.04-amd64",
+      "label": "nscloud-ubuntu-24.04-amd64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-24.04-arm64",
+      "label": "nscloud-ubuntu-24.04-arm64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "notes": "Its pricing page gives no arm64 Linux price: counted as Linux.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-26.04-amd64",
+      "label": "nscloud-ubuntu-26.04-amd64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-26.04-arm64",
+      "label": "nscloud-ubuntu-26.04-arm64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "notes": "Its pricing page gives no arm64 Linux price: counted as Linux.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-22.04-amd64",
+      "label": "nscloud-ubuntu-22.04-amd64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-22.04-arm64",
+      "label": "nscloud-ubuntu-22.04-arm64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "notes": "Its pricing page gives no arm64 Linux price: counted as Linux.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-windows-2022-amd64",
+      "label": "nscloud-windows-2022-amd64-{cpu}x{ram_gb}",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 2
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-macos-sequoia-arm64-6x14",
+      "label": "nscloud-macos-sequoia-arm64-6x14",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 14,
+      "units_per_minute": 60.0,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "nscloud-macos-sonoma-arm64-6x14",
+        "nscloud-macos-tahoe-arm64-6x14"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-macos-sequoia-arm64-12x28",
+      "label": "nscloud-macos-sequoia-arm64-12x28",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 12,
+      "ram_gb": 28,
+      "units_per_minute": 120.0,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "nscloud-macos-sonoma-arm64-12x28",
+        "nscloud-macos-tahoe-arm64-12x28"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-macos-sequoia-arm64-12x56",
+      "label": "nscloud-macos-sequoia-arm64-12x56",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 12,
+      "ram_gb": 56,
+      "units_per_minute": 180.0,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "nscloud-macos-sonoma-arm64-12x56",
+        "nscloud-macos-tahoe-arm64-12x56"
+      ],
+      "from": "2026-12-18"
     }
   ],
   "prices": [
     {
-      "where": {
-        "offering": "namespace-profile-default"
-      },
-      "meter": "machine",
-      "per": "minute",
-      "amount": "0.004",
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.0015",
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "billing",
+      "notes": "A unit minute: 1 vCPU and 2 GB for a minute (Windows twice, macOS ten times). Developer's pay-as-you-go rate is not stated: the rate past a plan's included minutes."
     },
     {
       "where": {
-        "offering": "namespace-profile-default-arm64"
+        "plan": "team"
       },
-      "meter": "machine",
-      "per": "minute",
-      "amount": "0.004",
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "plans",
+      "notes": "$100 a month for 100,000."
+    },
+    {
+      "where": {
+        "plan": "business"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "from": "2026-12-05",
+      "source": "plans",
+      "notes": "$250 a month for 250,000."
     }
   ],
   "billing": [
@@ -64,7 +293,7 @@
       "grace_seconds": 15.0,
       "basis": "stated",
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "billing"
     }
   ],
   "free": [
@@ -74,14 +303,34 @@
       "minutes": 0,
       "resets": "never",
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "plans"
     }
   ],
   "limits": [
     {
-      "longest_job_minutes": 360,
+      "longest_job_minutes": 180,
+      "concurrent_cpus": 32,
       "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "source": "plans",
+      "notes": "The Developer plan's; the plan is not known here."
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "longest_job_minutes": 300,
+      "concurrent_cpus": 64,
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business"
+      },
+      "longest_job_minutes": 1440,
+      "concurrent_cpus": 160,
+      "from": "2026-12-05",
+      "source": "plans"
     }
   ]
 }

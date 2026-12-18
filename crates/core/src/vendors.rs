@@ -25,12 +25,19 @@ pub fn of_label(label: &str) -> Option<(&'static Vendor, &'static Machine)> {
 }
 
 /// GitHub's included minutes a month by the organization's plan (as `GET /orgs/{org}` names it), at a time.
-pub fn github_free_minutes(plan: &str, at_ms: u64) -> u32 { plan_minutes(catalog::named("github").free(&Ctx::default(), at_ms), plan) }
+pub fn github_free_minutes(plan: &str, at_ms: u64) -> u32 { let gh = catalog::named("github"); plan_minutes(gh, gh.free(&Ctx::default(), at_ms), plan, at_ms) }
 
-/// A free amount's minutes for a plan: by the plan where it goes by plan, else none.
-fn plan_minutes(free: Free, plan: &str) -> u32 {
-    let Free::Plan(plans) = free else { return 0 };
-    plans.iter().find(|(p, _)| *p == plan).map_or(0, |(_, n)| *n)
+/// A free amount's minutes for a plan: by the plan where it goes by plan, else none. Dollars by plan (GitHub's) are
+/// counted in minutes of its standard 2-CPU Linux machine, the minute its machines' units are measured in.
+fn plan_minutes(v: &'static Vendor, free: Free, plan: &str, at_ms: u64) -> u32 {
+    match free {
+        Free::Plan(plans) => plans.iter().find(|(p, _)| *p == plan).map_or(0, |(_, n)| *n),
+        Free::PlanCredit(plans) => {
+            let minute = v.sized_usd("linux", "x64", 2, at_ms);
+            plans.iter().find(|(p, _)| *p == plan).map_or(0, |(_, usd)| if minute == 0 { 0 } else { (*usd / minute) as u32 })
+        }
+        _ => 0,
+    }
 }
 
 /// Why a machine can only run on SuperCI's own clouds, if it can: what it names is theirs alone (a provider, region,
@@ -60,7 +67,7 @@ impl Vendor {
         let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
         // (No CPUs named: its smallest of the kind.)
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
-        let mut found: Vec<&'static Machine> = self.labeled().filter(fits).filter(size).collect();
+        let mut found: Vec<&'static Machine> = self.picked().filter(fits).filter(size).collect();
         found.sort_by_key(|m| m.cpu);
         found.first().copied()
     }
@@ -82,6 +89,7 @@ impl Vendor {
             Free::None | Free::Included(_) => "none".into(),
             Free::Minutes(n) => format!("{n} minutes a month"),
             Free::Plan(_) => "the plan's included minutes".into(),
+            Free::PlanCredit(_) => "the plan's included usage".into(),
             Free::Trial { minutes: 0, days } => format!("a {days}-day trial"),
             Free::Trial { minutes, days } => format!("{minutes} minutes over a {days}-day trial"),
             Free::Credit { usd } if monthly => format!("${} a month", catalog::usd(usd)),
@@ -106,7 +114,7 @@ impl Vendor {
 pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Option<f64> {
     match v.free(&Ctx::default(), at_ms) {
         Free::Minutes(n) => Some(n as f64 - used),
-        f @ Free::Plan(_) => Some(plan_minutes(f, plan) as f64 - used),
+        f @ (Free::Plan(_) | Free::PlanCredit(_)) => Some(plan_minutes(v, f, plan, at_ms) as f64 - used),
         Free::Trial { minutes, .. } if minutes > 0 => Some(minutes as f64 - used),
         Free::None | Free::Trial { .. } | Free::Credit { .. } | Free::Included(_) => None,
     }
@@ -185,6 +193,20 @@ mod tests {
 
     /// A time the tests ask about (2026-12-18).
     const T: u64 = 1_797_552_000_000;
+
+    /// Machines listed only by their label (newly listed sizes, systems, arches) are counted and priced when a job
+    /// names them, but never picked for a size asked: the machines picked stay as they were.
+    #[test]
+    fn machines_listed_by_label_only_are_never_picked() {
+        let (gb, gh, bs) = (super::vendor("groundbox").unwrap(), super::vendor("github").unwrap(), super::vendor("blacksmith").unwrap());
+        assert!(gb.machine(&spec("superci/arch=arm64"), false, T).is_none() && gb.machine(&spec("superci/cpu=32"), false, T).is_none());
+        assert_eq!(gb.machine(&spec("superci/cpu=16"), true, T).map(|m| m.label), Some("groundbox-16vcpu-ubuntu-2404"));
+        assert_eq!(gh.machine(&spec("superci"), false, T).map(|m| m.cpu), Some(2));
+        assert!(bs.machine(&spec("superci/os=macos"), false, T).is_none() && bs.machine(&spec("superci/os=windows"), false, T).is_none());
+        let (v, m) = of_label("blacksmith-6vcpu-macos-15").unwrap();
+        assert_eq!((v.word, m.label, m.by_label_only, v.usd_min(m, T)), ("blacksmith", "blacksmith-6vcpu-macos-latest", true, 0.08));
+        assert_eq!(of_label("groundbox-arm").map(|(_, m)| m.cpu), Some(4));
+    }
 
     #[test]
     fn nested_virtualization_is_only_githubs_x64_linux_machines() {
@@ -336,10 +358,10 @@ mod tests {
         // Only Avrea refuses carried jobs; only GitHub's free amount depends on the plan.
         assert_eq!(VENDORS.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
         let free = |v: &'static Vendor| v.free(&Ctx::default(), T);
-        assert_eq!(VENDORS.iter().filter(|v| matches!(free(v), Free::Plan(_))).count(), 1);
-        assert_eq!((plan_minutes(Free::None, "free"), plan_minutes(free(vendor("github").unwrap()), "team"), github_free_minutes("pro", T)), (0, 3000, 3000));
+        assert_eq!(VENDORS.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
+        assert_eq!((plan_minutes(vendor("github").unwrap(), Free::None, "free", T), plan_minutes(vendor("github").unwrap(), free(vendor("github").unwrap()), "team", T), github_free_minutes("pro", T)), (0, 3000, 3000));
         assert!(matches!(free(vendor("monkci").unwrap()), Free::Trial { minutes: 5000, days: 14 }) && free(vendor("avrea").unwrap()) == Free::Credit { usd: 12_000_000_000 });
         assert_eq!(VENDORS.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
-        assert_eq!(VENDORS.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included minutes", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
+        assert_eq!(VENDORS.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }
 }

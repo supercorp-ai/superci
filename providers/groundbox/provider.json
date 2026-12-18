@@ -10,7 +10,16 @@
   "sources": {
     "prices-and-billing": {
       "url": "https://groundbox.dev/docs/ci/labels",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18",
+      "quote": "These prices apply from December 1, 2026."
+    },
+    "arm64": {
+      "url": "https://groundbox.dev/docs/ci/arm64",
+      "read_on": "2026-12-18"
+    },
+    "plans": {
+      "url": "https://groundbox.dev/pricing",
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [
@@ -22,7 +31,8 @@
       "image": "ubuntu24",
       "cpu": 2,
       "ram_gb": 8,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
     },
     {
       "id": "groundbox-4vcpu-ubuntu-2404",
@@ -33,7 +43,8 @@
       "cpu": 4,
       "ram_gb": 16,
       "units_per_minute": 2.0,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
     },
     {
       "id": "groundbox-8vcpu-ubuntu-2404",
@@ -44,7 +55,8 @@
       "cpu": 8,
       "ram_gb": 32,
       "units_per_minute": 4.0,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
     },
     {
       "id": "groundbox-16vcpu-ubuntu-2404",
@@ -55,57 +67,343 @@
       "cpu": 16,
       "ram_gb": 64,
       "units_per_minute": 8.0,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "groundbox-32vcpu-ubuntu-2404",
+      "label": "groundbox-32vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "prices-and-billing",
+      "notes": "Paid plans only.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-2vcpu-ubuntu-2604",
+      "label": "groundbox-2vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-4vcpu-ubuntu-2604",
+      "label": "groundbox-4vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-8vcpu-ubuntu-2604",
+      "label": "groundbox-8vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-16vcpu-ubuntu-2604",
+      "label": "groundbox-16vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-32vcpu-ubuntu-2604",
+      "label": "groundbox-32vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-2vcpu-arm",
+      "label": "groundbox-2vcpu-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "arm64",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-4vcpu-arm",
+      "label": "groundbox-4vcpu-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "arm64",
+      "aliases": [
+        "groundbox-arm"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-8vcpu-arm",
+      "label": "groundbox-8vcpu-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "arm64",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-16vcpu-arm",
+      "label": "groundbox-16vcpu-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "arm64",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "groundbox-32vcpu-arm",
+      "label": "groundbox-32vcpu-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "arm64",
+      "from": "2026-12-18"
     }
   ],
   "prices": [
     {
       "where": {
-        "offering": "groundbox-2vcpu-ubuntu-2404"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.0035",
-      "from": "2026-12-05",
+      "from": "2026-12-01",
       "source": "prices-and-billing"
     },
     {
       "where": {
-        "offering": "groundbox-4vcpu-ubuntu-2404"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.007",
-      "from": "2026-12-05",
+      "from": "2026-12-01",
       "source": "prices-and-billing"
     },
     {
       "where": {
-        "offering": "groundbox-8vcpu-ubuntu-2404"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.013",
-      "from": "2026-12-05",
+      "from": "2026-12-01",
       "source": "prices-and-billing"
     },
     {
       "where": {
-        "offering": "groundbox-16vcpu-ubuntu-2404"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.0245",
-      "from": "2026-12-05",
+      "from": "2026-12-01",
       "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.049",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2,
+        "accounts_before": "2026-12-01"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.003",
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "until": "2027-03-01",
+      "notes": "Teams made before 2026-12-01 keep the previous prices until 2027-03-01."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4,
+        "accounts_before": "2026-12-01"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "until": "2027-03-01",
+      "notes": "Teams made before 2026-12-01 keep the previous prices until 2027-03-01."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8,
+        "accounts_before": "2026-12-01"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.011",
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "until": "2027-03-01",
+      "notes": "Teams made before 2026-12-01 keep the previous prices until 2027-03-01."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16,
+        "accounts_before": "2026-12-01"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.021",
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "until": "2027-03-01",
+      "notes": "Teams made before 2026-12-01 keep the previous prices until 2027-03-01."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.003",
+      "from": "2026-12-18",
+      "source": "arm64"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "arm64"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "arm64"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "arm64"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.045",
+      "from": "2026-12-18",
+      "source": "arm64"
     }
   ],
   "billing": [
     {
       "increment_seconds": 1.0,
       "basis": "stated",
-      "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "from": "2026-12-01",
+      "source": "plans"
     }
   ],
   "free": [
@@ -113,15 +411,54 @@
       "kind": "minutes",
       "minutes": 3000,
       "resets": "month",
-      "from": "2026-12-05",
-      "source": "prices-and-billing"
+      "per": "organization",
+      "from": "2026-12-01",
+      "source": "plans",
+      "notes": "Counted as 2-vCPU minutes on sizes up to 16 vCPUs; past them, $5 of credit given once."
     }
   ],
   "limits": [
     {
       "longest_job_minutes": 60,
-      "from": "2026-12-05",
+      "concurrent_jobs": 20,
+      "from": "2026-12-01",
+      "source": "prices-and-billing",
+      "notes": "1 hour on the free plan, 6 hours on paid ones; the plan is not known here, so the free plan's."
+    },
+    {
+      "where": {
+        "plan": "starter"
+      },
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 20,
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 40,
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "cpu": 16
+      },
+      "concurrent_jobs": 2,
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "cpu": 32
+      },
+      "concurrent_jobs": 4,
+      "from": "2026-12-01",
       "source": "prices-and-billing"
     }
-  ]
+  ],
+  "notes": "Windows (2 and 4 vCPU) and macOS (6 and 12 vCPU) are priced on its pricing page, with no labels given."
 }

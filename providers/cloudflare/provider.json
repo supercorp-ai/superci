@@ -7,7 +7,7 @@
   "sources": {
     "prices-and-billing": {
       "url": "https://developers.cloudflare.com/containers/pricing/",
-      "read_on": "2026-10-12"
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [],
@@ -39,7 +39,8 @@
       "per": "each",
       "amount": "0.025",
       "from": "2026-10-12",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "notes": "North America and Europe (1 TB included); Oceania, Korea and Taiwan $0.05, elsewhere $0.04 (500 GB included)."
     }
   ],
   "billing": [

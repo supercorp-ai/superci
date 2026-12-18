@@ -10,7 +10,8 @@
   "sources": {
     "prices": {
       "url": "https://celesto.ai/ci",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18",
+      "quote": "CI computers have a two-hour safety limit."
     }
   },
   "offerings": [
@@ -22,7 +23,9 @@
       "image": "ubuntu24",
       "cpu": 1,
       "ram_gb": 2,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices",
+      "disk_gb": 20
     },
     {
       "id": "celesto-small",
@@ -32,7 +35,9 @@
       "image": "ubuntu24",
       "cpu": 1,
       "ram_gb": 4,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices",
+      "disk_gb": 25
     },
     {
       "id": "celesto-standard",
@@ -42,7 +47,48 @@
       "image": "ubuntu24",
       "cpu": 2,
       "ram_gb": 4,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "prices",
+      "disk_gb": 30
+    },
+    {
+      "id": "celesto-memory",
+      "label": "celesto-memory",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "disk_gb": 40,
+      "source": "prices",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "celesto-large",
+      "label": "celesto-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "by_label_only": true,
+      "disk_gb": 60,
+      "source": "prices",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "celesto-xl",
+      "label": "celesto-xl",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "by_label_only": true,
+      "disk_gb": 100,
+      "source": "prices",
+      "from": "2026-12-18"
     }
   ],
   "prices": [
@@ -75,6 +121,37 @@
       "amount": "0.0005",
       "from": "2026-12-05",
       "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-memory"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.000667",
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "$0.04 an hour."
+    },
+    {
+      "where": {
+        "offering": "celesto-large"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.001333",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-xl"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002667",
+      "from": "2026-12-05",
+      "source": "prices"
     }
   ],
   "billing": [
@@ -83,7 +160,7 @@
       "basis": "assumed",
       "from": "2026-12-05",
       "source": "prices",
-      "notes": "Its pages do not say: whole minutes, the most any bills."
+      "notes": "Its page says billing starts when the computer starts, not how it rounds: whole minutes, the most any bills."
     }
   ],
   "free": [
@@ -91,13 +168,21 @@
       "kind": "credit",
       "credit_usd": "5",
       "resets": "never",
+      "per": "account",
+      "offerings": [
+        "celesto-micro",
+        "celesto-small",
+        "celesto-standard",
+        "celesto-memory"
+      ],
       "from": "2026-12-05",
-      "source": "prices"
+      "source": "prices",
+      "notes": "Trial credit, given once; it expires after 30 days."
     }
   ],
   "limits": [
     {
-      "longest_job_minutes": 360,
+      "longest_job_minutes": 120,
       "from": "2026-12-05",
       "source": "prices"
     }

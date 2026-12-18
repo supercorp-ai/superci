@@ -437,6 +437,10 @@
         },
         "notes": {
           "type": "string"
+        },
+        "by_label_only": {
+          "type": "boolean",
+          "description": "A job goes there only by naming its label: SuperCI never picks it for a size asked. Machines newly listed start so, until routing chooses among them."
         }
       }
     },
@@ -573,6 +577,7 @@
             "none",
             "minutes",
             "plan_minutes",
+            "plan_credit",
             "credit",
             "trial",
             "included"
@@ -654,6 +659,13 @@
         },
         "notes": {
           "type": "string"
+        },
+        "credit_usd_by_plan": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/decimal"
+          },
+          "description": "Dollars of usage included by plan."
         }
       }
     },

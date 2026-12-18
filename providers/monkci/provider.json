@@ -9,8 +9,17 @@
   "spend_cap": "provider-stops",
   "sources": {
     "prices": {
+      "url": "https://monkci.com/docs/pricing",
+      "read_on": "2026-12-18"
+    },
+    "sizes": {
+      "url": "https://monkci.com/docs/performance/fast-runners",
+      "read_on": "2026-12-18",
+      "quote": "All tiers include high-speed NVMe storage and unlimited concurrency"
+    },
+    "trial": {
       "url": "https://monkci.com/pricing",
-      "read_on": "2026-12-05"
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [
@@ -22,7 +31,21 @@
       "image": "ubuntu24",
       "cpu": 2,
       "ram_gb": 7,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "sizes"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-4",
+      "label": "monkci-ubuntu-24.04-4",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 15,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "sizes",
+      "from": "2026-12-18"
     },
     {
       "id": "monkci-ubuntu-24.04-8",
@@ -31,15 +54,48 @@
       "arch": "x64",
       "image": "ubuntu24",
       "cpu": 8,
-      "ram_gb": 32,
+      "ram_gb": 31,
       "units_per_minute": 4.0,
-      "from": "2026-12-05"
+      "from": "2026-12-05",
+      "source": "sizes"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-16",
+      "label": "monkci-ubuntu-24.04-16",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 62,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "sizes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-32",
+      "label": "monkci-ubuntu-24.04-32",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 124,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "sizes",
+      "aliases": [
+        "monkci-ubuntu-latest"
+      ],
+      "notes": "ubuntu-latest is its biggest size, now 32 vCPUs.",
+      "from": "2026-12-18"
     }
   ],
   "prices": [
     {
       "where": {
-        "offering": "monkci-ubuntu-24.04-2"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
       },
       "meter": "machine",
       "per": "minute",
@@ -49,11 +105,49 @@
     },
     {
       "where": {
-        "offering": "monkci-ubuntu-24.04-8"
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
       },
       "meter": "machine",
       "per": "minute",
       "amount": "0.016",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
       "from": "2026-12-05",
       "source": "prices"
     }
@@ -73,15 +167,18 @@
       "trial_days": 14,
       "minutes": 5000,
       "resets": "never",
+      "per": "organization",
       "from": "2026-12-05",
-      "source": "prices"
+      "source": "trial",
+      "notes": "In 2-vCPU minutes. Pro ($20 a month) includes 5,000 a month and Max ($100) 20,000; past them, $0.002 a vCPU-minute."
     }
   ],
   "limits": [
     {
       "longest_job_minutes": 360,
       "from": "2026-12-05",
-      "source": "prices"
+      "source": "sizes",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. No limit on jobs at once."
     }
   ]
 }

@@ -7,7 +7,7 @@
   "sources": {
     "prices-and-billing": {
       "url": "https://modal.com/pricing",
-      "read_on": "2026-12-01"
+      "read_on": "2026-12-18"
     }
   },
   "offerings": [],
@@ -102,7 +102,8 @@
       "per": "second",
       "amount": "0.000608",
       "from": "2026-12-01",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "notes": "40 GB."
     },
     {
       "where": {
@@ -133,6 +134,44 @@
       "amount": "0.002081",
       "from": "2026-12-01",
       "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "a100-80gb"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000747",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "rtx-pro-6000"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.000942",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "gpu": "b300"
+      },
+      "meter": "gpu",
+      "per": "second",
+      "amount": "0.002497",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "A GiB."
     }
   ],
   "billing": [
@@ -149,7 +188,8 @@
       "credit_usd": "30",
       "resets": "month",
       "from": "2026-12-01",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "notes": "Starter's; Team's is $100 a month."
     }
   ]
 }

@@ -22,7 +22,7 @@ pub const IMAGES: [&str; 3] = ["ubuntu22", "ubuntu24", "ubuntu26"];
 pub const METERS: [&str; 10] = ["machine", "unit", "cpu", "core", "memory_gb", "memory_gib", "disk_gb", "gpu", "ipv4", "data_sent_gb"];
 /// Each what of a meter a price is for: once (a GB sent), or a second, minute, hour or month of it.
 pub const PERS: [&str; 5] = ["each", "second", "minute", "hour", "month"];
-pub const FREE_KINDS: [&str; 6] = ["none", "minutes", "plan_minutes", "credit", "trial", "included"];
+pub const FREE_KINDS: [&str; 7] = ["none", "minutes", "plan_minutes", "plan_credit", "credit", "trial", "included"];
 pub const RESETS: [&str; 3] = ["month", "billing-cycle", "never"];
 pub const HOLDERS: [&str; 2] = ["organization", "account"];
 pub const BASES: [&str; 3] = ["stated", "assumed", "measured"];
@@ -115,6 +115,9 @@ pub struct Offering {
     #[serde(default)] pub capabilities: Capabilities,
     /// The machine the same label is in a public repository, when bigger (GitHub's Linux labels).
     #[serde(default)] pub in_public_repos: Option<Size>,
+    /// A job goes there only by naming its label: SuperCI never picks it for a size asked (machines newly listed
+    /// start so, until routing chooses among them).
+    #[serde(default)] pub by_label_only: bool,
     /// Where it was read (one of the file's sources).
     #[serde(default)] pub source: Option<String>,
     pub from: String,
@@ -191,6 +194,8 @@ pub struct Free {
     pub kind: String,
     #[serde(default)] pub minutes: Option<u32>,
     #[serde(default)] pub minutes_by_plan: Option<BTreeMap<String, u32>>,
+    /// Dollars of usage by plan (GitHub's included usage).
+    #[serde(default)] pub credit_usd_by_plan: Option<BTreeMap<String, String>>,
     #[serde(default)] pub credit_usd: Option<String>,
     #[serde(default)] pub trial_days: Option<u32>,
     #[serde(default)] pub included: Vec<Included>,
@@ -405,6 +410,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         let whole = match x.kind.as_str() {
             "minutes" => x.minutes.is_some(),
             "plan_minutes" => x.minutes_by_plan.as_ref().is_some_and(|p| !p.is_empty()),
+            "plan_credit" => match &x.credit_usd_by_plan { Some(p) if !p.is_empty() => { for v in p.values() { nano(v).map_err(on)?; } true } _ => false },
             "credit" => x.credit_usd.as_deref().map(nano).transpose().map_err(on)?.is_some(),
             "trial" => x.trial_days.is_some(),
             "included" => !x.included.is_empty(),
@@ -480,11 +486,11 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
             let (units, per_cpu) = match o.units_per_minute { Some(Units::PerCpu { per_cpu }) => (per_cpu, true), Some(Units::One(u)) => (u, false), None => (1.0, false) };
             let c = &o.capabilities;
             format!("Machine {{ id: {}, label: {}, aliases: &[{}], os: {}, arch: {}, ubuntu: {}, cpu: {}, ram_gb: {ram}, sizes: {}, disk_gb: {}, gpu: {}, factor: {units:?}, factor_per_cpu: {per_cpu}, \
-                caps: Capabilities {{ nested_virt: {}, docker: {}, sudo: {}, ipv6: {}, fixed_outbound_address: {}, macos: {}, xcode: &[{}] }}, public: {}, from_ms: {}, until_ms: {} }}",
+                caps: Capabilities {{ nested_virt: {}, docker: {}, sudo: {}, ipv6: {}, fixed_outbound_address: {}, macos: {}, xcode: &[{}] }}, public: {}, by_label_only: {}, from_ms: {}, until_ms: {} }}",
                 s(&o.id), s(o.label.as_deref().unwrap_or("")), list(&o.aliases, |a| s(a)), s(&o.os), s(&o.arch), s(o.image.as_deref().unwrap_or("")), sizes[0],
                 if matches!(o.cpu, Amount::One(_)) { "Sizes::One".to_string() } else { format!("Sizes::Choose {{ cpu: &[{}], ram_gb_per_cpu: ({lo:?}, {hi:?}) }}", list(&sizes, |c| c.to_string())) },
                 opt_n(o.disk_gb), opt(&o.gpu), opt_n(c.nested_virt), opt_n(c.docker), opt_n(c.sudo), opt_n(c.ipv6), opt_n(c.fixed_outbound_address), opt(&c.macos), list(&c.xcode, |x| s(x)),
-                o.in_public_repos.map_or("None".into(), |p| format!("Some(({}, {}))", p.cpu, p.ram_gb)), day_ms(&o.from).unwrap_or(0), day(&o.until))
+                o.in_public_repos.map_or("None".into(), |p| format!("Some(({}, {}))", p.cpu, p.ram_gb)), o.by_label_only, day_ms(&o.from).unwrap_or(0), day(&o.until))
         });
         let prices = list(&f.prices, |p| format!("Price {{ at: {}, meter: Meter::{}, per: Per::{}, amount: {}, currency: {}, live: {}, from_ms: {}, until_ms: {}, source: {} }}",
             where_rust(&p.at), camel(&p.meter), camel(&p.per), p.amount.as_deref().map_or(0, |a| nano(a).unwrap_or(0)), s(p.currency.as_deref().unwrap_or("USD")), opt(&p.live),
@@ -496,6 +502,7 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
             let amount = match x.kind.as_str() {
                 "minutes" => format!("Free::Minutes({})", x.minutes.unwrap_or(0)),
                 "plan_minutes" => format!("Free::Plan(&[{}])", x.minutes_by_plan.as_ref().map_or(String::new(), |p| p.iter().map(|(k, v)| format!("({k:?}, {v})")).collect::<Vec<_>>().join(", "))),
+                "plan_credit" => format!("Free::PlanCredit(&[{}])", x.credit_usd_by_plan.as_ref().map_or(String::new(), |p| p.iter().map(|(k, v)| format!("({k:?}, {})", nano(v).unwrap_or(0))).collect::<Vec<_>>().join(", "))),
                 "credit" => format!("Free::Credit {{ usd: {} }}", x.credit_usd.as_deref().map_or(0, |u| nano(u).unwrap_or(0))),
                 "trial" => format!("Free::Trial {{ minutes: {}, days: {} }}", x.minutes.unwrap_or(0), x.trial_days.unwrap_or(0)),
                 "included" => format!("Free::Included(&[{}])", list(&x.included, |i| format!("(Meter::{}, Per::{}, {})", camel(&i.meter), camel(&i.per), nano(&i.amount).unwrap_or(0)))),
@@ -596,7 +603,7 @@ mod tests {
         assert_eq!(spoiled(|f| { f["offerings"][0]["os"] = json!("macos"); f["offerings"][0].as_object_mut().unwrap().remove("image"); }), "");
         assert_eq!(spoiled(|f| f["offerings"][0]["in_public_repos"] = json!({ "cpu": 4, "ram_gb": 16 })), "");
         for kind in [json!({ "kind": "none" }), json!({ "kind": "plan_minutes", "minutes_by_plan": { "free": 1 } }), json!({ "kind": "credit", "credit_usd": "5", "resets": "never", "per": "account" }),
-            json!({ "kind": "trial", "trial_days": 14, "minutes": 10 }), json!({ "kind": "included", "included": [{ "meter": "cpu", "per": "minute", "amount": "375" }], "resets": "billing-cycle" })] {
+            json!({ "kind": "trial", "trial_days": 14, "minutes": 10 }), json!({ "kind": "plan_credit", "credit_usd_by_plan": { "free": "12" } }), json!({ "kind": "included", "included": [{ "meter": "cpu", "per": "minute", "amount": "375" }], "resets": "billing-cycle" })] {
             let mut x = kind.clone();
             (x["from"], x["source"]) = (json!("2026-12-01"), json!("pricing"));
             assert_eq!(spoiled(|f| f["free"] = json!([x.clone()])), "", "{kind}")
@@ -680,6 +687,9 @@ mod tests {
             (Box::new(|f| f["free"][0]["kind"] = json!("vibes")), "kind \"vibes\""),
             (Box::new(|f| f["free"][0]["kind"] = json!("plan_minutes")), "says how much"),
             (Box::new(|f| f["free"][0]["kind"] = json!("credit")), "says how much"),
+            (Box::new(|f| f["free"][0]["kind"] = json!("plan_credit")), "says how much"),
+            (Box::new(|f| { f["free"][0]["kind"] = json!("plan_credit"); f["free"][0]["credit_usd_by_plan"] = json!({}); }), "says how much"),
+            (Box::new(|f| { f["free"][0]["kind"] = json!("plan_credit"); f["free"][0]["credit_usd_by_plan"] = json!({ "free": "x" }); }), "not a decimal"),
             (Box::new(|f| { f["free"][0]["kind"] = json!("credit"); f["free"][0]["credit_usd"] = json!("five"); }), "not a decimal"),
             (Box::new(|f| f["free"][0]["kind"] = json!("trial")), "says how much"),
             (Box::new(|f| f["free"][0]["kind"] = json!("included")), "says how much"),
@@ -740,7 +750,8 @@ mod tests {
         (cloud["type"], cloud["spend_cap"], cloud["notes"]) = (json!("cloud"), json!("provider-budget"), json!("n"));
         cloud["free"] = json!([{ "kind": "trial", "trial_days": 30, "from": "2026-12-01", "source": "pricing" }, { "kind": "plan_minutes", "minutes_by_plan": { "free": 1 }, "from": "2026-12-02", "source": "pricing" },
             { "kind": "credit", "credit_usd": "5", "from": "2026-12-03", "source": "pricing" }, { "kind": "included", "included": [{ "meter": "cpu", "per": "minute", "amount": "375" }], "from": "2026-12-04", "source": "pricing" },
-            { "kind": "none", "from": "2026-12-05", "source": "pricing" }]);
+            { "kind": "none", "from": "2026-12-05", "source": "pricing" }, { "kind": "plan_credit", "credit_usd_by_plan": { "team": "18" }, "from": "2026-12-06", "source": "pricing" }]);
+        cloud["offerings"][1]["by_label_only"] = json!(true);
         cloud["offerings"][0]["in_public_repos"] = json!({ "cpu": 4, "ram_gb": 16 });
         cloud["offerings"][1]["ram_gb_per_cpu"] = json!(4);
         cloud["sources"]["pricing"]["quote"] = json!("q");
@@ -754,7 +765,7 @@ mod tests {
         let rust = rust(&checked, &c2);
         for part in ["pub static RUNNER_SERVICES: [Provider; 10]", "pub static OTHERS: [Provider; 2]", "pub static CURRENCIES: [(&str, &[Rate]); 1]", "Kind::Cloud", "Kind::CodeHost", "Cap::Budget", "Cap::Counted", "Cap::StopsItself",
             "public: Some((4, 16))", "until_ms: Some(1827619200000)", "Free::Trial { minutes: 0, days: 30 }", "Free::Plan(&[(\"free\", 1)])", "Free::Credit { usd: 5000000000 }", "Free::Minutes(100)",
-            "Free::Included(&[(Meter::Cpu, Per::Minute, 375000000000)])", "Free::None", "Resets::Never", "Resets::Month", "Holder::Organization", "notes: Some(\"n\")", "quote: Some(\"q\")", "country: Some(\"DE\")",
+            "Free::Included(&[(Meter::Cpu, Per::Minute, 375000000000)])", "Free::None", "Free::PlanCredit(&[(\"team\", 18000000000)])", "by_label_only: true", "by_label_only: false", "Resets::Never", "Resets::Month", "Holder::Organization", "notes: Some(\"n\")", "quote: Some(\"q\")", "country: Some(\"DE\")",
             "Sizes::Choose { cpu: &[2, 4, 6, 8], ram_gb_per_cpu: (2.0, 4.0) }", "ram_gb_per_cpu: (4.0, 4.0)", "factor: 0.5, factor_per_cpu: true", "factor: 3.0, factor_per_cpu: false", "factor: 1.0, factor_per_cpu: false",
             "nested_virt: Some(true)", "xcode: &[\"16\"]", "currency: \"EUR\"", "live: Some(\"acme-api\")", "repos: Some(Repos::Public)", "accounts_before_ms: Some(1767225600000)", "region: Some(\"eu\")",
             "Scope::Machine", "Scope::Job", "Basis::Measured", "boot_billed: Some(true)", "meter: Some(Meter::Machine)", "grace_ms: 15000", "concurrent_jobs: Some(4)",

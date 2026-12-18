@@ -7396,11 +7396,12 @@ fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -
     }
 }
 
-/// A vendor's machines in a few words: its CPUs, from the smallest to the largest, and its systems.
+/// A vendor's machines in a few words: its CPUs, from the smallest to the largest, and its systems (those SuperCI
+/// picks for jobs; machines reached only by naming their label are in its table).
 fn vendor_machines(x: &'static superci_core::vendors::Vendor) -> String {
-    let (lo, hi) = (x.labeled().map(|m| m.cpu).min().unwrap_or(0), x.labeled().map(|m| m.cpu).max().unwrap_or(0));
+    let (lo, hi) = (x.picked().map(|m| m.cpu).min().unwrap_or(0), x.picked().map(|m| m.cpu).max().unwrap_or(0));
     // (Linux on x64 always; Arm, Windows and macOS where it has them.)
-    let has = |os: &str, arch: Option<&str>| x.labeled().any(|m| m.os == os && arch.is_none_or(|a| m.arch == a));
+    let has = |os: &str, arch: Option<&str>| x.picked().any(|m| m.os == os && arch.is_none_or(|a| m.arch == a));
     let kinds: Vec<&str> = [("Linux", true), ("Arm", has("linux", Some("arm64"))), ("Windows", has("windows", None)), ("macOS", has("macos", None))].into_iter().filter(|k| k.1).map(|k| k.0).collect();
     format!("{} CPU · {}", if lo == hi { lo.to_string() } else { format!("{lo}–{hi}") }, kinds.join(", "))
 }
@@ -7484,6 +7485,7 @@ fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
         Free::None | Free::Included(_) => "Nothing free".into(),
         Free::Minutes(n) => format!("{} free minutes a month", thousands(n as f64)),
         Free::Plan(_) => "Your plan's included minutes".into(),
+        Free::PlanCredit(_) => "Your plan's included usage".into(),
         Free::Trial { minutes: 0, days } => format!("A {days}-day free trial"),
         Free::Trial { minutes, days } => format!("{} free minutes over a {days}-day trial", thousands(minutes as f64)),
         Free::Credit { usd } if monthly => format!("${} of free credit a month", superci_core::catalog::usd(usd)),
@@ -10661,9 +10663,9 @@ mod tests {
         let x = |w: &str| vendor(w).unwrap();
         // What each gives, and its machines, in a few words.
         assert_eq!(["blacksmith", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
-            ["3,000 free minutes a month", "Your plan's included minutes", "A 30-day free trial", "5,000 free minutes over a 14-day trial", "$12 of free credit a month", "$5 of free credit, once"]);
+            ["3,000 free minutes a month", "Your plan's included usage", "A 30-day free trial", "5,000 free minutes over a 14-day trial", "$12 of free credit a month", "$5 of free credit, once"]);
         assert_eq!([vendor_machines(x("github")), vendor_machines(x("namespace")), vendor_machines(x("groundbox"))], ["2–3 CPU · Linux, Arm, Windows, macOS", "4 CPU · Linux, Arm", "2–16 CPU · Linux"]);
-        assert_eq!(service_what(x("github")), "GitHub's own machines · 2–3 CPU · Linux, Arm, Windows, macOS · your plan's included minutes");
+        assert_eq!(service_what(x("github")), "GitHub's own machines · 2–3 CPU · Linux, Arm, Windows, macOS · your plan's included usage");
         assert_eq!([thousands(1_234_567.0), thousands(5.0), thousands(999.0)], ["1,234,567", "5", "999"]);
         // Its row: its minutes this month as the control plane counts them, and what keeps it from jobs.
         let state = |w: &str| vendor_state(&view, w, "M".into());
@@ -13123,7 +13125,7 @@ mod rest_tests {
         let page = |name: &str| plain(&html(name, Some("Saved.")));
         let standard = page("standard");
         assert!(standard.starts_with("‹ RoutingstandardDefault") && standard.contains("Jobs whose label names no queue, or this labelruns-on: superciCopy") && standard.contains("runs-on: superci, or superci/queue=standard") && !standard.contains("Make default") && !standard.contains("Delete")
-            && standard.contains("Change in Routing ›Tried in this order: the first with room takes the job. awsAWS spot") && standard.contains("None of its jobs among the latest") && standard.contains("Saved.") && !standard.contains("ormerly"), "{standard}");
+            && standard.contains("Change in Routing ›Tried in this order: the first with room takes the job. AWS spot") && standard.contains("None of its jobs among the latest") && standard.contains("Saved.") && !standard.contains("ormerly"), "{standard}");
         assert!(standard.contains("Jobs whose label names no queue (runs-on: superci) still come here.") && standard.contains("None of the latest jobs named it."), "{standard}");
         // Each part a line, opened in place, saved by itself: pickers, numbers, checkboxes and chips.
         let release = page("release");

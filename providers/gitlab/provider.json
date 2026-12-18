@@ -7,7 +7,20 @@
   "sources": {
     "compute-minutes": {
       "url": "https://docs.gitlab.com/ci/pipelines/compute_minutes/",
-      "read_on": "2026-10-12"
+      "read_on": "2026-12-18"
+    },
+    "linux": {
+      "url": "https://docs.gitlab.com/ci/runners/hosted_runners/linux/",
+      "read_on": "2026-12-18"
+    },
+    "other-runners": {
+      "url": "https://docs.gitlab.com/ci/runners/hosted_runners/",
+      "read_on": "2026-12-18"
+    },
+    "plans": {
+      "url": "https://about.gitlab.com/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "$10 per 1,000 minutes"
     }
   },
   "offerings": [
@@ -19,8 +32,9 @@
       "cpu": 2,
       "ram_gb": 8,
       "units_per_minute": 1.0,
-      "source": "compute-minutes",
-      "from": "2026-01-01"
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 30
     },
     {
       "id": "saas-linux-medium-amd64",
@@ -30,8 +44,9 @@
       "cpu": 4,
       "ram_gb": 16,
       "units_per_minute": 2.0,
-      "source": "compute-minutes",
-      "from": "2026-01-01"
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 50
     },
     {
       "id": "saas-linux-large-amd64",
@@ -41,8 +56,10 @@
       "cpu": 8,
       "ram_gb": 32,
       "units_per_minute": 3.0,
-      "source": "compute-minutes",
-      "from": "2026-01-01"
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 100,
+      "notes": "Premium and Ultimate."
     },
     {
       "id": "saas-linux-xlarge-amd64",
@@ -52,8 +69,10 @@
       "cpu": 16,
       "ram_gb": 64,
       "units_per_minute": 6.0,
-      "source": "compute-minutes",
-      "from": "2026-01-01"
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 200,
+      "notes": "Premium and Ultimate."
     },
     {
       "id": "saas-linux-2xlarge-amd64",
@@ -63,8 +82,10 @@
       "cpu": 32,
       "ram_gb": 128,
       "units_per_minute": 12.0,
-      "source": "compute-minutes",
-      "from": "2026-01-01"
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 200,
+      "notes": "Premium and Ultimate."
     },
     {
       "id": "beyond-32-cpu",
@@ -76,6 +97,95 @@
       "source": "compute-minutes",
       "from": "2026-01-01",
       "notes": "Not a GitLab machine: what SuperCI counts for a job of more than 32 CPUs, twice the 32-CPU one."
+    },
+    {
+      "id": "saas-linux-small-arm64",
+      "label": "saas-linux-small-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 30,
+      "source": "linux",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-medium-arm64",
+      "label": "saas-linux-medium-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "disk_gb": 50,
+      "source": "linux",
+      "notes": "Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-large-arm64",
+      "label": "saas-linux-large-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 3.0,
+      "disk_gb": 100,
+      "source": "linux",
+      "notes": "Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-medium-amd64-gpu-standard",
+      "label": "saas-linux-medium-amd64-gpu-standard",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 15,
+      "units_per_minute": 7.0,
+      "disk_gb": 50,
+      "gpu": "t4",
+      "source": "other-runners",
+      "notes": "Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-macos-medium-m1",
+      "label": "saas-macos-medium-m1",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 6.0,
+      "disk_gb": 50,
+      "source": "other-runners",
+      "notes": "Beta; Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-macos-large-m2pro",
+      "label": "saas-macos-large-m2pro",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 16,
+      "units_per_minute": 12.0,
+      "disk_gb": 50,
+      "source": "other-runners",
+      "notes": "Beta; Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-windows-medium-amd64",
+      "label": "saas-windows-medium-amd64",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 7,
+      "disk_gb": 75,
+      "source": "other-runners",
+      "notes": "Beta; 7.5 GB.",
+      "from": "2026-01-01"
     }
   ],
   "prices": [
@@ -84,8 +194,8 @@
       "per": "each",
       "amount": "0.01",
       "from": "2026-10-12",
-      "source": "compute-minutes",
-      "notes": "A compute minute; each machine uses its units_per_minute of them a minute."
+      "source": "plans",
+      "notes": "A compute minute ($10 for 1,000); each machine uses its units_per_minute of them a minute. Public open-source projects use half."
     }
   ],
   "billing": [
@@ -95,6 +205,21 @@
       "from": "2026-10-12",
       "source": "compute-minutes",
       "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "free": 400,
+        "premium": 10000,
+        "ultimate": 50000
+      },
+      "resets": "month",
+      "per": "organization",
+      "from": "2026-01-01",
+      "source": "plans",
+      "notes": "Compute minutes, for each top-level group."
     }
   ]
 }
