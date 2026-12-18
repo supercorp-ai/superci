@@ -876,22 +876,6 @@ fn run_state(r: &serde_json::Value) -> (&'static str, &'static str) {
     match r["status"].as_str().unwrap_or_default() { "passed" => ("good", "Passed"), "failed" => ("bad", "Failed"), "cancelled" => ("", "Cancelled"), "running" => ("accent", "Running"), _ => ("good", "Done") }
 }
 
-/// Runs as a table, like the jobs': what the run is, how many jobs of it ran here, how long it took, what it cost,
-/// how it stands, and when. Each row opens the run's page here.
-#[cfg_attr(not(test), allow(dead_code))] // (The old runs table: its test goes with the new design's tests.)
-fn run_table(runs: &[serde_json::Value]) -> String {
-    let rows = runs.iter().map(|r| {
-        let (kind, word) = run_state(r);
-        let (title, sub) = run_names(r);
-        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
-        let last = Some(run_last(r)).filter(|l| !l.is_empty()).map(|l| format!(r#"<small class="jt-why held">{}</small>"#, esc(&l))).unwrap_or_default();
-        let count = r["jobs"].as_u64().unwrap_or_default();
-        format!(r#"<a class="jt-row" href="{}"><span class="jt-job"><strong>{}</strong><small>{host}{}</small>{last}</span><span class="jt-runner count">{count} {}</span><span class="jt-num">{}</span><span class="jt-num">{}</span><span class="jt-state {kind}"><i></i>{word}</span><span class="jt-when">{}</span></a>"#,
-            esc(&run_page_link(r)), esc(&title), esc(&sub), if count == 1 { "job" } else { "jobs" }, r["duration_ms"].as_u64().map(span).unwrap_or_default(), r["cost_usd"].as_f64().map(usd_fine).unwrap_or_default(), ago(time_ms(&r["created_at"])))
-    }).collect::<String>();
-    format!(r#"<div class="jt"><div class="jt-head"><span>Run</span><span title="Its jobs that ran on SuperCI">Jobs on SuperCI</span><span class="jt-num">Time</span><span class="jt-num">Cost</span><span>Status</span><span class="jt-when"></span></div>{rows}</div>"#)
-}
-
 /// A job's name for people, and the line under it: "four" with "superci-bench · sizes" (jobs from before names were
 /// kept: the repository).
 fn job_names(j: &serde_json::Value) -> (String, String) {
@@ -4668,7 +4652,7 @@ impl Dashboard {
                     })
                 }
                 if field("action").starts_with("carrier_") { return Ok(Response::redirect(&format!("/?p=provider&id={}", url::form_urlencoded::byte_serialize(field("back").as_bytes()).collect::<String>()))) }
-                Ok(Response::redirect(if field("to") == "repos" { "/?p=repos" } else if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
+                Ok(Response::redirect(if field("to") == "repos" { "/?p=repos&manage=1" } else if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
             ("POST", "/run/cancel") => {
@@ -5584,7 +5568,7 @@ impl Dashboard {
             let running = jobs.iter().filter(on_it).filter(|j| j["started_ms"].is_u64() && !j["ended_ms"].is_u64()).count();
             let day = prov_figs(v, |c| c == p.cloud).1;
             // (Unset: the provider's own number at once, where SuperCI knows it.)
-            let slots = match p.max_jobs.or_else(|| v.default_jobs_at_once(&provider)) { Some(m) if m > 0 && m <= 16 => format!(r#"<span class="slots">{}</span><span class="slots-n">{running} / {m}</span>"#, (0..m).map(|i| format!(r#"<i{}></i>"#, if (i as usize) < running { r#" class="on""# } else { "" })).collect::<String>()),
+            let slots = match p.max_jobs.or_else(|| v.default_jobs_at_once(&provider)) { Some(m) if m <= 16 => format!(r#"<span class="slots">{}</span><span class="slots-n">{running} / {m}</span>"#, (0..m).map(|i| format!(r#"<i{}></i>"#, if (i as usize) < running { r#" class="on""# } else { "" })).collect::<String>()),
                 Some(m) if m > 16 => format!(r#"<span class="slots meter"><i class="on" style="width:{:.1}%"></i></span><span class="slots-n">{running} / {m}</span>"#, running as f64 / m as f64 * 100.0),
                 _ => format!(r#"<span class="slots meter open"><i class="on" style="width:{}%"></i></span><span class="slots-n">{running} · no limit</span>"#, if running > 0 { 6 } else { 0 }) };
             let in_queues = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).count();
@@ -11872,6 +11856,10 @@ mod tests {
         assert_eq!(cost_text(&j(None, "aws"), 0.0123), r#"<span class="est" title="Estimated until it ends; then settled at the prices AWS billed">≈$0.0123</span>"#);
         assert!(cost_text(&j(None, "cloudflare"), 0.0123).contains("Estimated until Cloudflare&#39;s metering has it") || cost_text(&j(None, "cloudflare"), 0.0123).contains("Estimated until Cloudflare's metering has it"));
         assert!(cost_text(&j(Some("measured"), "cloudflare"), 0.0123).contains(r#"title="As Cloudflare metered it">$0.0123<"#));
+        assert!(cost_text(&j(Some("measured"), "modal"), 0.0123).contains(r#"title="As the cloud metered it">"#));
+        // A job's time: seconds under a minute, minutes and seconds under ten, whole minutes past them.
+        let took = |ms: u64| duration(&serde_json::json!({ "started_ms": 0, "ended_ms": ms }));
+        assert_eq!([took(30_000), took(90_000), took(120_000), took(630_000), took(1_000), duration(&serde_json::json!({}))], ["30s", "1m 30s", "2m", "10m", "1s", ""]);
         assert!(cost_text(&j(Some("prices"), "aws"), 0.5).contains(">$0.50<") && !cost_text(&j(Some("prices"), "aws"), 0.5).contains('≈'));
     }
 
@@ -12758,6 +12746,13 @@ mod tests {
         d.first_asked.insert("p2".into(), now_ms() - 60_000);
         let html = d.render("overview", &[quiet], None);
         assert!(html.contains("Your control plane is not answering") && !html.contains("4 steps"));
+        // One that answers but has not taken this session's key yet: a page that lists what it has waits in its shape.
+        let mut keyless = views[1].clone();
+        keyless.status = None;
+        d.keyed.insert("p2".into());
+        d.first_asked.insert("p2".into(), now_ms());
+        let html = d.render("runs", &[keyless], None);
+        assert!(html.starts_with(r#"<div data-refresh="2"></div>"#) && html.contains("Reading your control plane"), "{html}");
         // A control plane that did not answer just now (its Worker restarting after a setting changed) keeps its last
         // full view for a minute: its runners do not seem to vanish.
         let mut good = views[1].clone();
@@ -13187,8 +13182,9 @@ mod rest_tests {
         for (status, said) in [("passed", ("good", "Passed")), ("failed", ("bad", "Failed")), ("cancelled", ("", "Cancelled")), ("running", ("accent", "Running")), ("done", ("good", "Done"))] {
             assert_eq!(run_state(&serde_json::json!({ "status": status })), said);
         }
-        let row = |host: &str| run_table(&[serde_json::json!({ "id": 1, "repo": "acme/app", "code_host": host, "status": "passed", "jobs": 1, "job_ids": [1] })]);
+        let row = |host: &str| runs_view::run_list(&[serde_json::json!({ "id": 1, "repo": "acme/app", "code_host": host, "status": "passed", "jobs": 1, "job_ids": [1] })], &[]);
         assert!(row("gitlab").contains(&crate::logos::bare("gitlab", 14)) && !row("gitlab").contains(&crate::logos::bare("github", 14)) && row("github").contains(&crate::logos::bare("github", 14)));
+        assert!(row("local").contains(r#"data-i="TerminalWindow""#), "{}", row("local"));
         // A record's time.
         assert_eq!((time_ms(&serde_json::json!("2026-11-29T14:00:00Z")), time_ms(&serde_json::json!(null))), (1_795_960_800_000, 0));
         // Overview: a job that failed is counted in its hour.
@@ -14715,6 +14711,36 @@ mod rest_tests {
             "permissions": { "denied": {} } });
         more.as_object().unwrap().iter().for_each(|(k, v)| status[k] = v.clone());
         status
+    }
+
+    /// Providers: a row a runner, with its slots in use against its limit (a few as dots, many as a bar, none as
+    /// open), busy when they are all in use, and a further AWS account by its name until its number is known.
+    #[test]
+    fn providers_rows_count_their_slots_in_use_and_say_when_all_are() {
+        let t = now_ms() - 60_000;
+        let running = |id: u64, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "running", "at_ms": t, "started_ms": t + 1_000, "cloud": cloud,
+            "on_demand": on_demand, "machine_id": "m", "cpu": 4, "name": "test", "workflow": "ci" });
+        let mut status = with_further_all(serde_json::json!({ "queues": [],
+            "routing": { "order": [{ "cloud": "aws", "max_jobs": 2 }, { "cloud": "aws-on-demand" }, { "cloud": "aws-two", "max_jobs": 1 }, { "cloud": "modal", "max_jobs": 40 }, { "cloud": "cf-two", "max_jobs": 0 }, { "cloud": "modal-two" }, { "cloud": "aws-three" }] },
+            "jobs": [running(1, "aws", false), running(2, "aws", true), running(3, "aws-two", false), running(4, "modal", false), running(5, "modal-two", false)] }));
+        status["accounts"].as_array_mut().unwrap().push(serde_json::json!({ "name": "aws-three", "provider": "aws" }));
+        status["runners"].as_array_mut().unwrap().push(serde_json::json!({ "name": "aws-three", "account": "aws-three" }));
+        status["aws_further"].as_array_mut().unwrap().push(serde_json::json!({ "name": "aws-three", "account_id": "333333333333", "region": "us-east-1", "regions": ["us-east-1"], "role_arn": "r", "connected": true, "error": null }));
+        let mut v = seen_as(aws_plane("p2", NOWHERE), status);
+        v.aws = true;
+        let d = Dashboard::new();
+        let page = d.providers_page(Some(&v));
+        let row = |id: &str| { let at = page.find(&format!(r#"href="/?p=provider&id={id}""#)).unwrap_or_else(|| panic!("{id}: {}", plain(&page))); let end = page[at..].find("</a>").unwrap() + at; plain(&page[at..end].replace('<', " <")) };
+        // A few slots: dots, one in use; all in use: busy; many: a bar; no limit: open, with how many run.
+        assert!(row("aws").contains("1 / 2") && row("aws").contains("Available"), "{}", row("aws"));
+        assert!(row("aws-two").contains("1 / 1") && row("aws-two").contains("Busy"), "{}", row("aws-two"));
+        assert!(page.contains(r#"<span class="slots meter"><i class="on" style="width:2.5%"></i></span><span class="slots-n">1 / 40</span>"#), "{}", row("modal"));
+        assert!(row("modal-two").contains("1 · no limit") && page.contains(r#"<span class="slots meter open"><i class="on" style="width:6%"></i></span><span class="slots-n">1 · no limit</span>"#), "{}", row("modal-two"));
+        // (A limit of none: no room, as the control plane takes it.)
+        assert!(row("cf-two").contains("0 / 0") && row("cf-two").contains("Busy"), "{}", row("cf-two"));
+        // An on-demand job counts on its own row; a further account whose number is not known: by its name.
+        assert!(row("aws").contains("1 / 2"), "{}", row("aws"));
+        assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));
     }
 
     /// What each page and word says of further runners, whichever cloud its control plane is in.

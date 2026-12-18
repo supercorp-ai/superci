@@ -3554,6 +3554,44 @@ fn money_limits_the_longest_job_the_cache_and_public_repositories_are_set_in_the
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Code hosts lists each repository whose jobs came here and each public one GitHub says the App is on, a public
+/// one with its switch: turned on, its jobs run here, and the page it was turned on is the one shown again.
+#[test]
+fn a_public_repository_is_let_run_jobs_from_its_switch_on_code_hosts() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let now = served.now_ms();
+    {
+        // Two jobs of a private repository, one of a public one (said by GitHub in other letters).
+        let mut m = served.store.0.lock().unwrap();
+        for (id, repo) in [(7_001u64, "acme/app"), (7_002, "acme/app"), (7_003, "acme/site")] {
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": id, "repo": repo, "name": "test", "workflow": "CI", "state": "done", "conclusion": "success", "at_ms": now - 60_000 + id,
+                "started_ms": now - 50_000, "ended_ms": now - 40_000, "installation_id": 42, "cloud": "aws", "machine_id": "i-0abc", "runner": null, "runner_id": null, "error": null, "seen_in_progress": false }).to_string());
+            m.insert(format!("recent:{:013}:{id}", now - 60_000 + id), String::new());
+        }
+    }
+    let repos = serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "Acme/Site", "private": false }, { "full_name": "acme/docs", "private": false }] }).to_string();
+    served.github.answer_with("GET", "/installation/repositories?per_page=100&page=1", 200, &[], &repos);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=repos&manage=1"));
+    b.wait(&shows("No jobs here yet"));
+    let rows = |b: &mut Browser| b.eval("document.querySelector('.rrs').innerText").as_str().unwrap_or_default().to_string();
+    let said = rows(&mut b);
+    // Each once, the busiest first; the public one with jobs not allowed yet; the private one receiving its jobs.
+    assert!(said.contains("acme/app") && said.contains("Private") && said.contains("2 jobs") && said.contains("acme/site") && !said.contains("Acme/Site"), "{said}");
+    assert!(said.contains("Public · Not allowed: its jobs do not run · 1 job") && said.contains("acme/docs"), "{said}");
+    // Turned on: allowed, said so on the same page.
+    b.click(r#"button[aria-label="Jobs from acme/docs"]"#, "");
+    until("allowed", || served.aws.settings(PLANE).into_iter().any(|(k, v)| k == "ROUTING" && v.contains("acme/docs")));
+    b.wait(&format!("location.search.includes('manage=1') && {}", shows("Code hosts")));
+    let said = rows(&mut b);
+    assert!(said.contains("Public · Receiving jobs · No jobs here yet"), "{said}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_settings() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
@@ -20508,6 +20546,9 @@ fn overview_says_its_control_plane_refuses_the_key_rather_than_reading_for_ever(
     b.wait(&format!("{} && {}", shows("does not take this computer's key"), shows("superci login")));
     let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().to_string();
     assert!(!page.contains("Reading your control plane"), "{page}");
+    // Another page that waits for the key says the same under its own title, and looks again now and then.
+    let (_, runs) = common::part(&link, "/?p=runs&fragment=1");
+    assert!(runs.contains(r#"<div data-refresh="5"></div>"#) && runs.contains(r#"<h1 class="page-title">Runs</h1>"#) && runs.contains("does not take this computer"), "{}", common::words(&runs));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
