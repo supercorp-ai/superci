@@ -718,6 +718,8 @@ mod tests {
         // What Auto would have done with a job that ran on GitHub's row: Blacksmith, 2 minutes sooner for 3 cents more
         // (free minutes worth half: 1.5); with nothing known of another row, or of its own, nothing said.
         assert_eq!(would("github", &[slow.clone(), fast.clone()], 0.0), Some((false, 0.0, 0.0)));
+        // (Another row costing all the same: it stays where it is.)
+        assert_eq!(would("github", &[slow.clone(), Estimate { row: "twin".into(), ..slow.clone() }], 0.05), Some((false, 0.0, 0.0)));
         let (moved, usd, sooner) = would("github", &[slow.clone(), Estimate { worth: 0.5, ..fast.clone() }], 0.05).unwrap();
         assert!(moved && (usd + 0.015).abs() < 1e-12 && (sooner - (305.0 - 181.0) / 60.0).abs() < 1e-12);
         assert_eq!((would("nope", &[slow.clone()], 0.05), would("github", &[Estimate { usd: None, ..slow.clone() }], 0.05)), (None, None));

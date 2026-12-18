@@ -36,5 +36,9 @@
   {"id": "crates/core/src/catalog.rs:125:93-125:94:BinaryOperator:<=", "reason": "two rows coming of what is asked for that name as much and begin the same day: the registry refuses a second row for the same thing from the same day, so a tie never reaches this"},
   {"id": "crates/core/src/estimate.rs:101:32-101:33:BinaryOperator:<=", "reason": "the row a job ended on is never one of the others it is paired with (the loop leaves it out), so the two are never equal"},
   {"id": "crates/core/src/plane.rs:3622:165-3622:166:BinaryOperator:>=", "reason": "a job expected exactly a minute ago, to the millisecond, taken as still to come or not: a millisecond the fixed minute of grace cannot tell apart"},
-  {"id": "crates/core/src/plane.rs:3697:21-3697:22:BinaryOperator:>=", "reason": "a job of no run (0) looked up among the route keys kept for run 0: none are, as a route job always has its run"}
+  {"id": "crates/core/src/plane.rs:3697:21-3697:22:BinaryOperator:>=", "reason": "a job of no run (0) looked up among the route keys kept for run 0: none are, as a route job always has its run"},
+  {"id": "crates/core/src/estimate.rs:118:29-118:30:BinaryOperator:<=", "reason": "a pair is of two different rows, never one with itself, so the two are never equal"},
+  {"id": "crates/core/src/catalog.rs:124:55-124:56:BinaryOperator:>=", "reason": "two rows in force that name as much and begin the same day: the registry refuses a second row for the same thing from the same day, so a tie never reaches this"},
+  {"id": "crates/core/src/catalog.rs:267:115-267:116:BinaryOperator:>=", "reason": "only for a size of exactly the CPUs asked, whose distance 0 is alone the least: which way its tie-break leans never matters"},
+  {"id": "crates/core/src/estimate.rs:327:118-327:119:BinaryOperator:<=", "reason": "a row costing exactly what its own does taken as the least: what follows moves nothing unless the least costs less than its own"}
 ]
