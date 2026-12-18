@@ -12,7 +12,7 @@
     "prices": {
       "url": "https://www.blacksmith.sh/pricing",
       "read_on": "2026-12-18",
-      "quote": "Docker layer caching +$0.50/GB/mo; Sticky disks +$0.50/GB/mo; Static IPs +$100/IP/mo"
+      "quote": "Docker layer caching (+$0.50/GB/mo.) Sticky disks (+$0.50/GB/mo.) Static IPs (+$100/IP/mo.)"
     },
     "sizes-and-free-minutes": {
       "url": "https://docs.blacksmith.sh/blacksmith-runners/overview",

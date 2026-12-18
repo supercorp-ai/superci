@@ -29,12 +29,12 @@
     "limits": {
       "url": "https://docs.github.com/en/actions/reference/limits",
       "read_on": "2026-12-18",
-      "quote": "The macOS limit is shared between standard and larger GitHub-hosted runners"
+      "quote": "The maximum concurrent macOS jobs is shared across standard GitHub-hosted runners and GitHub-hosted larger runners"
     },
     "plans-pricing": {
       "url": "https://github.com/pricing",
       "read_on": "2026-12-18",
-      "quote": "Team $4 per user / month; Enterprise $21 per user / month; Git LFS $5 per month for 50 GB bandwidth and 50 GB of storage"
+      "quote": "Team $4 per user/month Enterprise $21 per user/month … Git Large File Storage $5 per month for 50 GB bandwidth and 50 GB of storage"
     },
     "self-hosted-charge": {
       "url": "https://github.blog/changelog/2025-12-16-coming-soon-simpler-pricing-and-a-better-experience-for-github-actions/",

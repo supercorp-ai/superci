@@ -20,7 +20,7 @@
     "plans": {
       "url": "https://about.gitlab.com/pricing/",
       "read_on": "2026-12-18",
-      "quote": "Premium $29 per user/month, billed annually; $10 per 1,000 minutes, one time payment; $5 per month for 10GiB of storage, billed annually"
+      "quote": "$29 per user/month, billed annually … $10 per 1,000 minutes, one time payment … $5 per month for 10GiB of storage, billed annually"
     },
     "storage": {
       "url": "https://docs.gitlab.com/user/storage_usage_quotas/",

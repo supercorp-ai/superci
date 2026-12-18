@@ -17,7 +17,7 @@
     "containers-limits": {
       "url": "https://developers.cloudflare.com/containers/platform-details/limits/",
       "read_on": "2026-12-18",
-      "quote": "standard-4: 4 vCPU, 12 GiB, 20 GB; 15,000 vCPU at once an account"
+      "quote": "standard-4 4 12 GiB 20 GB … Concurrent vCPU 15,000"
     },
     "r2-pricing": {
       "url": "https://developers.cloudflare.com/r2/pricing/",
@@ -26,7 +26,7 @@
     "do-pricing": {
       "url": "https://developers.cloudflare.com/durable-objects/platform/pricing/",
       "read_on": "2026-12-18",
-      "quote": "Rows read: First 25 billion / month included + $0.001 / million rows"
+      "quote": "First 25 billion / month included + $0.001 / million rows"
     }
   },
   "offerings": [],

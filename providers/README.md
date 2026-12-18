@@ -11,7 +11,9 @@ may hold; editors check against it.
 
 - `type`: `runner-service` (jobs reach it by its label: Blacksmith, Namespace…), `cloud` (SuperCI starts machines
   there: AWS, Cloudflare, Modal) or `code-host` (the CI's own runners: GitHub, GitLab).
-- `sources`: where things were read, each with an id, its address and the day. Every row names one.
+- `sources`: where things were read, each with an id, its address and the day. Every row names one. A `quote` is the
+  page's own words (pieces of them joined by " … "): each week `scripts/providers-freshness.py` checks that they are
+  still on the page, that the page answers, and that it was read in the last 120 days.
 - `offerings`: the machines it offers. One size has a label and `ram_gb`. Sizes to choose from have `cpu` as
   choices or a range, `ram_gb_per_cpu`, and a label with `{cpu}` and `{ram_gb}` in it (or none, where their owners
   name them, as GitHub's larger runners). `units_per_minute` says how much of the provider's own unit (free minutes,

@@ -87,8 +87,7 @@
     },
     "on-demand-price-list": {
       "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
-      "read_on": "2026-12-18",
-      "quote": "US East (N. Virginia), Linux and Windows, as its price list published 2026-12-17"
+      "read_on": "2026-12-18"
     },
     "spot-prices": {
       "url": "https://aws.amazon.com/ec2/spot/pricing/",
@@ -107,7 +106,7 @@
     "savings-plans": {
       "url": "https://aws.amazon.com/savingsplans/compute-pricing/",
       "read_on": "2026-12-18",
-      "quote": "Compute Savings Plans up to 66%, EC2 Instance Savings Plans up to 72%, for a 1 or 3 year term"
+      "quote": "reduce your costs by up to 66% … savings up to 72%"
     },
     "mac": {
       "url": "https://aws.amazon.com/ec2/instance-types/mac/",
@@ -116,8 +115,7 @@
     },
     "lambda-price-list": {
       "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSLambda/current/us-east-1/index.json",
-      "read_on": "2026-12-18",
-      "quote": "published 2026-12-10"
+      "read_on": "2026-12-18"
     },
     "lambda-free": {
       "url": "https://aws.amazon.com/lambda/pricing/",
@@ -126,8 +124,7 @@
     },
     "dynamodb-price-list": {
       "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonDynamoDB/current/us-east-1/index.json",
-      "read_on": "2026-12-18",
-      "quote": "published 2026-12-10"
+      "read_on": "2026-12-18"
     },
     "on-demand-data-transfer": {
       "url": "https://aws.amazon.com/ec2/pricing/on-demand/",

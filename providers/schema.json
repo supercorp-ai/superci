@@ -129,7 +129,7 @@
           },
           "quote": {
             "type": "string",
-            "description": "What the page said, briefly."
+            "description": "The page's own words (pieces joined by \" … \"), checked each week to be still on it."
           }
         }
       }
