@@ -4639,7 +4639,7 @@ impl Dashboard {
                     })
                 }
                 if field("action").starts_with("carrier_") { return Ok(Response::redirect(&format!("/?p=provider&id={}", url::form_urlencoded::byte_serialize(field("back").as_bytes()).collect::<String>()))) }
-                Ok(Response::redirect(if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
+                Ok(Response::redirect(if field("to") == "repos" { "/?p=repos" } else if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
             ("POST", "/run/cancel") => {
@@ -4693,7 +4693,7 @@ function mark(){var sw=main.querySelector('[data-switch]'),ss=document.getElemen
 function frag(){var q=location.search;return '/'+(q?q+'&fragment=1':'?fragment=1')+(nav?'&went=1':'')}
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false;
-function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if(h===shown||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}nav=false;shown=h;var kept={};main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});mark();superciTimes();superciLogs();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
+function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if(h===shown||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}nav=false;shown=h;var kept={};main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});mark();superciTimes();superciLogs();if(window.superciPreview)superciPreview();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=fresh?'<i class="dot"></i><span><strong>A new dashboard is running.</strong> Open the link it printed in your terminal. This is what the last one showed at '+at+'.</span>':'<span class="mini-spin"></span><span><strong>The dashboard stopped.</strong> This is what it showed at '+at+'. Run <code>superci dashboard</code> again.</span>'}
 function load(){var n=++loads;fetch(frag(),{credentials:'same-origin'}).then(function(r){if(r.status===403&&shown){document.body.classList.remove('busy');stale(true);return null}return r.text().then(function(t){if(!t.trim())throw new Error('cut off');return t})}).then(function(h){if(h!=null&&n===loads){var sb=document.getElementById('stale-bar');if(sb)sb.remove();document.body.classList.remove('stale');lastAt=Date.now();shownAt=location.pathname+location.search+location.hash;show(h)}}).catch(function(){document.body.classList.remove('busy');clearTimeout(timer);if(!shown){main.innerHTML='<div class="empty">The dashboard stopped. Run <code>superci dashboard</code> again.</div>'}else stale(false);timer=setTimeout(load,4000)})}
@@ -5051,6 +5051,7 @@ mark();load()})();</script>"#;
             "usage" => (match current { Some(v) => usage_view::usage_page(v, &usage_shown(), &lock(&USAGE_BY).clone()), None => self.overview_page(current).0 }, false),
             "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1></div><div class="cards list-page">{}</div>"#, with_tabs(&self.listed_card("runs", current), true)), false),
             "planes" => (self.planes_page(views), self.deploy_running()),
+            "move" => (self.move_page(views), false),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
             "settings" => (self.settings_page(current), false),
@@ -5078,7 +5079,7 @@ mark();load()})();</script>"#;
 
     fn sidebar(section: &str) -> String {
         use superci_core::icons::icon;
-        let current = match section { "plane" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
         let nav = format!(r#"<nav class="nav">{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("runs", "Runs", "PlayCircle", ""), link("usage", "Usage", "ChartBar", ""),
             link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("providers", "Providers", "Cloud", ""));
@@ -5801,7 +5802,37 @@ impl Dashboard {
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
             more_rows("More code hosts", &HOSTS_SOON), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
-        format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div><p class="note" style="margin:-4px 0 18px">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p>{note}<div class="prov-list">{github}{gitlab}</div>{dialog}"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div><p class="note" style="margin:-4px 0 18px">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p>{note}<div class="prov-list">{github}{gitlab}</div>{}{dialog}"#, self.repo_rows(v))
+    }
+
+    /// GitHub's repositories as rows: each one whose jobs came here (how many, the last when), and each public one
+    /// with its switch: a public repository's jobs run only while it is allowed. A private one takes jobs while the
+    /// App is installed on it: changed on GitHub.
+    fn repo_rows(&self, v: &PlaneView) -> String {
+        if !v.github { return String::new() }
+        let routing = v.routing();
+        let public: Vec<String> = cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())).unwrap_or_default();
+        let mut seen: Vec<(String, usize, u64)> = vec![];
+        for j in v.jobs().iter().filter(|j| j["provider"] != "gitlab") {
+            let Some(r) = j["repo"].as_str().filter(|r| !r.is_empty()) else { continue };
+            let at = j["at_ms"].as_u64().unwrap_or_default();
+            match seen.iter_mut().find(|s| s.0 == r) { Some(s) => { s.1 += 1; s.2 = s.2.max(at) } None => seen.push((r.to_string(), 1, at)) }
+        }
+        for p in &public { if !seen.iter().any(|s| s.0.eq_ignore_ascii_case(p)) { seen.push((p.clone(), 0, 0)) } }
+        if seen.is_empty() { return String::new() }
+        seen.sort_by_key(|s| (std::cmp::Reverse(s.2), s.0.to_lowercase()));
+        let rows: String = seen.iter().map(|(r, n, at)| {
+            let is_public = public.iter().any(|p| p.eq_ignore_ascii_case(r));
+            let on = !is_public || routing.allows_public(r);
+            let last = if *n == 0 { "No jobs here yet".to_string() } else { format!("{n} {} · last {}", if *n == 1 { "job" } else { "jobs" }, ago(*at)) };
+            let state = if on { "Receiving jobs" } else { "Not allowed: its jobs do not run" };
+            let end = if is_public {
+                format!(r#"<form method="post" action="/routing" class="sw-form"><input type="hidden" name="action" value="{}"><input type="hidden" name="repo" value="{}"><input type="hidden" name="to" value="repos"><button class="switch" role="switch" aria-checked="{on}" aria-label="Jobs from {}"><i></i></button></form>"#,
+                    if on { "public_remove" } else { "public_add" }, esc(r), esc(r))
+            } else { r#"<span class="faint rr-private">Private</span>"#.to_string() };
+            format!(r#"<div class="rr"><span><strong>{}</strong><small>{}{} · {}</small></span>{end}</div>"#, esc(r), if is_public { "Public · " } else { "" }, state, last)
+        }).collect();
+        format!(r#"<div class="sec-head"><h2>Repositories <span class="count">{}</span></h2></div><div class="rrs">{rows}</div><p class="note">Private repositories take jobs while the App is installed on them; Manage on GitHub changes which.</p>"#, seen.len())
     }
 
     /// How workflows use your runners, for the code hosts connected (a switch when both are): the label, the steps
@@ -6625,7 +6656,7 @@ impl Dashboard {
                 else if view::older(v.version.as_deref(), view::MOVE_VERSION) { r#"<span class="note">Update the one in use first</span>"#.to_string() }
                 else if !signed_in(o) { sign_in(o.plane.cloud()) }
                 else if !signed_in(v) { sign_in(v.plane.cloud()) }
-                else { format!(r#"<button type="button" class="button secondary sm" onclick="document.getElementById('move-{i}').showModal()">Move here</button>"#) };
+                else { format!(r#"<a class="button secondary sm" href="/?p=move&to={}">Move here</a>"#, esc(o.plane.plane_id())) };
             let before = "";
             let items = if signed_in(o) && !o.serves_its_own() { vec![("Delete…", format!("delete-{i}"))] } else { vec![] };
             let what = match o.plane { Plane::Cloudflare { .. } => "its Worker, its storage and its containers", Plane::Aws { .. } => "its function, table, schedule, parameters and role", _ => "its app and its Dicts" };
@@ -6684,6 +6715,40 @@ impl Dashboard {
     }
 
     /// Move here's confirmation: what comes along, what needs a sign-in first, what stays; then Move.
+    /// Moving the control plane, as its own page: from where to where, what moves (and what needs a sign-in first,
+    /// what stays), then Move.
+    fn move_page(&self, views: &[PlaneView]) -> String {
+        let crumb = format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=planes">{}Control plane</a></div>"#, superci_core::icons::icon("ArrowLeft", false));
+        let to_id = lock(&MOVE_TO).clone();
+        let used = view::in_use(views);
+        let (Some(from), Some(to)) = (views.get(used), views.iter().enumerate().find(|(i, v)| *i != used && v.plane.plane_id() == to_id).map(|(_, v)| v)) else {
+            return format!(r#"{crumb}<div class="bar"><h1 class="page-title">Move the control plane</h1></div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Nothing to move to", "Set up another control plane first, then Move here.", r#"<a class="button primary" href="/?p=planes">Control plane</a>"#))
+        };
+        let plan = self.carry_plan(from, to);
+        let jobs = from.status.as_ref().and_then(|s| s["jobs"].as_array().map(|a| a.len())).unwrap_or(0);
+        let running = from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
+        let ok = |t: &str| format!(r#"<span class="mv-ok">{}{t}</span>"#, superci_core::icons::icon("CheckCircle", true));
+        let row = |title: &str, sub: &str, end: String| format!(r#"<div class="mv-row"><span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, esc(title), esc(sub), );
+        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", if from.gitlab { ", GitLab and its webhooks" } else { "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
+        let mut needs = vec![];
+        for c in &plan {
+            match c {
+                Carry::Comes(p) => rows.push(row(&format!("{} runners", cloud_name(p)), "Reconnected to the new control plane, their queues kept", ok("Compatible"))),
+                Carry::NeedsSignIn(p) => { needs.push(*p); rows.push(row(&format!("{} runners", cloud_name(p)), &format!("Sign in with {} to bring them along", provider_name(p)), connect_action(p))) }
+                Carry::Cannot(p, why) => rows.push(row(&format!("{} runners", cloud_name(p)), why, format!(r#"<span class="mv-warn">{}Stays behind</span>"#, superci_core::icons::icon("WarningCircle", true)))),
+            }
+        }
+        rows.push(row("Jobs in progress", "They finish where they are: the old control plane stays as it is", if running > 0 { format!(r#"<a class="button secondary sm" href="/?p=jobs">{running} {}</a>"#, if running == 1 { "job" } else { "jobs" }) } else { r#"<span class="faint">None now</span>"#.to_string() }));
+        let go = if needs.is_empty() { format!(r#"<form method="post" action="/plane/move" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Moving…'"><input type="hidden" name="plane" value="{}"><button class="button primary">Move{}</button></form>"#, esc(to.plane.plane_id()), superci_core::icons::icon("ArrowRight", false)) }
+            else { r#"<button class="button primary" disabled title="Sign in first">Move</button>"#.to_string() };
+        let side = |label: &str, v: &PlaneView| {
+            let cloud = match v.plane { Plane::Cloudflare { .. } => "cloudflare", Plane::Modal { .. } => "modal", _ => "aws" };
+            format!(r#"<div class="mv-end">{}<span><small>{label}</small><strong>{}</strong><code>{}</code></span></div>"#, logo(cloud, 40), esc(&v.plane.place()), esc(v.plane.url().trim_start_matches("https://").split('.').next().unwrap_or_default()))
+        };
+        format!(r#"{crumb}<div class="bar"><h1 class="page-title">Move to {}</h1></div><section class="mv-route">{}<span class="mv-arrow">{}</span>{}</section><h2 class="list-title">What moves</h2><div class="mv-rows">{}</div><p class="note">Nothing is removed from the one in use: you can move back.</p><div class="mv-foot"><a class="button secondary" href="/?p=planes">Cancel</a>{go}</div>"#,
+            provider_name(to.plane.cloud()), side("From", from), superci_core::icons::icon("ArrowRight", false), side("To", to), rows.concat())
+    }
+
     fn move_dialog(&self, i: usize, from: &PlaneView, to: &PlaneView) -> String {
         let plan = self.carry_plan(from, to);
         let jobs = from.status.as_ref().and_then(|s| s["jobs"].as_array().map(|a| a.len())).unwrap_or(0);
@@ -6727,10 +6792,33 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
         format!(r#"<div class="release asks-list"><div class="release-head"><strong>Updating also asks for</strong></div><ul>{}</ul></div>"#,
             needs.iter().map(|(cloud, n)| format!(r#"<li><strong>{}</strong>: {} <span class="faint">{}</span></li>"#, provider_name(cloud), esc(n.what), esc(n.why))).collect::<String>())
     };
-    let news = changelog().iter().map(|(v, date, items)| format!(r#"<div class="release"><div class="release-head"><strong>{}</strong><span class="mono">{}</span>{}</div><ul>{}</ul></div>"#,
-        esc(v), esc(date), if oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v)) { pill("open", "not on your control plane yet") } else { String::new() },
+    // The control plane in use, as the page's head: its version, and whether it is up to date.
+    let head = match views.get(view::in_use(views)) {
+        Some(v) => {
+            let state = if !v.online { pill("bad", "not answering") }
+                else if v.outdated() { format!(r#"<span class="mv-warn">{}Update to {DASHBOARD_VERSION}</span><a class="button primary sm" href="/?p=planes">Update</a>"#, superci_core::icons::icon("ArrowCircleUp", true)) }
+                else { format!(r#"<span class="hero-ok">{}Up to date</span>"#, superci_core::icons::icon("CheckCircle", true)) };
+            format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>Control plane <span class="faint">{}</span></strong><small>{}{}</small></span><span class="pick-end"><span class="hero-side">{state}<small class="faint">Dashboard {DASHBOARD_VERSION}</small></span></span></section>"#,
+                esc(&v.version_name()), logo(v.plane.cloud(), 16), esc(&v.plane.place()))
+        }
+        None => String::new(),
+    };
+    // Each release a row: its version, what it is about (its first change, to its first stop), its date; the newest
+    // open, each other a press away.
+    let title = |items: &[String]| {
+        let plain: String = items.first().map(|i| i.replace("**", "").replace('`', "")).unwrap_or_default();
+        let cut = [": ", ". ", "; ", " ("].iter().filter_map(|m| plain.find(m)).min().unwrap_or(plain.len());
+        let t: String = plain[..cut].chars().take(90).collect();
+        if t.chars().count() < plain[..cut].chars().count() { format!("{}…", t.trim_end()) } else { t }
+    };
+    let news = changelog().iter().enumerate().map(|(n, (v, date, items))| format!(r#"<details class="rel" id="rel-{0}" data-fold{1} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary><ul>{7}</ul></details>"#,
+        esc(v), if n == 0 { " open" } else { "" }, esc(&format!("{v} {}", items.join(" ")).to_lowercase()), esc(&title(items)),
+        if oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v)) { pill("open", "Not installed") } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() },
+        esc(date), superci_core::icons::icon("CaretDown", false),
         items.iter().map(|i| format!("<li>{}</li>", change_html(i))).collect::<String>())).collect::<String>();
-    format!(r#"<div class="bar"><h1 class="page-title">Changelog</h1><span class="mono">{versions}</span></div><div class="cards"><section class="card" id="whats-new">{asks}{news}</section></div>"#)
+    let _ = versions;
+    let find = format!(r#"<label class="find">{}<input type="search" placeholder="Search releases" aria-label="Search releases" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.rel').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false));
+    format!(r#"<div class="bar"><h1 class="page-title">Changelog</h1></div>{head}<div class="sec-head"><h2>Releases</h2><span class="sec-tools">{find}</span></div>{asks}<div class="rels" id="whats-new">{news}</div>"#)
 }
 
 /// The AWS account a control plane's machines run in: its own (an AWS control plane), or the one connected for runners.
@@ -7183,7 +7271,7 @@ fn empty_state(icon_svg: &str, title: &str, text: &str, action: &str) -> String 
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -7211,8 +7299,8 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 17] = [
-    ("queue", "Queue"),
+const SECTION_TITLES: [(&str, &str); 18] = [
+    ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
@@ -7817,7 +7905,7 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
     let menu = step_menu(v, p, dialog, name, &remove);
     // (Its availability: what holds it, or ready.)
     let state = if state.is_empty() { r#"<span class="avail ok">Ready</span>"#.to_string() } else { state };
-    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what">{}</span><span class="step-state">{state}</span>{menu}</div></li>"#,
+    format!(r#"<li class="pool step" draggable="true" data-cloud="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what">{}</span><span class="step-state">{state}</span><span class="fig step-est" data-est-finish></span><span class="fig step-est" data-est-cost></span>{menu}</div></li>"#,
         esc(&p.cloud), logo(logo_key, 22), esc(name), esc(what))
 }
 
@@ -7967,7 +8055,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
     // (The default queue's card, when there are several: its name, what it takes and its page, in place of the title.)
     let (head, note) = as_queue.unwrap_or_else(|| (r#"<h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span>"#.to_string(),
         "Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.".to_string()));
-    format!(r#"<section class="card"><div class="card-head">{head}</div><div class="q-note">{note}</div>{waiting}<div class="route-cols"><span>Runner</span><span>Machine</span><span>Availability</span></div><ol class="pools route-list" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown),
+    format!(r#"<section class="card"><div class="card-head">{head}</div><div class="q-note">{note}</div>{waiting}<div class="route-cols"><span>Runner</span><span>Machine</span><span>Availability</span><span class="fig">Est. finish</span><span class="fig">Est. cost</span></div><ol class="pools route-list" data-order="{}">{rows}</ol>{}{dialogs}</section>"#, esc(&shown),
         // (Runners taken out, added back from its Add dialog, as another queue's are; and the vendors not in it, each
         // added at the end with a click, while the queue has no rules to keep its jobs from them.)
         add_runner("add-default", &default_name, &out))
@@ -8176,6 +8264,15 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let runs_on = if q.name == default { format!("runs-on: {label}") } else { format!("runs-on: {label}/queue={}", q.name) };
         let note = format!(r#"<span class="q-label"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></span>{}"#,
             esc(&runs_on), if q.name == default { r#"<span class="q-how">Jobs whose label names no queue.</span>"# } else { "" });
+        // A preview: the latest job of the queue that ran, its estimates for each runner (read by the page).
+        let jobs = v.jobs();
+        let of_it = |j: &&serde_json::Value| j["queue"].as_str().filter(|x| !x.is_empty()).unwrap_or(&default) == q.name && j["cpu"].as_u64().is_some();
+        let like = jobs.iter().filter(of_it).find(|j| job_ended(j).0 == "good").or_else(|| jobs.iter().find(of_it));
+        let note = match like {
+            Some(j) => format!(r#"{note}<span class="route-preview" data-preview="{}" data-preview-cpu="{}">{}Estimates for a job like <strong>{}</strong> · {} CPU</span>"#,
+                esc(&job_page_link(j).replace("/?p=job&", "/job/view?")), j["cpu"].as_u64().unwrap_or(0), superci_core::icons::icon("Clock", false), esc(&job_names(j).0), j["cpu"].as_u64().unwrap_or(0)),
+            None => note,
+        };
         pools(Some(AsQueue { head, note, own: (q.name != default).then(|| q.clone()) }))
     }).collect()
 }
@@ -8202,6 +8299,13 @@ fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Val
     // (The default queue's order note is the page's own: what saving the order says.)
     let strategy = if q.auto().is_some() { format!(r#"<span class="strategy auto">{}Auto</span>"#, superci_core::icons::icon("Lightning", true)) } else { format!(r#"<span class="strategy">{}In order</span>"#, superci_core::icons::icon("FlowArrow", false)) };
     // (The picker, then its settings and how a workflow names it, on its own page.)
+    // On Routing, its strategy is a switch: In order or Auto, one press each (its minute's worth kept).
+    let strategy = if picker.is_empty() { strategy } else {
+        let on = q.auto().is_some();
+        format!(r#"<form method="post" action="/queue" class="seg strat-switch"><input type="hidden" name="action" value="update"><input type="hidden" name="name" value="{0}"><input type="hidden" name="part" value="placement"><input type="hidden" name="to" value="runners"><input type="hidden" name="minute_usd" value="{1}"><button name="placement" value="order" aria-pressed="{2}">{3}In order</button><button name="placement" value="auto" aria-pressed="{4}">{5}Auto</button></form><span class="faint strat-note">{6}</span>"#,
+            esc(&q.name), q.minute_usd.map(|m| m.to_string()).unwrap_or_default(), !on, superci_core::icons::icon("FlowArrow", false), on, superci_core::icons::icon("Lightning", true),
+            if on { "Least cost and wait among its runners" } else { "First available in order" })
+    };
     format!(r#"<div class="q-head">{picker}{1}{strategy}</div><span class="pick-end">{chips}<span class="order-note"{2} aria-live="polite"></span><a class="button secondary sm" href="/?p=queue&name={0}">{3}Queue settings</a><a class="button secondary sm" href="/?p=workflows">{4}Use in workflow</a></span>"#,
         esc(&q.name), if default { pill("good", "default") } else { String::new() }, if default { r#" id="order-note""# } else { "" }, superci_core::icons::icon("SlidersHorizontal", false), superci_core::icons::icon("Code", false))
 }
@@ -8226,7 +8330,7 @@ fn own_queue_card(v: &PlaneView, look: Option<&aws::Look>, q: &superci_core::pla
         route_step(v, &pool, settings.get(w.as_str()).copied().filter(|_| to_runners), &logo_key, &name, &what, state, remove)
     }).collect();
     let list = if q.order.is_empty() { r#"<p class="note">No runners yet: its jobs fail until one is added.</p>"#.to_string() }
-        else { format!(r#"<div class="route-cols"><span>Runner</span><span>Machine</span><span>Availability</span></div><ol class="pools route-list" data-order="{}" data-queue="{name_q}">{rows}</ol>"#, esc(&q.order.join(","))) };
+        else { format!(r#"<div class="route-cols"><span>Runner</span><span>Machine</span><span>Availability</span><span class="fig">Est. finish</span><span class="fig">Est. cost</span></div><ol class="pools route-list" data-order="{}" data-queue="{name_q}">{rows}</ol>"#, esc(&q.order.join(","))) };
     // The order's runners it does not have, each added at its end with a click.
     // (A runner service's not for a queue with rules or pinned repositories: its machine would take any job with the label.)
     let kept = q.allow.has_rules() || !q.pins.is_empty();
@@ -8773,6 +8877,8 @@ static LOG_VIEWS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static USAGE_SHOWN: Mutex<String> = Mutex::new(String::new());
 /// The Usage page's breakdown, as its tab last said: provider, queue or repo.
 static USAGE_BY: Mutex<String> = Mutex::new(String::new());
+/// The control plane Move's page moves to (its id).
+static MOVE_TO: Mutex<String> = Mutex::new(String::new());
 /// The tab Settings shows (empty: General).
 static SETTINGS_TAB: Mutex<String> = Mutex::new(String::new());
 /// The queue Routing shows (empty: the default).
@@ -9385,6 +9491,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
         // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
         if q("p") == "settings" && !q("tab").is_empty() { *lock(&SETTINGS_TAB) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
+        if q("p") == "move" { *lock(&MOVE_TO) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
         if q("p") == "routing" && !q("q").is_empty() { *lock(&ROUTING_Q) = q("q").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
