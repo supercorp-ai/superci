@@ -171,12 +171,11 @@
       "source": "prices-and-billing"
     },
     {
-      "meter": "data_sent_gb",
+      "meter": "data_sent_gib",
       "per": "each",
       "amount": "0.04",
       "from": "2026-12-18",
-      "source": "prices-and-billing",
-      "notes": "A GiB."
+      "source": "prices-and-billing"
     },
     {
       "where": {

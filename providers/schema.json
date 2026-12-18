@@ -952,6 +952,11 @@
               },
               "amount": {
                 "$ref": "#/$defs/decimal"
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many each of the amount is (an amount too big to write as one)."
               }
             }
           }
@@ -1205,6 +1210,14 @@
               }
             }
           }
+        },
+        "per_seat_percent": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "per_seat_up_to_plan": {
+          "$ref": "#/$defs/id"
         }
       }
     },

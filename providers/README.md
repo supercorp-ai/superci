@@ -50,7 +50,8 @@ may hold; editors check against it.
   may wait, non-preemptible), a `size` by its name (nano: half a CPU), a `trial`, an `account` (personal or an
   organization's), an `addon` bought, how much was `topped_up_usd`, and how many `referrals`. Meters beyond machines:
   `request`, `start`, `job`, `build`, `test`, `operation`, an `item` or `object` by its `name` (a code review, a
-  snapshot), `storage_gb`, and the same in GiB (`storage_gib`, `data_sent_gib`, `data_received_gib`), each `per` a
+  snapshot), `storage_gb`, and the same in GiB (`storage_gib`, `data_sent_gib`, `data_received_gib`; the tables take data sent in GiB as
+  GB, to the nearest billionth of a dollar), each `per` a
   `day` or `week` too. A price may be billed in whole `block`s (100 GB), for at least `minimum_days`, be a
   `surcharge` on top of another (a Windows licence), have `tiers_of` the plan's included amount (Boat's starts past
   1.5 or 2 times it), cap a month per `seat` or account (`cap_per`), and be in the provider's own `credit`s (a
@@ -60,12 +61,12 @@ may hold; editors check against it.
   bill or not jobs failing by the provider's fault, and bill at least `minimum_cpus` and `minimum_memory_gib`.
 - `free` may also reset each `day`, `week` or `year`, be each `repository`'s, `project`'s, `workspace`'s, `user`'s or
   `machine`'s, last `valid_days`, `require` a card, an application or a credit balance, grow `per_seat`, be `pooled`
-  with the provider's other services, be a `credit` in another `currency`, and say what happens past it (`on_exceed`:
+  with the provider's other services, be a `credit` in another `currency`, have an included amount for a `quantity` (25,000 of a million), and say what happens past it (`on_exceed`:
   jobs queue, are refused, billed, or the account pauses).
 - `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb` or `_gib`, `largest_disk_gb`), memory,
   disk and GPUs at once, `repositories`, `seats`, machines started a minute, hour or day, a spend limit and alert
   (`spend_limit_usd`, `spend_alert_usd` a day, week or month, hard or not, how often checked; for one `meter` where it
-  says), limits with no field of their own (`named`: deployments a day, replicas), growth `per_seat`, and `on_exceed`.
+  says), limits with no field of their own (`named`: deployments a day, replicas), growth `per_seat` (or a `per_seat_percent` of the plan's, never past `per_seat_up_to_plan`'s), and `on_exceed`.
 - `multipliers`: a `factor` on a `price` or on the `units` a minute uses, where it says (Modal's regions, 1.15 `up_to`
   1.75; non-preemptible 3; GitLab's open-source projects 0.5).
 - `packs`: minutes, credits or storage bought ahead (`size` for an `amount`, how long they last, whether they roll over

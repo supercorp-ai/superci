@@ -61,7 +61,7 @@
       "amount": "0.025",
       "from": "2026-10-12",
       "source": "prices-and-billing",
-      "notes": "North America and Europe (1 TB included); Oceania, Korea and Taiwan $0.05, elsewhere $0.04 (500 GB included)."
+      "notes": "North America and Europe, and where no region is said."
     },
     {
       "where": {
@@ -253,7 +253,7 @@
       "per": "each",
       "amount": "0.001",
       "quantity": 1000000,
-      "notes": "Rows read, past the first 25 billion a month Workers Paid includes (a number too big for a free row's amount).",
+      "notes": "Rows read, past the 25 billion a month Workers Paid includes.",
       "source": "do-pricing",
       "from": "2026-12-18"
     },
@@ -312,6 +312,36 @@
       "notes": "Delete requests.",
       "source": "do-pricing",
       "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "north-america-europe"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.025",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "region": "oceania-korea-taiwan"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.05",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "region": "elsewhere"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "prices-and-billing"
     }
   ],
   "billing": [
@@ -572,6 +602,126 @@
       },
       "source": "do-pricing",
       "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "region": "north-america-europe"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Workers Paid's monthly amounts, with this region group's data sent."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "500"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "region": "oceania-korea-taiwan"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Workers Paid's monthly amounts, with this region group's data sent."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "minute",
+          "amount": "375"
+        },
+        {
+          "meter": "memory_gib",
+          "per": "hour",
+          "amount": "25"
+        },
+        {
+          "meter": "disk_gb",
+          "per": "hour",
+          "amount": "200"
+        },
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "500"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "region": "elsewhere"
+      },
+      "from": "2026-12-18",
+      "source": "prices-and-billing",
+      "notes": "Workers Paid's monthly amounts, with this region group's data sent."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "25000",
+          "quantity": 1000000
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-sqlite",
+        "operation": "rows-read"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18",
+      "notes": "25 billion rows read."
     }
   ],
   "plans": [
@@ -615,6 +765,20 @@
       "largest_disk_gb": 20,
       "concurrent_memory_gib": 61440,
       "concurrent_disk_gb": 300000
+    }
+  ],
+  "regions": [
+    {
+      "id": "north-america-europe",
+      "name": "North America and Europe"
+    },
+    {
+      "id": "oceania-korea-taiwan",
+      "name": "Oceania, Korea and Taiwan"
+    },
+    {
+      "id": "elsewhere",
+      "name": "Everywhere else"
     }
   ]
 }

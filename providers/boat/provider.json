@@ -41,8 +41,7 @@
     },
     "seats": {
       "url": "https://docs.boat.dev/organizations/seats-and-limits.md",
-      "read_on": "2026-12-18",
-      "quote": "Each seat adds the plan's included time; seats add limits: the full plan limits on $2000, 20% of them below"
+      "read_on": "2026-12-18"
     }
   },
   "plans": [
@@ -728,6 +727,56 @@
       "notes": "Until the first plan payment; no extra starts, no saved snapshots.",
       "source": "trial",
       "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "plan-20"
+      },
+      "per_seat_percent": 20,
+      "per_seat_up_to_plan": "plan-100",
+      "from": "2026-12-18",
+      "source": "seats",
+      "notes": "Each seat past the first adds 20% of the plan's limits, never past the next plan's."
+    },
+    {
+      "where": {
+        "plan": "plan-100"
+      },
+      "per_seat_percent": 20,
+      "per_seat_up_to_plan": "plan-250",
+      "from": "2026-12-18",
+      "source": "seats",
+      "notes": "Each seat past the first adds 20% of the plan's limits, never past the next plan's."
+    },
+    {
+      "where": {
+        "plan": "plan-250"
+      },
+      "per_seat_percent": 20,
+      "per_seat_up_to_plan": "plan-500",
+      "from": "2026-12-18",
+      "source": "seats",
+      "notes": "Each seat past the first adds 20% of the plan's limits, never past the next plan's."
+    },
+    {
+      "where": {
+        "plan": "plan-500"
+      },
+      "per_seat_percent": 20,
+      "per_seat_up_to_plan": "plan-1000",
+      "from": "2026-12-18",
+      "source": "seats",
+      "notes": "Each seat past the first adds 20% of the plan's limits, never past the next plan's."
+    },
+    {
+      "where": {
+        "plan": "plan-1000"
+      },
+      "per_seat_percent": 20,
+      "per_seat_up_to_plan": "plan-2000",
+      "from": "2026-12-18",
+      "source": "seats",
+      "notes": "Each seat past the first adds 20% of the plan's limits, never past the next plan's."
     }
   ],
   "packs": [

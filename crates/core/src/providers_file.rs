@@ -20,6 +20,13 @@ pub const IMAGES: [&str; 3] = ["ubuntu22", "ubuntu24", "ubuntu26"];
 /// What a price is counted by: a machine's time; the provider's own unit (GitLab's compute minutes, by each machine's
 /// `units_per_minute`); vCPUs, physical cores (Modal's: one CPU a job sees, two vCPUs as Modal bills them; see `CpuUnit`), memory (GB or GiB), disk, GPUs or public IPv4 addresses over time; data sent.
 pub const METERS: [&str; 10] = ["machine", "unit", "cpu", "core", "memory_gb", "memory_gib", "disk_gb", "gpu", "ipv4", "data_sent_gb"];
+/// Meters the tables take as another of theirs: data sent in GiB as GB (a GiB is 1.073741824 GB).
+pub const AS_METERS: [(&str, &str, f64); 1] = [("data_sent_gib", "data_sent_gb", 1.073741824)];
+
+/// The meter the tables keep a row's under, and how many of its units one of the row's is.
+pub fn table_meter(m: &str) -> Option<(&'static str, f64)> {
+    METERS.iter().find(|x| **x == m).map(|x| (*x, 1.0)).or_else(|| AS_METERS.iter().find(|(x, ..)| *x == m).map(|(_, to, f)| (*to, *f)))
+}
 /// Meters the registry keeps that SuperCI does not price jobs by (yet): requests, starts (a machine or runner launched),
 /// jobs, builds, tests, operations (a cache's reads and writes), stored files over time (artifacts, caches, packages)
 /// and data received. Rows with them are kept for what they say (the site's compare pages, a CI's whole bill), never
@@ -371,14 +378,16 @@ pub struct Multiplier {
 
 impl Price {
     /// Whether the program's tables take it: a meter it prices jobs by, and only what they know in its where.
-    pub fn built_in(&self) -> bool { METERS.contains(&self.meter.as_str()) && PERS.contains(&self.per.as_str()) && self.at.built_in() && !self.surcharge && self.currency.as_deref() != Some("credit") }
+    pub fn built_in(&self) -> bool { table_meter(&self.meter).is_some() && PERS.contains(&self.per.as_str()) && self.at.built_in() && !self.surcharge && self.currency.as_deref() != Some("credit") }
     /// Its amount as the program's tables keep it, in billionths for one of its meter's what: a tiered price at its
     /// first tier's (what a job adds to a month's start), a price for many divided by how many.
     pub fn nano_each(&self) -> Result<u64, String> {
         let a = nano(self.amount.as_deref().or(self.tiers.first().map(|t| t.amount.as_str())).unwrap_or("0"))?;
         let q = self.quantity.unwrap_or(1);
         if a % q != 0 { return Err(format!("{} for {q} is finer than a billionth for one: say it for fewer", self.amount.as_deref().unwrap_or_default())) }
-        Ok(a / q)
+        // (A price for a GiB as one for a GB: to the nearest billionth of a dollar.)
+        let f = table_meter(&self.meter).map_or(1.0, |(_, f)| f);
+        Ok(if f == 1.0 { a / q } else { ((a / q) as f64 / f).round() as u64 })
     }
 }
 
@@ -393,7 +402,7 @@ impl Free {
     /// Whether the program's tables take it.
     pub fn built_in(&self) -> bool {
         self.at.built_in() && !self.pooled && !self.per_seat && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p))
-            && self.included.iter().all(|i| METERS.contains(&i.meter.as_str()) && PERS.contains(&i.per.as_str())) && self.credit.is_none()
+            && self.included.iter().all(|i| table_meter(&i.meter).is_some() && PERS.contains(&i.per.as_str()) && i.quantity.is_none()) && self.credit.is_none()
     }
 }
 
@@ -516,7 +525,13 @@ pub struct Billing {
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Included { pub meter: String, pub per: String, pub amount: String }
+pub struct Included {
+    pub meter: String,
+    pub per: String,
+    pub amount: String,
+    /// How many each of the amount is (25,000 of a million rows read: an amount too big to write as one).
+    #[serde(default)] pub quantity: Option<u64>,
+}
 
 /// A free amount: none, minutes, minutes by plan, credit, a trial, or usage included (Cloudflare's CPU, memory, disk).
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -581,6 +596,9 @@ pub struct Limits {
     #[serde(default)] pub named: Vec<Named>,
     /// Each seat raises the limits by this much.
     #[serde(default)] pub per_seat: bool,
+    /// Each seat raises the plan's limits by this share of them (Boat's 20%), never past `per_seat_up_to_plan`'s.
+    #[serde(default)] pub per_seat_percent: Option<f64>,
+    #[serde(default)] pub per_seat_up_to_plan: Option<String>,
     /// How many repositories or seats the plan allows.
     #[serde(default)] pub repositories: Option<u32>,
     #[serde(default)] pub seats: Option<u32>,
@@ -599,7 +617,7 @@ pub struct Limits {
 
 impl Limits {
     /// Whether the program's tables take the row: not a spend limit, one meter's, or one that grows with seats.
-    pub fn built_in(&self) -> bool { self.at.built_in() && !self.per_seat && self.meter.is_none() && self.spend_limit_usd.is_none() && self.spend_alert_usd.is_none() }
+    pub fn built_in(&self) -> bool { self.at.built_in() && !self.per_seat && self.per_seat_percent.is_none() && self.meter.is_none() && self.spend_limit_usd.is_none() && self.spend_alert_usd.is_none() }
 }
 
 /// A limit by the provider's name for it: at most so many, per a minute, hour, day or month if it says.
@@ -875,7 +893,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if !whole { return Err(on(format!("a {} amount says how much", x.kind))) }
         if x.kind != "credit" && (x.credit.is_some() || x.currency.is_some()) { return Err(on("credit and currency are a credit's".into())) }
         for k in x.minutes_by_plan.iter().flat_map(|p| p.keys()) { plan(k).map_err(on)?; }
-        for i in &x.included { meter(&i.meter).map_err(on)?; if !MORE_PERS.contains(&i.per.as_str()) { one_of("per", &i.per, &PERS).map_err(on)?; } nano(&i.amount).map_err(on)?; }
+        for i in &x.included { meter(&i.meter).map_err(on)?; if !MORE_PERS.contains(&i.per.as_str()) { one_of("per", &i.per, &PERS).map_err(on)?; } nano(&i.amount).map_err(on)?; if i.quantity == Some(0) { return Err(on("quantity is above 0".into())) } }
         if let Some(r) = &x.resets { if !MORE_RESETS.contains(&r.as_str()) { one_of("resets", r, &RESETS).map_err(on)?; } }
         if let Some(p) = &x.per { if !MORE_HOLDERS.contains(&p.as_str()) { one_of("per", p, &HOLDERS).map_err(on)?; } }
         for r in &x.requires { one_of("requires", r, &REQUIRES).map_err(on)?; }
@@ -894,6 +912,8 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         let spends = l.spend_limit_usd.is_some() || l.spend_alert_usd.is_some();
         if (l.spend_period.is_some() || l.spend_hard.is_some() || l.spend_checked_minutes.is_some()) && !spends { return Err(on("spend_period, spend_hard and spend_checked_minutes are for a spend limit or alert".into())) }
         if let Some(m) = &l.meter { meter(m).map_err(on)?; }
+        if l.per_seat_percent.is_some_and(|p| !(p > 0.0 && p <= 100.0)) { return Err(on("per_seat_percent is above 0, at most 100".into())) }
+        if let Some(x) = &l.per_seat_up_to_plan { plan(x).map_err(on)?; if l.per_seat_percent.is_none() { return Err(on("per_seat_up_to_plan is for per_seat_percent".into())) } }
         let gb = [l.concurrent_memory_gb, l.concurrent_memory_gib, l.concurrent_disk_gb, l.largest_memory_gb, l.largest_memory_gib, l.largest_disk_gb];
         if gb.into_iter().flatten().any(|x| !(x > 0.0 && x.is_finite())) { return Err(on("memory and disk limits are above 0".into())) }
         for n in &l.named {
@@ -1051,7 +1071,7 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
         let free: Vec<&Free> = f.free.iter().filter(|x| x.built_in()).collect();
         let limits: Vec<&Limits> = f.limits.iter().filter(|l| l.built_in()).collect();
         let prices = list(&prices, |p| format!("Price {{ at: {}, meter: Meter::{}, per: Per::{}, amount: {}, currency: {}, live: {}, from_ms: {}, until_ms: {}, source: {} }}",
-            where_rust(&p.at), camel(&p.meter), camel(&p.per), p.nano_each().unwrap_or(0), s(p.currency.as_deref().unwrap_or("USD")), opt(&p.live),
+            where_rust(&p.at), camel(table_meter(&p.meter).map_or(&p.meter, |(m, _)| m)), camel(&p.per), p.nano_each().unwrap_or(0), s(p.currency.as_deref().unwrap_or("USD")), opt(&p.live),
             day_ms(&p.from).unwrap_or(0), day(&p.until), s(&p.source)));
         let billing = list(&billing, |b| format!("Billing {{ at: {}, meter: {}, increment_ms: {}, minimum_ms: {}, grace_ms: {}, scope: Scope::{}, boot_billed: {}, waiting_billed: {}, cancelled_billed: {}, basis: Basis::{}, from_ms: {}, until_ms: {}, source: {} }}",
             where_rust(&b.at), opt_n(b.meter.as_deref().map(|m| format!("Meter::{}", camel(m)))), seconds_ms(b.increment_seconds), seconds_ms(b.minimum_seconds), seconds_ms(b.grace_seconds),
@@ -1063,7 +1083,8 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
                 "plan_credit" => format!("Free::PlanCredit(&[{}])", x.credit_usd_by_plan.as_ref().map_or(String::new(), |p| p.iter().map(|(k, v)| format!("({k:?}, {})", nano(v).unwrap_or(0))).collect::<Vec<_>>().join(", "))),
                 "credit" => format!("Free::Credit {{ usd: {} }}", x.credit_usd.as_deref().map_or(0, |u| nano(u).unwrap_or(0))),
                 "trial" => format!("Free::Trial {{ minutes: {}, days: {} }}", x.minutes.unwrap_or(0), x.trial_days.unwrap_or(0)),
-                "included" => format!("Free::Included(&[{}])", list(&x.included, |i| format!("(Meter::{}, Per::{}, {})", camel(&i.meter), camel(&i.per), nano(&i.amount).unwrap_or(0)))),
+                "included" => format!("Free::Included(&[{}])", list(&x.included, |i| { let (m, f) = table_meter(&i.meter).unwrap_or((&i.meter, 1.0));
+                    format!("(Meter::{}, Per::{}, {})", camel(m), camel(&i.per), (nano(&i.amount).unwrap_or(0) as f64 * f).round() as u64) })),
                 _ => "Free::None".into(),
             };
             format!("FreeRow {{ free: {amount}, resets: Resets::{}, per: Holder::{}, offerings: &[{}], at: {}, from_ms: {}, until_ms: {}, source: {} }}",
@@ -1246,6 +1267,19 @@ mod tests {
         let (base, rust) = (super::rust(&[(read(&Folder { name: "acme".into(), ..folder(&charged()) }, &eur()).unwrap(), None)], &currencies), super::rust(&[(file.clone(), None)], &currencies));
         // Not one of the new rows changes what the program knows.
         assert_eq!(base, rust);
+        // Data sent priced and included in GiB: the tables' GB, to the nearest billionth of a dollar; an amount for many
+        // (25,000 of a million) and a share of the limits a seat adds are kept, not built in.
+        let mut g = nuanced();
+        g["prices"].as_array_mut().unwrap().push(json!({ "meter": "data_sent_gib", "per": "each", "amount": "0.04", "where": { "os": "windows" }, "from": "2026-12-01", "source": "pricing" }));
+        g["free"].as_array_mut().unwrap().push(json!({ "kind": "included", "included": [{ "meter": "data_sent_gib", "per": "each", "amount": "1024" }], "where": { "os": "windows" }, "from": "2026-12-01", "source": "pricing" }));
+        g["free"].as_array_mut().unwrap().push(json!({ "kind": "included", "included": [{ "meter": "operation", "per": "each", "amount": "25000", "quantity": 1000000 }], "where": { "os": "linux" }, "from": "2026-12-01", "source": "pricing" }));
+        g["limits"].as_array_mut().unwrap().push(json!({ "where": { "plan": "free" }, "per_seat_percent": 20, "per_seat_up_to_plan": "pro", "from": "2026-12-01", "source": "pricing" }));
+        assert_eq!(said(&g), "");
+        let gf = read(&Folder { name: "acme".into(), ..folder(&g) }, &eur()).unwrap();
+        let gr = super::rust(&[(gf.clone(), None)], &currencies);
+        assert!(gr.contains("meter: Meter::DataSentGb, per: Per::Each, amount: 37252903,") && gr.contains("Free::Included(&[(Meter::DataSentGb, Per::Each, 1099511627776)])"), "{gr}");
+        assert_eq!((super::table_meter("data_sent_gib"), super::table_meter("storage_gib"), gf.free.iter().filter(|x| x.built_in()).count(), gf.limits.iter().filter(|l| l.built_in()).count()),
+            (Some(("data_sent_gb", 1.073741824)), None, 3, file.limits.iter().filter(|l| l.built_in()).count()));
         assert_eq!((file.multipliers.len(), file.prices.iter().filter(|p| p.built_in()).count(), file.free.iter().filter(|x| x.built_in()).count()), (3, 6, 2));
         let cases: Vec<(Box<dyn Fn(&mut Value)>, &str)> = vec![
             (Box::new(|f| { f["prices"][9].as_object_mut().unwrap().remove("name"); }), "names what it counts"),
@@ -1284,6 +1318,10 @@ mod tests {
             (Box::new(|f| { f["multipliers"][1].as_object_mut().unwrap().remove("where"); }), "says where it applies"),
             (Box::new(|f| f["multipliers"][1]["source"] = json!("nowhere")), "is none of its sources"),
             (Box::new(|f| f["multipliers"][1]["until"] = json!("2026-01-01")), "is not after"),
+            (Box::new(|f| f["free"][3]["included"][0]["quantity"] = json!(0)), "quantity is above 0"),
+            (Box::new(|f| f["limits"][2]["per_seat_percent"] = json!(0)), "per_seat_percent is above 0"),
+            (Box::new(|f| f["limits"][2]["per_seat_up_to_plan"] = json!("gold")), "none of its plans"),
+            (Box::new(|f| f["limits"][3]["per_seat_up_to_plan"] = json!("pro")), "is for per_seat_percent"),
         ];
         for (i, (change, says)) in cases.iter().enumerate() {
             let mut f = nuanced();
