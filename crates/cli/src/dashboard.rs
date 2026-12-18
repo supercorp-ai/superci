@@ -6160,7 +6160,7 @@ jobs:
         let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, superci_core::icons::icon("LinkSimple", false));
         let stats = runs_view::stats(&[("Duration", r["duration_ms"].as_u64().map(span).unwrap_or_else(|| "—".into())), ("Last to finish", last), ("Machine time", span(machine_ms)), ("Est. cost", r["cost_usd"].as_f64().map(usd_fine).unwrap_or_else(|| "$0.00".into()))]);
         format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1><span class="state-pill {}">{}{word}</span></div><div class="meta-line"><span>{host}{}</span>{branch}<span>{}{}</span>{again}</div>{stats}{artifacts}{}"#,
-            if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", "open" => "open", _ => "" }, runs_view::state_icon(kind), esc(repo),
+            if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", _ => "" }, runs_view::state_icon(kind), esc(repo),
             superci_core::icons::icon("Clock", false), runs_view::clock(time_ms(&r["created_at"]), true), runs_view::run_jobs(&its))
     }
 
@@ -14741,6 +14741,82 @@ mod rest_tests {
         // An on-demand job counts on its own row; a further account whose number is not known: by its name.
         assert!(row("aws").contains("1 / 2"), "{}", row("aws"));
         assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));
+    }
+
+    /// A provider's page: an on-demand job counted with its runner, a place it has none of said as none, a runner
+    /// taken out of the default queue said with the other queues that keep it, the queues using it each with how
+    /// they place, and its recent runs only those its jobs were in.
+    #[test]
+    fn a_providers_page_counts_its_own_jobs_and_says_where_it_is_used() {
+        let t = now_ms() - 60_000;
+        let job = |id: u64, run: u64, repo: &str, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "conclusion": "success", "at_ms": t + id,
+            "started_ms": t + 1_000, "ended_ms": t + 30_000, "cloud": cloud, "on_demand": on_demand, "machine_id": "m", "machine_type": "m8a.xlarge", "cpu": 4, "name": format!("job{id}"), "workflow": "ci" });
+        let status = with_further_all(serde_json::json!({
+            "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["aws"], "placement": "auto" }, { "name": "batch", "order": ["aws"] }],
+            "routing": { "order": [{ "cloud": "aws", "off": true }, { "cloud": "aws-two" }, { "cloud": "modal" }] },
+            // One on-demand, its run's; another repository's run and another run of the same repository, with the same job ids, elsewhere.
+            "jobs": [job(1, 1, "acme/app", "aws", true), job(1, 1, "acme/web", "modal", false), job(1, 2, "acme/app", "modal", false)] }));
+        let mut v = seen_as(aws_plane("p2", NOWHERE), status);
+        v.aws = true;
+        let mut d = Dashboard::new();
+        d.provider_shown = "aws".into();
+        let page = d.provider_page(Some(&v));
+        let said = plain(&page.replace('<', " <"));
+        assert!(said.contains("Jobs · 24h 1") && said.contains("Machine m8a.xlarge · 4 CPU"), "{said}");
+        assert!(said.contains("Taken out of standard: in 2 other queues") && said.contains("Used by 3 queues"), "{said}");
+        assert!(page.contains(r#"href="/?p=routing&q=release""#) && page.contains(r#"<span class="mode-mark">"#) && said.contains("release Auto") && said.contains("batch Manual"), "{said}");
+        assert_eq!(page.matches(r#"<details class="rec" id="run-"#).count(), 1, "{said}");
+        // A further account with no region yet: its place said as none.
+        v.status.as_mut().unwrap()["aws_further"][0]["regions"] = serde_json::json!([]);
+        d.provider_shown = "aws-two".into();
+        let down = plain(&d.provider_page(Some(&v)).replace('<', " <"));
+        assert!(down.contains("Location —"), "{down}");
+    }
+
+    /// Workflow setup for a queue: its placement, its machine as its memory alone when that is all it sets, and the
+    /// route job picked (and said as needed) when a runner service is in its order; a queue not there: the default's.
+    #[test]
+    fn workflow_setup_says_a_queues_placement_and_machine_and_when_a_route_is_needed() {
+        let status = with_further_all(serde_json::json!({ "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["blacksmith", "aws-two"], "placement": "auto", "machine": { "ram_gb": 16 } }] }));
+        let v = seen_as(aws_plane("p2", NOWHERE), status);
+        let d = Dashboard::new();
+        let release = d.workflow_setup(&v, "release");
+        let said = plain(&release.replace('<', " <"));
+        assert!(said.contains("Auto routing") && said.contains("Machine 16 GB") && said.contains("Required for Blacksmith") && release.contains(r#"id="wfm-route" checked"#), "{said}");
+        assert!(release.contains("superci/queue=release"), "{said}");
+        // A queue not there: the default's, with no route needed for its own clouds.
+        let other = d.workflow_setup(&v, "nope");
+        let said = plain(&other.replace('<', " <"));
+        assert!(said.contains("In order") && said.contains("Each runner's standard size") && said.contains("Route: only for runner services") && !other.contains("queue=nope"), "{said}");
+    }
+
+    /// A job's page: waiting with nothing said of why (its error empty), as every runner busy; started though still said waiting, its
+    /// log; placed by Auto, said so with its notes; in no run, Runs to go back to and nothing more to say of it.
+    #[test]
+    fn a_jobs_page_says_how_it_waits_how_it_was_placed_and_where_to_go_back() {
+        let t = now_ms() - 60_000;
+        let job = |id: u64, more: serde_json::Value| {
+            let mut j = serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": t, "started_ms": t + 1_000, "ended_ms": t + 30_000,
+                "cloud": "aws", "machine_id": "m", "cpu": 4, "name": format!("job{id}"), "workflow": "ci" });
+            for (k, v) in more.as_object().unwrap() { j[k] = v.clone() }
+            j
+        };
+        let jobs = vec![
+            job(1, serde_json::json!({ "state": "waiting", "started_ms": null, "ended_ms": null, "cloud": "", "machine_id": null, "error": "waiting: " })),
+            job(2, serde_json::json!({ "state": "waiting", "ended_ms": null })),
+            job(3, serde_json::json!({ "auto_note": "Auto: AWS · 4 CPU $0.01 before Modal · 4 CPU $0.02", "route_note": "Blacksmith passed over: it takes a job through a route job", "queue": "release" })),
+            job(4, serde_json::json!({ "run_id": null, "cloud": "", "machine_id": null, "started_ms": null, "ended_ms": null, "state": "cancelled" })),
+        ];
+        let v = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": jobs }));
+        let mut d = Dashboard::new();
+        let page = |d: &mut Dashboard, id: &str| { d.job_shown = (id.into(), String::new()); d.job_page(Some(&v)) };
+        let waiting = page(&mut d, "1");
+        assert!(plain(&waiting.replace('<', " <")).contains("Waiting for a runner Every runner in its queue is busy. It starts when one has room."), "{}", plain(&waiting));
+        assert!(!page(&mut d, "2").contains("wait-state"));
+        let auto = page(&mut d, "3");
+        assert!(auto.contains(r#"<span class="lim">Auto</span>"#) && auto.contains(r#"<p class="decide-why">Blacksmith passed over: it takes a job through a route job</p><p class="decide-why">Auto: AWS"#), "{auto}");
+        let alone = page(&mut d, "4");
+        assert!(alone.contains(r#"<a class="crumb" href="/?p=runs">"#) && !alone.contains(r#"<dl class="job-facts">"#), "{alone}");
     }
 
     /// What each page and word says of further runners, whichever cloud its control plane is in.
