@@ -387,7 +387,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.004",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -399,7 +399,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.008",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -411,7 +411,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.016",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -423,7 +423,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.032",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -435,7 +435,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.064",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -447,7 +447,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.0025",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -459,7 +459,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.005",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -471,7 +471,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.01",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -483,7 +483,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.02",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {

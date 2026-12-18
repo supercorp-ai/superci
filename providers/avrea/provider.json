@@ -605,7 +605,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.004",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -617,7 +617,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.008",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
@@ -629,7 +629,7 @@
       "meter": "machine",
       "per": "minute",
       "amount": "0.016",
-      "from": "2026-12-18",
+      "from": "2026-12-05",
       "source": "prices"
     },
     {
