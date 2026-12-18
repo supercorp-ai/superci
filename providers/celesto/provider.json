@@ -253,9 +253,11 @@
   "packs": [
     {
       "unit": "usd",
+      "min_amount": "2.01",
       "from": "2026-12-18",
+      "until": "2026-12-19",
       "source": "pricing",
-      "notes": "Prepaid credit, topped up in Billing. Its page no longer says the smallest top-up (on 2026-12-18 it said $2.01, in one-cent steps); no maximum said."
+      "notes": "Prepaid credit in one-cent steps, from $2.01, as its page said on 2026-12-18; on 2026-12-19 it no longer said a smallest top-up (only that top-ups are in Billing)."
     }
   ],
   "discounts": [
