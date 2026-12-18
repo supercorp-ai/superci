@@ -738,7 +738,7 @@ fn disk(args: &Args) -> Result<()> {
     image::unbootable(&folder.join("disks"), &top.join("jobs"));
     let wanted = image::disk_name(&parts, packages, boot);
     if !folder.join("disks").join(&wanted).exists() {
-        image::unwanted(&folder.join("disks"), &top.join("jobs"), &wanted);
+        image::unwanted(&folder.join("disks"), &top.join("jobs"));
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
         let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);

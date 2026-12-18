@@ -1652,7 +1652,7 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     let reg = registry(images(), None, "");
     let disk = |kit: &std::path::Path, folder: &std::path::Path| ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free)]);
     let folder = temp("made");
-    for d in ["disks/other.ext4", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
+    for d in ["disks/other.ext4", "disks/other.part", "disks/running.ext4", "blobs/sha256-old"] { std::fs::create_dir_all(folder.join(d).parent().unwrap()).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
     for d in ["disks/other.build", "disks/other.ext4.kernel", "disks/running.ext4.kernel"] { std::fs::create_dir_all(folder.join(d)).unwrap() }
     for (job, kept) in [("a", Some(serde_json::json!({ "disk": folder.join("disks/running.ext4") }).to_string())), ("b", Some("not json".to_string())), ("c", None)] {
         std::fs::create_dir_all(folder.join("jobs").join(job)).unwrap();

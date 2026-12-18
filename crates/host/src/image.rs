@@ -326,13 +326,14 @@ pub fn unbootable(disks: &Path, jobs: &Path) {
         .for_each(|p| { let _ = std::fs::remove_file(&p); });
 }
 
-/// Disks other than `wanted` (and their kernels), removed before it is made (but those a running job boots from): no
-/// new job boots them, and kept, they would hold the room it needs, so it is never made and they never go (`tidy` takes
-/// them only once it is). A computer short of room then has it for jobs of the image it has, or says what it needs.
-pub fn unwanted(disks: &Path, jobs: &Path, wanted: &str) {
+/// The disks there (and their kernels), removed before a new one is made, run only when the one wanted is not there
+/// (but those a running job boots from): no new job boots them, and kept, they would hold the room it needs, so it is
+/// never made and they never go (`tidy` takes them only once it is). A computer short of room then has it for jobs of
+/// the image it has, or says what it needs.
+pub fn unwanted(disks: &Path, jobs: &Path) {
     let used = in_use(jobs);
     std::fs::read_dir(disks).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "ext4") && p.file_name().is_some_and(|n| n != wanted) && !used.iter().any(|u| Path::new(u) == p))
+        .filter(|p| p.extension().is_some_and(|e| e == "ext4") && !used.iter().any(|u| Path::new(u) == p))
         .for_each(|p| { let _ = std::fs::remove_file(&p); let _ = std::fs::remove_dir_all(crate::kernel::beside(&p)); });
 }
 
