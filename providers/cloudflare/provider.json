@@ -22,6 +22,11 @@
     "r2-pricing": {
       "url": "https://developers.cloudflare.com/r2/pricing/",
       "read_on": "2026-12-18"
+    },
+    "do-pricing": {
+      "url": "https://developers.cloudflare.com/durable-objects/platform/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "Rows read: First 25 billion / month included + $0.001 / million rows"
     }
   },
   "offerings": [],
@@ -32,21 +37,23 @@
       "amount": "0.00002",
       "from": "2026-10-12",
       "source": "prices-and-billing",
-      "notes": "Active CPU time."
+      "basis": "used"
     },
     {
       "meter": "memory_gib",
       "per": "second",
       "amount": "0.0000025",
       "from": "2026-10-12",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "basis": "provisioned"
     },
     {
       "meter": "disk_gb",
       "per": "second",
       "amount": "0.00000007",
       "from": "2026-10-12",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "basis": "provisioned"
     },
     {
       "meter": "data_sent_gb",
@@ -93,7 +100,7 @@
       "amount": "0.15",
       "quantity": 1000000,
       "from": "2026-12-18",
-      "source": "workers-pricing"
+      "source": "do-pricing"
     },
     {
       "where": {
@@ -106,7 +113,7 @@
       "quantity": 1000000,
       "basis": "provisioned",
       "from": "2026-12-18",
-      "source": "workers-pricing",
+      "source": "do-pricing",
       "notes": "Duration in GB-seconds, for the 128 MB each Durable Object is given."
     },
     {
@@ -118,12 +125,13 @@
       "per": "month",
       "amount": "0.20",
       "from": "2026-12-18",
-      "source": "workers-pricing",
+      "source": "do-pricing",
       "notes": "Stored data, SQLite and key-value backends alike."
     },
     {
       "where": {
-        "product": "r2"
+        "product": "r2",
+        "storage": "object"
       },
       "meter": "storage_gb",
       "per": "month",
@@ -135,7 +143,8 @@
     {
       "where": {
         "product": "r2",
-        "accounts_from": "2027-01-01"
+        "accounts_from": "2027-01-01",
+        "storage": "object"
       },
       "meter": "storage_gb",
       "per": "month",
@@ -146,7 +155,8 @@
     },
     {
       "where": {
-        "product": "r2"
+        "product": "r2",
+        "storage": "object"
       },
       "meter": "storage_gb",
       "per": "month",
@@ -157,14 +167,151 @@
     },
     {
       "where": {
-        "product": "r2-infrequent-access"
+        "product": "r2-infrequent-access",
+        "storage": "object"
       },
       "meter": "storage_gb",
       "per": "month",
       "amount": "0.01",
       "from": "2026-12-18",
       "source": "r2-pricing",
-      "notes": "Infrequent Access storage; 30 days stored at least."
+      "notes": "Infrequent Access storage.",
+      "minimum_days": 30
+    },
+    {
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-a"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "4.50",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-b"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.36",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object",
+        "operation": "class-a"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "9.00",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object",
+        "operation": "class-b"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.90",
+      "quantity": 1000000,
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "r2-infrequent-access",
+        "storage": "object",
+        "operation": "retrieval"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.01",
+      "notes": "Data retrieval (processing); egress itself is free.",
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-sqlite",
+        "operation": "rows-read",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.001",
+      "quantity": 1000000,
+      "notes": "Rows read, past the first 25 billion a month Workers Paid includes (a number too big for a free row's amount).",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-sqlite",
+        "operation": "rows-written",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "1.00",
+      "quantity": 1000000,
+      "notes": "Rows written.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-kv",
+        "operation": "read",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.20",
+      "quantity": 1000000,
+      "notes": "Read request units.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-kv",
+        "operation": "write",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "1.00",
+      "quantity": 1000000,
+      "notes": "Write request units.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "durable-objects-kv",
+        "operation": "delete",
+        "usage": "beyond"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "1.00",
+      "quantity": 1000000,
+      "notes": "Delete requests.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -242,11 +389,6 @@
           "meter": "memory_gb",
           "per": "second",
           "amount": "400000"
-        },
-        {
-          "meter": "storage_gb",
-          "per": "month",
-          "amount": "5"
         }
       ],
       "resets": "month",
@@ -256,8 +398,7 @@
         "product": "durable-objects"
       },
       "from": "2026-12-18",
-      "source": "workers-pricing",
-      "notes": "Stored data: 5 GB-month with the SQLite backend (1 GB with key-value)."
+      "source": "do-pricing"
     },
     {
       "kind": "included",
@@ -271,11 +412,166 @@
       "resets": "month",
       "per": "account",
       "where": {
-        "product": "r2"
+        "product": "r2",
+        "storage": "object"
       },
       "from": "2026-12-18",
       "source": "r2-pricing",
-      "notes": "Standard storage; also 1 million Class A and 10 million Class B operations."
+      "notes": "Standard storage only."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-a"
+      },
+      "notes": "Standard storage only.",
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "10000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "r2",
+        "storage": "object",
+        "operation": "class-b"
+      },
+      "notes": "Standard storage only.",
+      "source": "r2-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-sqlite"
+      },
+      "notes": "Stored data.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv"
+      },
+      "notes": "Stored data.",
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "50000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-sqlite",
+        "operation": "rows-written"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv",
+        "operation": "read"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv",
+        "operation": "write"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "operation",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "plan": "workers-paid",
+        "product": "durable-objects-kv",
+        "operation": "delete"
+      },
+      "source": "do-pricing",
+      "from": "2026-12-18"
     }
   ],
   "plans": [
@@ -314,7 +610,11 @@
       "concurrent_cpus": 15000,
       "from": "2026-12-18",
       "source": "containers-limits",
-      "notes": "standard-4 is the largest instance (4 vCPU, 12 GiB memory, 20 GB disk); 15,000 vCPU, 60 TiB memory and 300 TB disk at once an account, by default."
+      "notes": "By default, an account; raised on request. standard-4 is the largest instance type.",
+      "largest_memory_gib": 12,
+      "largest_disk_gb": 20,
+      "concurrent_memory_gib": 61440,
+      "concurrent_disk_gb": 300000
     }
   ]
 }

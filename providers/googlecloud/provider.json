@@ -403,6 +403,64 @@
       "from": "2026-12-18",
       "source": "network-pricing",
       "notes": "An external IP in use on a Spot or preemptible VM."
+    },
+    {
+      "where": {
+        "region": "us-central1",
+        "class": "premium-tier"
+      },
+      "meter": "data_sent_gib",
+      "per": "each",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1024,
+          "amount": "0.12"
+        },
+        {
+          "up_to": 10240,
+          "amount": "0.11"
+        },
+        {
+          "amount": "0.08"
+        }
+      ],
+      "tiered": "graduated",
+      "notes": "Internet egress to North America on the Premium Tier (the default), a month an account; other destinations cost more.",
+      "source": "network-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "us-central1",
+        "class": "standard-tier"
+      },
+      "meter": "data_sent_gib",
+      "per": "each",
+      "tiers": [
+        {
+          "up_to": 200,
+          "amount": "0"
+        },
+        {
+          "up_to": 10240,
+          "amount": "0.085"
+        },
+        {
+          "up_to": 153600,
+          "amount": "0.065"
+        },
+        {
+          "amount": "0.045"
+        }
+      ],
+      "tiered": "graduated",
+      "notes": "Internet egress on the Standard Tier, priced by where it leaves from, a month an account; its first 200 GiB are free across all regions; past 500 TiB, by asking sales.",
+      "source": "network-pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [

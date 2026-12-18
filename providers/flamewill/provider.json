@@ -120,7 +120,8 @@
       "basis": "stated",
       "from": "2026-12-18",
       "source": "terms",
-      "notes": "Whole minutes rounded up: the machine's setup (at most 2 minutes) plus the job's steps. Nothing for a job none of whose own steps ran (cancelled in the queue or while starting) or for an attempt that failed because of FlameWill's infrastructure."
+      "notes": "Whole minutes rounded up: the machine's setup (at most 2 minutes) plus the job's steps. Nothing for a job none of whose own steps ran (cancelled in the queue or while starting); a re-run is billed like any job.",
+      "provider_failures_billed": false
     },
     {
       "meter": "storage_gb",

@@ -497,7 +497,30 @@
       },
       "from": "2026-12-18",
       "source": "free-plan",
-      "notes": "Up to 3 Machines, no performance Machines, 5 GB volumes, 1 member."
+      "notes": "Without a card, each Machine stops after 5 minutes of continuous runtime.",
+      "seats": 1,
+      "named": [
+        {
+          "what": "Machines",
+          "at_most": 3
+        },
+        {
+          "what": "performance Machines",
+          "at_most": 0
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 5
+        },
+        {
+          "what": "Sprites",
+          "at_most": 3
+        },
+        {
+          "what": "Managed Postgres clusters",
+          "at_most": 1
+        }
+      ]
     }
   ],
   "plans": [
@@ -507,7 +530,7 @@
       "default": true,
       "from": "2026-12-18",
       "source": "free-plan",
-      "notes": "Personal organization only: up to 3 Machines, no performance Machines, 5 GB volumes, 1 member."
+      "notes": "Personal organization only."
     },
     {
       "id": "developer",

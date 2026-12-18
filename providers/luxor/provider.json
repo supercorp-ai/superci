@@ -133,23 +133,23 @@
       "where": {
         "storage": "cache"
       },
-      "meter": "storage_gb",
+      "meter": "storage_gib",
       "per": "month",
       "amount": "0.2",
       "from": "2026-12-18",
       "source": "runners",
-      "notes": "Extra runner cache, per GiB; the included amount is not said."
+      "notes": "Extra runner cache; the included amount is not said."
     },
     {
       "where": {
         "storage": "volume"
       },
-      "meter": "storage_gb",
+      "meter": "storage_gib",
       "per": "month",
       "amount": "0.2",
       "from": "2026-12-18",
       "source": "runners",
-      "notes": "Sticky disks, per GiB."
+      "notes": "Sticky disks."
     },
     {
       "where": {
@@ -187,12 +187,21 @@
       "where": {
         "product": "sandbox"
       },
-      "meter": "storage_gb",
+      "meter": "storage_gib",
       "per": "month",
       "amount": "0.2",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Sandbox storage, per GiB."
+      "notes": "Sandbox storage."
+    },
+    {
+      "meter": "item",
+      "name": "code review",
+      "per": "each",
+      "amount": "1.00",
+      "notes": "Code Reviewer: a flat price, whatever the PR size.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -259,7 +268,16 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Per workspace, runners and sandboxes together: also 500 GiB memory at once, 1,000 GiB storage, machines up to 16 cores and 64 GiB."
+      "notes": "Per workspace, runners and sandboxes together. The page says the largest machine in cores; its labels' 16c is 16 vCPUs.",
+      "concurrent_memory_gib": 500,
+      "largest_cpus": 16,
+      "largest_memory_gib": 64,
+      "named": [
+        {
+          "what": "storage (GiB)",
+          "at_most": 1000
+        }
+      ]
     },
     {
       "concurrent_cpus": 1000,
@@ -269,7 +287,15 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Also 2,000 GiB memory at once, 10,000 GiB storage, machines up to 32 cores and 128 GiB."
+      "concurrent_memory_gib": 2000,
+      "largest_cpus": 32,
+      "largest_memory_gib": 128,
+      "named": [
+        {
+          "what": "storage (GiB)",
+          "at_most": 10000
+        }
+      ]
     }
   ],
   "fees": [

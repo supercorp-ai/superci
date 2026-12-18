@@ -557,5 +557,21 @@
       "source": "pricing",
       "notes": "100 GB per repository when premium runners are enabled for it, shared with standard runners it falls back to."
     }
+  ],
+  "limits": [
+    {
+      "where": {
+        "accounts_from": "2026-11-25"
+      },
+      "spend_alert_usd": "250",
+      "spend_limit_usd": "1000",
+      "spend_period": "month",
+      "spend_hard": false,
+      "spend_checked_minutes": 5,
+      "on_exceed": "refuse",
+      "notes": "Defaults on a new account's default project (new projects take its cutoff); both can be changed on the project's Billing page. Past the cutoff, requests to spend more (runner requests) are refused for the rest of the month; resources already running go on accruing.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
   ]
 }

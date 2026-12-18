@@ -55,6 +55,11 @@
       "url": "https://www.akamai.com/lp/free-credit-100",
       "read_on": "2026-12-18",
       "quote": "US$100 credit applied to your new account; only for new customers; a valid payment method required; GPU plans excluded; unused credits expire"
+    },
+    "transfer-docs": {
+      "url": "https://techdocs.akamai.com/cloud-computing/docs/network-transfer-usage-and-costs",
+      "read_on": "2026-12-18",
+      "quote": "that service's prorated transfer allowance is added to its corresponding network transfer pool"
     }
   },
   "offerings": [
@@ -67,7 +72,7 @@
       "disk_gb": 80,
       "source": "types-api",
       "from": "2026-12-18",
-      "notes": "Shared CPU (Linode 4 GB); 4 TB transfer."
+      "notes": "Shared CPU (Linode 4 GB)."
     },
     {
       "id": "g6-standard-4",
@@ -78,7 +83,7 @@
       "disk_gb": 160,
       "source": "types-api",
       "from": "2026-12-18",
-      "notes": "Shared CPU (Linode 8 GB); 5 TB transfer."
+      "notes": "Shared CPU (Linode 8 GB)."
     },
     {
       "id": "g6-standard-8",
@@ -89,7 +94,7 @@
       "disk_gb": 640,
       "source": "types-api",
       "from": "2026-12-18",
-      "notes": "Shared CPU (Linode 32 GB); 16 TB transfer."
+      "notes": "Shared CPU (Linode 32 GB)."
     },
     {
       "id": "g8-dedicated-4-2",
@@ -100,7 +105,7 @@
       "disk_gb": 41,
       "source": "types-api",
       "from": "2026-12-18",
-      "notes": "Dedicated G8; hourly only, no bundled transfer."
+      "notes": "Dedicated G8; hourly only."
     },
     {
       "id": "g8-dedicated-8-4",
@@ -111,7 +116,7 @@
       "disk_gb": 82,
       "source": "types-api",
       "from": "2026-12-18",
-      "notes": "Dedicated G8; hourly only, no bundled transfer."
+      "notes": "Dedicated G8; hourly only."
     },
     {
       "id": "g8-dedicated-16-8",
@@ -122,7 +127,7 @@
       "disk_gb": 164,
       "source": "types-api",
       "from": "2026-12-18",
-      "notes": "Dedicated G8; hourly only, no bundled transfer."
+      "notes": "Dedicated G8; hourly only."
     }
   ],
   "prices": [
@@ -386,6 +391,74 @@
       "from": "2026-12-18",
       "source": "free-credit",
       "notes": "New customers who have not had a free trial; to be spent during the trial period (its length not stated on the page); GPU plans excluded; use beyond it billed."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "4000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "g6-standard-2"
+      ],
+      "notes": "The plan's transfer, prorated by the hours it is active and added to the transfer pool (global in most data centres, by region in some newer ones).",
+      "source": "types-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "g6-standard-4"
+      ],
+      "notes": "The plan's transfer, prorated by the hours it is active and added to the transfer pool (global in most data centres, by region in some newer ones).",
+      "source": "types-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "16000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "g6-standard-8"
+      ],
+      "notes": "The plan's transfer, prorated by the hours it is active and added to the transfer pool (global in most data centres, by region in some newer ones).",
+      "source": "types-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "none",
+      "offerings": [
+        "g8-dedicated-4-2",
+        "g8-dedicated-8-4",
+        "g8-dedicated-16-8"
+      ],
+      "notes": "G8 Dedicated plans include no transfer.",
+      "source": "transfer-docs",
+      "from": "2026-12-18"
     }
   ]
 }

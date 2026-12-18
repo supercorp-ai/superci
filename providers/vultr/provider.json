@@ -52,7 +52,7 @@
       "disk_gb": 80,
       "source": "plans-api",
       "from": "2026-12-18",
-      "notes": "Cloud Compute, Regular Performance (shared Intel); 3 TB bandwidth a month."
+      "notes": "Cloud Compute, Regular Performance (shared Intel)."
     },
     {
       "id": "vc2-4c-8gb",
@@ -63,7 +63,7 @@
       "disk_gb": 160,
       "source": "plans-api",
       "from": "2026-12-18",
-      "notes": "Cloud Compute, Regular Performance (shared Intel); 4 TB bandwidth a month."
+      "notes": "Cloud Compute, Regular Performance (shared Intel)."
     },
     {
       "id": "vc2-8c-32gb",
@@ -74,7 +74,7 @@
       "disk_gb": 640,
       "source": "plans-api",
       "from": "2026-12-18",
-      "notes": "Cloud Compute, Regular Performance (shared Intel); 6 TB bandwidth a month."
+      "notes": "Cloud Compute, Regular Performance (shared Intel)."
     },
     {
       "id": "vhp-2c-4gb-amd",
@@ -85,7 +85,7 @@
       "disk_gb": 100,
       "source": "plans-api",
       "from": "2026-12-18",
-      "notes": "Cloud Compute, High Performance AMD; 5 TB bandwidth a month."
+      "notes": "Cloud Compute, High Performance AMD."
     },
     {
       "id": "vhp-4c-8gb-amd",
@@ -96,7 +96,7 @@
       "disk_gb": 180,
       "source": "plans-api",
       "from": "2026-12-18",
-      "notes": "Cloud Compute, High Performance AMD; 6 TB bandwidth a month."
+      "notes": "Cloud Compute, High Performance AMD."
     },
     {
       "id": "vhp-8c-16gb-amd",
@@ -107,7 +107,7 @@
       "disk_gb": 350,
       "source": "plans-api",
       "from": "2026-12-18",
-      "notes": "Cloud Compute, High Performance AMD; 8 TB bandwidth a month."
+      "notes": "Cloud Compute, High Performance AMD."
     },
     {
       "id": "vx1-g-2c-8g",
@@ -360,6 +360,177 @@
       "from": "2026-12-18",
       "source": "faq",
       "notes": "2 TB of free bandwidth each month, no carryover; instances add their own allowances."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "3072"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vc2-2c-4gb"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "4096"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vc2-4c-8gb"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "6144"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vc2-8c-32gb"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "5120"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vhp-2c-4gb-amd"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "6144"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vhp-4c-8gb-amd"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "8192"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vhp-8c-16gb-amd"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "5120"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vx1-g-2c-8g"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "6144"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vx1-g-4c-16g"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "7168"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "vx1-g-8c-32g"
+      ],
+      "notes": "The plan's bandwidth, given hour by hour while it runs, added to the account's quota.",
+      "source": "plans-api",
+      "from": "2026-12-18"
     }
   ]
 }

@@ -209,7 +209,29 @@
       "largest_memory_gb": 1,
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Per service; 2 replicas, a 500 MB volume, 7 days of logs."
+      "notes": "Per service; 7 days of logs.",
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 2
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 0.5
+        },
+        {
+          "what": "projects",
+          "at_most": 2
+        },
+        {
+          "what": "services",
+          "at_most": 5
+        },
+        {
+          "what": "builds at once",
+          "at_most": 3
+        }
+      ]
     },
     {
       "where": {
@@ -218,7 +240,30 @@
       "largest_cpus": 1,
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Per service: 1 vCPU and 0.5 GB of memory (memory below a whole GB has no field); 1 replica, a 500 MB volume, 3 days of logs."
+      "notes": "Per service; 3 days of logs.",
+      "largest_memory_gb": 0.5,
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 1
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 0.5
+        },
+        {
+          "what": "projects",
+          "at_most": 1
+        },
+        {
+          "what": "services",
+          "at_most": 3
+        },
+        {
+          "what": "builds at once",
+          "at_most": 1
+        }
+      ]
     },
     {
       "where": {
@@ -228,7 +273,29 @@
       "largest_memory_gb": 48,
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Per service; 6 replicas, a 5 GB volume, 7 days of logs."
+      "notes": "Per service; 7 days of logs.",
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 6
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 5
+        },
+        {
+          "what": "projects",
+          "at_most": 50
+        },
+        {
+          "what": "services",
+          "at_most": 50
+        },
+        {
+          "what": "builds at once",
+          "at_most": 3
+        }
+      ]
     },
     {
       "where": {
@@ -237,7 +304,30 @@
       "largest_cpus": 1000,
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Per service: 1,000 vCPU and 1 TB of memory; 42 replicas, a 1,000 GB volume, 30 days of logs."
+      "notes": "Per service; 30 days of logs.",
+      "largest_memory_gb": 1000,
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 42
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 1000
+        },
+        {
+          "what": "projects",
+          "at_most": 100
+        },
+        {
+          "what": "services",
+          "at_most": 100
+        },
+        {
+          "what": "builds at once",
+          "at_most": 10
+        }
+      ]
     }
   ],
   "discounts": [

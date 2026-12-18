@@ -118,6 +118,54 @@
       },
       "from": "2026-12-18",
       "source": "pricing"
+    },
+    {
+      "kind": "minutes",
+      "minutes": 4000,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "referrals": 3
+      },
+      "notes": "Teams referred.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "minutes",
+      "minutes": 6000,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "referrals": 5
+      },
+      "notes": "Teams referred.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "minutes",
+      "minutes": 10000,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "referrals": 10
+      },
+      "notes": "Teams referred.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "minutes",
+      "minutes": 15000,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "referrals": 20
+      },
+      "notes": "Teams referred.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "limits": [
@@ -126,13 +174,40 @@
       "on_exceed": "queue",
       "from": "2026-12-18",
       "source": "concurrency",
-      "notes": "The base; the largest top-up raises it: 128 from $500, 256 from $1,000, 512 from $5,000, kept after the credit is used. Jobs also wait when free minutes and credit are used up, and fail after 10 minutes."
+      "notes": "The base; the largest top-up raises it (rows below), kept after the credit is used. Jobs also wait when free minutes and credit are used up, and fail after 10 minutes."
     },
     {
       "largest_cpus": 16,
       "largest_memory_gb": 64,
       "from": "2026-12-18",
       "source": "runners"
+    },
+    {
+      "where": {
+        "topped_up_usd": "500"
+      },
+      "concurrent_cpus": 128,
+      "on_exceed": "queue",
+      "source": "concurrency",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "topped_up_usd": "1000"
+      },
+      "concurrent_cpus": 256,
+      "on_exceed": "queue",
+      "source": "concurrency",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "topped_up_usd": "5000"
+      },
+      "concurrent_cpus": 512,
+      "on_exceed": "queue",
+      "source": "concurrency",
+      "from": "2026-12-18"
     }
   ],
   "packs": [
@@ -150,7 +225,7 @@
   "discounts": [
     {
       "kind": "referral",
-      "eligibility": "$10 credit each to the referrer and the referred team once it buys credit; monthly free minutes rise with teams referred: 3 teams 4,000, 5 teams 6,000, 10 teams 10,000, 20 teams 15,000.",
+      "eligibility": "$10 credit each to the referrer and the referred team once it buys credit (not refundable); monthly free minutes rise with teams referred (free rows).",
       "from": "2026-12-18",
       "source": "pricing"
     }

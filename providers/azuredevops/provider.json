@@ -8,7 +8,7 @@
   "coming": {
     "code_host": "Azure Pipelines, on your agents."
   },
-  "notes": "Azure Artifacts: 2 GiB free per organization, then tiered per GiB a month (2-10 GiB $2, 10-100 GiB $1, 100-1,000 GiB $0.5, past 1,000 GiB $0.25); left out, as the storage meter is in GB. Public projects are retired: none can be made, and existing ones become private in 2027, keeping their free parallel jobs until then. All charges come on the linked Azure subscription's monthly bill.",
+  "notes": "Public projects are retired: none can be made, and existing ones become private in 2027, keeping their free parallel jobs until then. All charges come on the linked Azure subscription's monthly bill.",
   "sources": {
     "pricing": {
       "url": "https://azure.microsoft.com/en-us/pricing/details/devops/azure-devops-services/",
@@ -111,6 +111,38 @@
       "from": "2026-12-18",
       "source": "parallel-jobs",
       "notes": "Only some earlier customers still on the per-minute plan: $0.05 a minute for the first 20 hours past the free tier, $0.01 after; one job at a time."
+    },
+    {
+      "where": {
+        "product": "artifacts",
+        "storage": "package"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "tiers": [
+        {
+          "up_to": 2,
+          "amount": "0"
+        },
+        {
+          "up_to": 10,
+          "amount": "2"
+        },
+        {
+          "up_to": 100,
+          "amount": "1"
+        },
+        {
+          "up_to": 1000,
+          "amount": "0.5"
+        },
+        {
+          "amount": "0.25"
+        }
+      ],
+      "notes": "Azure Artifacts, per organization; the page does not say whether each tier prices only its part.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [

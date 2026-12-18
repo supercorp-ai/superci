@@ -23,6 +23,11 @@
       "url": "https://instabox.sh/docs/billing.md",
       "read_on": "2026-12-18",
       "quote": "Runtime: vCPUs and GiB of memory times the seconds it was running; extra starts at $0.05 when an owner or admin has allowed them"
+    },
+    "limits": {
+      "url": "https://instabox.sh/docs/account/limits.md",
+      "read_on": "2026-12-18",
+      "quote": "A GitHub Actions job on an InstaBox CI box waits out a full minute or hour and then starts on its own. At a daily limit it is refused instead"
     }
   },
   "plans": [
@@ -166,7 +171,7 @@
       "amount": "0.194",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Windows sandbox 4 vCPU / 8 GiB, all in: vCPU and memory at the Linux rates plus the Windows license, $0.04 per vCPU-hour while it runs. Pro and higher."
+      "notes": "Windows sandbox 4 vCPU / 8 GiB, all in (vCPU, memory and licence). Pro and higher."
     },
     {
       "where": {
@@ -179,7 +184,7 @@
       "amount": "0.388",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Windows sandbox 8 vCPU / 16 GiB, all in (license $0.32 of it)."
+      "notes": "Windows sandbox 8 vCPU / 16 GiB, all in (vCPU, memory and licence). Pro and higher."
     },
     {
       "where": {
@@ -192,7 +197,7 @@
       "amount": "0.776",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Windows sandbox 16 vCPU / 32 GiB, all in (license $0.64 of it)."
+      "notes": "Windows sandbox 16 vCPU / 32 GiB, all in (vCPU, memory and licence). Pro and higher."
     },
     {
       "where": {
@@ -275,24 +280,24 @@
       "where": {
         "usage": "beyond"
       },
-      "meter": "data_sent_gb",
+      "meter": "data_sent_gib",
       "per": "each",
       "amount": "0.02",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Per GiB past the plan's monthly egress; ingress is free."
+      "notes": "Past the plan's monthly egress; ingress is free."
     },
     {
       "where": {
         "storage": "volume",
         "usage": "beyond"
       },
-      "meter": "storage_gb",
+      "meter": "storage_gib",
       "per": "month",
       "amount": "0.08",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Allocated /data disk past the plan's included disk, per GiB-month ($0.00011 per GiB-hour), billed while the machine exists; the system disk, snapshots and a paused machine's memory are free; Free plan disk is included."
+      "notes": "Allocated /data disk past the plan's included disk ($0.00011 per GiB-hour), billed while the machine exists; the system disk, snapshots and a paused machine's memory are free; Free plan disk is included."
     },
     {
       "where": {
@@ -304,6 +309,18 @@
       "from": "2026-12-18",
       "source": "billing",
       "notes": "A new machine (create, fork, CI job) past the starts the hour or the day includes, only when an owner or admin allowed extra starts (blocked by default); paid plans only; never past the minute's limit."
+    },
+    {
+      "where": {
+        "os": "windows"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.04",
+      "surcharge": true,
+      "notes": "The Windows licence, each vCPU while the machine runs, on top of its vCPUs and memory.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -356,7 +373,7 @@
       "kind": "included",
       "included": [
         {
-          "meter": "data_sent_gb",
+          "meter": "data_sent_gib",
           "per": "month",
           "amount": "100"
         }
@@ -367,18 +384,18 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "100 GiB of egress a month (the page counts GiB)."
+      "notes": "Egress a month."
     },
     {
       "kind": "included",
       "included": [
         {
-          "meter": "data_sent_gb",
+          "meter": "data_sent_gib",
           "per": "month",
           "amount": "1024"
         },
         {
-          "meter": "storage_gb",
+          "meter": "storage_gib",
           "per": "month",
           "amount": "200"
         }
@@ -389,18 +406,18 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "1 TiB of egress a month and 200 GiB of disk across the workspace's machines (the page counts GiB and TiB)."
+      "notes": "Egress a month, and disk across the workspace's machines."
     },
     {
       "kind": "included",
       "included": [
         {
-          "meter": "data_sent_gb",
+          "meter": "data_sent_gib",
           "per": "month",
           "amount": "5120"
         },
         {
-          "meter": "storage_gb",
+          "meter": "storage_gib",
           "per": "month",
           "amount": "1024"
         }
@@ -411,18 +428,18 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "5 TiB of egress a month and 1 TiB of disk (in GiB)."
+      "notes": "Egress a month, and disk across the workspace's machines."
     },
     {
       "kind": "included",
       "included": [
         {
-          "meter": "data_sent_gb",
+          "meter": "data_sent_gib",
           "per": "month",
           "amount": "51200"
         },
         {
-          "meter": "storage_gb",
+          "meter": "storage_gib",
           "per": "month",
           "amount": "5120"
         }
@@ -433,65 +450,154 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "50 TiB of egress a month and 5 TiB of disk (in GiB)."
+      "notes": "Egress a month, and disk across the workspace's machines."
     }
   ],
   "limits": [
     {
-      "concurrent_jobs": 1,
-      "largest_cpus": 4,
-      "largest_memory_gb": 8,
-      "starts_per_minute": 3,
-      "starts_per_hour": 50,
-      "starts_per_day": 100,
       "where": {
         "plan": "free"
       },
+      "concurrent_jobs": 1,
+      "largest_cpus": 4,
+      "largest_memory_gib": 8,
+      "starts_per_minute": 3,
+      "starts_per_hour": 50,
+      "on_exceed": "queue",
+      "notes": "A CI job waits out a full minute or hour, then starts; other starts are refused (the minute always; the hour unless extra starts are allowed). 1 machine, 20 GiB disk, 5 snapshots, 200 GiB stored at most; CI: instabox-medium only, no macOS.",
+      "seats": 3,
       "from": "2026-12-18",
-      "source": "pricing",
-      "notes": "1 machine, 4 vCPU / 8 GiB only (CI: instabox-medium only, no macOS); no extra starts. A full minute or hour makes a CI job wait; a full day refuses it."
+      "source": "limits"
     },
     {
-      "concurrent_jobs": 100,
-      "largest_cpus": 8,
-      "largest_memory_gb": 16,
-      "starts_per_minute": 30,
-      "starts_per_hour": 200,
-      "starts_per_day": 500,
+      "where": {
+        "plan": "free"
+      },
+      "starts_per_day": 100,
+      "on_exceed": "refuse",
+      "notes": "The UTC day: a CI job is refused and not restarted.",
+      "from": "2026-12-18",
+      "source": "limits"
+    },
+    {
       "where": {
         "plan": "pro"
       },
+      "concurrent_jobs": 100,
+      "largest_cpus": 8,
+      "largest_memory_gib": 16,
+      "starts_per_minute": 30,
+      "starts_per_hour": 200,
+      "on_exceed": "queue",
+      "notes": "A CI job waits out a full minute or hour, then starts; other starts are refused (the minute always; the hour unless extra starts are allowed). 100 machines running at once.",
       "from": "2026-12-18",
-      "source": "pricing",
-      "notes": "100 machines running at once (500 kept); 8 vCPU / 16 GiB at most. Starts past the hour or day are refused unless extra starts are allowed ($0.05 each); start quotas are rolling out on paid plans."
+      "source": "limits",
+      "named": [
+        {
+          "what": "machines kept",
+          "at_most": 500
+        }
+      ]
     },
     {
-      "concurrent_jobs": 200,
-      "largest_cpus": 16,
-      "largest_memory_gb": 32,
-      "starts_per_minute": 50,
-      "starts_per_hour": 700,
-      "starts_per_day": 2500,
+      "where": {
+        "plan": "pro"
+      },
+      "starts_per_day": 500,
+      "on_exceed": "refuse",
+      "notes": "The UTC day: a CI job is refused and not restarted. With extra starts allowed ($0.05 each), up to the most starts a day.",
+      "from": "2026-12-18",
+      "source": "limits",
+      "named": [
+        {
+          "what": "most starts a day, extra starts included",
+          "at_most": 2500,
+          "per": "day"
+        },
+        {
+          "what": "new machines a day (all paid plans' cap)",
+          "at_most": 30000,
+          "per": "day"
+        }
+      ]
+    },
+    {
       "where": {
         "plan": "builder"
       },
+      "concurrent_jobs": 200,
+      "largest_cpus": 16,
+      "largest_memory_gib": 32,
+      "starts_per_minute": 50,
+      "starts_per_hour": 700,
+      "on_exceed": "queue",
+      "notes": "A CI job waits out a full minute or hour, then starts; other starts are refused (the minute always; the hour unless extra starts are allowed). 200 machines running at once.",
       "from": "2026-12-18",
-      "source": "pricing",
-      "notes": "200 machines running at once (1,000 kept); 16 vCPU / 32 GiB at most."
+      "source": "limits",
+      "named": [
+        {
+          "what": "machines kept",
+          "at_most": 1000
+        }
+      ]
     },
     {
-      "concurrent_jobs": 500,
-      "largest_cpus": 32,
-      "largest_memory_gb": 64,
-      "starts_per_minute": 100,
-      "starts_per_hour": 1200,
-      "starts_per_day": 6000,
+      "where": {
+        "plan": "builder"
+      },
+      "starts_per_day": 2500,
+      "on_exceed": "refuse",
+      "notes": "The UTC day: a CI job is refused and not restarted. With extra starts allowed ($0.05 each), up to the most starts a day.",
+      "from": "2026-12-18",
+      "source": "limits",
+      "named": [
+        {
+          "what": "most starts a day, extra starts included",
+          "at_most": 12500,
+          "per": "day"
+        },
+        {
+          "what": "new machines a day (all paid plans' cap)",
+          "at_most": 30000,
+          "per": "day"
+        }
+      ]
+    },
+    {
       "where": {
         "plan": "team"
       },
+      "concurrent_jobs": 500,
+      "largest_cpus": 32,
+      "largest_memory_gib": 64,
+      "starts_per_minute": 100,
+      "starts_per_hour": 1200,
+      "on_exceed": "queue",
+      "notes": "A CI job waits out a full minute or hour, then starts; other starts are refused (the minute always; the hour unless extra starts are allowed). 500 machines running at once.",
       "from": "2026-12-18",
-      "source": "pricing",
-      "notes": "500 machines running at once, unlimited kept; 32 vCPU / 64 GiB at most."
+      "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "starts_per_day": 6000,
+      "on_exceed": "refuse",
+      "notes": "The UTC day: a CI job is refused and not restarted. With extra starts allowed ($0.05 each), up to the most starts a day.",
+      "from": "2026-12-18",
+      "source": "limits",
+      "named": [
+        {
+          "what": "most starts a day, extra starts included",
+          "at_most": 30000,
+          "per": "day"
+        },
+        {
+          "what": "new machines a day (all paid plans' cap)",
+          "at_most": 30000,
+          "per": "day"
+        }
+      ]
     }
   ]
 }

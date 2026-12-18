@@ -8,7 +8,7 @@
   "coming": {
     "control_plane": "Netlify Functions with Blobs."
   },
-  "notes": "Credit-based plans price all use in credits: production deploys 15 credits each (previews and branch deploys 0); compute 10 credits a GB-hour (Netlify Server 3); bandwidth 20 credits a GB; web requests 2 credits per 10,000; AI inference 180 credits per USD of model use; Forms free. These are prices in credits, which the schema cannot hold as prices; the credits' dollar price is the packs'.",
+  "notes": "Credit-based plans price all use in credits (its prices); the credits' dollar price is the packs'. Enterprise plans use other rates.",
   "sources": {
     "pricing": {
       "url": "https://www.netlify.com/pricing/",
@@ -78,6 +78,123 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "A team's, with unlimited members."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "product": "production-deploy"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "15",
+      "currency": "credit",
+      "notes": "Production deploys; build minutes no longer counted.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "deploy-preview"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "0",
+      "currency": "credit",
+      "notes": "Deploy Previews and branch deploys.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "compute"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "10",
+      "currency": "credit",
+      "notes": "Functions, Preview server, Agent Runners and Database compute.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "netlify-server",
+        "accounts_from": "2026-12-16"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "3",
+      "currency": "credit",
+      "notes": "Netlify Server compute, accounts made on or after 2026-12-16.",
+      "from": "2026-12-16",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "netlify-server"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "3",
+      "currency": "credit",
+      "notes": "Netlify Server compute, every account.",
+      "from": "2027-01-07",
+      "source": "credits"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "20",
+      "currency": "credit",
+      "notes": "Bandwidth: web and database data sent to the internet.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "meter": "request",
+      "per": "each",
+      "amount": "2",
+      "currency": "credit",
+      "quantity": 10000,
+      "notes": "Web requests.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "ai-inference"
+      },
+      "meter": "item",
+      "name": "USD of AI model use",
+      "per": "each",
+      "amount": "180",
+      "currency": "credit",
+      "notes": "Agent Runners and AI Gateway.",
+      "source": "credits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "forms"
+      },
+      "meter": "item",
+      "name": "form submission",
+      "per": "each",
+      "amount": "0",
+      "currency": "credit",
+      "notes": "Free on every credit plan.",
+      "source": "credits",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "Its pages do not say how compute time rounds: whole minutes, the most any bills. Compute is memory allocated times the time functions run, added up over the billing cycle."
     }
   ],
   "free": [

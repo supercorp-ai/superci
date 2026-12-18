@@ -31,7 +31,7 @@
       "disk_gb": 80,
       "source": "droplet-pricing",
       "from": "2026-12-18",
-      "notes": "Basic, Regular CPU (shared); 4,000 GiB transfer; RAM in GiB."
+      "notes": "Basic, Regular CPU (shared); RAM in GiB."
     },
     {
       "id": "s-4vcpu-8gb",
@@ -42,7 +42,7 @@
       "disk_gb": 160,
       "source": "droplet-pricing",
       "from": "2026-12-18",
-      "notes": "Basic, Regular CPU (shared); 5,000 GiB transfer; RAM in GiB."
+      "notes": "Basic, Regular CPU (shared); RAM in GiB."
     },
     {
       "id": "s-8vcpu-16gb",
@@ -53,7 +53,7 @@
       "disk_gb": 320,
       "source": "droplet-pricing",
       "from": "2026-12-18",
-      "notes": "Basic, Regular CPU (shared); 6,000 GiB transfer; RAM in GiB."
+      "notes": "Basic, Regular CPU (shared); RAM in GiB."
     },
     {
       "id": "s-2vcpu-4gb-amd",
@@ -64,7 +64,7 @@
       "disk_gb": 80,
       "source": "droplet-pricing",
       "from": "2026-12-18",
-      "notes": "Basic, Premium AMD (shared); 4,000 GiB transfer; RAM in GiB."
+      "notes": "Basic, Premium AMD (shared); RAM in GiB."
     },
     {
       "id": "s-4vcpu-8gb-amd",
@@ -75,7 +75,7 @@
       "disk_gb": 160,
       "source": "droplet-pricing",
       "from": "2026-12-18",
-      "notes": "Basic, Premium AMD (shared); 5,000 GiB transfer; RAM in GiB."
+      "notes": "Basic, Premium AMD (shared); RAM in GiB."
     },
     {
       "id": "s-8vcpu-16gb-amd",
@@ -86,7 +86,7 @@
       "disk_gb": 320,
       "source": "droplet-pricing",
       "from": "2026-12-18",
-      "notes": "Basic, Premium AMD (shared); 6,000 GiB transfer; RAM in GiB."
+      "notes": "Basic, Premium AMD (shared); RAM in GiB."
     }
   ],
   "prices": [
@@ -244,6 +244,14 @@
       "from": "2026-12-18",
       "source": "droplet-pricing",
       "notes": "Droplet snapshots."
+    },
+    {
+      "meter": "data_sent_gib",
+      "per": "each",
+      "amount": "0.01",
+      "notes": "Outbound transfer past the team's pooled allowance.",
+      "source": "droplet-pricing-docs",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -257,6 +265,122 @@
       "from": "2026-01-01",
       "source": "droplet-pricing-docs",
       "notes": "Per second from 2026-01-01, at least 60 seconds or $0.01, whichever is higher; powered-off Droplets billed until destroyed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "4000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-2vcpu-4gb"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-4vcpu-8gb"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "6000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-8vcpu-16gb"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "4000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-2vcpu-4gb-amd"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-4vcpu-8gb-amd"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "6000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "pooled": true,
+      "offerings": [
+        "s-8vcpu-16gb-amd"
+      ],
+      "notes": "The plan's outbound transfer, pooled across the team's Droplets; no rollover.",
+      "source": "droplet-pricing",
+      "from": "2026-12-18"
     }
   ]
 }

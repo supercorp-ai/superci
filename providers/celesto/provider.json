@@ -4,6 +4,7 @@
   "name": "Celesto",
   "type": "runner-service",
   "website": "https://celesto.ai",
+  "notes": "Stopped root disks are kept free for 30 days.",
   "github_app": "celesto-ci",
   "runs_from_a_computer": true,
   "spend_cap": "provider-stops",
@@ -188,7 +189,7 @@
       "kind": "included",
       "included": [
         {
-          "meter": "storage_gb",
+          "meter": "storage_gib",
           "per": "month",
           "amount": "25"
         }
@@ -199,7 +200,25 @@
       },
       "from": "2026-12-18",
       "source": "prices",
-      "notes": "In GiB, with paid or promotional credit; entries expire after 7 idle days."
+      "notes": "With paid or promotional credit; entries expire after 7 idle days."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache",
+        "trial": true
+      },
+      "notes": "Entries expire after 7 idle days.",
+      "source": "prices",
+      "from": "2026-12-18"
     }
   ],
   "limits": [
@@ -207,6 +226,28 @@
       "longest_job_minutes": 120,
       "from": "2026-12-05",
       "source": "prices"
+    },
+    {
+      "where": {
+        "trial": true
+      },
+      "named": [
+        {
+          "what": "retained sandboxes, stopped ones included",
+          "at_most": 10
+        }
+      ],
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "trial": false
+      },
+      "concurrent_jobs": 50,
+      "notes": "Running sandboxes, by default on paid accounts; higher by total payments, subject to host capacity.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "packs": [

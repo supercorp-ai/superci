@@ -1698,8 +1698,8 @@ pub fn github_windows_usd_per_minute(cpu: u32, at_ms: u64) -> f64 { github_sized
 pub fn github_gpu_usd_per_minute(at_ms: u64) -> f64 { let gh = crate::catalog::named("github"); gh.offering("gpu-linux-x64").map_or(0.0, |m| crate::catalog::usd(gh.machine_usd(m, m.cpu, at_ms))) }
 
 /// GitLab.com's price per minute for its hosted runner of this many CPUs: compute minutes by the runner's size (one
-/// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32),
-/// each $10 for 1,000 bought beyond a plan's.
+/// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32, its
+/// largest, which a bigger job is counted as), each $10 for 1,000 bought beyond a plan's.
 pub fn gitlab_usd_per_minute(cpu: u32, at_ms: u64) -> f64 {
     crate::catalog::usd(crate::catalog::named("gitlab").by_cpu_usd(cpu, at_ms))
 }
@@ -8204,7 +8204,7 @@ mod price_tests {
             (&[(2, 0.006), (4, 0.012), (8, 0.022), (16, 0.042), (32, 0.082), (64, 0.162), (u32::MAX, 0.252)], |c| github_usd_per_minute(c, false, 0)),
             (&[(2, 0.005), (4, 0.008), (8, 0.014), (16, 0.026), (32, 0.050), (u32::MAX, 0.098)], |c| github_usd_per_minute(c, true, 0)),
             (&[(2, 0.010), (4, 0.022), (8, 0.042), (16, 0.082), (32, 0.162), (64, 0.322), (u32::MAX, 0.552)], |c| github_windows_usd_per_minute(c, 0)),
-            (&[(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 24.0)], |c| gitlab_usd_per_minute(c, 0) / 0.01),
+            (&[(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 12.0)], |c| gitlab_usd_per_minute(c, 0) / 0.01),
         ];
         for (table, price) in tables {
             let mut first = 0;
@@ -8216,7 +8216,7 @@ mod price_tests {
         // As GitHub and GitLab list them.
         assert_eq!((github_usd_per_minute(2, false, 0), github_usd_per_minute(33, false, 0), github_usd_per_minute(65, false, 0)), (0.006, 0.162, 0.252));
         assert_eq!((github_usd_per_minute(3, true, 0), github_usd_per_minute(33, true, 0), github_windows_usd_per_minute(64, 0)), (0.008, 0.098, 0.322));
-        assert_eq!((gitlab_usd_per_minute(0, 0), gitlab_usd_per_minute(16, 0), gitlab_usd_per_minute(96, 0)), (0.01, 0.06, 0.24));
+        assert_eq!((gitlab_usd_per_minute(0, 0), gitlab_usd_per_minute(16, 0), gitlab_usd_per_minute(96, 0)), (0.01, 0.06, 0.12));
         assert_eq!(github_gpu_usd_per_minute(0), 0.052);
     }
 

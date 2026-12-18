@@ -509,7 +509,7 @@
       "largest_memory_gb": 8,
       "from": "2026-12-18",
       "source": "hobby",
-      "notes": "A build machine: 2 vCPUs and 8 GB. 100 deployments a day, 200 projects; a function runs 300 s at most."
+      "notes": "A build machine: 2 vCPUs and 8 GB; a function runs 300 s at most."
     },
     {
       "where": {
@@ -519,7 +519,55 @@
       "largest_memory_gb": 60,
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Build machines up to 30 vCPUs and 60 GB (Hobby page). 6,000 deployments a day; a function runs 300 s by default, up to 800 s (1,800 s in beta)."
+      "notes": "Build machines up to 30 vCPUs and 60 GB (Hobby page); a function runs 300 s by default, up to 800 s (1,800 s in beta)."
+    },
+    {
+      "where": {
+        "plan": "hobby"
+      },
+      "named": [
+        {
+          "what": "deployments created",
+          "at_most": 100,
+          "per": "day"
+        },
+        {
+          "what": "projects",
+          "at_most": 200
+        },
+        {
+          "what": "deployments building at once",
+          "at_most": 1
+        },
+        {
+          "what": "build minutes a deployment",
+          "at_most": 45
+        }
+      ],
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "pro"
+      },
+      "named": [
+        {
+          "what": "deployments created",
+          "at_most": 6000,
+          "per": "day"
+        },
+        {
+          "what": "deployments building at once (on demand)",
+          "at_most": 500
+        },
+        {
+          "what": "build minutes a deployment",
+          "at_most": 45
+        }
+      ],
+      "source": "limits",
+      "from": "2026-12-18"
     }
   ]
 }

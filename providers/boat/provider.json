@@ -38,6 +38,11 @@
       "url": "https://docs.boat.dev/free-trial.md",
       "read_on": "2026-12-18",
       "quote": "7 days, card required, 25 hours of compute in total, 2 concurrent sandboxes, small and default only"
+    },
+    "seats": {
+      "url": "https://docs.boat.dev/organizations/seats-and-limits.md",
+      "read_on": "2026-12-18",
+      "quote": "Each seat adds the plan's included time; seats add limits: the full plan limits on $2000, 20% of them below"
     }
   },
   "plans": [
@@ -268,6 +273,198 @@
       "from": "2026-12-18",
       "source": "docs-pricing",
       "notes": "A xlarge sandbox's VM time, by the second while it runs; out of the plan's included VM time first, then the wallet."
+    },
+    {
+      "where": {
+        "plan": "plan-20"
+      },
+      "meter": "start",
+      "per": "each",
+      "tiers_of": "included",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1.5,
+          "amount": "0.03"
+        },
+        {
+          "up_to": 2,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.07"
+        }
+      ],
+      "cap_per_month": "80",
+      "cap_per": "seat",
+      "notes": "Sandbox starts (create, fork, resume) by times the included starts, over the last minute, hour and day (a start pays the highest of the three); above 6 times (3 a minute) a start fails. CI jobs are not starts. The cap is on what the invoice pays (extra starts on the invoice, off by default).",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "plan-100"
+      },
+      "meter": "start",
+      "per": "each",
+      "tiers_of": "included",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1.5,
+          "amount": "0.03"
+        },
+        {
+          "up_to": 2,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.07"
+        }
+      ],
+      "cap_per_month": "150",
+      "cap_per": "seat",
+      "notes": "Sandbox starts (create, fork, resume) by times the included starts, over the last minute, hour and day (a start pays the highest of the three); above 6 times (3 a minute) a start fails. CI jobs are not starts. The cap is on what the invoice pays (extra starts on the invoice, off by default).",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "plan-250"
+      },
+      "meter": "start",
+      "per": "each",
+      "tiers_of": "included",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1.5,
+          "amount": "0.03"
+        },
+        {
+          "up_to": 2,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.07"
+        }
+      ],
+      "cap_per_month": "250",
+      "cap_per": "seat",
+      "notes": "Sandbox starts (create, fork, resume) by times the included starts, over the last minute, hour and day (a start pays the highest of the three); above 6 times (3 a minute) a start fails. CI jobs are not starts. The cap is on what the invoice pays (extra starts on the invoice, off by default).",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "plan-500"
+      },
+      "meter": "start",
+      "per": "each",
+      "tiers_of": "included",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1.5,
+          "amount": "0.03"
+        },
+        {
+          "up_to": 2,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.07"
+        }
+      ],
+      "cap_per_month": "500",
+      "cap_per": "seat",
+      "notes": "Sandbox starts (create, fork, resume) by times the included starts, over the last minute, hour and day (a start pays the highest of the three); above 6 times (3 a minute) a start fails. CI jobs are not starts. The cap is on what the invoice pays (extra starts on the invoice, off by default).",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "plan-1000"
+      },
+      "meter": "start",
+      "per": "each",
+      "tiers_of": "included",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1.5,
+          "amount": "0.03"
+        },
+        {
+          "up_to": 2,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.07"
+        }
+      ],
+      "cap_per_month": "1000",
+      "cap_per": "seat",
+      "notes": "Sandbox starts (create, fork, resume) by times the included starts, over the last minute, hour and day (a start pays the highest of the three); above 6 times (3 a minute) a start fails. CI jobs are not starts. The cap is on what the invoice pays (extra starts on the invoice, off by default).",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "plan-2000"
+      },
+      "meter": "start",
+      "per": "each",
+      "tiers_of": "included",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1.5,
+          "amount": "0.03"
+        },
+        {
+          "up_to": 2,
+          "amount": "0.05"
+        },
+        {
+          "amount": "0.07"
+        }
+      ],
+      "cap_per_month": "1000",
+      "cap_per": "seat",
+      "notes": "Sandbox starts (create, fork, resume) by times the included starts, over the last minute, hour and day (a start pays the highest of the three); above 6 times (3 a minute) a start fails. CI jobs are not starts. The cap is on what the invoice pays (extra starts on the invoice, off by default).",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "storage": "snapshot"
+      },
+      "meter": "object",
+      "name": "saved snapshot",
+      "per": "day",
+      "amount": "0.0448",
+      "notes": "Each saved snapshot past the included count, from the wallet, also while sandboxes are stopped.",
+      "source": "docs-pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -293,7 +490,8 @@
       "resets": "billing-cycle",
       "from": "2026-12-18",
       "source": "docs-pricing",
-      "notes": "VM time included each month for each seat: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays."
+      "notes": "VM time included each month: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays.",
+      "per_seat": true
     },
     {
       "kind": "trial",
@@ -304,7 +502,97 @@
       "resets": "never",
       "from": "2026-12-18",
       "source": "trial",
-      "notes": "A person's first plan: 25 hours of compute in all, 2 sandboxes at once, 5 / 25 / 75 starts a minute / hour / day, small and default only. CI jobs are refused during the trial. Organizations get no trial."
+      "notes": "A person's first plan; its limits are the trial's limits row. CI jobs are refused during the trial. Organizations get no trial."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "object",
+          "per": "day",
+          "amount": "50"
+        }
+      ],
+      "per_seat": true,
+      "where": {
+        "plan": "plan-100",
+        "storage": "snapshot"
+      },
+      "notes": "Saved snapshots: 10 for every $20 of plan per seat. Below $100 no new one can be saved (the limits page says never fewer than 10).",
+      "source": "docs-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "object",
+          "per": "day",
+          "amount": "125"
+        }
+      ],
+      "per_seat": true,
+      "where": {
+        "plan": "plan-250",
+        "storage": "snapshot"
+      },
+      "notes": "Saved snapshots: 10 for every $20 of plan per seat. Below $100 no new one can be saved (the limits page says never fewer than 10).",
+      "source": "docs-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "object",
+          "per": "day",
+          "amount": "250"
+        }
+      ],
+      "per_seat": true,
+      "where": {
+        "plan": "plan-500",
+        "storage": "snapshot"
+      },
+      "notes": "Saved snapshots: 10 for every $20 of plan per seat. Below $100 no new one can be saved (the limits page says never fewer than 10).",
+      "source": "docs-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "object",
+          "per": "day",
+          "amount": "500"
+        }
+      ],
+      "per_seat": true,
+      "where": {
+        "plan": "plan-1000",
+        "storage": "snapshot"
+      },
+      "notes": "Saved snapshots: 10 for every $20 of plan per seat. Below $100 no new one can be saved (the limits page says never fewer than 10).",
+      "source": "docs-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "object",
+          "per": "day",
+          "amount": "1000"
+        }
+      ],
+      "per_seat": true,
+      "where": {
+        "plan": "plan-2000",
+        "storage": "snapshot"
+      },
+      "notes": "Saved snapshots: 10 for every $20 of plan per seat. Below $100 no new one can be saved (the limits page says never fewer than 10).",
+      "source": "docs-pricing",
+      "from": "2026-12-18"
     }
   ],
   "limits": [
@@ -326,7 +614,7 @@
       },
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+      "notes": "Included starts (CI jobs do not count); past them extra starts (their price) are paid from the wallet or set to fail. Each seat adds 20% of these limits, never past the next plan's. A job waits when all sandboxes allowed at once run."
     },
     {
       "concurrent_jobs": 330,
@@ -341,7 +629,7 @@
       },
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+      "notes": "Included starts (CI jobs do not count); past them extra starts (their price) are paid from the wallet or set to fail. Each seat adds 20% of these limits, never past the next plan's. A job waits when all sandboxes allowed at once run."
     },
     {
       "concurrent_jobs": 672,
@@ -356,7 +644,7 @@
       },
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+      "notes": "Included starts (CI jobs do not count); past them extra starts (their price) are paid from the wallet or set to fail. Each seat adds 20% of these limits, never past the next plan's. A job waits when all sandboxes allowed at once run."
     },
     {
       "concurrent_jobs": 1150,
@@ -371,7 +659,7 @@
       },
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+      "notes": "Included starts (CI jobs do not count); past them extra starts (their price) are paid from the wallet or set to fail. Each seat adds 20% of these limits, never past the next plan's. A job waits when all sandboxes allowed at once run."
     },
     {
       "concurrent_jobs": 1661,
@@ -386,7 +674,7 @@
       },
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+      "notes": "Included starts (CI jobs do not count); past them extra starts (their price) are paid from the wallet or set to fail. Each seat adds 20% of these limits, never past the next plan's. A job waits when all sandboxes allowed at once run."
     },
     {
       "concurrent_jobs": 2400,
@@ -401,7 +689,45 @@
       },
       "from": "2026-12-18",
       "source": "limits",
-      "notes": "Included starts (CI jobs do not count); past them extra starts are paid from the wallet (or set to fail), up to 6 times the hour and day and 3 times the minute. Each seat adds 20% of these limits (the full limits on $2,000). A job waits when all sandboxes allowed at once run."
+      "notes": "Included starts (CI jobs do not count); past them extra starts (their price) are paid from the wallet or set to fail. A job waits when all sandboxes allowed at once run."
+    },
+    {
+      "where": {
+        "plan": "plan-2000"
+      },
+      "per_seat": true,
+      "concurrent_jobs": 2400,
+      "starts_per_minute": 108,
+      "starts_per_hour": 1500,
+      "starts_per_day": 12000,
+      "notes": "Each seat on the $2,000 plan adds the full limits.",
+      "source": "seats",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "trial": true
+      },
+      "concurrent_jobs": 2,
+      "starts_per_minute": 5,
+      "starts_per_hour": 25,
+      "starts_per_day": 75,
+      "largest_cpus": 4,
+      "largest_memory_gb": 8,
+      "named": [
+        {
+          "what": "compute hours in all",
+          "at_most": 25
+        },
+        {
+          "what": "auto-stop hours",
+          "at_most": 2
+        }
+      ],
+      "on_exceed": "refuse",
+      "notes": "Until the first plan payment; no extra starts, no saved snapshots.",
+      "source": "trial",
+      "from": "2026-12-18"
     }
   ],
   "packs": [

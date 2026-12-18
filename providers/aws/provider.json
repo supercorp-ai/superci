@@ -1009,6 +1009,34 @@
       "from": "2026-12-18",
       "source": "dynamodb-price-list",
       "notes": "Standard table class; the first 25 GB-months free."
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb",
+        "operation": "read"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.125",
+      "quantity": 1000000,
+      "notes": "On-demand read request units, Standard table class.",
+      "source": "dynamodb-price-list",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb",
+        "operation": "write"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.625",
+      "quantity": 1000000,
+      "notes": "On-demand write request units, Standard table class.",
+      "source": "dynamodb-price-list",
+      "from": "2026-12-18"
     }
   ],
   "billing": [

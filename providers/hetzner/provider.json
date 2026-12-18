@@ -261,7 +261,7 @@
       "tax": "excluded",
       "from": "2026-12-18",
       "source": "regular-performance",
-      "notes": "The page's 'from' hourly price, whose monthly cap is HEL1's; includes the primary IPv4."
+      "notes": "Includes the primary IPv4."
     },
     {
       "where": {
@@ -276,7 +276,7 @@
       "tax": "excluded",
       "from": "2026-12-18",
       "source": "regular-performance",
-      "notes": "The page's 'from' hourly price, whose monthly cap is HEL1's; includes the primary IPv4."
+      "notes": "Includes the primary IPv4."
     },
     {
       "where": {
@@ -291,7 +291,7 @@
       "tax": "excluded",
       "from": "2026-12-18",
       "source": "regular-performance",
-      "notes": "The page's 'from' hourly price, whose monthly cap is HEL1's; includes the primary IPv4."
+      "notes": "Includes the primary IPv4."
     },
     {
       "meter": "data_sent_gb",
@@ -302,7 +302,7 @@
       "tax": "excluded",
       "from": "2026-12-18",
       "source": "regular-performance",
-      "notes": "Each TB beyond a server's included traffic (20 TB in the EU; the page words it '€ 1.00 per hour'). Billed in blocks of 100 MB (billing FAQ); outgoing only."
+      "notes": "Each TB beyond a server's included traffic at EU locations (the page words it '€ 1.00 per hour'). Billed in blocks of 100 MB (billing FAQ); outgoing only."
     },
     {
       "where": {
@@ -316,7 +316,97 @@
       "tax": "excluded",
       "from": "2026-12-18",
       "source": "regular-performance",
-      "notes": "Each TB beyond a server's included traffic at AP locations (at least 0.5 TB)."
+      "notes": "Each TB beyond a server's included traffic at AP locations."
+    },
+    {
+      "where": {
+        "offering": "cpx22",
+        "region": "nbg1"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0272",
+      "currency": "EUR",
+      "cap_per_month": "19.99",
+      "tax": "excluded",
+      "notes": "Includes the primary IPv4.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "offering": "cpx22",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0272",
+      "currency": "EUR",
+      "cap_per_month": "26.99",
+      "tax": "excluded",
+      "notes": "Includes the primary IPv4.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "offering": "cpx32",
+        "region": "nbg1"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0489",
+      "currency": "EUR",
+      "cap_per_month": "35.99",
+      "tax": "excluded",
+      "notes": "Includes the primary IPv4.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "offering": "cpx32",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0489",
+      "currency": "EUR",
+      "cap_per_month": "49.49",
+      "tax": "excluded",
+      "notes": "Includes the primary IPv4.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "offering": "cpx42",
+        "region": "nbg1"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0953",
+      "currency": "EUR",
+      "cap_per_month": "69.99",
+      "tax": "excluded",
+      "notes": "Includes the primary IPv4.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "offering": "cpx42",
+        "region": "sin"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0953",
+      "currency": "EUR",
+      "cap_per_month": "93.99",
+      "tax": "excluded",
+      "notes": "Includes the primary IPv4.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -342,6 +432,119 @@
       "from": "2026-12-18",
       "source": "ipv4-pricing",
       "notes": "The server prices on the plan pages are shown incl. IPv4."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "20000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "where": {
+        "region": "fsn1"
+      },
+      "notes": "20 TB of outgoing traffic a server.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "20000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "where": {
+        "region": "nbg1"
+      },
+      "notes": "20 TB of outgoing traffic a server.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "20000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "where": {
+        "region": "hel1"
+      },
+      "notes": "20 TB of outgoing traffic a server.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "where": {
+        "region": "sin",
+        "offering": "cpx22"
+      },
+      "notes": "Outgoing traffic a server.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "2000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "where": {
+        "region": "sin",
+        "offering": "cpx32"
+      },
+      "notes": "Outgoing traffic a server.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "month",
+          "amount": "3000"
+        }
+      ],
+      "resets": "month",
+      "per": "machine",
+      "where": {
+        "region": "sin",
+        "offering": "cpx42"
+      },
+      "notes": "Outgoing traffic a server.",
+      "source": "regular-performance",
+      "from": "2026-12-18"
     }
   ]
 }

@@ -144,7 +144,8 @@
       "basis": "stated",
       "from": "2026-12-18",
       "source": "billing",
-      "notes": "Measured runtime with no minimum duration and no rounding to a full minute (its home page: billed per second). Queue time, machine startup, skipped jobs and platform failures are not billed; a failed, timed-out or cancelled job's runtime is."
+      "notes": "Measured runtime with no minimum duration and no rounding to a full minute (its home page: billed per second). Queue time, machine startup, and skipped jobs are not billed; a failed, timed-out or cancelled job's runtime is.",
+      "provider_failures_billed": false
     }
   ],
   "free": [

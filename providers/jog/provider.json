@@ -292,7 +292,10 @@
       "resets": "month",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "5,000 free minutes a month while you have credits, used first; 2 vCPU 1x, 4 vCPU 2x, 8 4x, 16 8x, 32 16x (Jog Max twice that). Not refunded."
+      "notes": "Used first; 2 vCPU 1x, 4 vCPU 2x, 8 4x, 16 8x, 32 16x (Jog Max twice that). Not refunded.",
+      "requires": [
+        "credit-balance"
+      ]
     },
     {
       "kind": "included",
@@ -321,7 +324,10 @@
       "auto_refill": true,
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "An organization's prepaid credit by card: new accounts start at $20; the minimum is set once from GitHub Actions history, a month of estimated use in $20 steps, up to $100. Auto top-up adds the minimum below $10. Unused paid credit is refundable (not credit bought before 2026-11-11)."
+      "notes": "Prepaid credit by card: new accounts start at $20; the minimum is set once from GitHub Actions history, a month of estimated use in $20 steps, up to $100. Auto top-up adds the minimum below $10. Unused paid credit is refundable (not credit bought before 2026-11-11).",
+      "where": {
+        "account": "organization"
+      }
     },
     {
       "unit": "usd",
@@ -331,7 +337,10 @@
       "auto_refill": true,
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "A personal account's prepaid credit: new accounts start at $5; the minimum in $5 steps, up to $100. Auto top-up adds the minimum below $5."
+      "notes": "Prepaid credit: new accounts start at $5; the minimum in $5 steps, up to $100. Auto top-up adds the minimum below $5.",
+      "where": {
+        "account": "personal"
+      }
     },
     {
       "unit": "usd",

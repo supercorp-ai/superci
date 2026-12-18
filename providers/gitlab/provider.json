@@ -103,17 +103,6 @@
       "notes": "Premium and Ultimate."
     },
     {
-      "id": "beyond-32-cpu",
-      "os": "linux",
-      "arch": "x64",
-      "cpu": 64,
-      "ram_gb": 256,
-      "units_per_minute": 24.0,
-      "source": "compute-minutes",
-      "from": "2026-01-01",
-      "notes": "Not a GitLab machine: what SuperCI counts for a job of more than 32 CPUs, twice the 32-CPU one."
-    },
-    {
       "id": "saas-linux-small-arm64",
       "label": "saas-linux-small-arm64",
       "os": "linux",
@@ -231,7 +220,7 @@
       "amount": "0.01",
       "from": "2026-10-12",
       "source": "plans",
-      "notes": "A compute minute ($10 for 1,000); each machine uses its units_per_minute of them a minute. Public open-source projects use half."
+      "notes": "A compute minute ($10 for 1,000); each machine uses its units_per_minute of them a minute."
     }
   ],
   "billing": [
@@ -325,7 +314,7 @@
       "requires": [
         "application"
       ],
-      "notes": "GitLab for Open Source: Ultimate with 50,000 compute minutes, used at the programme's cost factor (0.5 on public projects).",
+      "notes": "GitLab for Open Source: Ultimate with 50,000 compute minutes, used at the programme's cost factor.",
       "from": "2026-12-18",
       "source": "open-source"
     }
@@ -405,6 +394,19 @@
       "notes": "5 users per top-level group, private groups on GitLab.com only.",
       "from": "2026-12-18",
       "source": "plans"
+    }
+  ],
+  "multipliers": [
+    {
+      "of": "units",
+      "factor": 0.5,
+      "where": {
+        "program": "open-source",
+        "repos": "public"
+      },
+      "notes": "Public projects in the GitLab for Open Source program: 1 minute per 2 minutes of job time. Public forks of them use 0.008 (1 minute per 125); community contributions get a dynamic discount.",
+      "source": "compute-minutes",
+      "from": "2026-12-18"
     }
   ]
 }

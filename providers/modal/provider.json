@@ -195,7 +195,10 @@
       "increment_seconds": 1.0,
       "basis": "stated",
       "from": "2026-12-01",
-      "source": "prices-and-billing"
+      "source": "prices-and-billing",
+      "minimum_cpus": 0.25,
+      "minimum_memory_gib": 0.125,
+      "notes": "At least 0.125 cores (a core is two vCPUs) and 128 MiB a container."
     }
   ],
   "free": [
@@ -233,6 +236,57 @@
       "from": "2026-12-18",
       "source": "prices-and-billing",
       "notes": "1 TiB of Volumes, in GiB."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "1024"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "starter"
+      },
+      "notes": "Network egress.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "10240"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "team"
+      },
+      "notes": "Network egress.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gib",
+          "per": "month",
+          "amount": "102400"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "enterprise"
+      },
+      "notes": "Network egress.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
     }
   ],
   "cpu_units": [
@@ -291,7 +345,8 @@
       "seats": 3,
       "from": "2026-12-18",
       "source": "prices-and-billing",
-      "notes": "250 containers at once; 10 GPUs at once."
+      "notes": "Containers at once.",
+      "concurrent_gpus": 10
     },
     {
       "where": {
@@ -300,7 +355,8 @@
       "concurrent_jobs": 10000,
       "from": "2026-12-18",
       "source": "prices-and-billing",
-      "notes": "10,000 containers at once; 50 GPUs at once; seats unlimited."
+      "notes": "Containers at once; seats unlimited.",
+      "concurrent_gpus": 50
     }
   ],
   "discounts": [
@@ -321,6 +377,29 @@
       },
       "from": "2026-12-18",
       "source": "prices-and-billing"
+    }
+  ],
+  "multipliers": [
+    {
+      "of": "price",
+      "factor": 1.15,
+      "up_to": 1.75,
+      "where": {
+        "class": "region-selected"
+      },
+      "notes": "Region selection: 1.15 to 1.75 times base prices, on every plan; the page gives no figure per region.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
+    },
+    {
+      "of": "price",
+      "factor": 3,
+      "where": {
+        "class": "non-preemptible"
+      },
+      "notes": "On the CPU and memory list prices.",
+      "source": "prices-and-billing",
+      "from": "2026-12-18"
     }
   ]
 }

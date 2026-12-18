@@ -156,7 +156,8 @@
       "where": {
         "product": "sandbox",
         "os": "linux",
-        "cpu": 1
+        "cpu": 1,
+        "size": "mini"
       },
       "meter": "machine",
       "per": "hour",
@@ -245,6 +246,19 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "Apps and databases egress; incoming traffic free, no per-request fee."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "os": "linux",
+        "size": "nano"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.00405",
+      "notes": "Nano sandbox: 0.5 vCPU, 1 GB, 5 GB disk.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -301,7 +315,7 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "$5 of usage, nothing charged for 7 days; 1 Small, 2 Mini and 2 Nano sandboxes at a time, each deleted after 1 hour at most; Medium, Large and Big after the first payment."
+      "notes": "$5 of usage, nothing charged for 7 days; its sandboxes and jobs are limited (the trial's limits row)."
     }
   ],
   "limits": [
@@ -312,7 +326,37 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none. CI jobs: no cap of their own, they wait for the account's share of the pool.",
+      "named": [
+        {
+          "what": "Nano sandboxes at once",
+          "at_most": 100
+        },
+        {
+          "what": "Mini sandboxes at once",
+          "at_most": 40
+        },
+        {
+          "what": "Small sandboxes at once",
+          "at_most": 20
+        },
+        {
+          "what": "Medium sandboxes at once",
+          "at_most": 10
+        },
+        {
+          "what": "Large sandboxes at once",
+          "at_most": 5
+        },
+        {
+          "what": "Big sandboxes at once",
+          "at_most": 2
+        },
+        {
+          "what": "running sandboxes",
+          "at_most": 100
+        }
+      ]
     },
     {
       "concurrent_cpus": 220,
@@ -321,7 +365,33 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none. CI jobs: no cap of their own, they wait for the account's share of the pool.",
+      "named": [
+        {
+          "what": "Nano sandboxes at once",
+          "at_most": 500
+        },
+        {
+          "what": "Mini sandboxes at once",
+          "at_most": 220
+        },
+        {
+          "what": "Small sandboxes at once",
+          "at_most": 110
+        },
+        {
+          "what": "Medium sandboxes at once",
+          "at_most": 55
+        },
+        {
+          "what": "Large sandboxes at once",
+          "at_most": 27
+        },
+        {
+          "what": "Big sandboxes at once",
+          "at_most": 13
+        }
+      ]
     },
     {
       "concurrent_cpus": 440,
@@ -330,7 +400,33 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none. CI jobs: no cap of their own, they wait for the account's share of the pool.",
+      "named": [
+        {
+          "what": "Nano sandboxes at once",
+          "at_most": 1000
+        },
+        {
+          "what": "Mini sandboxes at once",
+          "at_most": 440
+        },
+        {
+          "what": "Small sandboxes at once",
+          "at_most": 220
+        },
+        {
+          "what": "Medium sandboxes at once",
+          "at_most": 110
+        },
+        {
+          "what": "Large sandboxes at once",
+          "at_most": 55
+        },
+        {
+          "what": "Big sandboxes at once",
+          "at_most": 27
+        }
+      ]
     },
     {
       "concurrent_cpus": 1200,
@@ -339,7 +435,82 @@
       },
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none."
+      "notes": "vCPU of running sandboxes and CI jobs, across workspaces; paused sandboxes hold none. CI jobs: no cap of their own, they wait for the account's share of the pool.",
+      "named": [
+        {
+          "what": "Nano sandboxes at once",
+          "at_most": 2500
+        },
+        {
+          "what": "Mini sandboxes at once",
+          "at_most": 1200
+        },
+        {
+          "what": "Small sandboxes at once",
+          "at_most": 600
+        },
+        {
+          "what": "Medium sandboxes at once",
+          "at_most": 300
+        },
+        {
+          "what": "Large sandboxes at once",
+          "at_most": 150
+        },
+        {
+          "what": "Big sandboxes at once",
+          "at_most": 75
+        }
+      ]
+    },
+    {
+      "where": {
+        "trial": true
+      },
+      "concurrent_jobs": 5,
+      "notes": "CI jobs at once during the trial.",
+      "source": "ci",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "named": [
+        {
+          "what": "CI cache per repository (GB)",
+          "at_most": 10
+        }
+      ],
+      "notes": "On the runner's disk; no price of its own.",
+      "source": "ci",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "trial": true
+      },
+      "named": [
+        {
+          "what": "Small sandboxes at once",
+          "at_most": 1
+        },
+        {
+          "what": "Mini sandboxes at once",
+          "at_most": 2
+        },
+        {
+          "what": "Nano sandboxes at once",
+          "at_most": 2
+        },
+        {
+          "what": "sandbox lifetime minutes",
+          "at_most": 60
+        }
+      ],
+      "notes": "Medium, Large and Big after the first payment.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ]
 }

@@ -952,6 +952,18 @@
       "basis": "stated",
       "from": "2026-12-05",
       "source": "prices"
+    },
+    {
+      "increment_seconds": 60.0,
+      "minimum_seconds": 86400.0,
+      "basis": "stated",
+      "where": {
+        "os": "macos",
+        "class": "sandbox"
+      },
+      "notes": "A macOS sandbox is billed for reserved time: at least 24 hours, then the per-minute rate; how part minutes round is not said.",
+      "source": "prices",
+      "from": "2026-12-18"
     }
   ],
   "free": [

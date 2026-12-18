@@ -924,7 +924,7 @@
       "amount": "0.36",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "96 vCPU, 192 GB, 600 GB disk; the same size with a 2 TB disk is $0.52."
+      "notes": "96 vCPU, 192 GB, 600 GB disk."
     },
     {
       "where": {
@@ -936,7 +936,69 @@
       "amount": "0.72",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "192 vCPU, 384 GB, 600 GB disk; the same size with a 2 TB disk is $0.88."
+      "notes": "192 vCPU, 384 GB, 600 GB disk."
+    },
+    {
+      "where": {
+        "product": "docker-builder",
+        "cpu": 96,
+        "size": "2tb-disk"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.52",
+      "notes": "96 vCPU, 192 GB, 2 TB disk.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "docker-builder",
+        "cpu": 192,
+        "size": "2tb-disk"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.88",
+      "notes": "192 vCPU, 384 GB, 2 TB disk.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "storage": "snapshot"
+      },
+      "meter": "object",
+      "name": "snapshot",
+      "per": "hour",
+      "amount": "0.025",
+      "notes": "Each snapshot kept; free on BYOC.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "storage": "volume",
+        "operation": "save"
+      },
+      "meter": "data_received_gb",
+      "per": "each",
+      "amount": "0.0005",
+      "notes": "Warp Drive and Persistent Runner: each GB saved.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "storage": "volume",
+        "operation": "fetch"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.0002",
+      "notes": "Warp Drive and Persistent Runner: each GB fetched.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ],
   "billing": [

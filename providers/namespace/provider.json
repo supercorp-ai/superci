@@ -411,9 +411,10 @@
       "meter": "storage_gb",
       "per": "month",
       "amount": "0.2",
-      "notes": "Container Registry. Storage is metered in blocks of 100 GB.",
+      "notes": "Container Registry.",
       "from": "2026-12-18",
-      "source": "plans"
+      "source": "plans",
+      "block": 100
     },
     {
       "where": {
@@ -423,9 +424,10 @@
       "meter": "storage_gb",
       "per": "month",
       "amount": "0.2",
-      "notes": "GitHub Artifacts. Storage is metered in blocks of 100 GB.",
+      "notes": "GitHub Artifacts.",
       "from": "2026-12-18",
-      "source": "plans"
+      "source": "plans",
+      "block": 100
     },
     {
       "where": {
@@ -435,9 +437,10 @@
       "meter": "storage_gb",
       "per": "month",
       "amount": "0.2",
-      "notes": "Turborepo cache. Storage is metered in blocks of 100 GB.",
+      "notes": "Turborepo cache.",
       "from": "2026-12-18",
-      "source": "plans"
+      "source": "plans",
+      "block": 100
     },
     {
       "where": {
@@ -447,9 +450,10 @@
       "meter": "storage_gb",
       "per": "month",
       "amount": "0.2",
-      "notes": "Gradle cache. Storage is metered in blocks of 100 GB.",
+      "notes": "Gradle cache.",
       "from": "2026-12-18",
-      "source": "plans"
+      "source": "plans",
+      "block": 100
     },
     {
       "where": {
@@ -459,9 +463,10 @@
       "meter": "storage_gb",
       "per": "month",
       "amount": "0.2",
-      "notes": "Bazel CAS storage. Storage is metered in blocks of 100 GB.",
+      "notes": "Bazel CAS storage.",
       "from": "2026-12-18",
-      "source": "plans"
+      "source": "plans",
+      "block": 100
     },
     {
       "where": {
@@ -489,6 +494,17 @@
       "notes": "$100 a TB past the included traffic (the greater of 100 GB or 2 GB per 1,000 Action Cache hits).",
       "from": "2026-12-18",
       "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gb",
+      "per": "day",
+      "amount": "0.0048",
+      "notes": "Cache volume storage, a GB-day.",
+      "source": "plans",
+      "from": "2026-12-18"
     }
   ],
   "billing": [
@@ -585,6 +601,44 @@
       "notes": "GB-hours of cache volume snapshots a month.",
       "from": "2026-12-18",
       "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "day",
+          "amount": "3000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "storage": "cache"
+      },
+      "notes": "GB-days of cache volume storage a month.",
+      "source": "plans",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "day",
+          "amount": "9000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "storage": "cache"
+      },
+      "notes": "GB-days of cache volume storage a month.",
+      "source": "plans",
+      "from": "2026-12-18"
     }
   ],
   "limits": [

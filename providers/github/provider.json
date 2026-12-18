@@ -1121,6 +1121,36 @@
       "notes": "Self-hosted runners: 5 days a job; queued jobs cancelled after 24 hours.",
       "from": "2026-12-18",
       "source": "limits"
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "named": [
+        {
+          "what": "larger runner jobs at once (all larger runners together)",
+          "at_most": 1000
+        }
+      ],
+      "on_exceed": "queue",
+      "notes": "The larger runners' table: total concurrent jobs.",
+      "source": "limits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "enterprise"
+      },
+      "named": [
+        {
+          "what": "larger runner jobs at once (all larger runners together)",
+          "at_most": 1000
+        }
+      ],
+      "on_exceed": "queue",
+      "notes": "The larger runners' table: total concurrent jobs.",
+      "source": "limits",
+      "from": "2026-12-18"
     }
   ],
   "fees": [

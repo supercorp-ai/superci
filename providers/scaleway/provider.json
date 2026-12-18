@@ -45,6 +45,11 @@
       "url": "https://www.scaleway.com/en/blog/a-transparent-update-on-scaleway-pricing/",
       "read_on": "2026-12-18",
       "quote": "New pricing starting June 1st, 2026: PLAY2-NANO €0.02754 /hour, PRO2-S €0.2234 /hour, Zonal Flexible IPv4 €0.005 /hour, Block Storage Volume SSD €0.00013 /GB /hour"
+    },
+    "founders": {
+      "url": "https://www.scaleway.com/en/startup-program/founders-program/",
+      "read_on": "2026-12-18",
+      "quote": "Credits: 1,000€; Validity: 12 months; Renewable: no"
     }
   },
   "offerings": [
@@ -248,6 +253,24 @@
       "from": "2026-12-18",
       "source": "instances-pricing",
       "notes": "Savings Plans: up to 25% on monthly compute costs; terms not on the page."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit": "1000",
+      "currency": "EUR",
+      "valid_days": 365,
+      "resets": "never",
+      "requires": [
+        "application"
+      ],
+      "where": {
+        "program": "startup"
+      },
+      "notes": "Founders Program: entities under 5 years old with fewer than 50 employees, not yet Scaleway customers; not renewable; applications reviewed within 21 business days.",
+      "source": "founders",
+      "from": "2026-12-18"
     }
   ]
 }

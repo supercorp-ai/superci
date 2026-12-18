@@ -105,6 +105,16 @@
       "eligibility": "Education. With a public link back to RunsOn; AWS costs still apply.",
       "from": "2026-12-18",
       "source": "pricing"
+    },
+    {
+      "kind": "personal",
+      "percent": 100,
+      "where": {
+        "program": "personal"
+      },
+      "eligibility": "Personal projects. With a public link back to RunsOn; AWS costs still apply.",
+      "source": "pricing",
+      "from": "2026-12-18"
     }
   ]
 }

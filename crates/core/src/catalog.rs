@@ -473,7 +473,7 @@ mod tests {
         assert_eq!((gh.machine_usd(ubuntu, 2, 0), gh.machine_usd(mac, 3, 0), gh.sized_usd("linux", "x64", 5, 0), gh.sized_usd("linux", "x64", 500, 0), gh.sized_usd("macos", "arm64", 2, 0)), (6_000_000, 62_000_000, 22_000_000, 252_000_000, 0));
         assert_eq!(gh.offering("gpu-linux-x64").map(|m| gh.machine_usd(m, 4, 0)), Some(52_000_000));
         let gl = named("gitlab");
-        assert_eq!((gl.by_cpu_usd(1, 0), gl.by_cpu_usd(16, 0), gl.by_cpu_usd(1000, 0), named("aws").by_cpu_usd(2, 0)), (10_000_000, 60_000_000, 240_000_000, 0));
+        assert_eq!((gl.by_cpu_usd(1, 0), gl.by_cpu_usd(16, 0), gl.by_cpu_usd(1000, 0), named("aws").by_cpu_usd(2, 0)), (10_000_000, 60_000_000, 120_000_000, 0));
         // Prices for meters, by the hour or as they are; a region's own.
         assert_eq!((usd_per("aws", Meter::DiskGb, &Ctx::region("us-east-1"), Per::Month, 0), usd_per("aws", Meter::DiskGb, &Ctx::region("moon-1"), Per::Month, 0)), (0.08, 0.096));
         assert!((usd_per("cloudflare", Meter::Cpu, &Ctx::default(), Per::Hour, 0) - 0.072).abs() < 1e-12);
