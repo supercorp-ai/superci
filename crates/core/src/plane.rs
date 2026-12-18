@@ -747,20 +747,71 @@ pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String,
 
 /// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and their minutes, each
 /// job rounded up (as GitHub bills); what they cost and what the code host's runners would have (by its own rule:
-/// GitLab counts seconds); each one's wait.
+/// GitLab counts seconds); how long they waited.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Hour {
     /// Runs: each counted once, in the hour of its first job counted.
     #[serde(default)] pub runs: u64,
     #[serde(default)] pub jobs: u64, #[serde(default)] pub ran: u64, #[serde(default)] pub not_ran: u64, #[serde(default)] pub ms: u64,
-    #[serde(default)] pub billed: u64, #[serde(default)] pub usd: f64, #[serde(default)] pub host_usd: f64, #[serde(default)] pub waits: Vec<u64>,
+    #[serde(default)] pub billed: u64, #[serde(default)] pub usd: f64, #[serde(default)] pub host_usd: f64,
+    /// Each job's wait, one number a job, as an older control plane keeps it: read, and kept as `wait_steps` once
+    /// added (`add`) or settled (`settle`). (A day's record that kept every wait grew with every job, and each change
+    /// of a job's cost rewrites it whole: past 100 KB, a busy day's rewrites took more than DynamoDB writes to one item
+    /// a second, and the record would stop being written at DynamoDB's 400 KB.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub waits: Vec<u64>,
+    /// How many jobs waited about so long, by step (see `wait_step`): a few hundred bytes an hour, however many jobs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub wait_steps: std::collections::BTreeMap<u16, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub wait_fastest_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub wait_slowest_ms: Option<u64>,
+}
+
+/// How finely an hour keeps its jobs' waits: in steps of 10% from 100 ms, so a step's middle is within 5% of any
+/// wait in it.
+const WAIT_STEP: f64 = 1.1;
+const WAIT_FLOOR_MS: f64 = 100.0;
+
+/// The step a wait is in (see `WAIT_STEP`): 0 under 100 ms.
+pub fn wait_step(ms: u64) -> u16 {
+    if (ms as f64) < WAIT_FLOOR_MS { return 0 }
+    ((ms as f64 / WAIT_FLOOR_MS).ln() / WAIT_STEP.ln()).floor() as u16 + 1
+}
+
+/// A step's middle (see `wait_step`).
+fn wait_of_step(step: u16) -> u64 {
+    if step == 0 { return WAIT_FLOOR_MS as u64 / 2 }
+    (WAIT_FLOOR_MS * WAIT_STEP.powf(step as f64 - 0.5)).round() as u64
 }
 
 impl Hour {
     pub fn add(&mut self, o: &Hour) {
         (self.runs, self.jobs, self.ran, self.not_ran, self.ms, self.billed) = (self.runs + o.runs, self.jobs + o.jobs, self.ran + o.ran, self.not_ran + o.not_ran, self.ms + o.ms, self.billed + o.billed);
         (self.usd, self.host_usd) = (self.usd + o.usd, self.host_usd + o.host_usd);
-        self.waits.extend_from_slice(&o.waits);
+        self.settle();
+        for (step, n) in &o.wait_steps { *self.wait_steps.entry(*step).or_insert(0) += n }
+        self.wait_fastest_ms = [self.wait_fastest_ms, o.wait_fastest_ms].into_iter().flatten().min();
+        self.wait_slowest_ms = [self.wait_slowest_ms, o.wait_slowest_ms].into_iter().flatten().max();
+        for w in &o.waits { self.wait(*w) }
+    }
+
+    /// Counts one job's wait for a machine.
+    pub fn wait(&mut self, ms: u64) {
+        *self.wait_steps.entry(wait_step(ms)).or_insert(0) += 1;
+        self.wait_fastest_ms = Some(self.wait_fastest_ms.map_or(ms, |f| f.min(ms)));
+        self.wait_slowest_ms = Some(self.wait_slowest_ms.map_or(ms, |s| s.max(ms)));
+    }
+
+    /// Keeps the waits an older control plane listed (`waits`) as steps.
+    pub fn settle(&mut self) { for w in std::mem::take(&mut self.waits) { self.wait(w) } }
+
+    /// The median wait: its step's middle, within the fastest and slowest (so a single job's is exact), or none
+    /// when no job ran.
+    pub fn wait_median_ms(&self) -> Option<u64> {
+        let mut h = self.clone();
+        h.settle();
+        let n: u64 = h.wait_steps.values().sum();
+        let mut seen = 0;
+        let step = h.wait_steps.iter().find(|(_, c)| { seen += **c; seen > n / 2 }).map(|(s, _)| *s)?;
+        Some(wait_of_step(step).clamp(h.wait_fastest_ms?, h.wait_slowest_ms?))
     }
 }
 
@@ -792,7 +843,7 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
         // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
         let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
         (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
-        h.waits.push(start.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)));
+        h.wait(start.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)));
     }
     (j.at_ms / 3_600_000, h)
 }
@@ -1765,14 +1816,11 @@ pub fn usage_of(hours: &std::collections::BTreeMap<u64, Hour>, now: u64, step_ms
         buckets[i.min(steps - 1)].add(h);
         all.add(h);
     }
-    let median = |w: &mut Vec<u64>| { w.sort_unstable(); w.get(w.len() / 2).copied() };
-    let mut waits = all.waits.clone();
-    waits.sort_unstable();
     serde_json::json!({
         "since_ms": first * 3_600_000, "step_ms": step_ms, "runs": all.runs, "jobs": all.jobs, "ran": all.ran, "not_ran": all.not_ran,
         "machine_minutes": (all.ms as f64 / 60_000.0 * 10.0).round() / 10.0, "billed_minutes": all.billed, "usd": all.usd, "host_usd": all.host_usd,
-        "wait_median_ms": waits.get(waits.len() / 2), "wait_fastest_ms": waits.first(), "wait_slowest_ms": waits.last(),
-        "steps": buckets.iter_mut().map(|h| serde_json::json!({ "runs": h.runs, "ran": h.ran, "not_ran": h.not_ran, "minutes": (h.ms as f64 / 60_000.0 * 10.0).round() / 10.0, "usd": h.usd, "host_usd": h.host_usd, "wait_median_ms": median(&mut h.waits) })).collect::<Vec<_>>(),
+        "wait_median_ms": all.wait_median_ms(), "wait_fastest_ms": all.wait_fastest_ms, "wait_slowest_ms": all.wait_slowest_ms,
+        "steps": buckets.iter().map(|h| serde_json::json!({ "runs": h.runs, "ran": h.ran, "not_ran": h.not_ran, "minutes": (h.ms as f64 / 60_000.0 * 10.0).round() / 10.0, "usd": h.usd, "host_usd": h.host_usd, "wait_median_ms": h.wait_median_ms() })).collect::<Vec<_>>(),
     })
 }
 
@@ -4934,6 +4982,8 @@ impl<'a> ControlPlane<'a> {
             let was = self.store.get(&key).await?;
             let mut d: Day = was.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
             d.hours.resize(24, Hour::default());
+            // (An older control plane's waits kept as steps: the record shrinks on its first change.)
+            d.hours.iter_mut().for_each(Hour::settle);
             d.hours[hour].add(h);
             *d.spend.entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
             if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { break }

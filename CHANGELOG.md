@@ -2,6 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+- An AWS control plane's record of a day's usage stays a few KB, however many jobs the day has. It kept every job's wait for a machine, one number a job, so it grew all day (116 KB by midday on a busy day), and each change of a job's cost rewrites it whole: about 9 rewrites a second took the 1,000 write units a second DynamoDB gives one item, writes were throttled, and so, it seems, were reads of the jobs DynamoDB keeps on the same partition. At 400 KB, DynamoDB would have refused the record. It now keeps how many jobs waited about so long, in steps of 10%, and the fastest and slowest wait: the median wait a dashboard and `superci status` show is within 5% of the exact one, and the fastest and slowest are exact. A day's record written before is rewritten this way when a job's cost next changes it.
+
 ## 0.27.0 — 2026-12-21
 
 SuperCI for Windows and Linux, a new dashboard with Usage and search, a one-window Mac app

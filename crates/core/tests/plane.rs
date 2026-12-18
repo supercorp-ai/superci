@@ -12524,7 +12524,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended,
         a_job_begun_and_then_ended_on_another_jobs_runner_notes_which_machine_ran_it,
         a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more,
-        a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued
+        a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued,
+        a_busy_days_record_stays_small_and_says_its_median_wait_within_five_percent,
+        an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
@@ -13494,4 +13496,60 @@ fn a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_take
     block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&on(8)))));
     assert_eq!((job(&store, 9)["state"].as_str(), job(&store, 9)["machine_id"].is_string()), (Some("running"), true), "{}", job(&store, 9));
     assert_eq!((started.borrow().len(), job(&store, 8)["state"].as_str()), (before, Some("done")), "{}", job(&store, 8));
+}
+
+/// A day's record keeps its jobs' waits as steps of 10%: a busy day's stays a few KB, where one number a job made it
+/// grow past 100 KB (and each change of a job's cost rewrites it whole); its median is within 5% of the waits', and
+/// its fastest and slowest are exact.
+#[test]
+fn a_busy_days_record_stays_small_and_says_its_median_wait_within_five_percent() {
+    use superci_core::plane::{Day, Hour};
+    let mut d = Day { hours: vec![Hour::default(); 24], ..Default::default() };
+    let mut all = vec![];
+    // 20,000 jobs over the day: most waited 15 to 20 s, one in ten anything up to 20 minutes.
+    let mut x = 7u64;
+    for i in 0..20_000u64 {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let wait = if i % 10 == 0 { (x >> 33) % 1_200_000 } else { 15_000 + (x >> 33) % 5_000 };
+        let mut h = Hour { jobs: 1, ran: 1, ..Default::default() };
+        h.wait(wait);
+        d.hours[(i % 24) as usize].add(&h);
+        all.push(wait);
+    }
+    all.sort_unstable();
+    let kept = serde_json::to_string(&d).unwrap().len();
+    let listed = serde_json::json!({ "hours": [{ "waits": all }] }).to_string().len();
+    assert!(kept < 10_000 && listed > 100_000, "{kept} {listed}");
+    let mut day = Hour::default();
+    d.hours.iter().for_each(|h| day.add(h));
+    let (median, exact) = (day.wait_median_ms().unwrap() as f64, all[all.len() / 2] as f64);
+    assert!((median - exact).abs() <= exact * 0.05, "{median} {exact}");
+    assert_eq!((day.jobs, day.wait_fastest_ms, day.wait_slowest_ms), (20_000, all.first().copied(), all.last().copied()));
+}
+
+/// A day's record an older control plane wrote, with every job's wait listed, is rewritten as steps when a job's
+/// cost next changes it: no wait lost, and the record shrinks.
+#[test]
+fn an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written() {
+    let p = Settled::new(|c| { (c.aws_own, c.aws_own_creds) = own_aws(); });
+    p.mem.0.borrow_mut().insert("indexed".into(), "1".into());
+    let run = |r: Request| block_on(p.plane().handle(r));
+    run(labelled("queued", 7, "acme/app", None, "superci"));
+    let n = job(&p.mem, 7)["at_ms"].as_u64().unwrap() / 86_400_000;
+    let other = (job(&p.mem, 7)["at_ms"].as_u64().unwrap() % 86_400_000 / 3_600_000 + 12) % 24;
+    let mut hours = vec![serde_json::json!({}); 24];
+    hours[other as usize] = serde_json::json!({ "jobs": 3000, "ran": 3000, "waits": (0..3000u64).map(|i| 15_000 + i).collect::<Vec<_>>() });
+    let before = serde_json::json!({ "hours": hours, "spend": { "aws": 1.0 } }).to_string();
+    p.mem.0.borrow_mut().insert(superci_core::plane::day_key(n), before.clone());
+    let runner = format!("superci-{PLANE_ID}-7");
+    run(labelled("in_progress", 7, "acme/app", Some(&runner), "superci"));
+    p.later(3_600_000);
+    run(labelled("completed", 7, "acme/app", Some(&runner), "superci"));
+    assert!(job(&p.mem, 7)["counted_usd"].as_f64().is_some_and(|c| c > 0.0), "{}", job(&p.mem, 7));
+    let after = p.mem.0.borrow()[&superci_core::plane::day_key(n)].clone();
+    let day: superci_core::plane::Day = serde_json::from_str(&after).unwrap();
+    let h = &day.hours[other as usize];
+    assert!(!after.contains("\"waits\"") && after.len() * 5 < before.len(), "{} {}", after.len(), before.len());
+    assert_eq!((h.jobs, h.wait_steps.values().sum::<u64>(), h.wait_fastest_ms, h.wait_slowest_ms), (3000, 3000, Some(15_000), Some(17_999)));
+    assert!(h.wait_median_ms().is_some_and(|m| m.abs_diff(16_500) <= 825), "{h:?}");
 }
