@@ -1712,6 +1712,11 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     let folder = temp("roomless");
     let free = temp("roomless-free").join("free");
     std::fs::write(&free, "5").unwrap();
+    // (A disk of the image before, made and bootable, that no job boots: it goes before the new one is tried, as its
+    // room is what the new one needs; one a running job boots stays.)
+    for d in ["disks/older.ext4", "disks/running.ext4"] { std::fs::create_dir_all(folder.join("disks")).unwrap(); std::fs::write(folder.join(d), "x").unwrap() }
+    for d in ["disks/older.ext4.kernel", "disks/running.ext4.kernel", "jobs/a"] { std::fs::create_dir_all(folder.join(d)).unwrap() }
+    std::fs::write(folder.join("jobs/a/job.json"), serde_json::json!({ "disk": folder.join("disks/running.ext4") }).to_string()).unwrap();
     let (reg, kit) = (registry(images(), None, ""), saying_kit("build: /dev/vda made"));
     // (Its builder VM a second long: its step is seen by its control plane meanwhile.)
     let ch = kit.join("cloud-hypervisor");
@@ -1720,9 +1725,12 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
         &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", free.to_str().unwrap()), ("SUPERCI_HOST_KVM", free.to_str().unwrap())]);
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
     assert!(line_with(&rx, "The job image's disk was not made").contains("5 GB is free here. Free some room"));
+    assert!(!folder.join("disks/older.ext4").exists() && !folder.join("disks/older.ext4.kernel").exists() && folder.join("disks/running.ext4").exists() && folder.join("disks/running.ext4.kernel").exists());
     // (No more room than then: not tried again; its control plane told why it takes no jobs.)
     let told = (0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No jobs: ")) });
     assert!(told && !rx.try_iter().any(|l| l.contains("Making the job image's disk")));
+    // (Its people told, too, that its disk takes no further job: 5 GB free, a job's 1 GB and 10 kept.)
+    assert!(served.store.under("host:").iter().any(|(_, h)| h.to_string().contains("No further jobs: a job's disk is 1 GB, with 10 GB kept free; 5 GB is free here. Free some room, or lower --disk-gb.")));
     std::fs::write(&free, "50").unwrap();
     line_with(&rx, "Making the job image's disk");
     let host = || served.store.under("host:").iter().map(|(_, h)| h.to_string()).collect::<String>();

@@ -6757,6 +6757,50 @@ fn every_job_that_ends_leaves_a_record_of_where_its_time_went() {
     assert_eq!((log["record"].is_null(), log["moved"].is_null()), (true, true), "{log}");
 }
 
+/// Auto prices a busy computer: its room taken by a job makes the job's run's next one (usually queued a minute after
+/// it) wait until it ends there, each minute at the queue's price. With room for both, it is free again.
+#[test]
+fn auto_counts_what_a_computers_room_costs_the_runs_next_jobs() {
+    use superci_core::plane::Pool;
+    let (store, http, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    config.records.accounts.push(superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None });
+    config.records.runners.push(superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false });
+    config.routing.order = vec![Pool::of("office"), Pool::of("cloudflare")];
+    config.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), placement: Some("auto".into()), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let now = 1_790_000_000_000u64;
+    let host = |jobs: u32| serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "box", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.25.3" },
+        "key_hash": "x", "by": "octocat", "joined_ms": now - 86_400_000, "last_ms": now,
+        "room": { "jobs": jobs, "cpus": 2 * jobs, "memory_mb": 8192 * jobs as u64, "job_cpus": 2, "job_memory_mb": 8192, "job_disk_gb": 60 } });
+    // (Kept as the control plane writes it, for its room to be taken.)
+    let host = |jobs: u32| serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(host(jobs)).unwrap()).unwrap();
+    // build takes 3 minutes on either; test is usually queued a minute into the run, and takes 2.
+    let three = serde_json::json!({ "n": 4, "mean": 180f64.ln(), "var": 0.0, "failed": 0, "wait_ms": 0.0, "last_ms": now }).to_string();
+    for row in ["office", "cloudflare"] { store.0.borrow_mut().insert(format!("estimate:acme%2Fapp/CI/build/{row}/2"), three.clone()); }
+    store.0.borrow_mut().insert("estimateshape:acme%2Fapp/CI/".into(), serde_json::json!({ "jobs": {
+        "build": { "offset_ms": 0.0, "took_ms": 180_000.0, "n": 4, "last_ms": now }, "test": { "offset_ms": 60_000.0, "took_ms": 120_000.0, "n": 4, "last_ms": now } } }).to_string());
+    let queued = |id: u64, run: u64| {
+        let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(signed_event(serde_json::json!({ "action": "queued", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+            "workflow_job": { "id": id, "run_id": run, "run_attempt": 1, "name": "build", "workflow_name": "CI", "labels": ["superci/cpu=2"], "runner_name": null, "conclusion": null,
+                "created_at": "2026-09-21T14:13:20Z", "started_at": null, "completed_at": null, "steps": [] } }))));
+        job(&store, id)
+    };
+    // Room for one job: build there (its slower runs 3m 19s, as estimated) leaves test 2m 19s' wait, $0.12 at $0.05 a
+    // minute; Cloudflare's cent wins.
+    store.0.borrow_mut().insert("host:h1".into(), host(1));
+    let j = queued(30, 3);
+    assert_eq!(j["cloud"].as_str(), Some("cloudflare"), "{j}");
+    assert!(j["auto_note"].as_str().is_some_and(|n| n.starts_with("Auto: Cloudflare · 2 CPU") && n.contains("before office · 2 CPU (3m 00s, free, busy: $0.12 of its run's waiting)")), "{j}");
+    // Room for two: the computer, free.
+    store.0.borrow_mut().insert("host:h1".into(), host(2));
+    let j = queued(31, 4);
+    assert_eq!(j["cloud"].as_str(), Some("office"), "{j}");
+    assert!(j["auto_note"].as_str().is_some_and(|n| n.starts_with("Auto: office · 2 CPU (3m 00s, free) before Cloudflare")), "{j}");
+}
+
 /// Each job that ends teaches its estimates (its time on its row, and how its rows compare); a job's page then says
 /// what it would take on each row of its queue, and why. Shown only: where it runs still follows the order.
 #[test]
@@ -11552,6 +11596,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_runs_repository_environment_and_signing_key_are_read_as_they_are_or_said,
         a_failing_runner_that_takes_a_job_waiting_for_room_fails_it_and_its_own_job_gets_a_failing_runner_again,
         a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_job_a_machine,
+        auto_counts_what_a_computers_room_costs_the_runs_next_jobs,
         spot_pools_near_the_cheapest_in_any_region_are_asked_before_a_dearer_type_in_the_first,
         what_a_launchers_cloud_says_beside_its_answers_is_kept_once_each_and_its_status_says_the_newest_ten,
         the_newest_jobs_are_read_from_one_record_made_once_from_the_index,

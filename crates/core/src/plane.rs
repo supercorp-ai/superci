@@ -3562,7 +3562,8 @@ impl<'a> ControlPlane<'a> {
         if crate::estimate::misses(self.store, &key).await.is_ok_and(|m| m.untrusted()) {
             return (places, Some("Auto: its estimates missed by more than half lately, so the order".into()), BTreeMap::new())
         }
-        let Ok(estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
+        let Ok(mut estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
+        self.busy(j, &mut estimates, minute_usd).await;
         let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
         let pace = self.pace(j).await.unwrap_or_default();
         let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
@@ -3571,6 +3572,45 @@ impl<'a> ControlPlane<'a> {
         let mut ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
         ranked.sort_by_key(|p| j.failed_at.iter().any(|f| f == row(p)));
         (ranked, why, predicted)
+    }
+
+    /// What each computer row's room is worth to `j`'s run (see `estimate::busy_minutes`): its jobs not queued yet, as its
+    /// workflow's runs usually queue them, each taken to ask what `j` asks; a computer with room for them all after `j`
+    /// costs nothing. Not read is no fault: nothing added.
+    async fn busy(&self, j: &Job, estimates: &mut [crate::estimate::Estimate], minute_usd: f64) {
+        if j.run_id == 0 || !estimates.iter().any(|e| self.config.records.provider_of(&e.row) == crate::hosts::PROVIDER) { return }
+        let Ok(coming) = self.coming(j).await else { return };
+        if coming.is_empty() { return }
+        let Some(Ok(label)) = self.config.parse(&j.label) else { return };
+        let spec = self.config.machine_for(&label);
+        let now = self.clock.now_ms();
+        for e in estimates.iter_mut().filter(|e| self.config.records.provider_of(&e.row) == crate::hosts::PROVIDER) {
+            let (Some(ends), Ok(mut hosts)) = (crate::estimate::ends_ms(e), crate::hosts::of_runner(self.store, &e.row).await) else { continue };
+            // (Its own room first: a computer with none for it is not weighed for this.)
+            if !crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)) { continue }
+            e.busy_usd = minute_usd * crate::estimate::busy_minutes(ends, &coming, || crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)));
+        }
+    }
+
+    /// When the jobs of `j`'s run not queued yet are expected to be (ms from now, soonest first), by its workflow's
+    /// shape and when its run began.
+    async fn coming(&self, j: &Job) -> Result<Vec<f64>> {
+        let attempt = j.attempt.unwrap_or(0);
+        let shape = crate::estimate::shape(self.store, &j.repo, workflow_of(j)).await?;
+        if shape.jobs.is_empty() { return Ok(vec![]) }
+        let ids: Vec<String> = self.store.list(&format!("runjob:{}:{}:", j.run_id, attempt)).await?.iter()
+            .filter_map(|(k, _)| k.splitn(4, ':').nth(3).map(|id| format!("job:{id}"))).collect();
+        let jobs: Vec<Job> = self.store.get_many(&ids).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()).collect();
+        let queued: Vec<&String> = jobs.iter().map(|o| &o.name).collect();
+        // (Its run began as its first job was queued, as its shape counts: the first of SuperCI's known, or as kept once
+        // one of its jobs ended.)
+        let first = jobs.iter().chain([j]).map(|o| o.queued_ms.unwrap_or(o.at_ms)).min().unwrap_or(j.at_ms);
+        let kept = get_json::<u64>(self.store, &format!("runstart:{}:{}", j.run_id, attempt)).await?;
+        let began = kept.map_or(first, |k| k.min(first));
+        let now = self.clock.now_ms() as f64;
+        let mut at: Vec<f64> = shape.jobs.iter().filter(|(n, _)| **n != j.name && !queued.contains(n)).map(|(_, p)| began as f64 + p.offset_ms - now).filter(|a| *a > -60_000.0).collect();
+        at.sort_by(f64::total_cmp);
+        Ok(at)
     }
 
     /// What `j`'s run still waits for besides it (see `estimate::Pace`): the jobs of SuperCI's in its attempt not ended

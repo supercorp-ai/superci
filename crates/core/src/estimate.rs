@@ -189,6 +189,8 @@ pub struct Estimate {
     pub why: String,
     /// Its row's `worth`: Auto's alone, never shown.
     #[serde(skip)] pub worth: f64,
+    /// What taking a computer's room costs the run's next jobs, waiting for it (dollars, see `busy_minutes`): Auto's.
+    #[serde(skip)] pub busy_usd: f64,
 }
 
 /// What the estimate of one row is built from (read by `seen`): the job's summaries, the pairs between the rows it
@@ -274,7 +276,7 @@ fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> 
         row: r.place.row.clone(), name: r.name.clone(), cpu: r.place.cpu,
         run_ms, low_ms: timed.then(|| round_ms((mean - sd).exp())), high_ms: timed.then(|| round_ms((mean + sd).exp())),
         start_ms, usd: run_ms.and_then(|ms| r.cost.usd(ms, at_ms)), usd_per_minute: r.cost.per_minute(at_ms),
-        fits: needs_gb.map(|g| g <= r.ram_gb as f64), needs_gb, failed, sure, why, worth: r.worth,
+        fits: needs_gb.map(|g| g <= r.ram_gb as f64), needs_gb, failed, sure, why, worth: r.worth, busy_usd: 0.0,
     }
 }
 
@@ -339,13 +341,27 @@ const P80: f64 = 0.8416;
 /// Only the minutes past `pace_ms` count: its run waits that long for its other jobs anyway (the critical path's way:
 /// a job with slack gains nothing from a faster machine). None when its price or its time there is not known, or the
 /// job's memory would not fit.
+/// A computer's room is not free when the job's run needs it next: what its taking costs them (`busy_usd`) is added.
 pub fn in_all(e: &Estimate, minute_usd: f64, pace_ms: u64) -> Option<f64> {
-    let (usd, run) = (e.usd?, e.run_ms? as f64);
+    let usd = e.usd?;
     if e.fits == Some(false) { return None }
-    let p80 = e.high_ms.map_or(run, |h| run * (h as f64 / run.max(1.0)).powf(P80));
     let failed = e.failed.map_or(0.0, |(f, n)| f as f64 / n.max(1) as f64);
-    let late = (e.start_ms.unwrap_or(0) as f64 + p80 - pace_ms as f64).max(0.0);
-    Some((usd * e.worth + minute_usd * late / 60_000.0) * (1.0 + failed))
+    let late = (ends_ms(e)? - pace_ms as f64).max(0.0);
+    Some((usd * e.worth + minute_usd * late / 60_000.0 + e.busy_usd) * (1.0 + failed))
+}
+
+/// How long from now until the job would end on its row (ms): to start, then its 80th-percentile time.
+pub fn ends_ms(e: &Estimate) -> Option<f64> {
+    let run = e.run_ms? as f64;
+    let p80 = e.high_ms.map_or(run, |h| run * (h as f64 / run.max(1.0)).powf(P80));
+    Some(e.start_ms.unwrap_or(0) as f64 + p80)
+}
+
+/// The minutes a job's taking a computer's room makes its run's next jobs wait (the shadow price of a busy computer,
+/// as congestion pricing has it): each expected to be queued `coming` ms from now (soonest first) before the job would
+/// end there (`ends_ms`), for which `takes` finds no room left, waits until then. Room for them all: none.
+pub fn busy_minutes(ends_ms: f64, coming: &[f64], mut takes: impl FnMut() -> bool) -> f64 {
+    coming.iter().filter(|a| **a < ends_ms).map(|a| if takes() { 0.0 } else { (ends_ms - a.max(0.0)) / 60_000.0 }).sum()
 }
 
 /// What a job's run still waits for besides it: the longest its other jobs have left (ms), and which (none: the time
@@ -411,7 +427,8 @@ pub fn ranked(rows: &[String], estimates: &[Estimate], minute_usd: f64, pace: &P
     let said = |i: usize| {
         let e = of(&rows[i]).expect("known");
         let usd = e.usd.unwrap_or(0.0);
-        format!("{} · {} CPU ({}, {})", e.name, e.cpu, minutes(e.start_ms.unwrap_or(0) + e.run_ms.unwrap_or(0)), if usd == 0.0 { "free".into() } else { money(usd) })
+        let busy = if e.busy_usd > 0.0 { format!(", busy: {} of its run's waiting", money(e.busy_usd)) } else { String::new() };
+        format!("{} · {} CPU ({}, {}{busy})", e.name, e.cpu, minutes(e.start_ms.unwrap_or(0) + e.run_ms.unwrap_or(0)), if usd == 0.0 { "free".into() } else { money(usd) })
     };
     let (first, next) = (known[0], known[1]);
     let more = sums[next].unwrap_or(0.0) - sums[first].unwrap_or(0.0);
@@ -509,11 +526,22 @@ mod tests {
         assert_eq!((svc.usd(61_000, at), svc.per_minute(at)), (Some(v.usd(m, 61_000, at)), Some(v.usd_min(m, at))));
     }
 
+    /// Its run's next jobs, queued 1, 2 and 4 minutes from now, while the job would take 3 minutes on the computer: with
+    /// room for one more after it, the second waits a minute; the one after it ends does not count.
+    #[test]
+    fn a_busy_computers_price_is_the_waiting_it_makes_for_its_runs_next_jobs() {
+        let mut room = 1;
+        let mut takes = || if room > 0 { room -= 1; true } else { false };
+        assert_eq!(busy_minutes(180_000.0, &[60_000.0, 120_000.0, 240_000.0], &mut takes), 1.0);
+        assert_eq!(busy_minutes(180_000.0, &[-30_000.0], || false), 3.0);
+        assert_eq!(busy_minutes(180_000.0, &[], || false), 0.0);
+    }
+
     #[test]
     fn auto_weighs_money_against_minutes_at_their_price() {
         let e = |row: &str, usd: Option<f64>, run: Option<u64>, high: Option<u64>, start: Option<u64>| Estimate {
             row: row.into(), name: row.to_uppercase(), cpu: 4, run_ms: run, low_ms: None, high_ms: high, start_ms: start, usd, usd_per_minute: None,
-            fits: Some(true), needs_gb: None, failed: None, sure: Sure::Some, why: String::new(), worth: 1.0 };
+            fits: Some(true), needs_gb: None, failed: None, sure: Sure::Some, why: String::new(), worth: 1.0, busy_usd: 0.0 };
         // Free and slow, against 2 minutes sooner for 3 cents.
         let (slow, fast) = (e("github", Some(0.0), Some(300_000), None, Some(5_000)), e("blacksmith", Some(0.03), Some(180_000), None, Some(1_000)));
         assert!((in_all(&slow, 0.05, 0).unwrap() - 0.05 * 305.0 / 60.0).abs() < 1e-12);
@@ -528,6 +556,14 @@ mod tests {
         let spread = e("x", Some(0.0), Some(60_000), Some(120_000), None);
         assert!((in_all(&spread, 1.0, 0).unwrap() - 2f64.powf(P80)).abs() < 1e-9);
         let failing = Estimate { failed: Some((1, 4)), ..e("x", Some(0.1), Some(60_000), None, None) };
+        // A busy computer: free, but its room taken makes the run's next job wait; its price counts, and is said.
+        // (Idle, it comes first; busy, after GitHub's slower free machine.)
+        let mac = |busy: f64| Estimate { busy_usd: busy, ..e("mac", Some(0.0), Some(180_000), None, None) };
+        assert!((in_all(&mac(0.25), 0.05, 0).unwrap() - (0.15 + 0.25)).abs() < 1e-12);
+        assert_eq!(ranked(&rows, &[slow.clone(), fast.clone(), mac(0.0)], 0.05, &Pace::default()).0, [2, 1, 0]);
+        assert_eq!(ranked(&rows, &[slow.clone(), fast.clone(), mac(0.25)], 0.05, &Pace::default()).0, [1, 0, 2]);
+        let (order, why) = ranked(&rows, &[slow.clone(), fast.clone(), mac(0.01)], 0.05, &Pace::default());
+        assert_eq!((order, why.as_deref()), (vec![2, 1, 0], Some("Auto: MAC · 4 CPU (3m 00s, free, busy: $0.01 of its run's waiting) before BLACKSMITH · 4 CPU (3m 01s, $0.03), $0.02 more in all at $0.05 a minute")));
         assert!((in_all(&failing, 0.0, 0).unwrap() - 0.125).abs() < 1e-12);
         // Unknown: no price, no time, or memory that would not fit; with fewer than two known, the order as it is.
         assert_eq!(in_all(&e("x", None, Some(1), None, None), 1.0, 0), None);
