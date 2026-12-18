@@ -4712,7 +4712,7 @@ window.addEventListener('resize',function(){superciSegs()});
 function frag(){var q=location.search;return '/'+(q?q+'&fragment=1':'?fragment=1')+(nav?'&went=1':'')}
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false;
-function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if(h===shown||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
+function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=fresh?'<i class="dot"></i><span><strong>A new dashboard is running.</strong> Open the link it printed in your terminal. This is what the last one showed at '+at+'.</span>':'<span class="mini-spin"></span><span><strong>The dashboard stopped.</strong> This is what it showed at '+at+'. Run <code>superci dashboard</code> again.</span>'}
 function load(){var n=++loads;fetch(frag(),{credentials:'same-origin'}).then(function(r){if(r.status===403&&shown){document.body.classList.remove('busy');stale(true);return null}return r.text().then(function(t){if(!t.trim())throw new Error('cut off');return t})}).then(function(h){if(h!=null&&n===loads){var sb=document.getElementById('stale-bar');if(sb)sb.remove();document.body.classList.remove('stale');lastAt=Date.now();shownAt=location.pathname+location.search+location.hash;show(h)}}).catch(function(){document.body.classList.remove('busy');clearTimeout(timer);if(!shown){main.innerHTML='<div class="empty">The dashboard stopped. Run <code>superci dashboard</code> again.</div>'}else stale(false);timer=setTimeout(load,4000)})}
@@ -5037,7 +5037,10 @@ mark();load()})();</script>"#;
             let title = section_title(section);
             // (Settings keeps what is this computer's own meanwhile: the workspace's id, signing out, removing it.)
             if section == "settings" {
-                let local = self.settings_page(None).replacen(r#"<div class="cards">"#, &format!(r#"<div class="cards">{}"#, refused.as_deref().unwrap_or_default()), 1);
+                // (Why, above whichever tab is open: after the tabs.)
+                let local = self.settings_page(None);
+                let at = local.find(r#"<nav class="set-tabs""#).and_then(|n| local[n..].find("</nav>").map(|e| n + e + 6)).unwrap_or(0);
+                let local = format!("{}{}{}", &local[..at], refused.as_deref().unwrap_or_default(), &local[at..]);
                 return format!(r#"<div data-refresh="{}"></div>{local}"#, if refused.is_some() { 5 } else { 2 });
             }
             if let Some(card) = refused {
@@ -5078,7 +5081,9 @@ mark();load()})();</script>"#;
             "providers" => (format!("{}{}", self.providers_page(current), if current.is_some_and(|v| v.clouds().iter().any(|c| c == "aws")) { String::new() } else { self.aws_account_section_for(current) }), self.modal_pending.is_some()),
             "provider" => (self.provider_page(current), false),
             _ if self.modal_pending.is_some() && current.is_none() => (self.overview_page(current).0, true),
-            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1><span class="pick-end">{}</span></div><div class="cards list-page">{}</div>"#, list_period("jobs", &self.list_shown.0), with_tabs(&self.listed_card("jobs", current), false)), false),
+            // (Above the list: when the account's spot limit sent the last day's jobs to on-demand machines.)
+            "jobs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1><span class="pick-end">{}</span></div>{}<div class="cards list-page">{}</div>"#, list_period("jobs", &self.list_shown.0),
+                current.map(|v| spot_limit_notice(&v.jobs())).unwrap_or_default(), with_tabs(&self.listed_card("jobs", current), false)), false),
             "job" => (self.job_page(current), false),
             "run" => (self.run_page(current), false),
             "usage" => (match current { Some(v) => usage_view::usage_page(v, &usage_shown(), &lock(&USAGE_BY).clone()), None => self.overview_page(current).0 }, false),
@@ -5529,10 +5534,16 @@ impl Dashboard {
     /// opening its own page; a new one connected from a dialog.
     fn providers_page(&self, v: Option<&PlaneView>) -> String {
         let connect = self.add_runners_page(v);
-        let Some(v) = v.filter(|v| !v.clouds().is_empty()) else { return connect };
+        // (No control plane yet: that page says so, with its step.)
+        let Some(v) = v else { return connect };
         let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on a runner service's machines</small></span>{close}</div>{picks}</div></dialog>"#);
+        // (None connected yet: the page as it will be, empty, Connect provider its one step.)
+        if v.clouds().is_empty() {
+            return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="cards"><section class="card">{}</section></div>{dialog}"#,
+                superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, or a runner service. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
+        }
         let _ = (|word: &str| self.provider_card(v, word), service_card);
         // One row a runner, in the order: its account under its name, its machine (as its latest job had it), its
         // slots in use, the queues it is in, its jobs in a day and how it stands; its account's page an arrow away.
@@ -6206,8 +6217,7 @@ jobs:
         let (title, sub) = job_names(&j);
         let (kind, word) = job_ended(&j);
         let going = ["launching", "launched", "running", "waiting"].contains(&j["state"].as_str().unwrap_or_default());
-        let (runner_logo, runner) = runner_text(&j);
-        let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div class="limit"><span class="limit-text"><strong>{label}</strong></span><span class="limit-do">{value}</span></div>"#) };
+        let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div><dt>{label}</dt><dd>{value}</dd></div>"#) };
         let link = job_link(&j);
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
             else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
@@ -6222,21 +6232,19 @@ jobs:
         let jobs: Vec<serde_json::Value> = v.jobs().iter().map(|x| with_hosts(v, x)).collect();
         let run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
         let run = run.map(|r| { let n = r["jobs"].as_u64().unwrap_or(1); format!(r#"<a href="{}">{}</a><span class="faint">{n} {}</span>"#, esc(&run_page_link(&r)), esc(&run_names(&r).0), if n == 1 { "job" } else { "jobs" }) }).unwrap_or_default();
+        // (What the header and strip do not say: its run, its queue's refusal, how an AWS machine was bought and where, its Docker
+        // images. In Routing & timing.)
         let facts = [
-            row("Status", format!(r#"<span class="jt-state {kind}"><i></i>{word}</span>"#)),
             row("Run", run),
             // Its queue, and why it refused the job when it did (its runner failed it before any step).
             row("Queue", queue_said(&j)),
-            // An AWS machine: what it is, how it was bought (spot, or on-demand and why), and where it ran.
             match aws_machine(&j) {
-                Some((machine, market, place)) => [row("Machine", format!("{}<span>{}</span>", logo("aws", 16), esc(&machine))), row("Spot or on-demand", esc(&market)), row("Region", esc(&place))].concat(),
-                None => row("Runner", if runner.is_empty() { String::new() } else { format!("{}<span>{}</span>", logo(&runner_logo, 16), esc(&runner)) }),
+                Some((machine, market, place)) => [row("Machine", esc(&machine)), row("Spot or on-demand", esc(&market)), row("Region", esc(&place))].concat(),
+                None => String::new(),
             },
-            row("Time", duration(&j)),
-            row("Cost", job_cost(&j).filter(|c| *c > 0.0).map(|c| cost_text(&j, c)).unwrap_or_default()),
-            row("Queued", ago(j["at_ms"].as_u64().unwrap_or_default())),
             row("Docker images", images_said(&j).map(|s| esc(&s)).unwrap_or_default()),
         ].concat();
+        let facts = if facts.is_empty() { String::new() } else { format!(r#"<dl class="job-facts">{facts}</dl>"#) };
         let lines = job_start_lines(&j);
         let start = lines.iter().enumerate().map(|(i, l)| { let l = l.trim(); let l = if i == 0 { l.strip_prefix("Its start: ").or_else(|| l.strip_prefix("Its start, so far:")).unwrap_or(l) } else { l }; l.to_string() })
             .filter(|l| !l.is_empty()).map(|l| format!("<li>{}</li>", esc(&l))).collect::<String>();
@@ -6264,9 +6272,8 @@ jobs:
             if cloud.is_empty() { r#"<span class="faint">No machine yet</span>"#.to_string() } else { format!(r#"<span class="strong">{}{}</span>"#, logo(&cloud, 16), esc(&prov)) },
             if machine.is_empty() { String::new() } else { format!(r#"<span>{}{}</span>"#, ico("Cpu", false), esc(&machine)) },
             span(wait), ran.map(span).unwrap_or_else(|| "—".into()), job_cost(&j).map(usd_fine).unwrap_or_else(|| "—".into()), ico("FlowArrow", false));
-        let _ = &facts;
         let start = start.replace(r#"<section class="card">"#, r#"<section class="card job-start">"#);
-        let details = format!(r#"{}{start}"#, runs_view::preview(&j));
+        let details = format!(r#"{}{facts}{start}"#, runs_view::preview(&j));
         // Where it went beside the others it could have: each row's estimate now, the one it ran on first (filled
         // in by the page as its log is read; see `superciEstimates`).
         let ran_row = if cloud == "aws" && j["on_demand"] == true { AWS_ON_DEMAND.to_string() } else { cloud.clone() };
@@ -6287,7 +6294,9 @@ jobs:
         };
         let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) };
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
-        let siblings: Vec<&serde_json::Value> = its_run.as_ref().map(|r| jobs.iter().filter(|x| x["repo"] == r["repo"] && x["run_id"] == r["id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&x["job_id"]))).collect()).unwrap_or_default();
+        // (Of its own GitLab connection: another's project may have the same path, run and job ids.)
+        let same_host = |x: &serde_json::Value| x["gitlab"].as_str().unwrap_or_default() == j["gitlab"].as_str().unwrap_or_default();
+        let siblings: Vec<&serde_json::Value> = its_run.as_ref().map(|r| jobs.iter().filter(|x| same_host(x) && x["repo"] == r["repo"] && x["run_id"] == r["id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&x["job_id"]))).collect()).unwrap_or_default();
         let switch = if siblings.len() < 2 { String::new() } else {
             let rows = siblings.iter().map(|x| format!(r#"<a href="{}"{}>{}<span>{}</span></a>"#, esc(&job_page_link(x)), if x["job_id"] == j["job_id"] { r#" aria-current="true""# } else { "" }, runs_view::state_icon(job_ended(x).0), esc(&job_names(x).0))).collect::<String>();
             format!(r#"<details class="menu lt-menu job-switch"><summary class="button secondary sm">{}Switch job</summary><div class="menu-pop">{rows}</div></details>"#, ico("ArrowsLeftRight", false))
@@ -6759,15 +6768,20 @@ jobs:
             format!(r#"<div class="pick act{class}">{}<span class="pick-main"><strong>{}</strong><small>{sub}</small></span><span class="pick-end">{end}</span></div>"#, logo(provider(v), 36), esc(&place))
         };
         let mut dialogs = String::new();
-        // (On Deployments, the one in use heads the list, with its version: every deployment is on that page.)
-        let in_use = row(" current", v, format!(r#"{}<span class="mono faint">{}</span>"#, pill("accent", "In use"), esc(&v.version_name())));
 
         // In use.
         let updating_used = updating.as_ref().is_some_and(|u| u.plane == v.plane.plane_id() && !matches!(u.result, Some(Ok(_))));
         let state = if !v.online { pill("bad", "not answering") } else if v.outdated() || updating_used { update(used, v) } else { format!(r#"<span class="mono faint">{}</span>"#, esc(&v.version_name())) };
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="leave" onclick="if(event.target===this)this.close()"><form method="post" action="/plane/leave" class="dlg-body" onsubmit="var b=this.querySelector('.danger');b.disabled=true;b.textContent='Stopping…'"><div class="dlg-head"><span class="logo warn-mark">{ICON_ALERT}</span><span><strong>Stop using SuperCI?</strong><small>For good, from every provider</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><ul class="checks stays"><li>–<span>GitHub's App is uninstalled and GitLab's projects stop sending jobs here (their webhooks and SuperCI's runners are removed).</span></li><li>–<span>Every control plane is deleted, with its history, and the launchers and AWS roles made for them.</span></li><li>–<span>Jobs with <code>runs-on: superci</code> then wait for a runner: change them back first.</span></li></ul><label class="field"><span>Type <code>superci</code> to confirm</span><input type="text" name="confirm" autocomplete="off" required pattern="superci"></label><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button danger sm">Stop using SuperCI</button></div></form></dialog>"#));
-        let state = if matches!(v.plane, Plane::Seen { .. }) { signin_button(v.plane.cloud(), &format!("Sign in with {}", provider_name(v.plane.cloud())), false) } else { state };
+        // (Its cloud not signed in to here, or only seen: its sign-in, in place of its state.)
+        let state = if matches!(v.plane, Plane::Seen { .. }) || !self.signed_in_at(&v.plane) { signin_button(v.plane.cloud(), &format!("Sign in with {}", provider_name(v.plane.cloud())), false) } else { state };
         let leave = if signed_in(v) { menu(&[("Stop using SuperCI…", "leave".to_string())]) } else { String::new() };
+        // (On Deployments, the one in use heads the list: how it stands, as its head says (not answering, a sign-in
+        // to make, its update), then In use and its version.)
+        let in_use = {
+            let plain = v.online && self.signed_in_at(&v.plane) && !v.outdated() && !updating_used && !matches!(v.plane, Plane::Seen { .. });
+            row(" current", v, format!(r#"{}{}<span class="mono faint">{}</span>"#, if plain { String::new() } else { state.clone() }, pill("accent", "In use"), esc(&v.version_name())))
+        };
         // The one in use, as the page's head: the CI's name, where it runs and its address, how it stands.
         let hero = {
             let place = match &v.plane { Plane::Aws { account_id, region, .. } => format!("AWS · {account_id} · {}", superci_core::page::region_said(region, "\u{1}").split('\u{1}').next().unwrap_or(region)), _ => v.plane.place() };
@@ -6825,6 +6839,11 @@ jobs:
             };
             (d.cloud, format!(r#"<div class="pick act">{}<span><strong>Setting up in {}</strong><small>{} · {sub}</small></span><span class="pick-end">{end}</span></div>"#, logo(d.cloud, 36), provider_name(d.cloud), esc(&d.place)))
         });
+        // (On the main page: a deploy going on, or stopped, as one line with a button to Deployments, where its row is.)
+        let deploy_note = lock(&self.deploying).as_ref().filter(|d| !matches!(d.result, Some(Ok(_)))).map(|d| {
+            let said = match &d.result { None => format!("Setting up in {}: {}", provider_name(d.cloud), d.steps.get(d.at).copied().unwrap_or("Finishing")), _ => format!("Setting up in {} stopped: {}", provider_name(d.cloud), d.result.as_ref().and_then(|r| r.as_ref().err()).map(String::as_str).unwrap_or_default()) };
+            format!(r#"<div class="notice{}">{}<span>{}</span><a class="button secondary sm" href="/?p=planes&inspect=deployments">View</a></div>"#, if d.result.is_some() { " warn" } else { "" }, if d.result.is_none() { r#"<span class="mini-spin"></span>"#.to_string() } else { superci_core::icons::icon("WarningCircle", true) }, esc(&said))
+        }).unwrap_or_default();
         let listed: Vec<Plane> = views.iter().map(|v| v.plane.clone()).collect();
         // (Not signed in, and a control plane there is listed already (with its own sign-in): no second row.)
         let signed = |cloud: &str| match cloud { "cloudflare" => self.cf.is_some(), "aws" => self.aws.is_some(), _ => self.modal.is_some() };
@@ -6893,11 +6912,12 @@ jobs:
         let operations = [
             op("Waiting for runners", if waiting == 0 { "No job waiting".to_string() } else { format!("{waiting} {} waiting for capacity", if waiting == 1 { "job" } else { "jobs" }) }, format!(r#"<a class="button secondary sm" href="/?p=jobs&filter=status:waiting">View queue{}</a>"#, ph("ArrowRight"))),
             op("Version", format!("SuperCI {version} · {}", if restarting { format!("Restarting with {latest}") } else if behind { format!("{latest} is out") } else { "Current".to_string() }), format!(r#"<a class="button secondary sm" href="/?p=changes">Changelog{}</a>"#, ph("ArrowRight"))),
-            op("Permissions", perm_said.to_string(), format!(r#"<a class="button secondary sm" href="/?p=planes&inspect=permissions">{}Review</a>"#, ph("ShieldCheck"))),
+            // (Nothing connected that asks for any: no row.)
+            if perms.is_empty() { String::new() } else { op("Permissions", perm_said.to_string(), format!(r#"<a class="button secondary sm" href="/?p=planes&inspect=permissions">{}Review</a>"#, ph("ShieldCheck"))) },
             op("Deployments", format!("{planes_n} {} in this workspace", if planes_n == 1 { "deployment" } else { "deployments" }), r#"<a class="button secondary sm" href="/?p=planes&inspect=deployments">Manage</a>"#.to_string()),
         ].concat();
         let bar = format!(r#"<div class="bar"><h1 class="page-title">Control plane</h1><span class="pick-end"><a class="button primary sm" href="/?p=planes&inspect=deployments">{}Move control plane</a></span></div>"#, ph("ArrowsLeftRight"));
-        format!(r#"{refresh}{bar}{ended}{hero}<section class="plane-sec"><h2 class="list-title">Services</h2><div class="svc-rows">{services}</div></section><section class="plane-sec"><h2 class="list-title">Operations</h2><div class="set-rows">{operations}</div></section>{dialogs}"#)
+        format!(r#"{refresh}{bar}{ended}{deploy_note}{hero}<section class="plane-sec"><h2 class="list-title">Services</h2><div class="svc-rows">{services}</div></section><section class="plane-sec"><h2 class="list-title">Operations</h2><div class="set-rows">{operations}</div></section>{dialogs}"#)
     }
 
     /// Move here's confirmation: what comes along, what needs a sign-in first, what stays; then Move.
@@ -7142,8 +7162,10 @@ fn agent_prompt_dialog(v: &PlaneView, gh: bool, gl: bool) -> String {
         if gh { format!(r#" data-gh="{}""#, esc(&gh_text)) } else { String::new() }, if gl { format!(r#" data-gl="{}""#, esc(&gl_text)) } else { String::new() }, esc(label), esc(what))).collect::<String>();
     let agents = crate::agents::ICONS.iter().map(|(name, icon)| format!(r#"<span><img src="{icon}" alt=""><small>{name}</small></span>"#)).collect::<String>();
     let host = if gh { "gh" } else { "gl" };
+    // (Both code hosts connected: which one's workflows, a switch above the prompts; the prompt follows it.)
+    let hosts = if gh && gl { r#"<nav class="seg prompt-hosts" role="radiogroup" aria-label="Code host"><label><input type="radio" name="prompt-host" id="use-gh" value="gh" checked><span>GitHub Actions</span></label><label><input type="radio" name="prompt-host" id="use-gl" value="gl"><span>GitLab CI</span></label></nav>"# } else { "" };
     format!(r#"<dialog class="report-modal prompt-modal" id="agent-prompt" data-host="{host}" aria-label="Switch workflows" onclick="if(event.target===this)this.close()"><button type="button" class="prompt-modal-close" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button><div class="improve-content">
-<section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Choose a prompt</h2></div><fieldset class="prompt-modal-choices"><legend class="sr-only">Prompt</legend>{choices}</fieldset></section>
+<section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Choose a prompt</h2></div>{hosts}<fieldset class="prompt-modal-choices"><legend class="sr-only">Prompt</legend>{choices}</fieldset></section>
 <section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>2</span><h2>Copy prompt</h2></div><div class="prompt-modal-copy-card"><div class="prompt-modal-preview improve-prompt" data-preview></div><button type="button" class="prompt-modal-copy" data-copy><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="3" width="10" height="10" rx="2"/><path d="M13 13v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2"/></svg><span>Copy prompt</span></button><p class="prompt-copy-error" role="alert" hidden></p></div></section>
 <section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>3</span><h2>Open your coding agent</h2></div><p class="prompt-modal-instruction">Start a new task in the repository, paste the prompt, and send.</p><div class="prompt-modal-agents">{agents}</div></section>
 </div></dialog>"#)
@@ -7579,7 +7601,7 @@ d.superciText=c.dataset[host];pv.innerHTML='';d.superciText.split(/(`[^`\n]+`)/)
 d.querySelectorAll('.prompt-modal-choice').forEach(function(r){r.classList.toggle('is-selected',r.querySelector('input').checked)});
 cp.classList.remove('is-copied');cp.querySelector('svg').outerHTML=SUPERCI_COPY;cp.querySelector('span').textContent='Copy prompt';d.querySelector('.prompt-copy-error').hidden=true}
 var SUPERCI_COPY='<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="3" width="10" height="10" rx="2"/><path d="M13 13v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2"/></svg>';
-document.addEventListener('change',function(e){if(e.target.name==='superci-prompt')superciPromptUpdate(e.target.closest('dialog'))});
+document.addEventListener('change',function(e){if(e.target.name==='superci-prompt'||e.target.name==='prompt-host')superciPromptUpdate(e.target.closest('dialog'))});
 function superciWhere(f){var own=f.querySelector('input[type=radio][value=own]'),box=f.querySelector('[data-own]'),i=box.querySelector('input'),on=own.checked;f.querySelectorAll('.prompt-modal-choice').forEach(function(r){r.classList.toggle('is-selected',r.querySelector('input').checked)});box.hidden=!on;i.required=on;if(!on)i.value='';if(f.hasAttribute('data-gitlab')){var u=on?i.value.trim().replace(/\/+$/,''):'https://gitlab.com';f.querySelector('input[name=url]').value=u;var m=f.querySelector('[data-make]');m.href=(u||'https://gitlab.com')+m.dataset.path}}
 document.addEventListener('change',function(e){var t=e.target;if(t.type==='radio'&&(t.name==='gh-where'||t.name==='gl-where')){superciWhere(t.form);if(t.value==='own'&&t.checked)t.form.querySelector('[data-own] input').focus()}});
 document.addEventListener('input',function(e){if(e.target.name==='own_url')superciWhere(e.target.form)});
@@ -8181,7 +8203,18 @@ pub(crate) struct AsQueue { head: String, note: String, own: Option<superci_core
 /// there; one taken out is listed below the order with a way to put it back.
 fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option<&aws::Look>, as_queue: Option<AsQueue>) -> String {
     // (Another queue's card: its own runners, as the default's rows show them.)
-    if let Some(AsQueue { head, note, own: Some(q) }) = &as_queue { return own_queue_card(v, look, q, head, note, true) }
+    // (Its rows' gears open each runner's settings: the same dialogs as the default's, drawn with them.)
+    if let Some(AsQueue { head, note, own: Some(q) }) = &as_queue {
+        let all = pools_card(v, quotas, look, None);
+        let mut dialogs = String::new();
+        let mut rest = all.as_str();
+        while let Some(at) = rest.find(r#"<dialog class="dlg" id="pool-"#) {
+            let end = rest[at..].find("</dialog>").map(|e| at + e + 9).unwrap_or(rest.len());
+            dialogs.push_str(&rest[at..end]);
+            rest = &rest[end..];
+        }
+        return format!("{}{dialogs}", own_queue_card(v, look, q, head, note, true))
+    }
     let as_queue = as_queue.map(|a| (a.head, a.note));
     let order = v.order();
     let jobs = v.jobs();
@@ -8335,15 +8368,13 @@ fn brand_logo(size: u32) -> String {
     format!(r#"<span class="logo" style="width:{size}px;height:{size}px;background:color-mix(in srgb,var(--ink) 10%,var(--card))">{}</span>"#, MARK.replacen(r#"class="mark""#, &format!(r#"width="{0}" height="{0}""#, size * 58 / 100), 1))
 }
 
-/// What the CI may spend on machines in a month: all its providers together, and a cloud account with several
-/// providers (AWS: its spot and on-demand machines together). A provider's own budget is in its settings. Each is a
-/// row with what was spent this month and its limit, changed in its own dialog.
 /// A job's queue on its page, with why it did not take the job when it did not (empty: no queue kept for it).
 fn queue_said(j: &serde_json::Value) -> String {
     let Some(q) = j["queue"].as_str().filter(|q| !q.is_empty()) else { return String::new() };
     let why = j["refused"].as_str().map(|why| format!(r#"<span class="faint">did not take it: {}</span>"#, esc(why))).unwrap_or_default();
     format!(r#"<a href="/?p=queue&name={0}">{0}</a>{why}"#, esc(q))
 }
+
 
 /// The settings' change the machine dialog makes once queues are kept: the default queue's machine (none before).
 fn default_machine_change(status: &serde_json::Value, spec: &Spec) -> Option<(serde_json::Value, serde_json::Value)> {
@@ -9048,7 +9079,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     }
     let jobs_spark = spark(&hours.iter().enumerate().map(|(i, (ok, bad))| (*ok as f64, *bad as f64, format!("{}: {ok} ran{}", hour_name(i), if *bad > 0 { format!(", {bad} did not") } else { String::new() }))).collect::<Vec<_>>());
     let jobs_kpi = kpi(day.len().to_string(), if day.len() == 1 { "Job" } else { "Jobs" }, jobs_spark,
-        if failed.is_empty() { format!("{ran} ran") } else { format!(r#"{ran} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, failed.len()) });
+        if failed.is_empty() { format!("{ran} ran") } else { format!(r#"{ran} ran<span class="sep">·</span><span class="bad-text">{} didn't start</span>"#, failed.len()) });
     // The wait, hour by hour: each hour's median.
     let mut per_hour: Vec<Vec<u64>> = vec![vec![]; 24];
     for j in &day { if let (Some(st), Some(at)) = (j["started_ms"].as_u64(), j["at_ms"].as_u64()) { per_hour[slot(j)].push(st.saturating_sub(at)) } }
@@ -9115,7 +9146,8 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
             counts.sort_by(|a, b| b.1.cmp(&a.1));
             let mut rows: String = counts.iter().map(|(name, n)| format!(r#"<span class="where-row"><span>{}</span><b>{n}</b></span>"#, esc(name))).collect();
             if never > 0 { rows.push_str(&format!(r#"<span class="where-row faint"><span>Didn't start</span><b>{never}</b></span>"#)) }
-            let pop = format!(r#"<span class="menu-note">Jobs by provider · the latest {} loaded</span>{rows}"#, of.len());
+            // (None loaded, as from a count alone: no panel to open.)
+            let pop = if of.is_empty() { String::new() } else { format!(r#"<span class="menu-note">Jobs by provider · the latest {} loaded</span>{rows}"#, of.len()) };
             (head, figures.replace("<!--where-->", &pop), String::new())
         }
         None => (r#"<h2>Jobs</h2><span class="card-sub">Last 24 hours</span>"#.to_string(), figures, split),
@@ -9213,12 +9245,12 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     // Jobs: those that ran and those that did not.
     let jobs_spark = spark((0..count).map(|i| (s(i, "ran"), s(i, "not_ran"), format!("{}: {} ran{}", step_name(i), s(i, "ran"), if s(i, "not_ran") > 0.0 { format!(", {} did not", s(i, "not_ran")) } else { String::new() }))).collect());
     let jobs_kpi = kpi(n("jobs").to_string(), if n("jobs") == 1 { "Job" } else { "Jobs" }, jobs_spark,
-        if n("jobs") == 0 { format!("No jobs in the last {}", match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} did not</span>"#, n("ran"), n("not_ran")) });
+        if n("jobs") == 0 { format!("No jobs in the last {}", match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" }) } else if n("not_ran") == 0 { format!("{} ran", n("ran")) } else { format!(r#"{} ran<span class="sep">·</span><span class="bad-text">{} didn't start</span>"#, n("ran"), n("not_ran")) });
     // Runs, from a control plane that counts them (0.19.6 and newer): their number, with their jobs beside it.
     let jobs_kpi = if u["runs"].is_u64() && n("runs") > 0 {
         let runs_spark = spark((0..count).map(|i| (s(i, "runs"), 0.0, format!("{}: {} {}", step_name(i), s(i, "runs"), if s(i, "runs") == 1.0 { "run" } else { "runs" }))).collect());
         let pill = format!(r#"<details class="menu jobs-pill"><summary>{}{} {}</summary><div class="menu-pop"><!--where--></div></details>"#, superci_core::icons::icon("Stack", false), n("jobs"), if n("jobs") == 1 { "job" } else { "jobs" });
-        kpi(n("runs").to_string(), "Runs", runs_spark,
+        kpi(n("runs").to_string(), if n("runs") == 1 { "Run" } else { "Runs" }, runs_spark,
             if n("not_ran") == 0 { pill } else { format!(r#"{pill}<span class="sep">·</span><span class="bad-text">{} didn't start</span>"#, n("not_ran")) })
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
@@ -9333,7 +9365,9 @@ impl Dashboard {
         let f = superci_core::filter::parse(&filter, fields, now_ms()).unwrap_or_default();
         let rows = if list == "runs" { let runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| f.matches(r)).collect(); if runs.is_empty() { String::new() } else { runs_view::run_list(&runs, &jobs) } }
             else if jobs.is_empty() { String::new() } else { job_table(&jobs) };
-        let body = if rows.is_empty() { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") } else { rows };
+        // (Only the period asked for: none in it, said so; a filter of one's own: none holds to it.)
+        let period_only = filter.split_whitespace().all(|p| p.starts_with("created:"));
+        let body = if !rows.is_empty() { rows } else if period_only { empty_state(&icon("play"), &format!("No {list} in this period"), "Look further back: 7d or 30d above.", "") } else { empty_state(&icon("play"), &format!("No {list} hold to that filter"), "Clear it, or look further back.", "") };
         let more = if more { format!(r#"<div class="card-foot end"><a class="button secondary sm" href="/?p={list}&filter={}&after={}">Show more</a></div>"#, url::form_urlencoded::byte_serialize(filter.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(next.as_str().map_or_else(|| next.to_string(), str::to_string).as_bytes()).collect::<String>()) } else { String::new() };
         let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
         head(format!("{body}{more}{older}"))
@@ -9354,9 +9388,13 @@ fn list_tools(list: &str, filter: &str, fields: &[superci_core::filter::Field], 
     let runners: Vec<(String, String)> = v.map(|v| v.order().iter().filter(|p| !p.off).map(|p| (p.cloud.clone(), pool_text(v, p).1)).collect()).unwrap_or_default();
     let provider = if list == "jobs" { format!(r#"<details class="menu lt-menu"><summary class="button secondary sm{}">Provider{}</summary><div class="menu-pop">{}{}</div></details>"#, if filter.contains("runner:") { " on" } else { "" }, ph("ArrowsLeftRight"),
         link(with("runner", None), "Any provider", !filter.contains("runner:")), runners.iter().map(|(c, n)| link(with("runner", Some(format!("runner:{c}"))), n, has(&format!("runner:{c}")))).collect::<String>()) } else { String::new() };
+    // (The period is its own switch: the box holds the rest, and keeps the period when applied or cleared.)
+    let period = filter.split_whitespace().filter(|p| p.starts_with("created:")).collect::<Vec<_>>().join(" ");
+    let typed = filter.split_whitespace().filter(|p| !p.starts_with("created:")).collect::<Vec<_>>().join(" ");
+    let period_kept = if period.is_empty() { String::new() } else { format!(r#" onsubmit="this.filter.value=(this.filter.value+' {}').trim()""#, esc(&period)) };
     let keys = fields.iter().map(|f| format!(r#"<span class="key-row"><code>{}</code><small>{}</small></span>"#, esc(&f.key()), esc(f.about))).collect::<String>();
-    let syntax = format!(r#"<details class="menu lt-menu syntax"><summary class="button secondary sm{}">Filter syntax</summary><div class="menu-pop"><form method="get" action="/" class="lt-filter"><input type="hidden" name="p" value="{list}"><input name="filter" value="{}" placeholder="status:failed repo:acme/app" aria-label="Filter" spellcheck="false"><button class="button primary sm">Apply</button>{}</form><div class="keys">{keys}</div><small class="faint">Terms hold together; -key:value leaves out; a..b is a range.</small></div></details>"#,
-        if filter.is_empty() { "" } else { " on" }, esc(filter), if filter.is_empty() { String::new() } else { format!(r#"<a class="button secondary sm" href="/?p={list}">Clear</a>"#) });
+    let syntax = format!(r#"<details class="menu lt-menu syntax"><summary class="button secondary sm{}">Filter syntax</summary><div class="menu-pop"><form method="get" action="/" class="lt-filter"{}><input type="hidden" name="p" value="{list}"><input name="filter" value="{}" placeholder="status:failed repo:acme/app" aria-label="Filter" spellcheck="false"><button class="button primary sm">Apply</button>{}</form><div class="keys">{keys}</div><small class="faint">Terms hold together; -key:value leaves out; a..b is a range.</small></div></details>"#,
+        if typed.is_empty() { "" } else { " on" }, period_kept, esc(&typed), if typed.is_empty() { String::new() } else { format!(r#"<a class="button secondary sm" href="/?p={list}{}">Clear</a>"#, if period.is_empty() { String::new() } else { format!("&filter={}", enc(&period)) }) });
     format!(r#"<span class="list-tools"><label class="lt-find">{}<input type="search" placeholder="Find a {}" aria-label="Find" oninput="superciListFind(this.value)"></label><details class="menu lt-menu"><summary class="button secondary sm{}">{}Status{}</summary><div class="menu-pop">{status}</div></details>{provider}{syntax}</span>"#,
         ph("MagnifyingGlass"), if list == "runs" { "run" } else { "job" }, if filter.contains("status:") { " on" } else { "" }, ph("SlidersHorizontal"), ph("ArrowsLeftRight"))
 }
@@ -9406,6 +9444,12 @@ fn repos_overview(v: &PlaneView) -> String {
     let look = if dead.is_empty() { String::new() } else {
         format!(r#"<div class="notice warn"><span>{} refuses its token: its jobs wait until a new one is connected.</span><a class="button secondary sm" href="/?p=repos&manage=1">Code hosts</a></div>"#,
             esc(&if dead.len() == 1 { format!("GitLab · {}", dead[0]) } else { format!("{} GitLabs", dead.len()) }))
+    };
+    // (The App made but installed nowhere: no job of GitHub's comes until it is; one line, to its install page.)
+    let look = match v.app_slug().filter(|s| v.github && !v.installed && !s.is_empty()) {
+        Some(slug) => format!(r#"{look}<div class="notice warn"><span>The GitHub App {} is installed nowhere yet: no GitHub job comes here until it is.</span><a class="button secondary sm" href="{}">Install</a></div>"#,
+            esc(&slug), esc(&github::install_link(v.app_host().as_deref(), &slug))),
+        None => look,
     };
     // (None ran yet: with a code host connected, the next step is a workflow; else connecting one.)
     let connected = (v.github && v.installed) || v.gitlab;
@@ -12446,7 +12490,7 @@ mod tests {
         assert!(!html.contains("plane-chip") && !html.contains("superci.acme.workers.dev") && !html.contains("runs-on: superci") && !html.contains("Copy"));
         // (Jobs of no run, as here: listed as jobs; see the next test for runs.)
         // Three figures (no "did not run" headline, no count in the footer); All jobs as a button.
-        assert!(!html.contains("jobs did not run") && html.contains(r#"<div class="kpi-num">6</div><div class="kpi-cap">Jobs</div>"#) && html.contains(r#"<div class="kpi-sub">3 ran<span class="sep">·</span><span class="bad-text">2 did not</span>"#)
+        assert!(!html.contains("jobs did not run") && html.contains(r#"<div class="kpi-num">6</div><div class="kpi-cap">Jobs</div>"#) && html.contains(r#"<div class="kpi-sub">3 ran<span class="sep">·</span><span class="bad-text">2 didn't start</span>"#)
             && html.matches(r#"<svg class="spark""#).count() == 3 && html.contains("<h2>Recent jobs</h2>") && html.contains(">9 s</div>"), "{html}");
         assert!(html.contains(r#"<a class="button secondary sm" href="/?p=jobs">All jobs</a>"#) && !html.contains("jobs in the last day</span>"));
         assert!(html.contains("this hour: ") && html.contains(r#"class="vs""#) && !html.contains(r#"class="ring"#));

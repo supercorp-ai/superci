@@ -6,11 +6,30 @@ mod common;
 use common::{dashboard, home, played, played_steps, signed_in};
 use superci_testkit::{serve, Browser, PLANE};
 
+/// Settings' tabs as one page, read over HTTP: General, Access, Cache and Workspaces.
+fn settings_pages(link: &str, path: &str) -> (u16, String) {
+    let (status, general) = common::part(link, path);
+    let more: String = ["access", "cache", "workspace"].iter().map(|v| common::part(link, &path.replacen("p=settings", &format!("p=settings&tab={v}"), 1)).1).collect();
+    (status, format!("{general}{more}"))
+}
+
+/// The control plane's pages as one, read over HTTP: its main page, then its Deployments (the plane in use and the
+/// others, setting one up elsewhere, moves) and its Permissions. (`path`: the main page's, `&fragment=1` included.)
+fn plane_pages(link: &str, path: &str) -> (u16, String) {
+    let (status, main) = common::part(link, path);
+    let more: String = ["deployments", "permissions"].iter().map(|v| common::part(link, &path.replacen("p=planes", &format!("p=planes&inspect={v}"), 1)).1).collect();
+    (status, format!("{main}{more}"))
+}
+
 /// Waits up to 15 seconds for `holds`, else fails saying `what`.
 fn until(what: &str, holds: impl Fn() -> bool) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !holds() { assert!(std::time::Instant::now() < end, "waited for {what}"); std::thread::sleep(std::time::Duration::from_millis(100)) }
 }
+
+/// A row of the list in the page's main part stands as `word` (Passed, Failed, Running, Waiting, Ended), as its
+/// icon is named.
+fn listed_as(word: &str) -> String { format!("[...document.querySelectorAll('main svg.st')].some(s => s.getAttribute('aria-label') === {})", serde_json::json!(word)) }
 
 /// What the page shows (anywhere in it) holds `words`.
 fn page_shows(words: &str) -> String { format!("document.body && document.body.innerText.includes({})", serde_json::json!(words)) }
@@ -19,12 +38,13 @@ fn page_shows(words: &str) -> String { format!("document.body && document.body.i
 fn reads(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.replace(/\\s+/g, ' ').includes({})", serde_json::json!(words)) }
 
 /// What the page's main part shows holds `words`, once every line folded on it is opened (Control plane's other
-/// providers to set up in, under "Move it to another provider"; an account's lines on its page).
-fn opened_shows(words: &str) -> String { format!("(document.querySelectorAll('main details.qsec').forEach(d => d.open = true), true) && {}", reads(words)) }
+/// providers to set up in, under "Move it to another provider"; an account's lines on its page; a job's Routing &
+/// timing, with its start and details).
+fn opened_shows(words: &str) -> String { format!("(document.querySelectorAll('main details.qsec').forEach(d => d.open = true), document.getElementById('job-route') && (document.getElementById('job-route').hidden = false), true) && {}", reads(words)) }
 
 /// What the page's main part shows holds `words`.
 /// Runs' page on its Runs or Jobs view, as its switch says.
-fn on_view(name: &str) -> String { format!(r#"document.querySelector('main nav.seg a[aria-current="true"]') && document.querySelector('main nav.seg a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
+fn on_view(name: &str) -> String { format!(r#"document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
 fn shows(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words)) }
 
 /// What a person sees of a scenario played on `served`: the jobs list, and each job's page with its state and, when it
@@ -45,10 +65,11 @@ fn seen_in_browser(served: &superci_testkit::Served) {
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ").to_lowercase();
         if page.contains("not among the latest jobs") { continue }
         // (Or the page says why it shows no job: the control plane moved, a sign-in to make.)
-        if !page.contains("status") && page.contains("control plane") && page.contains("sign in") { continue }
+        if !page.contains("job id") && page.contains("control plane") && page.contains("sign in") { continue }
         // (A waiting job's reason is said as it is; a failed one's in plain words, a cancelled one's not at all.)
         let why = if j["state"] == "waiting" { j["error"].as_str().unwrap_or_default().trim_start_matches("waiting: ").split(" (").next().unwrap_or_default().chars().take(40).collect::<String>().to_lowercase() } else { String::new() };
-        assert!(page.contains("status") && (why.is_empty() || page.contains(&why)), "job {id} ({}): {why:?} not on its page:\n{page}", j["state"]);
+        // (A job's page: its facts, the job id among them.)
+        assert!(page.contains("job id") && (why.is_empty() || page.contains(&why)), "job {id} ({}): {why:?} not on its page:\n{page}", j["state"]);
         // Its log, as its page reads it, and as it is (the page's Raw log).
         let gl_q = if gl { format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()) } else { String::new() };
         for what in ["view", "raw"] {
@@ -177,16 +198,17 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     assert!(page.contains(r#"aria-label="Runs or jobs""#) && page.contains(r#"name="filter" value="""#) && !page.contains(">Clear<"), "{page}");
     // One: what it holds, the box keeping it.
     let page = shown("/?p=jobs&filter=status%3Afailed&fragment=1");
-    assert!(page.contains("tests 3") && !page.contains("tests 4") && page.contains(r#"value="status:failed""#) && page.contains(">Clear<") && !page.contains("Show more"), "{}", common::words(&page));
+    // (The search box's index names other jobs: the list's own words, as an element's text.)
+    assert!(page.contains(">tests 3<") && !page.contains(">tests 4") && page.contains(r#"value="status:failed""#) && page.contains(">Clear<") && !page.contains("Show more"), "{}", common::words(&page));
     let page = shown("/?p=runs&filter=repo%3Aacme%2Fweb&fragment=1");
     assert!(common::words(&page).contains("web") && !page.contains("Show more"), "{}", common::words(&page));
     // More than a page: the newest fifty, and the next page from where it ended.
     let page = shown("/?p=jobs&filter=repo%3Aacme%2Fapp&fragment=1");
-    assert!(page.contains("tests 59") && !page.contains("tests 9<") && page.contains("Show more ›") && page.contains("&after=5010\""), "{}", &page[page.len().saturating_sub(800)..]);
+    assert!(page.contains("tests 59") && !page.contains("tests 9<") && page.contains("Show more<") && page.contains("&after=5010\""), "{}", &page[page.len().saturating_sub(800)..]);
     let page = shown("/?p=jobs&filter=repo%3Aacme%2Fapp&after=5010&fragment=1");
     assert!(page.contains("tests 9") && page.contains("tests 0") && !page.contains("tests 10<") && !page.contains("Show more"), "{}", common::words(&page));
     let page = shown("/?p=runs&filter=status%3Apassed&fragment=1");
-    assert!(page.contains("Show more ›"), "{}", common::words(&page));
+    assert!(page.contains("Show more<"), "{}", common::words(&page));
     // A page further on with no filter: from where the last ended; none held by a filter among runs either.
     let page = shown("/?p=jobs&after=5010&fragment=1");
     assert!(page.contains("tests 9") && !page.contains("tests 10<"), "{}", common::words(&page));
@@ -456,7 +478,7 @@ fn a_change_with_another_places_sign_in_or_one_its_cloud_no_longer_takes_is_refu
     served.aws.fail("accounts?per_page", 200, &list(serde_json::json!([{ "id": "acc-other", "name": "Other Co" }])), None);
     let home = at(cloudflare, &[("cloudflare", cf_sign_in)]);
     let (_child, link) = dashboard(&home);
-    let (_, page) = common::part(&link, "/?p=settings&fragment=1");
+    let (_, page) = settings_pages(&link, "/?p=settings&fragment=1");
     assert!(page.contains("Plane Co") || page.contains("Cloudflare"), "{}", common::words(&page));
     let (status, _, said) = common::post(&link, "/name", &[("name", "Acme")]);
     assert!(status >= 400 && common::words(&said).contains("This control plane is in the Cloudflare account Plane Co, which the Cloudflare sign-in kept does not reach"), "{status} {}", common::words(&said));
@@ -648,7 +670,7 @@ fn sign_ins_written_elsewhere_are_taken_in_only_where_this_dashboard_holds_none_
     let (child, link) = common::dashboard_with(&home, &[("SUPERCI_MODAL_TOKEN_ID", "ak-given"), ("SUPERCI_MODAL_TOKEN_SECRET", "as-given")]);
     page(&link);
     write(&home, &|k| k["modal"] = serde_json::json!({ "token_id": "ak-elsewhere", "token_secret": "as-elsewhere", "workspace": "elsewhere" }));
-    let (_, settings) = common::part(&link, "/?p=settings&fragment=1");
+    let (_, settings) = settings_pages(&link, "/?p=settings&fragment=1");
     assert!(!common::words(&settings).contains("elsewhere"), "{}", common::words(&settings));
     drop(child);
     let _ = std::fs::remove_dir_all(&home);
@@ -693,7 +715,7 @@ fn other_cis_found_in_aws_are_listed_once_each_with_whose_jobs_they_run_and_by_i
     std::fs::create_dir_all(home.join("workspaces/globex")).unwrap();
     std::fs::write(home.join("workspaces/globex/sign-ins.json"), "{}").unwrap();
     let (child, link) = dashboard(&home);
-    let listed = |link: &str, w: &str, until: &str| { let mut page = String::new(); for _ in 0..40 { page = common::words(&common::part(link, &format!("/?p=planes&w={w}&fragment=1")).1); if page.contains(until) { break } std::thread::sleep(std::time::Duration::from_millis(300)) } page };
+    let listed = |link: &str, w: &str, until: &str| { let mut page = String::new(); for _ in 0..40 { page = common::words(&plane_pages(link, &format!("/?p=planes&w={w}&fragment=1")).1); if page.contains(until) { break } std::thread::sleep(std::time::Duration::from_millis(300)) } page };
     let page = listed(&link, "default", "otherci000002");
     assert!(page.contains("Other CIs in your signed-in accounts") && page.contains("GlobexCI") && page.contains("GitHub globex, GitLab gitlab.com") && page.contains("A CI (otherci000002)"), "{page}");
     assert_eq!(page.matches("GlobexCI").count(), 1, "{page}");
@@ -722,7 +744,7 @@ fn an_update_uploaded_while_the_control_plane_still_answers_as_before_is_said_as
     served.aws.put(&format!("/superci/{PLANE}/DASHBOARD_KEY_4102444800_TEST"), &served.key);
     *served.aws.old_version.lock().unwrap() = Some("0.19.12".into());
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let page = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     until("the update offered", || page().contains("Update"));
     common::post(&link, "/plane/update", &[("plane", PLANE)]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1090,7 +1112,7 @@ fn a_control_plane_standing_by_for_a_move_is_a_place_to_move_to_not_another_ci()
         role("superci-plane-otherci000001", &format!("Runs the SuperCI control plane {} (Lambda, us-east-1, runs-on superci).", target.url))]), None);
     let home = signed_in(&served);
     let (_child, link) = dashboard(&home);
-    let page = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     until("the place listed", || page().contains(&target.url));
     let p = page();
     assert!(!p.contains("Other CIs in your signed-in accounts") && !p.contains("Another CI"), "{p}");
@@ -1166,10 +1188,10 @@ fn overview_says_runs_jobs_and_the_code_hosts_price_as_counted_and_from_older_co
     let overview = || common::part(&link, "/?p=overview&fragment=1").1;
     // (The first figure: its number, what it is, the line under it.)
     let first = |o: &str| o.split(r#"<div class="kpi-num">"#).nth(1).map(|k| common::words(&format!("<div>{}", k.split("<svg").next().unwrap_or_default())) + " " + &common::words(k.split(r#"<div class="kpi-sub">"#).nth(1).unwrap_or_default().split("</div>").next().unwrap_or_default())).unwrap_or_default();
-    until("a run of two jobs, and GitHub's price", || { let o = overview(); first(&o) == "1 run 2 jobs" && common::words(&o).contains("GitHub: $0.50") && !o.contains("saved") });
+    until("a run of two jobs, and GitHub's price", || { let o = overview(); first(&o).starts_with("1 Run 2 jobs") && common::words(&o).contains("GitHub $0.50") && !o.contains("saved") });
     // Runs not counted (before 0.19.6): its jobs.
     served.answer_as("", &["usage.*.runs"]);
-    until("the jobs alone", || first(&overview()) == "2 jobs 2 ran");
+    until("the jobs alone", || first(&overview()) == "2 Jobs 2 ran");
     // No usage kept (before 0.18.2): the last day of its latest jobs, and none of them is.
     served.answer_as("", &["usage"]);
     until("the last day's jobs, none", || { let o = overview(); o.contains("Last 24 hours") && o.contains("No jobs in the last day.") });
@@ -1190,12 +1212,12 @@ fn repositories_show_github_apps_as_each_older_control_plane_says_them() {
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_77"), &more.to_string());
     let home = home(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let repos = || common::part(&link, "/?p=repos&fragment=1").1;
+    let repos = || common::part(&link, "/?p=repos&manage=1&fragment=1").1;
     until("both organizations", || { let r = repos(); r.contains("Remove acme-corp?") && common::words(&r).contains("GitHub · acme-corp") });
     // Installations not said to be whose: each App's.
     served.answer_as("", &["installations.*.app"]);
     until("the installations, each App's", || common::words(&repos()).matches("acme · all repositories acme · all repositories").count() == 2);
-    until("their permissions", || { let p = common::words(&common::part(&link, "/?p=planes&fragment=1").1); p.contains("Permissions") && p.contains("acme-corp: ") });
+    until("their permissions", || { let p = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1); p.contains("Permissions") && p.contains("acme-corp: ") });
     // The one App, as before several.
     served.answer_as("", &["apps"]);
     until("the one App", || { let r = common::words(&repos()); r.contains("acme · all repositories") && !r.contains("acme-corp") });
@@ -1211,7 +1233,7 @@ fn github_enterprise_on_a_control_plane_from_before_it_says_to_update_it_first()
     *served.aws.old_version.lock().unwrap() = Some("0.9.30".into());
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("the control plane", || common::words(&common::part(&link, "/?p=repos&fragment=1").1).contains("GitHub"));
+    until("the control plane", || common::words(&common::part(&link, "/?p=repos&manage=1&fragment=1").1).contains("GitHub"));
     let (status, _, said) = common::post(&link, "/github/start", &[("gh-where", "enterprise"), ("host", "acme.ghe.com"), ("login", "acme")]);
     let said = common::words(&said);
     assert!(status == 409 && said.contains("Update the control plane first") && said.contains("GitHub Enterprise needs control plane 0.9.34 or newer"), "{status} {said}");
@@ -1355,7 +1377,7 @@ fn a_secret_last_given_to_a_run_a_computer_started_says_that_computer() {
         "ref": "refs/heads/main", "by": "Ada's MacBook", "run_key": false }).to_string());
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("its use", || { let p = common::words(&common::part(&link, "/?p=settings&fragment=1").1); p.contains("EVERYWHERE") && p.contains("started by Ada's MacBook") });
+    until("its use", || { let p = common::words(&settings_pages(&link, "/?p=settings&fragment=1").1); p.contains("EVERYWHERE") && p.contains("started by Ada's MacBook") });
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1478,7 +1500,7 @@ fn an_update_still_not_taken_ten_minutes_on_is_offered_again_and_one_taken_is_sa
     served.aws.put(&format!("/superci/{PLANE}/DASHBOARD_KEY_4102444800_TEST"), &served.key);
     *served.aws.old_version.lock().unwrap() = Some("0.19.12".into());
     let (_child, link) = common::dashboard_in_time(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    let page = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     until("the update offered", || page().contains("Update"));
     common::post(&link, "/plane/update", &[("plane", PLANE)]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1582,7 +1604,7 @@ fn a_control_plane_in_a_cloud_not_signed_in_to_that_does_not_answer_asks_for_tha
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_KEY_WAIT_S", "0")]);
     until("its runners page", || { let p = common::words(&common::part(&link, "/?p=routing&fragment=1").1); p.contains("Sign in with Cloudflare to see it") && !p.contains("not answering") });
     // Control plane lists it, with that sign-in.
-    until("its control plane page", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("superci.acme.workers.dev Sign in with Cloudflare In use"));
+    until("its control plane page", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("superci.acme.workers.dev Sign in with Cloudflare In use"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1613,7 +1635,8 @@ fn a_control_plane_with_nothing_connected_lists_no_permissions() {
     kept["plane"] = serde_json::json!({ "Seen": { "url": served.url, "plane_id": PLANE } });
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = common::dashboard(&home);
-    until("its page", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Sign in with AWS In use"));
+    until("its page", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Sign in with AWS In use"));
+    // (Its main page: no Permissions row, nothing asking for any.)
     let page = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
     assert!(!page.contains("Permissions"), "{page}");
     let _ = child.kill();
@@ -1629,7 +1652,7 @@ fn an_update_from_before_actions_says_it_asks_for_one_new_permission_in_github()
     served.answer_as("0.9.28", &[]);
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("its update", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 5 new permissions in AWS, 1 new permission in GitHub."));
+    until("its update", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Your control plane runs 0.9.28. Changelog It also asks for 5 new permissions in AWS, 1 new permission in GitHub."));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1720,7 +1743,7 @@ fn an_accounts_copy_of_an_older_build_is_said_once_looked_at_and_the_newer_one_c
     let copied = || account.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=CopyImage")) && a["url"].as_str().is_some_and(|u| u.contains("us-east-1"))).count();
     until("the copy said as behind", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Your copy in N. Virginia is the build of 1 January 2025. This SuperCI uses the build of"));
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "us-east-1"), ("newer", "1")]);
-    assert!(status == 303 && to == "/?p=planes#aws-account" && copied() == 1, "{status} {to} {} {}", common::words(&said), copied());
+    assert!(status == 303 && to == "/?p=provider&id=aws#aws-account" && copied() == 1, "{status} {to} {} {}", common::words(&said), copied());
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1737,7 +1760,7 @@ fn a_control_plane_found_that_moved_away_is_listed_above_setting_up_a_new_one() 
     let empty = superci_testkit::Aws::serve();
     let home = common::aws_only(&empty);
     let (mut child, link) = common::dashboard(&home);
-    until("none", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Control plane No control plane yet"));
+    until("none", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Control plane No control plane yet"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     served.aws.fail("ListRoles", 200, &roles(&[role(&format!("superci-plane-{PLANE}"), &format!("Runs the SuperCI control plane {} (Lambda, us-east-1, runs-on superci).", served.url))]), None);
@@ -1881,7 +1904,7 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     let h = held.clone();
     served.aws.during("GetRolePolicy", move || { let end = std::time::Instant::now() + std::time::Duration::from_secs(20); while h.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(50)) } });
     let (mut child, link) = common::dashboard_in_time(&home, &[]);
-    let page = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     until("its role being read", || page().contains("Checking its role"));
     common::later(&home, 46_000);
     until("not answered in time", || page().contains("Not read: AWS did not answer in time"));
@@ -1903,7 +1926,7 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
-    fn page_of(link: &str) -> String { common::words(&common::part(link, "/?p=planes&fragment=1").1) }
+    fn page_of(link: &str) -> String { common::words(&plane_pages(link, "/?p=planes&fragment=1").1) }
 }
 
 /// The account's copy of the image of the newest build: a newer one asked for is not copied in (there is none), and
@@ -1918,7 +1941,7 @@ fn a_newer_image_asked_for_where_the_copy_is_the_newest_copies_nothing() {
     let copied = || account.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=CopyImage"))).count();
     until("the account looked at", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("N. Virginia"));
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "us-east-1"), ("newer", "1")]);
-    assert!(status == 303 && to == "/?p=planes#aws-account" && copied() == 0, "{status} {to} {} {}", common::words(&said), copied());
+    assert!(status == 303 && to == "/?p=provider&id=aws#aws-account" && copied() == 0, "{status} {to} {} {}", common::words(&said), copied());
     assert!(!common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("This SuperCI uses the build of"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -1959,7 +1982,7 @@ fn a_workspace_whose_name_cannot_be_kept_still_names_its_control_plane() {
     let ws = home.join("workspaces/default");
     std::fs::create_dir_all(ws.join("workspace.json/in-the-way")).unwrap();
     let (mut child, link) = dashboard(&home);
-    until("read", || common::words(&common::part(&link, "/?p=settings&fragment=1").1).contains("Largest machine"));
+    until("read", || common::words(&settings_pages(&link, "/?p=settings&fragment=1").1).contains("Largest machine"));
     for name in ["Acme CI", "Initech CI"] {
         let (status, _, said) = common::post(&link, "/name", &[("name", name)]);
         assert!(status < 400, "{status} {}", common::words(&said));
@@ -1982,8 +2005,8 @@ fn an_app_made_where_it_is_installed_already_is_said_connected_at_once() {
     assert_eq!(status, 200, "{}", common::words(&form));
     let state = form.split("state=").nth(1).unwrap().split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').next().unwrap().to_string();
     assert_eq!(common::get(&link, &format!("/github/callback?code=a1b2c3d4e5f6&state={state}")).0, 303);
-    let (_, html) = common::part(&link, "/?p=repos&fragment=1");
-    assert!(!html.contains("Connecting GitHub") && common::words(&html).contains("Connected Manage on GitHub acme · all repositories"), "{}", common::words(&html));
+    let (_, html) = common::part(&link, "/?p=repos&manage=1&fragment=1");
+    assert!(!html.contains("Connecting GitHub") && common::words(&html).contains("acme · all repositories Connected Manage on GitHub"), "{}", common::words(&html));
     for _ in 0..2 {
         let (status, _, page) = common::get(&link, "/github/installed?installation_id=1&setup_action=install");
         assert!(status < 400 && common::words(&page).contains("Installed on GitHub"), "{status} {}", common::words(&page));
@@ -2003,7 +2026,7 @@ fn a_control_plane_that_lists_no_apps_shows_its_one_app_installed_or_to_install(
         served.answer_as("", &["apps", "app"]);
         let home = home(&served);
         let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-        until(shows, || { let r = common::words(&common::part(&link, "/?p=repos&fragment=1").1); r.contains(shows) && !r.contains("Another GitHub organization") });
+        until(shows, || { let r = common::words(&common::part(&link, "/?p=repos&manage=1&fragment=1").1); r.contains(shows) && !r.contains("Another GitHub organization") });
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -2024,7 +2047,7 @@ fn a_place_to_move_to_while_the_one_in_use_is_in_a_cloud_not_signed_in_to_asks_f
     k["key"]["planes"] = serde_json::json!([PLANE, "cfplane00001"]);
     std::fs::write(&file, k.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    until("its row", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&format!("AWS · 111111111111 · US East (N. Virginia) {} Sign in with Cloudflare", served.url)));
+    until("its row", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&format!("AWS · 111111111111 · US East (N. Virginia) {} Sign in with Cloudflare", served.url)));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2099,7 +2122,7 @@ fn the_organizations_picture_is_kept_only_as_an_image_and_not_after_signing_out(
     let home = signed_in(&served);
     let before = asked.load(Ordering::SeqCst);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PICTURES_AT", &pictures)]);
-    until("read", || common::words(&common::part(&link, "/?p=repos&fragment=1").1).contains("not_a_login"));
+    until("read", || common::words(&common::part(&link, "/?p=repos&manage=1&fragment=1").1).contains("not_a_login"));
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(asked.load(Ordering::SeqCst), before);
     let _ = child.kill();
@@ -2130,7 +2153,7 @@ fn github_enterprise_that_says_who_a_name_is_makes_the_app_for_it_as_it_said() {
     served.github.answer_with("GET", "api.acme.ghe.com/users/Acme-Corp", 200, &[], r#"{"login":"acme-corp","type":"Organization"}"#);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    until("the control plane", || common::words(&common::part(&link, "/?p=repos&fragment=1").1).contains("GitHub"));
+    until("the control plane", || common::words(&common::part(&link, "/?p=repos&manage=1&fragment=1").1).contains("GitHub"));
     let (status, _, form) = common::post(&link, "/github/start", &[("gh-where", "enterprise"), ("host", "acme.ghe.com"), ("login", "Acme-Corp")]);
     assert!(status == 200 && form.contains("https://acme.ghe.com/organizations/acme-corp/settings/apps/new"), "{status} {}", common::words(&form));
     let _ = child.kill();
@@ -2173,7 +2196,7 @@ fn an_update_for_a_role_that_lacks_only_a_read_permission_says_it_asks_for_a_rea
     served.answer_as("0.18.0", &[]);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    until("the role read", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("1 permission to allow"));
+    until("the role read", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("1 permission to allow"));
     until("said in the update", || common::words(&common::part(&link, "/?p=changes&fragment=1").1).contains("1 new read permission in AWS"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -2355,7 +2378,7 @@ fn a_dashboard_that_keeps_nothing_takes_a_ci_found_with_a_modal_token_and_shows_
     until("the CI found", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Use this one"));
     let (status, to, said) = common::post(&link, "/plane/join", &[("plane", "mdplane00001")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
-    let settings = || common::words(&common::part(&link, "/?p=settings&fragment=1").1);
+    let settings = || common::words(&settings_pages(&link, "/?p=settings&fragment=1").1);
     until("its settings", || settings().contains("What your CI is called"));
     assert!(!settings().contains("Its id: what --workspace takes"), "{}", settings());
     assert!(!home.join("workspaces").exists());
@@ -2441,7 +2464,7 @@ fn a_modal_control_plane_deleted_beside_the_one_in_use_takes_its_aws_network_and
     std::fs::write(&file, k.to_string()).unwrap();
     served.aws.replaying(include_str!("../fixtures/modal/03-use.jsonl"), &[]);
     let (mut child, link) = dashboard(&home);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
     // (Its network: none left in any region, as EC2 answers that; its budget removed as AWS answered a real one.)
     served.aws.replaying(include_str!("../fixtures/modal/07-delete.jsonl"), &[]);
     served.aws.replaying(include_str!("../fixtures/aws/budget/09-remove.jsonl"), &[("abcdefghijkl", "mdplane00001")]);
@@ -2491,7 +2514,7 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
     served.aws.replaying(include_str!("../fixtures/update/02-deploy-modal.jsonl"), &[]);
     served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/update/06-update-md.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
     // Opening the dashboard renews the shared sign-in as a device key for each plane.
     // The pre-rename plane receives this device's current key under both names.
     let old_key = || served.aws.modal_settings.lock().unwrap().iter()
@@ -2507,7 +2530,7 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
         switched.store(confirm, std::sync::atomic::Ordering::SeqCst);
         let expected = if confirm { "Updated to" } else { "The control plane has yet to report version" };
         until(expected, || {
-            common::words(&common::part(&link, "/?p=planes&c=mdplane00003&fragment=1").1)
+            common::words(&plane_pages(&link, "/?p=planes&c=mdplane00003&fragment=1").1)
                 .contains(expected)
         });
         let settings = served.aws.modal_settings.lock().unwrap();
@@ -2595,7 +2618,7 @@ fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_wha
     std::fs::write(&file, kept.to_string()).unwrap();
     served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &new.url)]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_MOVE_PAUSE_MS", "50")]);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&new.url));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&new.url));
     // Once its state is in: its status without its further Apps, a moment.
     new.then_answer("/move/import", &[("/status", &["apps"])]);
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
@@ -2603,7 +2626,7 @@ fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_wha
     until("the move over", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("Moved"));
     let names: Vec<String> = served.aws.settings("testplane0002").into_iter().map(|(k, _)| k).collect();
     assert!(names.iter().any(|k| k == "GITHUB_APP_7") && !names.iter().any(|k| k.starts_with("GITLAB_") || k == "NOT_A_SECRET") && new.answers_to_come() == 0, "{names:?}");
-    let page = common::words(&common::part(&link, "/?p=planes&c=testplane0001&fragment=1").1);
+    let page = common::words(&plane_pages(&link, "/?p=planes&c=testplane0001&fragment=1").1);
     assert!(page.contains(&new.url), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -2644,7 +2667,7 @@ fn a_move_does_not_remove_the_old_ones_app_from_a_new_control_plane_that_lists_i
     std::fs::write(&file, kept.to_string()).unwrap();
     served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &at)]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_MOVE_PAUSE_MS", "50")]);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&at));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&at));
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     until("moved", || !served.store.under("moved_to").is_empty());
@@ -2669,8 +2692,8 @@ fn a_move_to_cloudflare_of_aws_runners_in_another_account_asks_for_that_sign_in(
     k["key"]["planes"] = serde_json::json!([PLANE, "cfplane00001"]);
     std::fs::write(&file, k.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    until("its move", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Move to Cloudflare"));
-    let page = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    until("its move", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Move to Cloudflare"));
+    let page = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     assert!(page.contains("Sign in with AWS To bring its runners along"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -2691,7 +2714,7 @@ fn signing_out_with_a_kept_control_plane_only_seen_asks_each_to_let_go_and_keeps
     k["key"]["planes"] = serde_json::json!([PLANE, "cfplane00001"]);
     std::fs::write(&file, k.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&used.url));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&used.url));
     let (status, to, said) = common::post(&link, "/signout", &[]);
     assert!(status == 303 && to == "/", "{status} {to} {}", common::words(&said));
     assert!(!file.exists(), "{}", std::fs::read_to_string(&file).unwrap_or_default());
@@ -2771,7 +2794,7 @@ fn a_first_modal_control_plane_is_named_as_the_workspace_unless_it_is_called_sup
         let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_NEW_PLANE_ID", "mdplane00001"), ("SUPERCI_PAUSE_MS", "1")]);
         let (status, to, said) = common::post(&link, "/plane/modal", &[]);
         assert!(status == 303 && to == "/?p=plane", "{named}: {status} {to} {}", common::words(&said));
-        until("taken", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
+        until("taken", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Modal · acmeorg"));
         let name_given = || served.aws.asked.lock().unwrap().iter().filter(|a| a["url"].as_str().is_some_and(|u| u.ends_with("/DictUpdate"))).count();
         if given { until("named", || name_given() >= 2) } else { assert_eq!(name_given(), 1, "{named}") }
         let _ = child.kill();
@@ -2840,7 +2863,7 @@ fn a_move_to_cloudflare_whose_control_plane_refuses_the_aws_role_stops_and_says_
     served.aws.fail("CreateOpenIDConnectProvider", 409, r#"<ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><Error><Type>Sender</Type><Code>EntityAlreadyExists</Code><Message>EntityAlreadyExists</Message></Error><RequestId>1</RequestId></ErrorResponse>"#, None);
     for a in ["CreateRole", "UpdateAssumeRolePolicy", "PutRolePolicy", "CreateServiceLinkedRole"] { served.aws.fail(a, 200, iam_ok, None) }
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1"), ("SUPERCI_MOVE_PAUSE_MS", "50")]);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Move to Cloudflare"));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Move to Cloudflare"));
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "cfplane00003")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     until("stopped", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("AWS runners: the control plane refused the connection"));
@@ -2889,7 +2912,7 @@ fn an_app_made_at_github_enterprise_for_a_name_connected_at_github_com_goes_besi
         "name": "SuperCI acme", "html_url": "https://acme.ghe.com/github-apps/superci-acme", "events": ["workflow_job"], "webhook_secret": app["webhook_secret"], "pem": app["pem"] }).to_string());
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    until("the control plane", || common::words(&common::part(&link, "/?p=repos&fragment=1").1).contains("GitHub"));
+    until("the control plane", || common::words(&common::part(&link, "/?p=repos&manage=1&fragment=1").1).contains("GitHub"));
     let (status, _, form) = common::post(&link, "/github/start", &[("gh-where", "enterprise"), ("host", "acme.ghe.com"), ("login", "acme")]);
     assert_eq!(status, 200, "{}", common::words(&form));
     let state = form.split("state=").nth(1).unwrap().split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').next().unwrap().to_string();
@@ -2917,7 +2940,7 @@ fn an_app_started_for_a_control_plane_deleted_meanwhile_is_kept_in_the_one_in_us
     std::fs::write(&file, kept.to_string()).unwrap();
     served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &other.url)]);
     let (mut child, link) = common::dashboard(&home);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&other.url));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&other.url));
     let (status, _, form) = common::post(&link, "/github/start?c=testplane0002", &[("gh-where", "public"), ("host", ""), ("login", "acme")]);
     assert_eq!(status, 200, "{}", common::words(&form));
     let state = form.split("state=").nth(1).unwrap().split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').next().unwrap().to_string();
@@ -2983,14 +3006,14 @@ fn a_move_that_stopped_before_github_was_taken_over_is_finished_from_the_same_da
     std::fs::write(&file, kept.to_string()).unwrap();
     served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &at)]);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_MOVE_PAUSE_MS", "1")]);
-    until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&at));
+    until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&at));
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
-    until("stopped", || common::words(&common::part(&link, "/?p=planes&c=testplane0001&fragment=1").1).contains("has not taken GitHub over yet"));
+    until("stopped", || common::words(&plane_pages(&link, "/?p=planes&c=testplane0001&fragment=1").1).contains("has not taken GitHub over yet"));
     assert!(new.store.under("claimed_at").is_empty() && !new.store.under("standby").is_empty());
     let (status, to, said) = common::post(&link, "/plane/move?c=testplane0001", &[("plane", "testplane0002")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
-    until("over", || !common::words(&common::part(&link, "/?p=planes&c=testplane0001&fragment=1").1).contains("has not taken GitHub over yet"));
+    until("over", || !common::words(&plane_pages(&link, "/?p=planes&c=testplane0001&fragment=1").1).contains("has not taken GitHub over yet"));
     assert!(!new.store.under("claimed_at").is_empty() && new.store.under("standby").is_empty());
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -3071,7 +3094,7 @@ fn cis_found_in_each_cloud_are_found_again_after_the_sign_ins_are_made_again_els
     k["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, k.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    let planes = || common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let planes = || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     let found = |p: &str| p.contains("Other CIs in your signed-in accounts") && p.contains("cfplane00003") && p.contains("mdplane00001") && p.contains("testplane0002");
     until("found", || found(&planes()));
     // Made again in another terminal.
@@ -3131,7 +3154,7 @@ fn a_workspace_with_only_a_seen_control_plane_takes_a_ci_found_in_its_aws_accoun
     k["key"]["planes"] = serde_json::json!(["cfplane00001"]);
     std::fs::write(&file, k.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    until("found", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(PLANE));
+    until("found", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(PLANE));
     let (status, to, said) = common::post(&link, "/plane/join", &[("plane", PLANE)]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     let _ = child.kill();
@@ -3158,8 +3181,9 @@ fn a_jobs_log_is_read_in_steps_searched_and_shown_with_its_times() {
     assert!(b.eval("document.querySelector('details.lstep').classList.contains('success')") == true);
     // What it would take on each row of its queue, drawn with its log: from its own run, ended (its time as it took).
     b.wait("!document.querySelector('[data-estimates]').hidden");
-    assert_eq!(b.text("[data-estimates] .limit strong"), "Cloudflare · 4 CPU");
-    let said = b.text("[data-estimates] .limit small");
+    // (The row it ran on first, its estimate said in full as its title.)
+    assert_eq!(b.text("[data-estimates] .dec-row.ran .dec-name"), "Cloudflare · 4 CPU");
+    let said = b.eval("document.querySelector('[data-estimates] .dec-row.ran').title").as_str().unwrap_or_default().to_string();
     assert!(said.contains("$0.0001 · starts in about") && said.ends_with(" · 1 run here"), "{said}");
     // A step that passed is closed; opened, its lines, in colour.
     b.click("details.lstep summary", "");
@@ -3231,7 +3255,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
 
     // Removed, from its page under Providers: no job goes there from then.
     b.goto(&format!("{link}&p=provider&id=cloudflare"));
-    b.click(".qsec.flat button.danger", "Remove");
+    b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     // (A job running there finishes on its own: the containers are the control plane's.)
     assert!(b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ").contains("1 job is running there finish on their own"));
@@ -3244,9 +3268,9 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"cloudflare"},{"cloud":"modal"}]}"#);
     // (Both launchers are added, a card each on Providers.)
     b.goto(&format!("{link}&p=providers"));
-    b.wait("(() => { const a = [...document.querySelectorAll('main .prov-card')].map(r => r.innerText).join(','); return a.includes('Cloudflare') && a.includes('Modal') })()");
+    b.wait("(() => { const a = [...document.querySelectorAll('main a.conn-row')].map(r => r.innerText).join(','); return a.includes('Cloudflare') && a.includes('Modal') })()");
     b.goto(&format!("{link}&p=provider&id=cloudflare"));
-    b.click(".qsec.flat button.danger", "Remove");
+    b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     let dialog = b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ");
     assert!(dialog.contains("1 job is running there stop, and fail on GitHub") && dialog.contains("Sign in with Cloudflare to delete these") && dialog.contains("superci-runners-"), "{dialog}");
@@ -3274,7 +3298,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     let (c, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     child = c;
     b.goto(&format!("{link}&p=provider&id=cloudflare"));
-    b.click(".qsec.flat button.danger", "Remove");
+    b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     b.click("#pool-remove-100 button.danger", "Stop 1 and disconnect");
     b.wait(&shows("Removed Cloudflare"));
@@ -3316,11 +3340,19 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     let (status, _, _) = common::post(&link, "/queue", &[("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "aws-on-demand, cloudflare")]);
     assert_eq!(status, 303);
     let before = routing();
-    b.goto(&format!("{link}&p=routing"));
+    // (The default's runners noted, before release is picked.)
+    let note = |list: &str| format!(r#"(document.querySelector('{list} [data-cloud="aws-on-demand"] .menu-note') || {{}}).textContent"#);
+    b.goto(&format!("{link}&p=routing&q=standard"));
+    b.wait(r#"document.querySelector('ol.pools:not([data-queue])') !== null && document.querySelector('main a[href="/?p=routing&q=release"]') !== null"#);
+    let default_note = b.eval(&note("ol.pools:not([data-queue])"));
+    // Each queue in the picker, the default first; release picked shows its own runners.
+    let queues = b.eval(r#"[...document.querySelectorAll('main a[href^="/?p=routing&q="] > span')].map(s => s.textContent)"#);
+    assert_eq!(queues.as_array().map(|c| c[..2].to_vec()), Some(vec![serde_json::json!("standard"), serde_json::json!("release")]), "{queues}");
+    b.click("main details.q-pick summary", "");
+    b.click(r#"main a[href="/?p=routing&q=release"]"#, "release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') !== null"#);
-    let cards = b.eval("[...document.querySelectorAll('main section.card h2')].map(h => h.textContent)");
-    assert_eq!(cards.as_array().map(|c| c[..2].to_vec()), Some(vec![serde_json::json!("standard"), serde_json::json!("release")]), "{cards}");
-    assert!(b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("runs-on: superci/queue=release") && t.contains("Add a runner")));
+    // (Its label in its head; its runners' section with Edit runners.)
+    assert!(b.text("main").contains("runs-on: superci/queue=release") && b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("Edit runners")), "{}", b.text("main"));
     // Cloudflare dragged first in release's card: saved as release's runners; the default queue's order as it was.
     b.eval(r#"(() => { const list = document.querySelector('ol.pools[data-queue="release"]'), moved = list.querySelector('[data-cloud="cloudflare"]'), first = list.querySelector('.pool'), dt = new DataTransfer();
         moved.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
@@ -3335,8 +3367,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Take out of the order'))");
     b.eval("document.querySelectorAll('dialog[open]').forEach(d => d.close())");
     // What holds each row, under its gear, as the default's; the gear at the end of each row, on the row's line.
-    let note = |list: &str| format!(r#"(document.querySelector('{list} [data-cloud="aws-on-demand"] .menu-note') || {{}}).textContent"#);
-    let (default_note, release_note) = (b.eval(&note("ol.pools:not([data-queue])")), b.eval(&note(r#"ol.pools[data-queue="release"]"#)));
+    let release_note = b.eval(&note(r#"ol.pools[data-queue="release"]"#));
     assert!(default_note.as_str().is_some_and(|c| c.contains("this month")) && default_note == release_note, "{default_note} {release_note}");
     let row = b.eval(r#"(() => { const r = document.querySelector('#queue-release [data-cloud="cloudflare"]'), x = r.querySelector('summary.icon-btn').getBoundingClientRect(), b = r.getBoundingClientRect(); return [x.top >= b.top, x.bottom <= b.bottom, b.right - x.right < 20]; })()"#);
     assert_eq!(row, serde_json::json!([true, true, true]));
@@ -3344,7 +3375,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.click(r#"#queue-release summary[aria-label="Cloudflare settings"]"#, "");
     b.click("#queue-release .step-menu[open] button.danger-item", "Remove from release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand'"#);
-    b.click("#queue-release button.pool-add", "Add a runner");
+    b.click("#queue-release .sec-tools button", "Edit runners");
     b.wait("document.getElementById('add-release').open");
     b.click(r#"#add-release button.add-tile[aria-label="Add Cloudflare"]"#, "");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
@@ -3430,7 +3461,7 @@ fn a_runner_provider_is_taken_out_of_the_order_and_put_back_and_awss_on_demand_m
     until("on-demand taken out", || order().as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws-on-demand" && p["off"] == true && p["max_jobs"] == 3)));
     b.wait(r#"document.querySelector('li.pool[data-cloud="aws-on-demand"]') === null && !document.body.classList.contains('busy')"#);
     // Put back from Add a runner, where it is said as taken out: at the end of the order, its settings as they were.
-    b.click("button.pool-add", "Add a runner");
+    b.click(".sec-tools button", "Edit runners");
     b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Taken out: its settings are kept'))");
     b.click(r#"dialog[open] button.add-tile[aria-label="Add AWS on-demand"]"#, "");
     until("on-demand put back", || order().as_array().is_some_and(|o| o.last().is_some_and(|p| p["cloud"] == "aws-on-demand" && p.get("off").is_none() && p["max_jobs"] == 3)));
@@ -3494,14 +3525,17 @@ fn money_limits_the_longest_job_the_cache_and_public_repositories_are_set_in_the
     change(&mut b, "Longest job", "max_hours", "12");
     until("the longest job", || routing()["max_minutes"] == 720);
     b.wait(&settled("12 hours · its machine is ended after this"));
-    // The cache: what a repository keeps, and how long an entry may go unused.
+    // The cache, on its tab: what a repository keeps, and how long an entry may go unused.
+    b.click("nav.set-tabs a", "Cache");
+    b.wait(&shows("Each repository"));
     change(&mut b, "Each repository", "size_gb", "50");
     until("the cache's size", || routing()["cache"]["size_gb"] == 50);
     b.wait(&settled("Up to 50 GB"));
     change(&mut b, "Unused for", "days", "3");
     until("the cache's days", || routing()["cache"]["days"] == 3);
     b.wait(&settled("3 days · then an entry goes"));
-    // A public repository allowed to run jobs here (anyone can open a pull request on one).
+    // A public repository allowed to run jobs here (anyone can open a pull request on one), back on General.
+    b.click("nav.set-tabs a", "General");
     b.wait(&shows("Public repositories"));
     b.click("button.secondary", "Choose…");
     b.wait("document.getElementById('public-repos').open");
@@ -3523,7 +3557,7 @@ fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_setti
     let setting = |n: &str| served.aws.settings(PLANE).into_iter().find(|(k, _)| k == n).map(|(_, v)| v);
     b.goto(&link);
     b.wait(&shows("Machine time"));
-    b.click("nav a", "Workflows");
+    b.click("nav a", "Settings");
     b.wait(&shows("Default machine"));
 
     // 8 CPUs, arm64, no spot machines: what the picker says runs it, then saved.
@@ -3537,8 +3571,10 @@ fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_setti
     assert_eq!((machine["arch"].as_str(), machine["spot"].as_bool(), machine["region"].as_str()), (Some("arm64"), Some(false), Some("us-east-1")), "{machine}");
     b.wait(&shows("8 CPU"));
     b.wait(&shows("only in N. Virginia"));
-    // The picker: a region in a job's label, and only AWS's runners said to run it.
+    // The picker, on a queue's workflow setup: a region in a job's label, and only AWS's runners said to run it.
     // (Its button shows once GitHub or GitLab is connected; the dialog is on the page either way.)
+    b.goto(&format!("{link}&p=workflows&setup=standard"));
+    b.wait("document.getElementById('label-picker') !== null");
     b.eval("document.getElementById('label-picker').showModal()");
     b.wait("document.getElementById('label-picker').open");
     b.eval("(() => { const f = document.querySelector('#label-picker form'); f.region.value = 'us-east-1'; f.cpu.value = '4'; f.dispatchEvent(new Event('change', {bubbles: true})); })()");
@@ -3548,6 +3584,7 @@ fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_setti
 
     // The workspace's id: its folder on this computer is renamed, and the dashboard goes on in it.
     b.click("nav a", "Settings");
+    b.click("nav.set-tabs a", "Workspaces");
     b.wait(&shows("what --workspace takes"));
     b.click(r#"button[onclick*="'rename-workspace'"]"#, "Change");
     b.wait("document.getElementById('rename-workspace').open");
@@ -3799,6 +3836,7 @@ fn a_secret_for_runs_from_a_computer_is_added_in_settings_listed_without_its_val
     b.goto(&link);
     b.wait(&page_shows("Machine time"));
     b.click("nav a", "Settings");
+    b.click("nav.set-tabs a", "Access");
     b.wait(&page_shows("None kept"));
 
     // Added in its dialog, for one repository's release branches.
@@ -3826,6 +3864,7 @@ fn a_secret_for_runs_from_a_computer_is_added_in_settings_listed_without_its_val
     b.click("a", "Back");
     b.wait(&shows("Machine time"));
     b.click("nav a", "Settings");
+    b.click("nav.set-tabs a", "Access");
     b.wait(&page_shows("DEPLOY_KEY"));
 
     // What a secret may not be: a name too long, one starting with a digit, a value empty or over 4 KB, a scope's
@@ -3854,7 +3893,7 @@ fn a_secret_for_runs_from_a_computer_is_added_in_settings_listed_without_its_val
     let (got, text) = post(&mut b, "/secrets/add", &[("name", "ONE_MORE"), ("value", "v")]);
     assert!(got == 409 && text.contains("100 secrets at most"), "{got} {text}");
     served.aws.params.lock().unwrap().retain(|k, _| !k.contains("/SECRET_S"));
-    b.goto(&format!("{link}&p=settings"));
+    b.goto(&format!("{link}&p=settings&tab=access"));
     b.wait(&page_shows("DEPLOY_KEY"));
 
     // Removed.
@@ -3888,7 +3927,7 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
     b.click("nav.seg a", "Jobs");
     b.wait(&on_view("Jobs"));
     b.click("main a", "tests");
-    b.wait(&shows("Docker images"));
+    b.wait(&opened_shows("Docker images"));
     assert!(b.text("main").contains("103 layers from the cache (2.7 GB)"), "{}", b.text("main"));
     // Every other shape its machine may say, each read again on the same page.
     let page = b.eval("location.href").as_str().unwrap().to_string();
@@ -3913,7 +3952,7 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
         }
         // (The same address again: what it says waited for, not the page there before, which says "Docker images" too.)
         b.goto(&page);
-        b.wait(&shows(said));
+        b.wait(&opened_shows(said));
     }
     // Nothing used: no line said.
     {
@@ -3925,7 +3964,7 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
     }
     // (The page before says "Docker images": its going is waited for.)
     b.goto(&page);
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Docker images')", shows("Status")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Docker images')", shows("Job ID")));
     seen_in_browser(&served);
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -3952,7 +3991,7 @@ fn a_jobs_page_says_each_step_of_its_start_and_its_runner_as_its_machine_said() 
     b.click("nav.seg a", "Jobs");
     b.wait(&on_view("Jobs"));
     b.click("main a", "tests");
-    b.wait(&shows("Its start"));
+    b.wait(&opened_shows("Its start"));
     let page = b.eval("location.href").as_str().unwrap().to_string();
     let asks = || serde_json::json!([
         { "at": 1, "ms": 300, "kind": "m8a.2xlarge", "spot": true, "said": "InsufficientInstanceCapacity", "zone": "us-east-1a", "usd": 0.135 },
@@ -4007,11 +4046,12 @@ fn a_jobs_page_says_each_step_of_its_start_and_its_runner_as_its_machine_said() 
             store.insert(key.clone(), j.to_string());
         }
         b.goto(&page);
-        // (The page before says "Status" too, so each of this one's words is waited for.)
-        for s in said { b.wait(&shows(s)) }
+        // (The page before says "Job ID" too, so each of this one's words is waited for.)
+        for s in said { b.wait(&opened_shows(s)) }
     }
     // Not its first choice, on the jobs list: the types AWS had no spot machine of, where and at what price.
-    b.click("a.chip", "Jobs");
+    b.click("nav a", "Runs");
+    b.click("nav.seg a", "Jobs");
     b.wait(&shows("Not the first choice: AWS had no spot m8a.2xlarge in us-east-1a ($0.135 an hour) or r8a.2xlarge"));
     served.store.0.lock().unwrap().insert(key.clone(), first.to_string());
     seen_in_browser(&served);
@@ -4031,6 +4071,7 @@ fn keeping_docker_images_is_turned_off_and_on_in_settings() {
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click(".side a", "Settings");
+    b.click("nav.set-tabs a", "Cache");
     b.wait(&shows("A job's next run reads the images it pulled from your bucket"));
     b.click(r#"form:has(input[value="cache_images"]) button"#, "Turn off");
     until("images not kept", || routing().contains(r#""images_off":true"#));
@@ -4055,7 +4096,8 @@ fn a_control_plane_from_before_the_keys_new_name_says_why_with_a_key_alone_and_i
     let home = home(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_KEY_WAIT_S", "1")]);
     b.goto(&link);
-    b.wait(&shows("Machine time"));
+    // (Overview says why at once, no empty figures.)
+    b.wait(&shows("reads this computer's key under its old name"));
     b.click("nav a", "Runs");
     b.wait(&shows("reads this computer's key under its old name"));
     assert!(b.eval("document.querySelector('main').innerText").as_str().unwrap().contains("superci planes update"));
@@ -4069,7 +4111,7 @@ fn a_control_plane_from_before_the_keys_new_name_says_why_with_a_key_alone_and_i
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
-    b.wait(&shows("No runs yet"));
+    b.wait(&shows("No runs in this period"));
     b.click(".side a", "Control plane");
     b.wait(&shows("Update to "));
     b.click("main button, main a", &format!("Update to {}", env!("CARGO_PKG_VERSION")));
@@ -4160,6 +4202,7 @@ fn another_control_plane_in_the_account_is_deleted_from_its_menu_and_the_one_in_
     b.goto(&link);
     b.wait(&opened_shows("Set up"));
     b.click(".side a", "Control plane");
+    b.click("main a", "Manage");
     b.wait(&shows(&other.url));
     // Its menu (the one in use has no Delete in its own), then its dialog.
     b.eval("[...document.querySelectorAll('details.menu')].find(m => m.querySelector('.menu-pop').textContent.includes('Delete')).querySelector('summary').click(); true");
@@ -4170,7 +4213,7 @@ fn another_control_plane_in_the_account_is_deleted_from_its_menu_and_the_one_in_
     // Gone from the page and from AWS; the one in use keeps everything.
     b.wait(&format!("!document.querySelector('main').innerText.includes({:?})", other.url));
     until("its settings deleted", || served.aws.settings("testplane0002").is_empty());
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&shows("Control plane"));
     assert!(!served.aws.settings(superci_testkit::PLANE).is_empty());
     let asked: Vec<String> = served.aws.asked.lock().unwrap().iter().map(|a| format!("{} {}", a["method"].as_str().unwrap(), a["url"].as_str().unwrap())).collect();
@@ -4352,6 +4395,7 @@ fn another_control_plane_s_row_says_what_can_be_done_with_it_as_it_stands() {
         b.goto(&link);
         b.wait(&page_shows("Overview"));
         b.click(".side a", "Control plane");
+        b.click("main a", "Manage");
         b.wait(&shows(&url));
         if case == "update fails" || case == "key refused" {
             // (AWS has no answer for the update here: it stops, and says why, in its row.)
@@ -4408,7 +4452,10 @@ fn everything_a_ci_has_comes_along_when_it_moves_to_another_control_plane_from_t
     b.click("main a", "Manage");
     b.wait(&shows(&new.url));
     b.click("main a", "Move here");
-    b.wait(r#"document.querySelector('form[action="/plane/move"] button.primary') !== null"#);
+    // (Its page drawn, not only its address.)
+    b.wait("location.search.includes('p=move') && document.querySelector('main').innerText.includes('What moves')");
+    // (Move waits for any sign-in: its button there, a form's only once nothing is asked.)
+    b.wait("!![...document.querySelectorAll('main button.primary')].find(b => b.textContent.trim().startsWith('Move'))");
     b.click(r#"form[action="/plane/move"] button.primary"#, "Move");
     // The new one, in use, has it all.
     let has = |k: &str| served.aws.settings("testplane0002").into_iter().find(|(n, _)| n == k).map(|(_, v)| v);
@@ -4468,6 +4515,9 @@ fn the_github_app_installed_everywhere_on_some_repositories_or_nowhere_yet_is_sa
         // (Not installed: Overview's step for it says so, its button to Repositories.)
         if nowhere { b.wait(&shows("it still has to be installed where your runners should take jobs")) } else { b.wait(&shows("Machine time")) }
         b.click("nav a", "Repositories");
+        // (Installed nowhere: the overview says so; its installations, under Code hosts.)
+        if nowhere { b.wait(&shows("installed nowhere yet")) }
+        b.click("main a", "Code hosts");
         b.wait(&shows(said));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -4493,7 +4543,7 @@ fn removing_a_runner_provider_is_refused_while_it_runs_jobs_or_its_cloud_is_not_
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Routing");
-    b.wait(&shows("Add a runner"));
+    b.wait(&shows("Edit runners"));
     for (fields, status, said) in [
         (&[("cloud", "cloudflare"), ("plane", "anotherplane")][..], 409, "Another control plane is in use now"),
         (&[("cloud", "elsewhere")], 400, "Unknown provider"),
@@ -4564,17 +4614,17 @@ fn a_day_of_github_and_gitlab_jobs_is_summed_up_on_overview_for_a_day_a_week_and
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&link);
-    b.wait(&format!("{} && {} && {} && {}", reads("5 jobs"), reads("4 ran"), reads("billable min on GitHub and GitLab"), reads("saved")));
+    b.wait(&format!("{} && {} && {} && {}", reads("5 Jobs"), reads("4 ran"), reads("billable min on GitHub and GitLab"), reads("below GitHub and GitLab")));
     assert!(b.eval("document.querySelector('main').innerText").as_str().unwrap().contains("Machine time"));
     for (period, word) in [("7d", "7d"), ("30d", "30d")] {
         b.click("main a, main button", period);
         b.wait(&format!("{} && !document.body.classList.contains('busy')", shows(word)));
-        b.wait(&reads("5 jobs"));
+        b.wait(&reads("5 Jobs"));
     }
     b.click("nav a", "Runs");
-    b.wait(&format!("{} && {}", shows("Pipeline"), shows("Failed")));
+    b.wait(&format!("{} && {}", shows("Pipeline"), listed_as("Failed")));
     b.click("nav.seg a", "Jobs");
-    b.wait(&format!("{} && {} && {}", shows("gl-test"), shows("Starting"), shows("116m")));
+    b.wait(&format!("{} && {} && {}", shows("gl-test"), "!!document.querySelector('main a.jl-row[title^=\"Starting\"]')", shows("116m")));
     // A GitLab job's page: its log, read from GitLab, in steps.
     b.click("main a", "gl-test");
     b.wait("document.querySelector('details.lstep')");
@@ -4650,11 +4700,11 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
     b.wait(&format!("{} && {}", shows("superci.acme.workers.dev"), opened_shows("Set up")));
     b.click("form[action=\"/plane/modal\"] button", "Set up");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while !common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("modal.run Move here") { assert!(std::time::Instant::now() < end, "Modal's: {}", common::words(&common::part(&link, "/?p=planes&fragment=1").1).chars().take(800).collect::<String>()); std::thread::sleep(std::time::Duration::from_millis(500)) }
+    while !common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("modal.run Move here") { assert!(std::time::Instant::now() < end, "Modal's: {}", common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).chars().take(800).collect::<String>()); std::thread::sleep(std::time::Duration::from_millis(500)) }
     // Each one's own pages: opened by its id.
     for id in ["cfplane00003", "mdplane00003"] {
         b.goto(&format!("{link}&c={id}&p=providers"));
-        b.wait(&page_shows("runners come from"));
+        b.wait(&page_shows("Connect provider"));
     }
     // Each updated (to this version again), as both clouds answered: the Worker uploaded again, Modal's app deployed again.
     for (step, id) in [("update/05-update-cf", "cfplane00003"), ("update/06-update-md", "mdplane00003")] {
@@ -4667,13 +4717,13 @@ fn control_planes_are_set_up_in_cloudflare_and_modal_from_the_browser_and_delete
         let (got, _) = post(&mut b, "/plane/update", &[("plane", id)]);
         assert!(got < 400);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
-        while common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Updating") { assert!(std::time::Instant::now() < end, "{id} updated"); std::thread::sleep(std::time::Duration::from_millis(500)) }
-        assert!(!common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("The update stopped"), "{}", common::words(&common::part(&link, "/?p=planes&fragment=1").1));
+        while common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Updating") { assert!(std::time::Instant::now() < end, "{id} updated"); std::thread::sleep(std::time::Duration::from_millis(500)) }
+        assert!(!common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("The update stopped"), "{}", common::words(&plane_pages(&link, "/?p=planes&fragment=1").1));
     }
     // Each deleted from its menu: gone from the list, and from its cloud.
     for (step, row, id) in [("update/07-delete-cf", "superci.acme.workers.dev", "cfplane00003"), ("update/08-delete-md", "modal.run", "mdplane00003")] {
         served.aws.replaying(&fixture(step), &[]);
-        b.goto(&format!("{link}&p=planes"));
+        b.goto(&format!("{link}&p=planes&inspect=deployments"));
         let address = format!("main .pick.act a.addr[href*='{row}']");
         b.wait(&format!("document.querySelector({address:?})"));
         b.click(&format!("main .pick.act:has(a.addr[href*='{row}']) details.menu summary"), "");
@@ -4831,9 +4881,9 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
         b.wait(&reads(said));
         // And where machines are added, and on Routing its provider's row.
         b.goto(&format!("{link}&p=providers"));
-        b.wait(&page_shows("runners come from"));
+        b.wait(&page_shows("Connect provider"));
         b.goto(&format!("{link}&p=routing"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Add a runner")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Edit runners")));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -4851,15 +4901,15 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&page_shows("runners come from"));
+    b.wait(&page_shows("Connect provider"));
     // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
     b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
     b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
     // Back on Providers: a card of its own; in Routing, a runner of the default queue.
-    b.wait(&format!("location.search.includes('p=providers') && {}", reads("Through its GitHub App")));
+    b.wait(&format!("location.search.includes('p=providers') && {}", reads("Blacksmith 2–32 CPU")));
     b.goto(&format!("{link}&p=routing"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Blacksmith")));
-    b.wait(&reads("2–32 CPU · Linux, Arm"));
+    b.wait(&reads("Blacksmith 2–32 CPU"));
     assert_eq!(b.eval("/Blacksmith[^\\n]*not added to this control plane/i.test(document.querySelector('main').innerText)"), serde_json::json!(false), "a runner service is no cloud to add");
     // A cloud kept to its free usage from its row's settings: its menu says so.
     b.eval("var d = [...document.querySelectorAll('dialog')].find(d => d.id.startsWith('pool-') && d.innerText.includes('Workers Paid')); d.showModal(); d.querySelector('input[name=spend][value=free]').checked = true; d.querySelector('form').requestSubmit(); true");
@@ -4872,8 +4922,8 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("this month · free only"));
     // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&reads("Through its GitHub App"));
-    b.eval("[...document.querySelectorAll('main a.prov-card')].find(c => c.innerText.includes('Blacksmith')).click(); true");
+    b.wait(&reads("Blacksmith 2–32 CPU"));
+    b.eval("[...document.querySelectorAll('main a.prov-card, main a.conn-row')].find(c => c.innerText.includes('Blacksmith')).click(); true");
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
     // How a job reaches it: the workflow's route. Then its carriers, for runs from a computer: the repositories
     // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
@@ -4889,7 +4939,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&reads("acme/app Has the carrier"));
     post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "acme/app"), ("back", "blacksmith")]);
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&format!("{} && !({})", reads("Through its GitHub App"), reads("carrier")));
+    b.wait(&format!("{} && !({})", reads("Blacksmith 2–32 CPU"), reads("carrier")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
     b.wait(&format!("{} && {}", reads("acme/app No carrier"), reads("About it")));
     // One that takes no carried jobs (Avrea): its page has no runs from a computer.
@@ -4906,9 +4956,9 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.eval("window.confirm = () => true; [...document.querySelectorAll('main form')].find(f => f.querySelector('input[value=vendor_remove]')).querySelector('button').click(); true");
     b.wait("!location.search.includes('id=blacksmith')");
     b.goto(&format!("{link}&p=providers"));
-    b.wait(&format!("{} && !({})", reads("runners come from"), reads("Through its GitHub App · ")));
+    b.wait(&format!("{} && !({})", reads("Connect provider"), reads("Through its GitHub App · ")));
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Add a runner"), reads("Blacksmith")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Edit runners"), reads("Blacksmith")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -4940,7 +4990,7 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
             std::fs::write(&file, kept.to_string()).unwrap();
         }
         let (mut child, link) = dashboard(&home);
-        b.goto(&format!("{link}&p=planes"));
+        b.goto(&format!("{link}&p=planes&inspect=permissions"));
         b.wait(&reads(said));
         if case == "two apps" { b.wait(&reads("someone: ")) }
         if case == "older app" {
@@ -4984,7 +5034,7 @@ fn a_ci_whose_control_plane_is_in_a_cloud_not_signed_in_to_asks_for_that_sign_in
     // Its update: not from here, without that sign-in.
     let (got, text) = post(&mut b, "/plane/update", &[]);
     assert!(got >= 400 && text.contains("Sign in where this control plane runs to update it"), "{got} {text}");
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && {}", reads("superci.acme.workers.dev Sign in with Cloudflare In use"), opened_shows("A Lambda function with a table")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -5218,7 +5268,7 @@ fn a_control_plane_that_does_not_answer_is_said_on_its_pages_instead_of_a_guess_
         b.wait(&shows("Your control plane is not answering"));
         assert!(!b.eval("document.querySelector('main').innerText").as_str().unwrap().contains("No runners yet"), "{p}");
     }
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&reads("http://127.0.0.1:9 Not answering In use"));
     // Settings: the workspace's own, which need no control plane.
     b.goto(&format!("{link}&p=settings"));
@@ -5234,7 +5284,7 @@ fn gitlabs_are_connected_one_and_another_and_again_from_the_browser_and_what_is_
     let home = signed_in(&served);
     let token = superci_testkit::gitlab::GitLab::connection()["token"].as_str().unwrap().to_string();
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=repos"));
+    b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait(&shows("Where jobs come from"));
     let gitlabs = || served.aws.settings(PLANE).into_iter().filter(|(k, _)| k.starts_with("GITLAB")).map(|(k, _)| k).collect::<Vec<_>>();
     // Refused, nothing kept: an address that is not one, a token GitLab does not take, a GitLab not connected here.
@@ -5259,9 +5309,9 @@ fn gitlabs_are_connected_one_and_another_and_again_from_the_browser_and_what_is_
     }
     assert_eq!(gitlabs().len(), 2, "{:?}", gitlabs());
     // Repositories lists them both, and Permissions has a row for each.
-    b.goto(&format!("{link}&p=repos"));
+    b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait(&reads("GitLab"));
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&reads("Permissions"));
     assert!(b.eval("document.querySelector('main').innerText").as_str().unwrap().matches("GitLab").count() >= 2);
     let _ = child.kill();
@@ -5389,7 +5439,7 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
             b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads(said)));
         }
     };
-    walk(&mut b, "awsplane0001", &[("routing", "Modal"), ("providers", "runners come from"), ("planes", "Control plane"), ("overview", "Machine time"), ("settings", "Limits")]);
+    walk(&mut b, "awsplane0001", &[("routing&q=sandboxes", "Modal"), ("providers", "Connect provider"), ("planes", "Control plane"), ("overview", "Machine time"), ("settings", "Limits")]);
     assert!(b.eval("document.querySelector('main').innerText").as_str().is_some());
     let _ = child.kill();
     // A Cloudflare control plane, then everything moved there: AWS's machines through a role it is given, Cloudflare's
@@ -5404,7 +5454,7 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
     let (mut child, link) = common::dashboard(&home);
     for p in ["routing", "planes", "overview"] {
         b.goto(&format!("{link}&c=cfplane00004&p={p}"));
-        b.wait(&page_shows(match p { "routing" => "Add a runner", "planes" => "Control plane", _ => "Machine time" }));
+        b.wait(&page_shows(match p { "routing" => "Edit runners", "planes" => "Control plane", _ => "Machine time" }));
     }
     let _ = child.kill();
     // AWS's machines taken out of the Cloudflare one (its role and their network deleted), then both deleted.
@@ -6025,7 +6075,7 @@ fn github_is_asked_only_what_it_can_answer_and_its_answers_of_deliveries_runners
     let (mut child, link) = dashboard(&home);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
-        let (_, page) = common::part(&link, "/?p=repos&fragment=1");
+        let (_, page) = common::part(&link, "/?p=repos&manage=1&fragment=1");
         if page.contains("https://ghe.acme.test/github-apps/") { break }
         assert!(std::time::Instant::now() < end, "{}", common::words(&page));
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -6253,7 +6303,7 @@ fn a_job_s_page_says_how_its_aws_machine_was_had_spot_after_a_full_pool_or_on_de
         // While it starts: its page says the machine and how it was had.
         let (mut child, link) = dashboard(&home);
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && {}", shows("Its start"), shows(said)));
+        b.wait(&format!("{} && {}", opened_shows("Its start"), opened_shows(said)));
         // Taken by its runner and ended: the same, with its steps.
         let run = served.store.under("run:").into_iter().next().unwrap().0.trim_start_matches("run:").to_string();
         let runner = loop { if let Some(r) = superci_testkit::Runner::of_run(&served, &run) { break r } std::thread::sleep(std::time::Duration::from_millis(50)) };
@@ -6262,9 +6312,9 @@ fn a_job_s_page_says_how_its_aws_machine_was_had_spot_after_a_full_pool_or_on_de
         runner.log(1, "2026-10-15T10:00:01.0000000Z ok");
         runner.finish("succeeded");
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && {}", shows("Passed"), shows("Its start")));
+        b.wait(&format!("{} && {}", shows("Passed"), opened_shows("Its start")));
         b.goto(&format!("{link}&p=runs"));
-        b.wait(&shows("Passed"));
+        b.wait(&listed_as("Passed"));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -6311,7 +6361,7 @@ fn cloudflare_jobs_estimated_costs_are_replaced_by_what_cloudflare_measured_once
     served.aws.replaying(&[include_str!("../fixtures/cloudflare/01-look.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl")].concat(), &[]);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=jobs"));
-    b.wait(&reads("3s $0.0006 Passed"));
+    b.wait(&format!("{} && {}", reads("$0.0006"), listed_as("Passed")));
     until("kept as measured", || served.store.under("job:").iter().filter(|(_, j)| j["cost_from"] == "measured").count() >= 4);
     assert!(served.store.under("job:").iter().any(|(k, j)| k.starts_with("job:gl") && j["cost_from"] == "measured"), "the GitLab job measured too");
     // Its page under Providers: Cloudflare's month as it bills it (what its Workers Paid plan includes, and what is
@@ -6361,7 +6411,10 @@ fn a_ci_with_nothing_yet_moves_to_another_control_plane_from_the_browser_and_the
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&shows(&new.url));
     b.click("main a", "Move here");
-    b.wait(r#"document.querySelector('form[action="/plane/move"] button.primary') !== null"#);
+    // (Its page drawn, not only its address.)
+    b.wait("location.search.includes('p=move') && document.querySelector('main').innerText.includes('What moves')");
+    // (Move waits for any sign-in: its button there, a form's only once nothing is asked.)
+    b.wait("!![...document.querySelectorAll('main button.primary')].find(b => b.textContent.trim().startsWith('Move'))");
     b.click(r#"form[action="/plane/move"] button.primary"#, "Move");
     until("moved", || !served.store.under("moved_to").is_empty());
     let health: serde_json::Value = ureq::get(&format!("{}/health", served.url)).call().unwrap().body_mut().read_json().unwrap();
@@ -6386,7 +6439,7 @@ fn sign_ins_made_elsewhere_while_the_dashboard_runs_are_taken_in_on_the_next_pag
     let home = signed_in(&served);
     served.aws.replaying(&[include_str!("../fixtures/cloudflare/01-look.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl"), include_str!("../fixtures/modal/05-dashboard.jsonl")].concat(), &[]);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&opened_shows("Cloudflare A Worker with its own storage Connect"));
     // Signed in to Cloudflare and Modal elsewhere (another terminal's `superci login`): the next page has them.
     let file = home.join("workspaces/default/sign-ins.json");
@@ -6394,13 +6447,13 @@ fn sign_ins_made_elsewhere_while_the_dashboard_runs_are_taken_in_on_the_next_pag
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && {}", opened_shows("A Worker with its own storage · "), opened_shows("workspace acmeorg Set up")));
     // AWS signed out elsewhere: the next page no longer has it.
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     kept.as_object_mut().unwrap().remove("aws");
     std::fs::write(&file, kept.to_string()).unwrap();
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&reads("Sign in"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -6420,7 +6473,7 @@ fn signing_out_from_settings_ends_each_sign_in_and_hands_back_this_computers_key
     served.aws.replaying(&[include_str!("../fixtures/cloudflare/01-look.jsonl"), include_str!("../fixtures/cloudflare/sign-in/usage.jsonl"), include_str!("../fixtures/modal/05-dashboard.jsonl"), include_str!("../fixtures/cloudflare/sign-in/sign-out.jsonl")].concat(), &[]);
     let keys = || served.aws.settings(PLANE).into_iter().filter(|(k, _)| k.starts_with("DEVICE_KEY_")).count();
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=settings"));
+    b.goto(&format!("{link}&p=settings&tab=workspace"));
     b.wait(&shows("This device"));
     let before = keys();
     let (got, text) = post(&mut b, "/signout", &[]);
@@ -6547,7 +6600,7 @@ fn the_image_jobs_run_on_is_copied_anew_when_the_accounts_copy_is_of_an_older_bu
     let copied = || account.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=CopyImage")) && a["url"].as_str().is_some_and(|u| u.contains("ca-central-1"))).count();
     // Asked for the newer build (the account not looked at yet): copied in beside the old one.
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "ca-central-1"), ("newer", "1")]);
-    assert!(status == 303 && to == "/?p=planes#aws-account", "{status} {to} {}", common::words(&said));
+    assert!(status == 303 && to == "/?p=provider&id=aws#aws-account", "{status} {to} {}", common::words(&said));
     assert_eq!(copied(), 1, "copied in");
     // Asked for a copy where one is on its way: none more; the set-up page looks again until it is there.
     account.replaying(include_str!("../fixtures/aws/images/03-list-pending.jsonl"), &[]);
@@ -6728,13 +6781,13 @@ fn a_cloudflare_control_planes_aws_runners_in_another_account_are_set_without_as
     assert!(status == 303 && to == "/?p=planes", "{status} {to} {}", common::words(&said));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
     while !served.aws.asked.lock().unwrap().iter().any(|a| a["url"].as_str().is_some_and(|u| u.contains("iam.")) && a["asked"].as_str().is_some_and(|s| s.contains("superci-plane-cfplane00005"))) {
-        assert!(std::time::Instant::now() < end, "its role not asked for: {}", common::words(&common::part(&link, "/?p=planes&fragment=1").1));
+        assert!(std::time::Instant::now() < end, "its role not asked for: {}", common::words(&plane_pages(&link, "/?p=planes&fragment=1").1));
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    assert!(!common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Its Cloudflare launcher was not updated"));
+    assert!(!common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Its Cloudflare launcher was not updated"));
     // Its containers added again (its Worker given them anew): the launcher from before is no longer needed.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    while common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Updating") { assert!(std::time::Instant::now() < end, "updated"); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    while common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Updating") { assert!(std::time::Instant::now() < end, "updated"); std::thread::sleep(std::time::Duration::from_millis(300)) }
     let (status, to, said) = common::post(&link, "/runners/cloudflare", &[]);
     assert!(status == 303 && to == "/?p=routing", "{status} {to} {}", common::words(&said));
     assert_eq!(secret("LAUNCHERS").as_deref(), Some("[]"));
@@ -6782,7 +6835,7 @@ fn cloudflare_beside_aws_lists_its_accounts_when_first_asked_and_says_what_it_re
     served.aws.fail_none();
     served.aws.fail("api.cloudflare.com", 403, r#"{"success":false,"errors":[{"code":10001,"message":"Invalid access token"}],"messages":[],"result":null}"#, None);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_CLOUDFLARE_TOKEN", "cloudflare-token-for-tests")]);
-    let page = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     assert!(page.contains("Cloudflare refuses the token in SUPERCI_CLOUDFLARE_TOKEN"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -6945,12 +6998,12 @@ fn a_control_plane_in_aws_that_runs_jobs_there_is_updated_beside_a_job_elsewhere
     let (status, to, said) = common::post(&link, "/plane/update", &[]);
     assert!(status == 303 && to == "/?p=planes", "{status} {to} {}", common::words(&said));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    while common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Updating") { assert!(std::time::Instant::now() < end, "updated"); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    while common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Updating") { assert!(std::time::Instant::now() < end, "updated"); std::thread::sleep(std::time::Duration::from_millis(300)) }
     // Its function's code uploaded again; after it, its machines' own network looked at again in its region.
     let asked = served.aws.asked.lock().unwrap().clone();
     let code = asked.iter().rposition(|a| a["method"] == "PUT" && a["url"].as_str().is_some_and(|u| u.ends_with(&format!("/functions/superci-plane-{PLANE}/code")))).expect("its code");
     assert!(asked[code..].iter().any(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=DescribeVpcs") && s.contains("tag%3Asuperci-plane"))), "its network");
-    assert!(!common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("The update stopped"));
+    assert!(!common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("The update stopped"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -7129,7 +7182,7 @@ fn a_further_gitlab_is_connected_again_with_a_new_secret_and_a_further_organizat
     let now: serde_json::Value = serde_json::from_str(&setting("GITLAB_gabc12").unwrap()).unwrap();
     assert!(now["id"] == "gabc12" && now["hook_secret"] != further["hook_secret"], "{now}");
     // Repositories: the further organization can be removed, its name said in plain letters.
-    let (_, page) = common::part(&link, "/?p=repos&fragment=1");
+    let (_, page) = common::part(&link, "/?p=repos&manage=1&fragment=1");
     assert!(page.contains("return confirm('Remove acmeci? Its App is uninstalled there") && common::words(&page).contains("GitHub · acme_ci"), "{}", common::words(&page));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -7185,12 +7238,12 @@ fn a_control_plane_that_stops_taking_the_key_while_its_reading_is_kept_is_read_a
     let key = format!("/superci/{PLANE}/DEVICE_KEY_4102444800_TEST");
     let (mut child, link) = common::dashboard(&home);
     let page = || common::words(&common::part(&link, "/?p=overview&fragment=1").1);
-    assert!(page().contains("Latest No jobs yet"));
+    assert!(page().contains("Recent runs No jobs yet"));
     // A few seconds on, its key no longer taken: the page shows what was read (its jobs), and reads it again beside
     // it each time; that reading, without what the key reads, is not kept in its place.
     std::thread::sleep(std::time::Duration::from_millis(3_200));
     served.aws.params.lock().unwrap().remove(&key).expect("its key");
-    for _ in 0..4 { assert!(page().contains("Latest No jobs yet")); std::thread::sleep(std::time::Duration::from_millis(400)) }
+    for _ in 0..4 { assert!(page().contains("Recent runs No jobs yet")); std::thread::sleep(std::time::Duration::from_millis(400)) }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     // A workspace whose key the ready control plane does not take from the start: Overview's loading shape, looked
@@ -7271,7 +7324,7 @@ fn the_default_machine_and_keys_forms_take_only_what_they_may_and_the_machine_is
     let served = serve(|_| {});
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    b.goto(&format!("{link}&p=workflows"));
+    b.goto(&format!("{link}&p=settings"));
     b.wait(&shows("Default machine"));
     let machine = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "MACHINE").map(|(_, v)| v);
     // Refused: a value that is no value, parts that do not go together.
@@ -7284,12 +7337,12 @@ fn the_default_machine_and_keys_forms_take_only_what_they_may_and_the_machine_is
     until("nothing kept", || machine().is_none_or(|m| m == "{}"));
     let (got, text) = post(&mut b, "/machine", &[("cpu", "8"), ("ram", "32"), ("scratch", "ramdisk"), ("family", "m8a"), ("provider", "aws"), ("disk-speed", "500")]);
     assert!(got < 400, "{got} {text}");
-    b.goto(&format!("{link}&p=workflows"));
+    b.goto(&format!("{link}&p=settings"));
     b.wait(&format!("{} && {} && {}", reads("8 CPU"), reads("RAM disk"), reads("m8a")));
     // Its own disk size, a local disk for its files, a disk speed of its own.
     let (got, text) = post(&mut b, "/machine", &[("cpu", "8"), ("disk", "200"), ("scratch", "localdisk"), ("disk-speed", "750")]);
     assert!(got < 400, "{got} {text}");
-    b.goto(&format!("{link}&p=workflows"));
+    b.goto(&format!("{link}&p=settings"));
     b.wait(&format!("{} && {}", reads("200 GB disk"), reads("local disk")));
     // A key to take out that is no device key's name: refused, nothing changed.
     let (got, text) = post(&mut b, "/keys/remove", &[("name", "DEVICE_KEY_not-one")]);
@@ -7299,12 +7352,13 @@ fn the_default_machine_and_keys_forms_take_only_what_they_may_and_the_machine_is
     // GitLab alone: its steps, its prompt. Then GitHub too: both hosts' steps, switched; the prompt follows the switch.
     served.connect_gitlab();
     b.goto(&format!("{link}&p=workflows"));
-    b.wait(&shows("In GitLab CI"));
+    b.wait("!!document.getElementById('agent-prompt') && !document.getElementById('use-gl')");
     b.eval("superciPrompt()");
     b.wait("document.getElementById('agent-prompt').open && document.querySelector('#agent-prompt [data-preview]').innerText.includes('GitLab CI')");
     served.connect_github();
     b.goto(&format!("{link}&p=workflows"));
-    b.wait(&format!("!!document.getElementById('use-gl') && {}", shows("GitLab CI")));
+    // (Both: the prompt's own switch between them.)
+    b.wait("!!document.getElementById('use-gl')");
     b.eval("superciPrompt()");
     b.wait("document.getElementById('agent-prompt').open && document.querySelector('#agent-prompt [data-preview]').innerText.includes('GitHub Actions')");
     b.eval("document.getElementById('agent-prompt').close(); document.getElementById('use-gl').click(); superciPrompt()");
@@ -7340,12 +7394,12 @@ fn overview_sums_up_a_single_gitlab_job_and_a_day_of_long_ones() {
         let (mut child, link) = dashboard(&home);
         b.goto(&link);
         if case == "one gitlab job" {
-            b.wait(&format!("{} && {}", reads("1 job"), reads("billable min on GitLab")));
+            b.wait(&format!("{} && {}", reads("1 Job"), reads("billable min on GitLab")));
             b.click("main a, main button", "7d");
-            b.wait(&reads("1 job"));
+            b.wait(&reads("1 Job"));
         } else {
             b.click("main a, main button", "7d");
-            b.wait(&format!("{} && {}", reads("3 jobs"), reads("Machine time")));
+            b.wait(&format!("{} && {}", reads("3 Jobs"), reads("Machine time")));
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -7425,7 +7479,7 @@ fn a_second_control_plane_given_a_code_host_of_its_own_makes_two_cis_listed_and_
     let (got, text) = post(&mut b, "/labels", &[("label", "acmeci")]);
     assert!(got == 409 && text.contains("Which control plane?"), "{got} {text}");
     // One opened: its pages; Control plane lists the other as a CI of its own, to open.
-    b.goto(&format!("{link}&c={PLANE}&p=planes"));
+    b.goto(&format!("{link}&c={PLANE}&p=planes&inspect=deployments"));
     b.wait(&shows("Serves a code host of its own"));
     b.goto(&format!("{link}&c=cfplane00003&p=overview"));
     b.wait(&page_shows("Overview"));
@@ -7440,7 +7494,7 @@ fn a_second_control_plane_given_a_code_host_of_its_own_makes_two_cis_listed_and_
     let (got, text) = post(&mut b, "/plane/leave?c=cfplane00003", &[("plane", "cfplane00003"), ("confirm", "superci")]);
     assert!(got < 400, "{got} {text}");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while common::words(&common::part(&link, &format!("/?c={PLANE}&p=planes&fragment=1")).1).contains("superci.acme.workers.dev") { assert!(std::time::Instant::now() < end, "the GitLab one deleted"); std::thread::sleep(std::time::Duration::from_millis(500)) }
+    while common::words(&plane_pages(&link, &format!("/?c={PLANE}&p=planes&fragment=1")).1).contains("superci.acme.workers.dev") { assert!(std::time::Instant::now() < end, "the GitLab one deleted"); std::thread::sleep(std::time::Duration::from_millis(500)) }
     assert!(served.aws.settings(PLANE).iter().any(|(k, _)| k == "GITHUB_APP"), "the other CI as it was");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -7502,10 +7556,10 @@ fn a_job_whose_machine_could_not_start_is_counted_as_one_that_did_not_run_and_li
     let home = home(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&link);
-    b.wait(&reads("1 job · 1 did not run"));
+    b.wait(&reads("1 job · 1 didn't start"));
     b.click("nav a", "Runs");
     b.click("nav.seg a", "Jobs");
-    b.wait(&reads("Failed"));
+    b.wait(&listed_as("Failed"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -7538,7 +7592,7 @@ fn control_planes_that_stop_answering_after_they_did_are_said_so_and_come_back_w
         b.goto(&format!("{link}&p={p}"));
         b.wait(&shows("Your control plane is not answering"));
     }
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&reads(&format!("{} Not answering In use", served.url)));
     // Answering again: its pages as before.
     served.down.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -7560,9 +7614,9 @@ fn a_second_organizations_app_is_listed_beside_the_first_and_removed_from_reposi
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_2002"), &second.to_string());
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=repos"));
+    b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait(&format!("{} && {}", reads("GitHub · acme"), reads("GitHub · globex")));
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&format!("{} && {}", reads("GitHub acme: App"), reads("GitHub globex: App")));
     // Refused: an organization that is none, or not one added here (the first is not removed this way).
     for app in ["acme", "1001", "9999"] {
@@ -7574,7 +7628,7 @@ fn a_second_organizations_app_is_listed_beside_the_first_and_removed_from_reposi
     assert!(got < 400, "{got} {text}");
     until("forgotten", || !served.aws.settings(PLANE).iter().any(|(k, _)| k == "GITHUB_APP_2002"));
     assert!(served.aws.settings(PLANE).iter().any(|(k, _)| k == "GITHUB_APP"));
-    b.goto(&format!("{link}&p=repos"));
+    b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait(&format!("{} && {} && !document.querySelector('main').innerText.includes('GitHub · globex')", reads("Removed globex. Its App"), reads("acme · all repositories")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -7589,7 +7643,7 @@ fn repositories_on_a_control_plane_too_old_for_more_organizations_or_gitlabs_say
     *served.aws.old_version.lock().unwrap() = Some("0.9.30".into());
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=repos"));
+    b.goto(&format!("{link}&p=repos&manage=1"));
     // (Said in Connect a code host: opened.)
     b.click("button.primary", "Connect a code host");
     b.wait(&format!("document.getElementById('connect-host').open && {}", ["several organizations need 0.9.31 or newer", "0.9.37"].map(|w| format!("document.getElementById('connect-host').innerText.includes({w:?})")).join(" && ")));
@@ -7654,7 +7708,7 @@ fn a_control_plane_with_a_modal_launcher_and_modal_not_signed_in_says_its_runner
     served.aws.put(&format!("/superci/{PLANE}/LAUNCHERS"), r#"[{"cloud":"modal","url":"https://acme--superci-runners.modal.run"}]"#);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&reads("Optional: its runners work without it"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -7670,12 +7724,12 @@ fn a_modal_sign_in_started_from_the_dashboard_waits_for_its_approval_on_the_page
     served.aws.replaying(include_str!("../fixtures/modal/sign-in/token-flow.jsonl"), &[]);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&reads("Optional: its runners work without it"));
     // (To Modal's page, in its own tab.)
     let (got, _) = post(&mut b, "/modal/signin", &[("next", "?p=planes")]);
     assert!(got < 400);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&reads("Approve it in Modal's tab, then close the tab Waiting"));
     for p in ["overview", "providers", "routing"] { b.goto(&format!("{link}&p={p}")); b.wait(&format!("!document.querySelector('main').innerText.includes('Reading your control plane') && {}", page_shows("Modal"))); }
     let _ = child.kill();
@@ -8093,7 +8147,7 @@ fn connecting_github_takes_a_name_and_a_host_as_github_would_and_refuses_what_is
         assert!(got < 500, "{fields:?}: {got}");
     }
     // Repositories while that App is on its way (made at GitHub, not installed yet), and after.
-    b.goto(&format!("{link}&p=repos"));
+    b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
     // Back from GitHub with a state that is not this one's: said, nothing made.
     let (status, page) = common::part(&link, "/github/callback?state=not-this-ones&code=x");
@@ -10095,7 +10149,7 @@ fn a_workspace_whose_only_sign_in_is_refused_keeps_its_control_plane_noting_the_
         served.aws.replaying(recording, &[]);
         let (_child, link) = dashboard(&home);
         let now = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap_or_default()).unwrap_or_default();
-        until("the sign-in noted as ended", || { common::part(&link, "/?p=planes&fragment=1"); now()[ended] == true });
+        until("the sign-in noted as ended", || { plane_pages(&link, "/?p=planes&fragment=1"); now()[ended] == true });
         let now = now();
         assert!(now[cloud].is_null() && now["plane"]["Aws"]["plane_id"] == "testplane0001" && now["key"]["value"] == served.key.as_str(), "{cloud}: {now}");
         let _ = std::fs::remove_dir_all(&home);
@@ -10156,6 +10210,9 @@ fn jobs_the_sweep_ends_over_hours_and_days_are_said_on_their_pages_as_it_ended_t
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
     b.click("nav.seg a", "Jobs");
+    // (Queued days ago: the last 30 days.)
+    b.wait(&on_view("Jobs"));
+    b.click("nav.seg-links a", "30d");
     // Past its longest time; never started, three times: each said; the one that ended as it ended.
     b.wait(&format!("{} && {} && {}", reads("ran past its longest time (6 hours)"), reads("did not start a machine for it, three times"), reads("ended")));
     // Their tests from the CLI: the swept one's too, though no code host said it failed.
@@ -10267,7 +10324,8 @@ fn a_control_plane_that_stops_answering_a_moment_after_it_did_is_shown_as_it_las
         let page = b.text("main");
         assert!(!page.contains("not answering") && !page.contains("Not answering"), "{p}: {page}");
     }
-    assert!(b.text("main").contains("In use"));
+    // (As it last answered: in operation, not said to be down.)
+    assert!(b.text("main").contains("Operational"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10381,21 +10439,21 @@ fn a_gitlab_tokens_end_is_said_and_a_new_one_asked_for_in_time() {
     // Years on: its end said on its page and by the CLI; nothing on the Repositories page.
     let ends = "Its token ends 2099-10-01";
     assert!(page("/?p=gitlab&g=").contains(ends) && listed().contains(ends), "{}", listed());
-    let repos = page("/?p=repos");
+    let repos = page("/?p=repos&manage=1");
     assert!(repos.contains("jobs from the projects you turn on") && repos.contains("Connected") && !repos.contains("Its token"), "{repos}");
     // Ten days to go: a new one asked for, on the Repositories page too.
     let soon = date(served.now_ms() + 10 * day);
     served.gitlab.token_ends(&soon);
     served.later(600_001);
     let asked = format!("Its token ends {soon}: connect a new one before then");
-    let repos = page("/?p=repos");
+    let repos = page("/?p=repos&manage=1");
     assert!(repos.contains(&asked) && repos.contains("New token needed"), "{repos}");
     assert!(listed().contains(&asked) && page("/?p=gitlab&g=").contains(&asked));
     // Revoked on GitLab: said everywhere.
     served.gitlab.revoke();
     served.later(600_001);
     let refused = "GitLab refuses its token: connect a new one";
-    let repos = page("/?p=repos");
+    let repos = page("/?p=repos&manage=1");
     assert!(repos.contains(refused) && repos.contains("New token needed"), "{repos}");
     assert!(listed().contains(refused) && page("/?p=gitlab&g=").contains(refused));
     let _ = child.kill();
@@ -10425,9 +10483,9 @@ fn another_control_plane_behind_is_offered_its_update_beside_moving_and_restarts
     b.wait(&format!("{other_row} && {other_row}.innerText.includes('Update to') && {other_row}.innerText.includes('Move here')"));
     // The Changelog says what the one in use does not have yet.
     b.goto(&format!("{link}&p=changes"));
-    b.wait(&format!("{} && document.querySelector('main').innerText.toLowerCase().includes('not installed')", shows("Control plane 0.19.12")));
+    b.wait(&format!("{} && document.querySelector('main').innerText.toLowerCase().includes('not installed')", shows("Control plane v0.19.12")));
     // The other updated: uploaded, and while it still answers as before, said to be restarting.
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{other_row} && {other_row}.querySelector('form[action=\"/plane/update\"] button')"));
     b.eval(&format!("{other_row}.querySelector('form[action=\"/plane/update\"] button').click()"));
     b.wait(&page_shows("Updating to"));
@@ -10438,7 +10496,7 @@ fn another_control_plane_behind_is_offered_its_update_beside_moving_and_restarts
     *other.aws.old_version.lock().unwrap() = None;
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        b.goto(&format!("{link}&p=planes"));
+        b.goto(&format!("{link}&p=planes&inspect=deployments"));
         b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
         if !b.text("main").contains("Updating to") { break }
         assert!(std::time::Instant::now() < end, "{}", b.text("main"));
@@ -10447,7 +10505,7 @@ fn another_control_plane_behind_is_offered_its_update_beside_moving_and_restarts
     *other.aws.old_version.lock().unwrap() = Some("0.19.12".into());
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        b.goto(&format!("{link}&p=planes"));
+        b.goto(&format!("{link}&p=planes&inspect=deployments"));
         b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
         let row = b.eval(&format!("({other_row} || {{innerText: ''}}).innerText")).as_str().unwrap_or_default().to_string();
         if row.contains("Restarting") { break }
@@ -10471,7 +10529,7 @@ fn the_permissions_card_says_a_role_aws_would_not_let_be_read_an_app_github_did_
     served.github.fail("GET", "/app", 502, "Server Error");
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&format!("{} && {} && {}", reads("Not read: AccessDenied"), reads("App superci-acme"), reads("Its token has every scope")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -10531,13 +10589,13 @@ fn another_aws_control_plane_is_deleted_with_its_budget_in_aws_as_budgets_answer
     for (k, v) in other.aws.settings("testplane0002") { served.aws.put(&format!("/superci/testplane0002/{k}"), &v) }
     served.aws.put("/superci/testplane0002/ROUTING", r#"{"aws_budget":{"stop":true},"order":[{"cloud":"aws"}]}"#);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && {}", shows("Control plane"), shows(&other.url)));
     // (From a page that does not look again by itself: what it did is said once, on the next page.)
     b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
     let (got, text) = post(&mut b, "/plane/delete", &[("plane", "testplane0002")]);
     assert!(got < 400, "{got} {text}");
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&page_shows("Deleted"));
     assert!(!b.eval("document.body.innerText").as_str().unwrap_or_default().contains("Its budget in AWS"), "{}", b.eval("document.body.innerText"));
     assert!(served.aws.asked.lock().unwrap().iter().any(|a| a["target"] == "AWSBudgetServiceGateway.DeleteBudget" && a["status"] == 200));
@@ -10576,15 +10634,20 @@ fn a_move_says_what_needs_a_sign_in_and_what_stays_and_the_new_one_drops_apps_an
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&shows(&new.url));
     b.click("main a", "Move here");
-    b.wait(r#"document.querySelector('form[action="/plane/move"] button.primary') !== null"#);
+    // (Its page drawn, not only its address.)
+    b.wait("location.search.includes('p=move') && document.querySelector('main').innerText.includes('What moves')");
+    // (Move waits for any sign-in: its button there, a form's only once nothing is asked.)
+    b.wait("!![...document.querySelectorAll('main button.primary')].find(b => b.textContent.trim().startsWith('Move'))");
     let dialog = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
-    assert!(dialog.contains("Sign in with Modal") && dialog.contains("AWS runners: AWS runners stay with their account"), "{dialog}");
-    assert!(b.eval(r#"document.querySelector('form[action="/plane/move"] button.primary').disabled"#) == true);
+    assert!(dialog.contains("Sign in with Modal") && dialog.contains("AWS runners stay with their account"), "{dialog}");
+    assert!(b.eval("[...document.querySelectorAll('main button.primary')].find(b => b.textContent.trim().startsWith('Move')).disabled") == true);
     // Its Modal launcher removed: moved, AWS's runners said to have stayed.
     served.aws.params.lock().unwrap().remove(&format!("/superci/{PLANE}/LAUNCHERS"));
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&shows(&new.url));
     b.click("main a", "Move here");
+    // (Its page drawn, not only its address.)
+    b.wait("location.search.includes('p=move') && document.querySelector('main').innerText.includes('What moves')");
     b.wait(r#"document.querySelector('form[action="/plane/move"] button.primary') !== null && !document.querySelector('form[action="/plane/move"] button.primary').disabled"#);
     b.click(r#"form[action="/plane/move"] button.primary"#, "Move");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
@@ -10637,7 +10700,7 @@ fn the_changelog_says_what_updating_asks_for_and_nothing_of_a_control_plane_that
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_LAST_GOOD_S", "0")]);
     let changes = || common::words(&common::part(&link, "/?p=changes&fragment=1").1);
     let page = changes();
-    assert!(page.contains("Control plane 0.16.0") && page.contains("Updating also asks for") && page.contains("AWS:"), "{page}");
+    assert!(page.contains("Control plane v0.16.0") && page.contains("Updating also asks for AWS"), "{page}");
     // Not answering: nothing said of what it has.
     served.down.store(true, std::sync::atomic::Ordering::SeqCst);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -10741,7 +10804,7 @@ fn a_ci_of_github_alone_with_two_jobs_on_cloudflare_an_app_short_of_a_read_permi
     let status: serde_json::Value = ureq::get(&format!("{}/status?light=1", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().body_mut().read_json().unwrap();
     assert!(status["routing"]["order"].to_string().contains("machine:laptop"), "{}", status["routing"]);
     // What the App lacks, said as what it reads.
-    let page = common::words(&common::part(&link, "/?p=planes&fragment=1").1);
+    let page = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
     assert!(page.contains("Metadata (read)Reads") || page.contains("Metadata (read) Reads"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -10761,7 +10824,7 @@ fn the_aws_accounts_budget_that_stopped_machines_days_ago_on_a_control_plane_fro
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let page = common::words(&common::part(&link, "/?p=provider&id=aws&fragment=1").1);
     // Its rule not on the role now (nothing to lift), and no day's limit or budget to choose on its page.
-    assert!(page.contains("Account 111111111111") && page.contains("AWS stops at the limit") && !page.contains("Lift"), "{page}");
+    assert!(page.contains("AWS's budget") && page.contains("AWS stops at the limit") && !page.contains("Lift"), "{page}");
     assert!(!page.contains("In AWS itself") && !page.contains("Daily limit"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -10779,7 +10842,7 @@ fn the_cache_turned_off_says_so_and_lists_a_repositorys_entries_still_kept() {
     }
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    let page = common::words(&common::part(&link, "/?p=settings&fragment=1").1);
+    let page = common::words(&settings_pages(&link, "/?p=settings&fragment=1").1);
     assert!(page.contains("Off. Jobs use GitHub's own cache.") && page.contains("Turn on") && !page.contains("Docker images"), "{page}");
     assert!(page.contains("2 entries"), "{page}");
     let _ = child.kill();
@@ -10795,7 +10858,7 @@ fn the_overview_after_one_run_from_a_computer_of_one_job_says_both_in_the_singul
     served.upkeep();
     let (mut child, link) = dashboard(&home);
     let page = common::words(&common::part(&link, "/?p=overview&fragment=1").1);
-    assert!(page.contains("1 run") && page.contains("1 job") && !page.contains("1 runs") && !page.contains("1 jobs") && !page.contains("did not run"), "{page}");
+    assert!(page.contains("1 Run") && page.contains("1 job") && !page.contains("1 Runs") && !page.contains("1 jobs") && !page.contains("did not run"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10844,7 +10907,7 @@ fn a_secret_given_to_a_run_a_coding_agents_key_started_says_that_key_in_settings
     // A run from a computer, started with the key for coding agents, whose workflow names it.
     played_steps(&served, &home.join("checkout"), "jobs:\n  publish:\n    runs-on: superci\n    steps:\n      - run: npm publish\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n", &[("Run npm publish", "succeeded")]);
     let (mut child, link) = dashboard(&home);
-    let page = common::words(&common::part(&link, "/?p=settings&fragment=1").1);
+    let page = common::words(&settings_pages(&link, "/?p=settings&fragment=1").1);
     assert!(page.contains("NPM_TOKEN") && page.contains("started by the key agent"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -10905,9 +10968,11 @@ fn aws_runners_come_along_to_another_control_plane_in_their_own_account_which_st
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&shows(&new.url));
     b.click("main a", "Move here");
+    // (Its page drawn, not only its address.)
+    b.wait("location.search.includes('p=move') && document.querySelector('main').innerText.includes('What moves')");
     b.wait(r#"document.querySelector('form[action="/plane/move"] button.primary') !== null && !document.querySelector('form[action="/plane/move"] button.primary').disabled"#);
     let dialog = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
-    assert!(dialog.contains("AWS runners") && !dialog.contains("Stays behind") && !dialog.to_lowercase().contains("stays behind"), "{dialog}");
+    assert!(dialog.contains("AWS runners") && !dialog.contains("stay with their account"), "{dialog}");
     b.click(r#"form[action="/plane/move"] button.primary"#, "Move");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while served.store.under("moved_to").is_empty() { assert!(std::time::Instant::now() < end, "moved: {}", b.eval("document.querySelector('main').innerText.slice(0, 600)")); std::thread::sleep(std::time::Duration::from_millis(300)) }
@@ -10957,13 +11022,14 @@ fn jobs_waiting_for_room_start_once_there_is_some_and_one_waiting_a_day_is_given
     let home = home(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=jobs"));
-    b.wait(&reads("Cloudflare runs 1 at once — Waiting"));
+    b.wait(&format!("{} && {}", reads("Cloudflare runs 1 at once"), listed_as("Waiting")));
     let _ = child.kill();
     // Hours on: the first swept, the next started in its place; a day on, the GitLab one given up.
     for ms in [30 * 60_000, 7 * 3_600_000, 25 * 3_600_000] { served.later(ms); served.upkeep(); }
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=jobs"));
-    b.wait(&format!("{} && {}", reads("Waited a day for room — Failed"), reads("ran past its longest time")));
+    // (A day and more ago: the last 30 days.)
+    b.goto(&format!("{link}&p=jobs&filter=created%3A%3E%3D-30d"));
+    b.wait(&format!("{} && {} && {}", reads("Waited a day for room"), listed_as("Failed"), reads("ran past its longest time")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10979,7 +11045,7 @@ fn removing_a_cloudflare_or_modal_launcher_needs_its_sign_in_or_is_from_superci_
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&shows("Add a runner"));
+    b.wait(&shows("Edit runners"));
     for (cloud, said) in [("modal", "Sign in with Modal first"), ("cloudflare", "Sign in with Cloudflare first")] {
         let (got, text) = post(&mut b, "/runners/remove", &[("cloud", cloud)]);
         assert!(got == 403 && text.contains(said), "{cloud}: {got} {text}");
@@ -10994,11 +11060,11 @@ fn removing_a_cloudflare_or_modal_launcher_needs_its_sign_in_or_is_from_superci_
         let mut said = false;
         for _ in 0..30 {
             b.goto(&format!("{link}&p=routing"));
-            b.wait(&shows("Where jobs go"));
+            b.wait(&shows("Routing"));
             // (Its note is shown once: read on this page until it has loaded, not on the next.)
             for _ in 0..20 {
                 if b.text("body").contains(&left) { said = true; break }
-                if !b.eval("!!document.querySelector('[data-loading]')").as_bool().unwrap_or(false) && b.text("main").contains("Where jobs go") { break }
+                if !b.eval("!!document.querySelector('[data-loading]')").as_bool().unwrap_or(false) && b.text("main").contains("Routing") { break }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             if said || b.text("body").contains(&left) { said = true; break }
@@ -11026,7 +11092,7 @@ fn a_cloud_that_answers_nothing_is_a_note_on_the_pages_which_keep_working() {
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    for (p, said) in [("overview", "Machine time"), ("routing", "Add a runner"), ("planes", "AWS · 111111111111")] {
+    for (p, said) in [("overview", "Machine time"), ("routing", "Edit runners"), ("planes", "AWS · 111111111111")] {
         b.goto(&format!("{link}&p={p}"));
         b.wait(&format!("{} && {}", shows(said), page_shows("Modal did not answer (")));
     }
@@ -11082,9 +11148,11 @@ fn the_aws_account_card_says_what_each_kind_of_account_allows_and_whose_rule_a_r
         // (Its page under Providers, AWS running jobs here: its lines opened.)
         b.goto(&format!("{link}&p=provider&id=aws"));
         b.wait("document.getElementById('aws-account') && !document.body.innerText.includes('Asking AWS')");
+        // (Its lines and spaces read as single spaces: a line's name and what it says are elements of their own. Opened
+        // as it is read: the page may be drawn again in between.)
         b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true)");
-        // (Its lines and spaces read as single spaces: a line's name and what it says are elements of their own.)
-        let card = b.eval("document.getElementById('aws-account').parentElement.innerText.replace(/\\s+/g, ' ')").as_str().unwrap_or_default().to_string();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let card = b.eval("document.querySelectorAll('main details.qsec').forEach(d => d.open = true), document.getElementById('aws-account').parentElement.innerText.replace(/\\s+/g, ' ')").as_str().unwrap_or_default().to_string();
         for said in says { let said = said.replace('\n', " "); assert!(card.contains(&said), "{what}: no {said:?} in\n{card}") }
         // (And the command that reads the account says it in its own words.)
         if what == "its organization's management account" {
@@ -11104,7 +11172,7 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     let home = signed_in(&served);
     let (child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Add a runner")));
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Edit runners")));
     // Stopped: the page keeps what it showed, dimmed, with a bar saying so (its next look finds nothing).
     drop(child);
     b.eval("document.querySelector('.side .nav a[href*=\"p=overview\"]').click()");
@@ -11114,14 +11182,14 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     assert!(b.eval("location.search.includes('p=routing') && document.querySelector('.side .nav a[aria-current=true]').href.includes('p=routing')").as_bool() == Some(true));
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { std::thread::sleep(std::time::Duration::from_millis(500)); b.screenshot(&std::path::Path::new(&at).join("stale-stopped.png")) }
     assert!(bar.contains("The dashboard stopped.") && bar.contains("Run superci dashboard again."), "{bar}");
-    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true), "what it showed is kept");
+    assert!(b.eval("document.querySelector('main').innerText.includes('Edit runners')").as_bool() == Some(true), "what it showed is kept");
     assert_eq!(b.eval("getComputedStyle(document.querySelector('main > .cards, main > section, main > div:not(.stale-bar)')).pointerEvents").as_str(), Some("none"), "nothing on it can be pressed");
     // A new one on the same address: it does not take this tab's old key, which is said; nothing else changes.
     let port = link.split(':').nth(2).and_then(|p| p.split('/').next()).unwrap().to_string();
     let (mut child, _) = common::dashboard_with(&home, &[("SUPERCI_PORT", &port)]);
     b.wait("document.getElementById('stale-bar') && document.getElementById('stale-bar').innerText.includes('A new dashboard is running.')");
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { b.screenshot(&std::path::Path::new(&at).join("stale-new.png")) }
-    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true));
+    assert!(b.eval("document.querySelector('main').innerText.includes('Edit runners')").as_bool() == Some(true));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -11190,7 +11258,7 @@ fn jobs_aws_refuses_say_on_their_pages_what_became_of_them_for_every_pair_of_ref
         let mut look = |said: &mut std::collections::BTreeMap<String, usize>, every: usize| for (id, spot, od) in jobs.iter().step_by(every) {
             let job = served.store.under(&format!("job:{id}"))[0].1.clone();
             b.goto(&format!("{link}&p=job&id={id}"));
-            b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+            b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
             let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
             let state = job["state"].as_str().unwrap_or_default();
             let why = job["error"].as_str().unwrap_or_default().trim_start_matches("waiting: ").split(" (").next().unwrap_or_default().chars().take(40).collect::<String>();
@@ -11234,7 +11302,7 @@ fn jobs_aws_refuses_say_on_their_pages_what_became_of_them_for_every_pair_of_ref
     for (id, what) in &singled {
         let job = served.store.under(&format!("job:{id}"))[0].1.clone();
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         let why = job["error"].as_str().unwrap_or_default().trim_start_matches("waiting: ").split(" (").next().unwrap_or_default().chars().take(40).collect::<String>();
         assert!(why.is_empty() || page.to_lowercase().contains(&why.to_lowercase()), "{what}: {why:?} not on its page:\n{page}");
@@ -11298,7 +11366,7 @@ fn each_kind_of_label_gets_its_aws_machine_and_its_page_says_which() {
     for (id, label) in &jobs {
         let job = served.store.under(&format!("job:{id}"))[0].1.clone();
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", opened_shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         match job["machine_type"].as_str() {
             // Its machine, and its start (where its time went, what AWS was asked).
@@ -11310,7 +11378,7 @@ fn each_kind_of_label_gets_its_aws_machine_and_its_page_says_which() {
     for (id, label) in &gl {
         let job = served.store.under(&format!("job:gl{id}"))[0].1.clone();
         b.goto(&format!("{link}&p=job&id={id}&gl="));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         if let Some(kind) = job["machine_type"].as_str() { assert!(page.contains(kind), "GitLab {label}: {kind} not on its page:\n{page}") }
     }
@@ -11366,13 +11434,17 @@ mod runs_in_browser {
         // The run's page: each job, and how it went.
         b.goto(&format!("{link}&p=runs"));
         b.wait(&shows(".github/workflows/ci.yml"));
-        b.click("main a", ".github/workflows/ci.yml");
+        // (Its row opens in place; its page from there.)
+        b.click("main summary.rec-row", ".github/workflows/ci.yml");
+        b.click("main details.rec[open] a", "Open run");
+        b.wait("location.search.includes('p=run&') && !document.querySelector('main details.rec')");
         b.wait(&format!("{} && {} && {}", shows("build / compile"), shows("test (2)"), shows("report")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().to_string();
         for job in ["setup", "build / compile", "test (1)", "test (2)", "flaky", "slow", "report"] { assert!(page.contains(job), "{job} not on the run's page:\n{page}") }
         assert!(page.contains("Failed"), "{page}");
         // The one past its timeout: its page says so.
-        b.click("main a", "slow");
+        // (Its row opens in place; its page from there.)
+        b.eval("[...document.querySelectorAll('main details.jrec')].find(d => d.querySelector('.j-name').innerText.trim() === 'slow').querySelector('a.open-job').click(); true");
         b.wait(&shows("timeout-minutes (1)"));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&dir);
@@ -11582,10 +11654,10 @@ mod runs_in_browser {
         b.wait(&format!("{} && new URLSearchParams(location.search).get('usage') === 'month'", on("30d")));
         // Runs and Jobs: one tab each, the run there and its job here.
         b.click("nav a", "Runs");
-        b.wait(r#"document.querySelector('nav.seg a[aria-current="true"]') && document.querySelector('nav.seg a[aria-current="true"]').textContent === 'Runs'"#);
+        b.wait(&on_view("Runs"));
         b.wait(&shows("ci.yml"));
         b.click("nav.seg a", "Jobs");
-        b.wait(r#"document.querySelector('nav.seg a[aria-current="true"]') && document.querySelector('nav.seg a[aria-current="true"]').textContent === 'Jobs'"#);
+        b.wait(&on_view("Jobs"));
         b.wait(&shows("tests"));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -11665,8 +11737,8 @@ mod github_in_browser {
         // Its page as the dashboard's page fetches it, and its log in steps.
         let (_, page) = part(&link, &format!("/?p=job&id={id}&fragment=1"));
         let shown = words(&page);
-        assert!(shown.contains("app · Build and Test") && shown.contains("Status Failed") && !shown.contains("It did not start"), "{shown}");
-        assert!(page.contains(&format!("/actions/runs/")) && page.contains("On GitHub"), "{shown}");
+        assert!(shown.contains("Build and Test") && shown.contains("Execution Failed") && !shown.contains("It did not start"), "{shown}");
+        assert!(page.contains(&format!("/actions/runs/")) && page.contains("GitHub job"), "{shown}");
         let (_, view) = part(&link, &format!("/job/view?id={id}"));
         let view: serde_json::Value = serde_json::from_str(&view).unwrap();
         let steps: Vec<&str> = view["steps"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
@@ -11675,7 +11747,7 @@ mod github_in_browser {
         let (status, _) = part(&link, &format!("/job/raw?id={id}"));
         assert_eq!(status, 302);
         // Repositories: the App connected in acme, its repository.
-        let (_, repos) = part(&link, "/?p=repos&fragment=1");
+        let (_, repos) = part(&link, "/?p=repos&manage=1&fragment=1");
         assert!(words(&repos).contains("acme"), "{}", words(&repos));
 
         // In Chrome: from Jobs to the job, its failed step open with its lines.
@@ -11690,7 +11762,7 @@ mod github_in_browser {
             b.wait("document.querySelector('details.lstep')");
             b.wait("[...document.querySelectorAll('details.lstep')].some(d => d.innerText.includes('Run make test'))");
             let on_github = b.eval("document.querySelector('a[href^=\"https://github.com/acme/app/actions/runs/\"]').innerText");
-            assert!(on_github.as_str().unwrap_or_default().contains("On GitHub"), "{on_github}");
+            assert!(on_github.as_str().unwrap_or_default().contains("GitHub job"), "{on_github}");
         }
         assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
         let _ = child.kill();
@@ -11907,12 +11979,12 @@ mod github_in_browser {
         assert_eq!(common::get(&link, "/github/callback?code=a1b2c3d4e5f6&state=other").0, 400);
         // Not installed anywhere yet: Repositories says GitHub is on its way (it looks again by itself).
         served.github.set_installed(false, true);
-        let (_, repos) = part(&link, "/?p=repos&fragment=1");
+        let (_, repos) = part(&link, "/?p=repos&manage=1&fragment=1");
         assert!(words(&repos).contains("Connecting GitHub: a few seconds"), "{}", words(&repos));
         served.github.set_installed(false, false);
         // Installed: back here, and Repositories shows acme.
         assert_eq!(common::get(&link, "/github/installed").0, 200);
-        let (_, repos) = part(&link, "/?p=repos&fragment=1");
+        let (_, repos) = part(&link, "/?p=repos&manage=1&fragment=1");
         assert!(words(&repos).contains("acme"), "{}", words(&repos));
         // Its jobs run.
         ran(&served, "success");
@@ -12107,8 +12179,8 @@ mod github_in_browser {
         let (mut child, link) = dashboard(&home);
         let (_, page) = part(&link, "/?p=jobs&fragment=1");
         let said = words(&page);
-        // (A machine said at length shows its size and type; all of it on hover.)
-        for (_, want) in &cases { assert!(said.contains(want) || page.contains(&format!(r#"title="{want}">{}<"#, want.split(" · ").take(2).collect::<Vec<_>>().join(" · "))), "no {want:?} in: {said}") }
+        // (Its machine at length on hover over where it ran; why it waits, or how it fell back, in its row.)
+        for (_, want) in &cases { assert!(said.contains(want) || page.contains(&format!(r#"title="{want}">"#)), "no {want:?} in: {said}") }
         assert_eq!(said.matches("On a spot machine again").count(), 2, "{said}");
         assert_eq!(said.matches("run again after AWS took back its spot machine").count(), 2, "{said}");
         // A job's own page says why it failed, or why it waits.
@@ -12282,7 +12354,13 @@ mod github_in_browser {
         let (mut child, link) = dashboard(&home);
         let (_, page) = part(&link, "/?p=runs&fragment=1");
         let said = words(&page);
-        let row = |run: u64| { let at = page.find(&format!("id={run}&amp;")).unwrap_or_else(|| panic!("no run {run}: {said}")); let end = page[at..].find("</a>").map(|e| at + e).unwrap_or(page.len()); words(&page[at..end]) };
+        // (A run's row: how it stands and the job it waited for on hover, its words after.)
+        let row = |run: u64| {
+            let at = page.find(&format!(r#"<details class="rec" id="run-acme-app-{run}-"#)).unwrap_or_else(|| panic!("no run {run}: {said}"));
+            let end = page[at..].find("</summary>").map(|e| at + e).unwrap_or(page.len());
+            let title = page[at..end].split(r#"title=""#).nth(1).and_then(|s| s.split('"').next()).unwrap_or_default();
+            format!("{title} {}", words(&page[at..end]))
+        };
         // How each stands: passed (skipped jobs too), failed, cancelled, done without a word of how, running.
         for (run, word) in [(9001, "Passed"), (9002, "Failed"), (9003, "Cancelled"), (9004, "Passed"), (9005, "Done"), (9008, "Running")] { assert!(row(run).contains(word), "{run} {word}: {}", row(run)) }
         // The job a run of several waited for, and how long it waited for its machine; a run of one says none.
@@ -12391,7 +12469,7 @@ mod github_in_browser {
         assert!(status == 303 && to.contains("p=repos"), "{status} {to}");
         assert!(served.github.uninstalled());
         assert!(served.aws.settings(superci_testkit::PLANE).iter().all(|(k, _)| k != "GITHUB_APP_2002"));
-        let (_, page) = part(&link, "/?p=repos&fragment=1");
+        let (_, page) = part(&link, "/?p=repos&manage=1&fragment=1");
         assert!(words(&page).contains("Removed globex. Its App") && words(&page).contains("is uninstalled; delete the App itself on GitHub"), "{}", words(&page));
         // One whose uninstalling the control plane does not answer in time (GitHub slow): forgotten all the same, and
         // what to do on GitHub said.
@@ -12400,7 +12478,7 @@ mod github_in_browser {
         served.github.during.lock().unwrap().clear();
         assert_eq!(status, 303);
         assert!(served.aws.settings(superci_testkit::PLANE).iter().all(|(k, _)| k != "GITHUB_APP_2003"));
-        let (_, page) = part(&link, "/?p=repos&fragment=1");
+        let (_, page) = part(&link, "/?p=repos&manage=1&fragment=1");
         assert!(words(&page).contains("Removed initech from this control plane. GitHub would not uninstall its App"), "{}", words(&page));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -12663,7 +12741,7 @@ mod gitlab_in_browser {
 
         let (mut child, link) = dashboard(&home);
         let (_, page) = part(&link, &format!("/?p=job&id={id}&gl=&fragment=1"));
-        assert!(words(&page).contains("On GitLab") && page.contains(&format!("https://gitlab.com/acme/app/-/jobs/{id}")), "{}", words(&page));
+        assert!(words(&page).contains("GitLab job") && page.contains(&format!("https://gitlab.com/acme/app/-/jobs/{id}")), "{}", words(&page));
         let (_, view) = part(&link, &format!("/job/view?id={id}"));
         let view: serde_json::Value = serde_json::from_str(&view).unwrap();
         let steps: Vec<&str> = view["steps"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
@@ -12751,11 +12829,11 @@ mod gitlab_in_browser {
         let (mut child, link) = dashboard(&home);
         // Overview: the minutes as both code hosts bill them.
         let (_, page) = part(&link, "/?p=overview&fragment=1");
-        assert!(words(&page).contains("as GitHub and GitLab bill them"), "{}", words(&page));
+        assert!(words(&page).contains("billable min on GitHub and GitLab"), "{}", words(&page));
         // Runs: GitHub's run and GitLab's pipeline, each linked to its own host, one passed and one failed.
         let (_, page) = part(&link, "/?p=runs&fragment=1");
         let said = words(&page);
-        assert!(said.contains("Pipeline") && said.contains("Passed") && said.contains("Failed"), "{said}");
+        assert!(said.contains("Pipeline") && page.contains(r#"aria-label="Passed""#) && page.contains(r#"aria-label="Failed""#), "{said}");
         assert!(page.contains("/-/pipelines/") || page.contains("p=run&"), "{page}");
         // Another job of the pipeline, running: its page says it runs, and has no Cancel (a GitLab pipeline is not
         // cancelled from here yet).
@@ -15665,21 +15743,23 @@ mod dashboard_suite_in_browser {
         let job = served.store.under("job:").into_iter().next().unwrap().1;
         let id = job["job_id"].as_u64().unwrap();
 
-        has("overview", &["Machine time", "24h", "7d", "30d", "1 job", "Control plane", "Running"]);
+        has("overview", &["Machine time", "24h", "7d", "30d", "1 Job", "Control plane", "Running"]);
         has("jobs", &["Est. cost", "tests", "Open job"]);
         // A run, and its page by the link the list gives.
         let (_, runs) = part(&link, "/?p=runs&fragment=1");
-        assert!(words(&runs).contains(".github/workflows/ci.yml checkout 1 job"), "{}", words(&runs));
+        assert!(words(&runs).contains(".github/workflows/ci.yml local/checkout 1"), "{}", words(&runs));
         let run_link = runs.split("href=\"").filter_map(|h| h.split('"').next()).find(|h| h.starts_with("/?p=run&")).expect("a run's link").replace("&amp;", "&");
         has(run_link.trim_start_matches("/?p="), &["Run from a computer: it has no page at GitHub.", "Passed", "tests"]);
-        let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Status Passed", "Its start", "Its log", "Raw log"]);
+        let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Execution Passed", "Its start", "Job log", "Raw log"]);
         assert!(shown.contains("from queued to running"), "{shown}");
-        has("routing", &["Add a runner", "Jobs at once", "Monthly spend"]);
-        has("providers", &["Providers", "runners come from", "AWS", "Modal", "Cloudflare"]);
-        has("workflows", &["Default machine", "Connect GitHub or GitLab first"]);
+        has("routing", &["Edit runners", "Jobs at once", "Monthly spend"]);
+        has("providers", &["Providers", "Connect provider", "AWS", "Modal", "Cloudflare"]);
+        // (Its workflows; the default machine under Settings.)
+        has("workflows", &["Workflows", "Set up workflow", ".github/workflows/ci.yml"]);
+        has("settings", &["Default machine"]);
         has("repos", &["Repositories", "GitHub", "Create its App"]);
         has("gitlab", &["GitLab is not connected"]);
-        has("planes", &["Control plane", "AWS · 111111111111 · US East (N. Virginia)", env!("CARGO_PKG_VERSION"), "In use"]);
+        has("planes&inspect=deployments", &["Control plane", "AWS · 111111111111 · US East (N. Virginia)", env!("CARGO_PKG_VERSION"), "In use"]);
         has("settings", &["Name", "SuperCI", "Labels", "superci", "Largest machine", "Workspace", "default"]);
         has("changes", &["Changelog", env!("CARGO_PKG_VERSION")]);
 
@@ -15693,7 +15773,7 @@ mod dashboard_suite_in_browser {
         // With what it would take on each row of its queue.
         let e = &view["estimates"];
         assert!(e.as_array().map(Vec::len) == Some(1) && e[0]["row"] == "cloudflare" && e[0]["name"] == "Cloudflare · 4 CPU" && e[0]["sure"] == "low" && e[0]["text"].as_str().is_some_and(|t| t.ends_with(" · 1 run here")), "{e}");
-        assert!(shown.contains("On each row An estimate: the order decides where it runs"), "{shown}");
+        assert!(shown.contains("Placement In order standard Estimates as of now"), "{shown}");
         // And as it is, to save.
         let (status, raw) = part(&link, &format!("/job/raw?id={id}"));
         assert!(status == 200 && raw.lines().count() == 12 && raw.trim_end().ends_with("test 12 passed\u{1b}[0m"), "{raw}");
@@ -16133,7 +16213,7 @@ fn a_machines_own_word_its_start_its_runners_log_its_lines_and_aws_taking_it_bac
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     b.goto(&format!("{link}&p=job&id={id}"));
-    b.wait(&format!("{} && {}", shows("Its start"), shows("Running")));
+    b.wait(&format!("{} && {}", opened_shows("Its start"), shows("Running")));
     let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
     for said in ["6.6 s it booted", "GitHub refused the first connection; reachable after 12 s", "GitHub gave it the job", "Attempt 1 of POST request failed"] { assert!(page.contains(said), "no {said:?}:\n{page}") }
     // Its step's lines, as its machine sent them, in the log its page shows (GitHub has none yet).
@@ -16157,7 +16237,7 @@ fn a_machines_own_word_its_start_its_runners_log_its_lines_and_aws_taking_it_bac
     assert_eq!(served.store.under("spot:interrupted:").len(), 1);
     assert!(served.webhook(served.github.finish(id, "failure", "2026-10-15T10:00:07.0000000Z The runner has received a shutdown signal.", served.now_ms())) < 300);
     b.goto(&format!("{link}&p=job&id={id}"));
-    b.wait(&shows("Status"));
+    b.wait(&shows("Job ID"));
     b.wait(&format!("{} && {}", shows("AWS took back its spot machine"), shows("Failed")));
     // Its run over at GitHub: the next sweep asks GitHub to run the job again, off spot machines.
     served.upkeep();
@@ -16204,8 +16284,8 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
         ("a label naming a provider not added here", r#"{"order":[{"cloud":"aws"}]}"#, false, vec![("superci/provider=modal", "Its label needs Modal runners")], vec![]),
         ("a label naming AWS, which the order leaves out", r#"{"order":[{"cloud":"cloudflare"}]}"#, false, vec![("superci/provider=aws", "c8a.xlarge")], vec![]),
         ("nothing connected", r#"{}"#, false, vec![("superci", "No cloud connected for jobs")], vec![("CONTAINERS", "off"), ("-aws", "")]),
-        ("Cloudflare through a launcher", r#"{}"#, false, vec![("superci", "Status")], vec![("CONTAINERS", "off"), ("LAUNCHERS", launcher), ("-aws", "")]),
-        ("Cloudflare's own containers and a launcher beside", r#"{}"#, false, vec![("superci", "Status")], vec![("LAUNCHERS", launcher), ("-aws", "")]),
+        ("Cloudflare through a launcher", r#"{}"#, false, vec![("superci", "Job ID")], vec![("CONTAINERS", "off"), ("LAUNCHERS", launcher), ("-aws", "")]),
+        ("Cloudflare's own containers and a launcher beside", r#"{}"#, false, vec![("superci", "Job ID")], vec![("LAUNCHERS", launcher), ("-aws", "")]),
     ];
     let cases: Vec<(&str, &str, bool, Vec<(&str, &str)>, Vec<(&str, &str)>)> = cases.into_iter().map(|(a, b, c, d)| (a, b, c, d, vec![])).chain(more).collect();
     let mut wrong = vec![];
@@ -16229,8 +16309,9 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
         let (mut child, link) = dashboard(&home);
         for (id, label, said) in ids {
             b.goto(&format!("{link}&p=job&id={id}"));
-            b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
-            let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
+            b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
+            // (Its Routing & timing opened: where it went, how its machine was had.)
+            let page = b.eval("(document.getElementById('job-route') || {}).hidden = false, document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
             let job = served.store.under(&format!("job:{id}"))[0].1.clone();
             if !page.contains(said) { wrong.push(format!("{what}: {label}: no {said:?} ({} {}): {}", job["state"], job["error"], page.chars().take(400).collect::<String>())) }
         }
@@ -16275,7 +16356,7 @@ fn jobs_on_each_others_runners_and_a_machine_that_never_begins_are_said_on_their
     let (mut child, link) = dashboard(&home);
     for (id, said) in [(a, "Passed"), (c, "Failed"), (d, "Running"), (f, "Failed"), (g, "GitHub had not handed this job to its runner")] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         assert!(page.contains(said), "job {id}: no {said:?} ({}):\n{page}", state(id));
     }
@@ -16558,7 +16639,7 @@ mod commands_dashboard_in_browser {
         served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &new.url)]);
         let (mut child, link) = common::dashboard(&home);
         // (Found in the account, on Control planes.)
-        assert!((0..60).any(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&new.url) }), "the other one found: {}", common::words(&common::part(&link, "/?p=planes&fragment=1").1));
+        assert!((0..60).any(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains(&new.url) }), "the other one found: {}", common::words(&plane_pages(&link, "/?p=planes&fragment=1").1));
         let (status, _, said) = common::post(&link, "/plane/move", &[("plane", "nowhere00000")]);
         assert!(status >= 400 && common::words(&said).contains("That control plane is not known here"), "{status}");
         let (status, _, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
@@ -16659,7 +16740,7 @@ mod commands_dashboard_in_browser {
         assert!(code != 0 && v["error"].as_str().unwrap_or_default().contains("looks after a CI already"), "{v}");
         // The dashboard: the other CI is offered as the workspace that looks after it.
         let (_child, link) = common::dashboard(&home);
-        assert!((0..40).any(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); let w = common::words(&common::part(&link, "/?p=planes&fragment=1").1); w.contains("Other CIs in your signed-in accounts") && w.contains("GlobexCI") && w.contains("Open Globex") }));
+        assert!((0..40).any(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); let w = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1); w.contains("Other CIs in your signed-in accounts") && w.contains("GlobexCI") && w.contains("Open Globex") }));
         // Each CI in the account has a name of its own: this one is not renamed to the other's (whatever the case).
         let (status, _, said) = common::post(&link, "/name?w=default", &[("name", "globexci")]);
         assert!(status == 409 && common::words(&said).contains("testplane0002 in the same AWS account is called globexci"), "{status} {}", common::words(&said));
@@ -16682,7 +16763,7 @@ fn secrets_are_added_and_taken_out_and_keys_removed_from_settings() {
     served.aws.put(&format!("/superci/{PLANE}/DEVICE_KEY_4102444800_LAPTOP"), "another-devices-key-for-tests-0001");
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    let settings = |b: &mut Browser| { b.goto(&format!("{link}&p=settings")); b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Secrets"))); };
+    let settings = |b: &mut Browser| { b.goto(&format!("{link}&p=settings&tab=access")); b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Secrets"))); };
     settings(&mut b);
     // Added in its dialog, for one repository: listed by name and where it may be used, never by its value.
     b.eval("document.querySelector('button[onclick*=add-secret]').click()");
@@ -16732,7 +16813,7 @@ fn signing_out_with_every_cloud_signed_in_says_what_happened_to_each() {
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=settings"));
+    b.goto(&format!("{link}&p=settings&tab=workspace"));
     b.wait(&shows("Sign out"));
     // This computer's key was in the control plane; signing out takes it out there too.
     let keys = || served.aws.settings(PLANE).into_iter().filter(|(k, _)| k.starts_with("DEVICE_KEY_")).count();
@@ -16927,9 +17008,9 @@ fn the_sweep_places_a_cut_off_start_again_settles_what_a_machine_sent_and_takes_
     served.aws.fail_none();
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    for (id, said) in [(cut, "Status"), (thrice, "three times"), (ran, "Passed"), (gone, "Status")] {
+    for (id, said) in [(cut, "Job ID"), (thrice, "three times"), (ran, "Passed"), (gone, "Job ID")] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         assert!(page.contains(said), "job {id}: no {said:?} ({}):\n{page}", state(id));
     }
@@ -17015,7 +17096,7 @@ fn the_sweep_finds_out_what_became_of_jobs_whose_events_were_lost_and_says_it_on
     let (mut child, link) = dashboard(&home);
     for id in [pending, no_longer, too_long, failed_fast, over, elsewhere, on_its_runner, busy, handed, handed_late] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     seen_in_browser(&served);
     let _ = child.kill();
@@ -17106,7 +17187,7 @@ fn the_sweep_finds_more_states_of_jobs_runs_and_notes_and_says_them_on_their_pag
     b.goto(&format!("{link}&p=jobs"));
     b.wait(&on_view("Jobs"));
     b.goto(&format!("{link}&p=job&id={past}"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     seen_in_browser(&served);
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -17144,7 +17225,7 @@ fn a_failing_runner_taking_a_waiting_job_or_one_over_settles_each_and_their_page
     let (mut child, link) = dashboard(&home);
     for id in [first, waiting, over] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -17192,7 +17273,7 @@ fn the_sweep_settles_gitlab_jobs_whose_events_never_came_as_gitlab_has_them() {
     let (mut child, link) = dashboard(&home);
     for (id, _) in &ids {
         b.goto(&format!("{link}&p=job&id={id}&gl="));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -17369,7 +17450,7 @@ fn a_jobs_end_is_settled_for_each_way_its_record_stands_and_said_on_its_page() {
     let (mut child, link) = dashboard(&home);
     for id in [keeps, waiting, launching, taken_back, over, ran_on, holding, again] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     seen_in_browser(&served);
     let _ = child.kill();
@@ -17456,7 +17537,7 @@ fn jobs_aws_took_back_are_run_again_once_their_runs_end_or_say_why_not_for_each_
     let (mut child, link) = dashboard(&home);
     for (id, said) in [(alone, "ran the job again by itself"), (going, "SuperCI runs the job again by itself"), (gone, "its run is gone"), (late, "six hours later"), (not_allowed, "GitHub's App may not"), (moved_on, "newer run of its workflow")] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         assert!(page.contains(said), "{id}: no {said:?}:\n{page}");
     }
@@ -17498,7 +17579,7 @@ fn a_job_nothing_can_run_is_failed_by_a_small_runner_wherever_one_starts_and_its
         let home = signed_in(&served);
         let (mut child, link) = dashboard(&home);
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         assert!(page.contains("cpus"), "{what}: {page}");
         let _ = child.kill();
@@ -17554,7 +17635,7 @@ fn jobs_github_never_told_of_are_found_by_asking_and_started_and_their_pages_say
     let (mut child, link) = dashboard(&home);
     for id in [lost, quiet] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -17778,7 +17859,7 @@ fn a_control_plane_whose_own_containers_are_modals_starts_and_stops_a_job_there(
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=job&id={id}"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -17900,9 +17981,9 @@ fn gitlab_jobs_on_aws_taken_back_retried_on_anothers_runner_and_cancelled_are_sa
     served.aws.fail_none();
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    for (id, said) in [(back, "AWS took back its spot machine"), (x, "Status"), (y, "Status"), (z, "Cancelled")] {
+    for (id, said) in [(back, "AWS took back its spot machine"), (x, "Job ID"), (y, "Job ID"), (z, "Cancelled")] {
         b.goto(&format!("{link}&p=job&id={id}&gl="));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         assert!(page.contains(said), "job {id}: no {said:?} ({}):\n{page}", state(id));
     }
@@ -17934,7 +18015,7 @@ fn a_failing_runner_that_takes_another_job_is_said_on_its_page_and_that_jobs_mac
     let (mut child, link) = dashboard(&home);
     for (id, said) in [(first, "Running"), (second, "Failed")] {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
         assert!(page.contains(said), "job {id}: no {said:?} ({}):\n{page}", state(id));
     }
@@ -17957,7 +18038,7 @@ fn control_planes_found_in_aws_are_listed_apart_seen_or_dropped_when_deleted_the
         role("superci-plane-otherci000001", "Runs the SuperCI control plane https://otherci.example (Lambda, us-east-1, runs-on otherci)."),
         role("superci-plane-elsewhere0001", "Assumed by the SuperCI control plane https://superci.acme.workers.dev (OpenID Connect) to run GitHub Actions jobs.")]), None);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Control plane")));
     let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
     assert!(page.contains("AWS · 111111111111") && page.contains("otherci000001"), "{page}");
@@ -17991,7 +18072,7 @@ fn the_permissions_card_says_what_aws_refused_and_what_an_installation_has_not_a
     // This computer has the control plane's key only: no AWS sign-in.
     let home = common::home(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&format!("{} && {}", shows("Permissions"), shows("AWS refused 1 permission")));
     b.wait(&shows("has 1 permission to accept"));
     // Each opens what to do: sign in with AWS, coming back to allow it; accept it on GitHub.
@@ -18132,7 +18213,7 @@ fn a_gitlab_jobs_cache_is_kept_as_its_projects_once_its_job_began_and_settings_l
     assert!(status >= 400, "{status}");
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=settings"));
+    b.goto(&format!("{link}&p=settings&tab=cache"));
     b.wait(&format!("{} && {}", shows("Cache"), shows("acme/app")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -18330,7 +18411,7 @@ fn each_kind_of_machine_gets_the_cache_in_its_start_script_unless_it_is_turned_o
     let (mut child, link) = dashboard(&home);
     for id in ids {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     served.github.fail_none();
     served.later(superci_core::layers::CONVERT_MS + 60_000);
@@ -18377,7 +18458,7 @@ fn aws_runners_are_connected_once_by_the_stacks_report_and_runners_shows_them() 
     let home = common::home(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && {}", shows("Add a runner"), shows("AWS")));
+    b.wait(&format!("{} && {}", shows("Edit runners"), shows("AWS")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -18423,7 +18504,7 @@ fn a_finished_cloudflare_jobs_cost_is_settled_at_what_cloudflare_measured() {
     until("its cost settled at what Cloudflare measured", || served.store.under(&format!("job:{id}"))[0].1["cost_from"] == "measured");
     for (oid, machine, _) in &others { assert!(served.store.under(&format!("job:{oid}"))[0].1["cost_from"] != "measured", "{machine}") }
     b.goto(&format!("{link}&p=job&id={id}"));
-    b.wait(&format!("{} && {}", shows("Status"), shows("Passed")));
+    b.wait(&format!("{} && {}", shows("Job ID"), shows("Passed")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -18727,7 +18808,7 @@ fn another_control_plane_is_deleted_from_the_dashboard_and_what_was_left_elsewhe
     served.aws.put("/superci/testplane0002/ROUTING", r#"{"aws_budget":{"stop":false},"order":[{"cloud":"aws"}]}"#);
     served.aws.fail("budgets.amazonaws.com", 400, &superci_testkit::json_error("AccessDeniedException", "User: arn:aws:sts::111111111111:assumed-role/Admin/someone is not authorized to perform: budgets:ViewBudget"), None);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && {}", shows("Control plane"), shows(&other.url)));
     b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
     // The one in use: refused.
@@ -18736,7 +18817,7 @@ fn another_control_plane_is_deleted_from_the_dashboard_and_what_was_left_elsewhe
     // The other: deleted, with what is left said.
     let (got, text) = post(&mut b, "/plane/delete", &[("plane", "testplane0002")]);
     assert!(got < 400, "{got} {text}");
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && {} && {}", page_shows("Deleted"), page_shows("Its Cloudflare launcher (sign in with Cloudflare to remove it)"), page_shows("Its Modal launcher (sign in with Modal to remove it)")));
     assert!(b.eval("document.body.innerText").as_str().unwrap_or_default().contains("Its budget in AWS"), "{}", b.eval("document.body.innerText"));
     assert!(served.aws.settings("testplane0002").is_empty(), "its settings gone: {:?}", served.aws.settings("testplane0002"));
@@ -18826,7 +18907,7 @@ fn a_control_plane_asked_for_where_it_cannot_run_is_refused_and_one_stopped_is_s
     assert!(got < 400, "a second while one runs: back to its page");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
-        b.goto(&format!("{link}&p=plane"));
+        b.goto(&format!("{link}&p=planes&inspect=deployments"));
         b.wait("document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')");
         if b.eval("document.body.innerText").as_str().unwrap_or_default().contains("Try again") { break }
         assert!(std::time::Instant::now() < end, "it stopped: {}", b.eval("document.body.innerText"));
@@ -18885,10 +18966,10 @@ fn the_overview_after_a_busy_hour_on_aws_says_its_runs_jobs_waits_and_what_githu
         let home = signed_in(&served);
         let (mut child, link) = dashboard(&home);
         b.goto(&format!("{link}&p=overview"));
-        b.wait(&format!("{} && {}", reads("did not"), reads("Latest")));
+        b.wait(&format!("{} && {}", reads("didn't start"), reads("Recent")));
         let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
-        assert!(page.contains("Where they ran") && page.contains("min"), "{old:?}: {page}");
-        if old.is_none() { assert!(page.contains("5 runs"), "{page}") }
+        assert!(page.contains("Machine time") && page.contains("min"), "{old:?}: {page}");
+        if old.is_none() { assert!(page.contains("5 Runs"), "{page}") }
         if old == Some("0.18.1") {
             assert!(page.contains("All jobs"), "{page}");
             // Two days on: no jobs in the last day.
@@ -18952,7 +19033,7 @@ fn two_gitlabs_are_each_listed_on_the_permissions_card_and_repositories() {
     served.aws.put(&format!("/superci/{PLANE}/GITLAB_gsecond"), r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gsecond"}"#);
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
-    for (p, said) in [("planes", "Permissions"), ("repos", "GitLab")] {
+    for (p, said) in [("planes&inspect=permissions", "Permissions"), ("repos&manage=1", "GitLab")] {
         b.goto(&format!("{link}&p={p}"));
         b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads(said)));
     }
@@ -18969,7 +19050,7 @@ fn two_gitlabs_are_each_listed_on_the_permissions_card_and_repositories() {
     let _ = child.kill();
     let (c, link) = dashboard(&home);
     child = c;
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Its token lacks")));
     b.goto(&format!("{link}&p=gitlab&g=gsecond"));
     b.wait(&shows("GitLab"));
@@ -19097,7 +19178,7 @@ fn control_planes_in_clouds_not_signed_in_or_not_answering_are_listed_as_they_st
         { "Cloudflare": { "account_id": "0123456789abcdef0123456789abcdef", "account_name": "Acme", "script": "superci", "url": "http://127.0.0.1:9", "plane_id": "cfplane00009", "label": "" } }]);
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=planes"));
+    b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Control plane")));
     b.wait(&format!("{} && {}", page_shows("Not answering"), page_shows("Sign in with Modal")));
     let _ = child.kill();
@@ -19143,7 +19224,7 @@ fn what_the_cli_reads_and_the_keys_it_makes_are_what_the_dashboard_shows() {
         assert!(code != 0 && said.contains(why), "{args:?}: {code} {said}");
     }
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=settings"));
+    b.goto(&format!("{link}&p=settings&tab=access"));
     b.wait(&format!("{} && {}", page_shows("reader"), page_shows("ci2")));
     let _ = child.kill();
     // From control planes too old for them: said to update first.
@@ -19180,7 +19261,7 @@ fn what_the_cli_reads_and_the_keys_it_makes_are_what_the_dashboard_shows() {
     let _ = std::fs::remove_dir_all(&dir);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&shows("Add a runner"));
+    b.wait(&shows("Edit runners"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -19686,7 +19767,7 @@ fn the_overview_after_one_quick_job_says_it_in_the_singular() {
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=overview"));
-    b.wait(&format!("{} && {}", reads("1 job"), shows("Machine time")));
+    b.wait(&format!("{} && {}", reads("1 Job"), shows("Machine time")));
     let page = b.eval("document.querySelector('main').innerText").as_str().unwrap_or_default().replace('\n', " ");
     assert!(!page.contains("1 jobs") && !page.contains("did not run"), "{page}");
     let _ = child.kill();
@@ -19865,8 +19946,9 @@ fn machines_of_a_control_plane_at_an_address_their_script_cannot_carry_start_wit
     assert!(last.contains("broker.actions.githubusercontent.com") && !last.contains("bad_host"), "{}", last.lines().filter(|l| l.contains("github")).collect::<Vec<_>>().join("\n"));
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
+    // (Its page opens. Its status is not read here in time, and Overview waits for it: see the redesign notes.)
     b.goto(&format!("{link}&p=overview"));
-    b.wait(&shows("Machine time"));
+    b.wait(&shows("Overview"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -20080,7 +20162,7 @@ fn jobs_not_this_cis_and_runs_from_outside_a_public_repository_are_left_or_refus
     let (mut child, link) = dashboard(&home);
     for id in &ids {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     // The refused job's page allows its repository with one press, and comes back to the job; a job refused for
     // another reason (a fork's pull request) has no such button.
@@ -20089,11 +20171,11 @@ fn jobs_not_this_cis_and_runs_from_outside_a_public_repository_are_left_or_refus
     b.goto(&format!("{link}&p=job&id={}", ids[0]));
     b.wait(&shows("Allow acme/app"));
     b.eval("document.querySelector('form.why-do button').click()");
-    b.wait(&format!("location.search.includes('p=job&id={}') && {}", ids[0], shows("Status")));
+    b.wait(&format!("location.search.includes('p=job&id={}') && {}", ids[0], shows("Job ID")));
     until("the repository allowed", || routing().contains(r#""acme/app""#));
     let fork = ids[ids.len() - 5];
     b.goto(&format!("{link}&p=job&id={fork}"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     assert_eq!(b.eval("document.querySelectorAll('form.why-do').length").as_u64(), Some(0));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -20275,7 +20357,7 @@ fn a_cloud_account_at_its_monthly_or_daily_limit_takes_no_job_and_says_how_to_ra
     let (mut child, link) = dashboard(&home);
     for id in ids {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -20471,7 +20553,7 @@ fn a_workspace_whose_control_plane_refuses_the_key_can_still_be_removed_from_set
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_KEY_WAIT_S", "1")]);
     b.goto(&link);
     b.wait("document.querySelector('main') !== null");
-    b.goto(&format!("{link}&p=settings"));
+    b.goto(&format!("{link}&p=settings&tab=workspace"));
     b.wait(&format!("{} && {}", shows("does not take this computer's key"), shows("Remove this workspace")));
     b.click("main button", "Remove");
     b.wait("document.getElementById('remove-workspace').open");
@@ -20519,7 +20601,7 @@ fn costs_and_logs_asked_of_a_control_plane_with_what_is_no_job_are_left_alone() 
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=job&id={done}"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -20601,7 +20683,7 @@ fn a_machine_start_out_of_time_ended_meanwhile_or_with_its_runner_name_taken_is_
     let (mut child, link) = dashboard(&home);
     for id in ids {
         b.goto(&format!("{link}&p=job&id={id}"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Status")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", shows("Job ID")));
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);

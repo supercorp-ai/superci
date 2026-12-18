@@ -13,7 +13,9 @@ const SAMPLE: usize = 5;
 /// A job's state as an icon: passed, failed, running, waiting, or neither.
 pub(super) fn state_icon(kind: &str) -> String {
     let (name, class) = match kind { "good" => ("CheckCircle", "good"), "bad" => ("XCircle", "bad"), "accent" => ("Spinner", "run"), "open" => ("Clock", "wait"), _ => ("MinusCircle", "none") };
-    icon(name, name != "Spinner").replacen(r#"class="ph""#, &format!(r#"class="ph st {class}""#), 1)
+    // (Named for a screen reader: the icon alone says how it stands.)
+    let said = match kind { "good" => "Passed", "bad" => "Failed", "accent" => "Running", "open" => "Waiting", _ => "Ended" };
+    icon(name, name != "Spinner").replacen(r#"class="ph""#, &format!(r#"class="ph st {class}" role="img" aria-label="{said}""#), 1).replacen(r#" aria-hidden="true""#, "", 1)
 }
 
 /// Where a job ran, by name: "AWS spot", "Cloudflare", "Blacksmith", the computer's name. Nothing: it ran nowhere yet.
@@ -198,7 +200,8 @@ pub(super) fn machine_said(j: &serde_json::Value) -> String {
     if let Some(c) = j["computer"].as_str().filter(|c| !c.is_empty()) { return match j["cpu"].as_u64() { Some(n) => format!("{c} · {n} CPU"), None => c.to_string() } }
     let said = runner_text(j).1;
     let mut parts: Vec<&str> = said.split(" · ").take(2).collect();
-    if parts.len() == 2 && parts[0].ends_with("CPU") { parts.swap(0, 1) }
+    // (Its type first, "m8a.xlarge · 4 CPU"; CPUs and memory stay as said, "4 CPU · 12 GB".)
+    if parts.len() == 2 && parts[0].ends_with("CPU") && !parts[1].ends_with("GB") { parts.swap(0, 1) }
     let machine = parts.join(" · ");
     if !(machine == prov || machine == cloud_name(&cloud) || machine.is_empty()) { return machine }
     let cpu = j["cpu"].as_u64().map(|c| format!("{c} CPU"));
