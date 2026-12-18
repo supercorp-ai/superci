@@ -5495,7 +5495,7 @@ impl Dashboard {
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on a runner service's machines</small></span>{close}</div>{picks}</div></dialog>"#);
         let cards: String = v.clouds().iter().map(|word| self.provider_card(v, word)).chain(v.order().iter().filter_map(|p| superci_core::vendors::vendor(&p.cloud)).map(|x| service_card(v, x))).collect();
-        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{ICON_PLUS} Connect a provider</button></span></div><p class="note" style="margin:-4px 0 18px">Where your runners come from: each starts a fresh machine for every job. Which jobs go to which runner is <a href="/?p=routing">Routing</a>.</p><div class="prov-list">{cards}</div>{dialog}"#)
+        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{ICON_PLUS} Connect a provider</button></span></div><p class="note" style="margin:-4px 0 18px">Where your runners come from: each starts a fresh machine for every job. Which jobs go to which runner is <a href="/?p=routing">Routing</a>.</p><div class="prov-list"><div class="prov-head"><span>Provider</span><span>Runners</span><span class="fig">Running</span><span class="fig">Jobs · 24h</span><span>Status</span><span></span></div>{cards}</div>{dialog}"#)
     }
 
     /// An account's title and what it is, as its card and page say it.
@@ -5536,8 +5536,8 @@ impl Dashboard {
             let (_, name, _) = pool_text(v, p);
             format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if p.off { " off" } else { "" }, esc(&name), if p.off { " · taken out" } else { "" })
         }).collect();
-        format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{}{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#,
-            esc(word), logo(v.records().provider_of(word), 40), esc(&title), esc(&sub), "")
+        let figs = prov_figs(v, |cloud| v.records().account_of(cloud) == word);
+        prov_row(&format!("/?p=provider&id={word}"), &logo(v.records().provider_of(word), 26), &title, &sub, &chips, &figs, &state)
     }
 
     /// An account's own page: what it is, its runners (their settings, the queues they are in), what it allows and
@@ -7214,7 +7214,10 @@ fn changelog_of(text: &str) -> Vec<(String, String, Vec<String>)> {
 
 /// Changelog text as HTML: escaped, with `code` kept.
 fn change_html(text: &str) -> String {
-    esc(text).split('`').enumerate().map(|(i, part)| if i % 2 == 1 { format!("<code>{part}</code>") } else { part.to_string() }).collect()
+    // (Code in backticks; **bold** outside it.)
+    esc(text).split('`').enumerate().map(|(i, part)| if i % 2 == 1 { format!("<code>{part}</code>") } else {
+        part.split("**").enumerate().map(|(k, bit)| if k % 2 == 1 && part.matches("**").count() % 2 == 0 { format!("<strong>{bit}</strong>") } else { bit.to_string() }).collect()
+    }).collect()
 }
 
 /// The page's own behaviour, for every fragment it shows: the machine picker (its label and which pools can run it) and
@@ -7500,7 +7503,22 @@ fn service_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> Str
     let state = if !state.is_empty() { state } else if passed > 0 { pill("open", "No route job") } else { pill("good", "Connected") };
     let off = v.order().iter().any(|p| p.cloud == x.word && p.off);
     let chips = format!(r#"<span class="rchip{}"><i></i>{}{}</span>"#, if off { " off" } else { "" }, esc(x.name), if off { " · taken out" } else { "" });
-    format!(r#"<a class="prov-card" href="/?p=provider&id={}"><span class="prov-top">{}<span class="prov-main"><strong>{}</strong><small>{}</small></span><span class="prov-end">{state}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></span><span class="rchips">{chips}</span></a>"#, x.word, logo(x.word, 40), esc(x.name), esc(&line))
+    prov_row(&format!("/?p=provider&id={}", x.word), &logo(x.word, 26), x.name, &line, &chips, &prov_figs(v, |cloud| cloud == x.word), &state)
+}
+
+/// A provider as a row of Providers' table: its mark, name and line; its runners; its jobs running now and in the
+/// last day; how it is doing; to its page.
+fn prov_row(href: &str, mark: &str, title: &str, sub: &str, chips: &str, figs: &(usize, usize), state: &str) -> String {
+    format!(r#"<a class="prov-card prov-row" href="{}"><span class="prov-top">{mark}<span class="prov-main"><strong>{}</strong><small>{}</small></span></span><span class="rchips">{chips}</span><span class="fig{}">{}</span><span class="fig">{}</span><span class="prov-end">{state}</span>{}</a>"#,
+        esc(href), esc(title), esc(sub), if figs.0 > 0 { " live" } else { " faint" }, figs.0, figs.1, superci_core::icons::icon("ArrowRight", false))
+}
+
+/// A provider's jobs, by whether their runner is its: running now, and begun in the last day.
+fn prov_figs(v: &PlaneView, its: impl Fn(&str) -> bool) -> (usize, usize) {
+    let since = now_ms().saturating_sub(86_400_000);
+    let jobs = v.jobs();
+    let mine = jobs.iter().filter(|j| j["cloud"].as_str().is_some_and(|c| its(c) || its(if c == "aws" && j["on_demand"] == true { AWS_ON_DEMAND } else { c })));
+    mine.fold((0, 0), |(run, day), j| (run + usize::from(j["started_ms"].is_u64() && !j["ended_ms"].is_u64()), day + usize::from(j["at_ms"].as_u64().is_some_and(|a| a >= since))))
 }
 
 /// A runner service's own page, as a cloud's is: its runner (the queues it is in, its menu), what there is to know of
