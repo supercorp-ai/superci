@@ -263,6 +263,24 @@ fn shared_disk_counts_running_jobs_before_they_write_and_releases_their_space() 
     assert_eq!(rooms, [(120, 6), (0, 0), (20, 1), (120, 6)]);
 }
 
+/// A computer with room for one more job's disk and the 10 GB kept free (30 GB, for 20 GB disks) says nothing of it; a GB
+/// less, that it takes no further jobs, and why.
+#[test]
+fn too_little_disk_for_a_further_job_is_said_from_its_first_gb_short() {
+    for (gb, said) in [("30", None), ("29", Some("No further jobs: a job's disk is 20 GB, with 10 GB kept free; 29 GB is free here. Free some room, or lower --disk-gb."))] {
+        let folder = temp(&format!("disk-short-{gb}"));
+        let forever = vm(&folder, false);
+        let (plane, asked) = scripted(vec![Some((401, REMOVED))]);
+        std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+        let free = folder.join("free");
+        std::fs::write(&free, gb).unwrap();
+        ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=1", "--disk-gb=20"], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+        let body: serde_json::Value = serde_json::from_str(asked.join().unwrap()[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let notes: Vec<String> = body["room"]["notes"].as_array().map(|n| n.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
+        assert_eq!(notes.iter().find(|n| n.starts_with("No further jobs:")).map(String::as_str), said, "{gb}: {body}");
+    }
+}
+
 #[test]
 fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version() {
     let folder = temp("disk-adopt");

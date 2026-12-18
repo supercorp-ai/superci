@@ -1711,7 +1711,7 @@ mod tests {
         assert_eq!(read_currencies(r#"{ "currencies": {} }"#).map(|c| c.currencies.len()), Ok(0));
         // (No providers at all: those listed are missing.)
         assert!(check_all(&[], &ok.to_string()).err().is_some_and(|e| e.contains("is missing")));
-        for bad in [json!({ "currencies": { "USD": [] } }), json!({ "currencies": { "EU": [{ "usd": "1", "from": "2026-01-01", "source": "https://x" }] } }), json!({ "currencies": { "eur": [] } }),
+        for bad in [json!({ "currencies": { "USD": [{ "usd": "1", "from": "2026-01-01", "source": "https://x" }] } }), json!({ "currencies": { "EU": [{ "usd": "1", "from": "2026-01-01", "source": "https://x" }] } }), json!({ "currencies": { "eur": [{ "usd": "1", "from": "2026-01-01", "source": "https://x" }] } }),
             json!({ "currencies": { "EUR": [] } }), json!({ "currencies": { "EUR": [{ "usd": "x", "from": "2026-01-01", "source": "https://x" }] } }),
             json!({ "currencies": { "EUR": [{ "usd": "1", "from": "then", "source": "https://x" }] } }), json!({ "currencies": { "EUR": [{ "usd": "1", "from": "2026-01-01", "source": "http://x" }] } }), json!({}),
             json!({ "currencies": { "EUR": [{ "usd": "1", "from": "2026-01-01", "until": "then", "source": "https://x" }] } })] {
