@@ -355,7 +355,8 @@ fn a_cloudflare_control_planes_containers_are_set_and_cloudflare_and_modal_contr
     assert!(!said.contains("Updated to"), "{said}");
     cf.answer_as("", &[]);
     step("06-update-md");
-    let (ok, said) = run("", &["planes", "update", "mdplane00003", "--plane=mdplane00003"]);
+    // (Approved too: on this version already, it changes no job's machine, and goes ahead as without.)
+    let (ok, said) = run("", &["planes", "update", "mdplane00003", "--plane=mdplane00003", "--confirm"]);
     assert!(ok && said.contains(&format!("Updated to {}", env!("CARGO_PKG_VERSION"))), "{said}");
     // (Its old container stopped as the new one starts, unless Modal says jobs still run in its own app.)
     assert!(last_command().contains("modal.Sandbox.list(app_id=app.app_id)") && last_command().contains("modal deploy --strategy=recreate app.py") && last_command().contains("superci-plane-mdplane00003"), "{}", last_command());

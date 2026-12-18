@@ -404,6 +404,15 @@ fn message(status: u16, heading: &str, text: &str) -> Response {
     superci_core::page::message(status, heading, text)
 }
 
+/// The version from which a job on Modal gets as many cores as the CPUs it asks for (before, half as many).
+const MODAL_CORES_SINCE: &str = "0.26.0";
+
+/// What updating a control plane from before `MODAL_CORES_SINCE` changes for its jobs on Modal, and the press that
+/// approves it (in a terminal, `--confirm`).
+fn modal_cores_ask(plane: &str, next: &str) -> String {
+    format!(r#"<p>From {MODAL_CORES_SINCE}, a job on Modal gets as many cores as the CPUs it asks for, where it got half: a <code>superci</code> job (2 CPUs) gets 2 cores, not 1. It runs faster and costs about 1.4× as much an hour. For the old size, ask for half the CPUs with the same memory, as <code>superci/cpu=1/ram=8</code>.</p><form method="post" action="/plane/update"><input type="hidden" name="plane" value="{}"><input type="hidden" name="next" value="{}"><input type="hidden" name="approve" value="modal-cores"><button class="button primary sm">Approve and update</button></form> <p>In a terminal: <code>superci planes update --confirm</code>.</p>"#, esc(plane), esc(next))
+}
+
 /// A request; `last` is the connect screen's "Last used" cloud (a cookie of its own, only a cloud's name).
 struct Req { method: String, path: String, query: Vec<(String, String)>, cookie: Option<String>, last: Option<String>, body: Vec<u8>, host: String, origin: Option<String>, fetch_site: Option<String> }
 
@@ -3700,8 +3709,9 @@ impl Dashboard {
                     return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds."))
                 };
                 // (One a newer SuperCI put there is not put back to this one: a page loaded before it was, say.)
-                if let Some(v) = cloudflare::health(plane.url()).and_then(|h| h["version"].as_str().map(str::to_string)).filter(|v| view::older(Some(DASHBOARD_VERSION), v)) {
-                    return Ok(message(409, "The control plane is newer than this SuperCI", &esc(&crate::commands::newer_plane(&v))))
+                let plane_version = cloudflare::health(plane.url()).and_then(|h| h["version"].as_str().map(str::to_string));
+                if let Some(v) = plane_version.as_ref().filter(|v| view::older(Some(DASHBOARD_VERSION), v)) {
+                    return Ok(message(409, "The control plane is newer than this SuperCI", &esc(&crate::commands::newer_plane(v))))
                 }
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| j["cloud"] == "cloudflare" && ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
                 if running > 0 {
@@ -3712,6 +3722,12 @@ impl Dashboard {
                 // the old names: the update moves them (see `renames`).
                 let before = before_names(plane.url());
                 let launchers = if before { status["agents"].clone() } else { status["launchers"].clone() };
+                // (One from before `MODAL_CORES_SINCE` with jobs on Modal: their machines change, so it is updated only
+                // once that is approved, never by a press that did not say it.)
+                let on_modal = matches!(plane, Plane::Modal { .. }) || launchers.as_array().is_some_and(|a| a.iter().any(|l| l["cloud"].as_str().is_some_and(|w| view::records_in(&status).provider_of(w) == "modal")));
+                if on_modal && plane_version.as_deref().is_some_and(|v| view::older(Some(v), MODAL_CORES_SINCE)) && field("approve") != "modal-cores" {
+                    return Ok(message(409, "Approve Modal's new sizes to update", &modal_cores_ask(plane.plane_id(), &field("next"))))
+                }
                 // In the background, its steps shown where its Update button was (the sidebar, the Control plane page).
                 let cf = if matches!(plane, Plane::Cloudflare { .. }) || launchers.as_array().is_some_and(|a| a.iter().any(|a| a["cloud"].as_str().is_some_and(|w| view::records_in(&status).provider_of(w) == "cloudflare"))) { self.cloudflare().ok() } else { None };
                 // What deploys it, with its cloud's sign-in (a Modal control plane's is there: checked above).
