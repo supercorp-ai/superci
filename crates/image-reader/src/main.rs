@@ -11,6 +11,12 @@
 //! At the address: `index.json` (see `Index`), the pieces as `p/000000`, `p/000001`, … and, optionally, `hot.json`
 //! (piece numbers, in the order to fetch them) and `reader-x86_64` (this program, for machines that have none).
 //!
+//! Or in a container registry (ghcr.io), where every file is a blob named by its own SHA-256: the address is the
+//! index's (`https://ghcr.io/v2/<repository>/blobs/sha256:<its checksum>`), and every other file is the blob of the
+//! checksum the index gives it. A registry asks for a token even for what anyone may read: one is taken from where its
+//! answer says, with no sign-in, and taken again when it ends. (`push-pieces.py` in `.github/superci-image` publishes a
+//! packed directory there.)
+//!
 //! What is read is what was published: the index carries each piece's SHA-256, and a piece that does not match is
 //! not used. `pack` writes everything into a directory named by the index's own SHA-256, so an address ending in that
 //! name pins the index (the reader checks it), and with it every piece, the hot list and the reader program. Such an
@@ -80,10 +86,21 @@ impl Index {
 }
 
 /// What an address pins its index to: its last part, when that is (the start of) a SHA-256, as `pack` names its
-/// output; or `--pin`.
+/// output, or a registry blob's whole checksum; or `--pin`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn pin_of(address: &str) -> Option<&str> {
+    if let Some((_, sum)) = registry_blob(address) { return Some(sum) }
     address.trim_end_matches('/').rsplit('/').next().filter(|last| is_hex(last, 16..=64))
+}
+
+/// A registry blob's address (`https://<registry>/v2/<repository>/blobs/sha256:<64 hex>`): where any blob of that
+/// repository is (all but its checksum), and the checksum.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn registry_blob(address: &str) -> Option<(&str, &str)> {
+    let address = address.trim_end_matches('/');
+    let at = address.rfind("/blobs/sha256:")? + "/blobs/".len();
+    let (blobs, sum) = (&address[..at], &address[at + "sha256:".len()..]);
+    (blobs.contains("/v2/") && is_hex(sum, 64..=64)).then_some((blobs, sum))
 }
 
 /// `pack <image file> <output directory> [--piece BYTES] [--hot FILE] [--reader FILE]`: the image as pieces, with its
@@ -160,10 +177,64 @@ mod linux {
     #[derive(Clone, Copy, PartialEq)]
     enum Piece { Missing, Queued, Present }
 
+    /// Where the files are: a folder at the address, or a registry's blobs, each by its checksum (see the top). A
+    /// registry's token, once one was asked for, is sent with each request, and taken again when refused.
+    struct Source { base: String, blobs: Option<String>, token: Mutex<Option<String>> }
+
+    impl Source {
+        fn new(base: &str) -> Source { Source { base: base.to_string(), blobs: super::registry_blob(base).map(|(b, _)| b.to_string()), token: Mutex::new(None) } }
+
+        fn blob(&self, sum: &str) -> String { format!("{}sha256:{sum}", self.blobs.as_deref().unwrap_or_default()) }
+        fn index(&self) -> String { if self.blobs.is_some() { self.base.clone() } else { format!("{}/index.json", self.base) } }
+        /// (In a registry, only one the index names: a blob is found by its checksum.)
+        fn hot(&self, index: &Index) -> Option<String> {
+            if self.blobs.is_none() { return Some(format!("{}/hot.json", self.base)) }
+            index.hot.as_deref().map(|h| self.blob(h))
+        }
+        fn piece(&self, index: &Index, i: u64) -> String {
+            match (&self.blobs, &index.sums) { (Some(_), Some(sums)) => self.blob(&sums[i as usize]), _ => format!("{}/p/{i:06}", self.base) }
+        }
+
+        /// What is at `url`, at most `most` bytes. A registry's refusal (401) names where a token is had: taken there,
+        /// and the request made again with it, once.
+        fn get(&self, agent: &ureq::Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
+            for again in [false, true] {
+                let mut req = agent.get(url).header("user-agent", "image-reader");
+                if let Some(t) = self.token.lock().unwrap().clone() { req = req.header("authorization", format!("Bearer {t}")) }
+                let res = req.call().map_err(|e| format!("{url}: {e}"))?;
+                if res.status() == 401 && self.blobs.is_some() && !again {
+                    let challenge = res.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                    *self.token.lock().unwrap() = Some(token(agent, &challenge).map_err(|e| format!("{url}: {e}"))?);
+                    continue
+                }
+                if !res.status().is_success() { return Err(format!("{url}: {}", res.status())) }
+                let mut body = Vec::new();
+                res.into_body().into_reader().take(most + 1).read_to_end(&mut body).map_err(|e| format!("{url}: {e}"))?;
+                if body.len() as u64 > most { return Err(format!("{url}: more than {most} bytes")) }
+                return Ok(body)
+            }
+            Err(format!("{url}: refused with a fresh token"))
+        }
+    }
+
+    /// A token for what anyone may read, from where a registry's refusal says (`Bearer realm="…",service="…",scope="…"`).
+    fn token(agent: &ureq::Agent, challenge: &str) -> Result<String, String> {
+        let field = |name: &str| challenge.split(&format!("{name}=\"")).nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string();
+        let realm = field("realm");
+        if !challenge.starts_with("Bearer ") || realm.is_empty() { return Err(format!("refused, and not told where a token is had ({challenge:?})")) }
+        let url = format!("{realm}?service={}&scope={}", field("service"), field("scope"));
+        let mut body = Vec::new();
+        let res = agent.get(&url).header("user-agent", "image-reader").call().map_err(|e| format!("a token: {e}"))?;
+        if !res.status().is_success() { return Err(format!("a token: {}", res.status())) }
+        res.into_body().into_reader().take(1 << 16).read_to_end(&mut body).map_err(|e| format!("a token: {e}"))?;
+        let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| format!("a token: {e}"))?;
+        v["token"].as_str().or(v["access_token"].as_str()).map(str::to_string).ok_or_else(|| "a token: none in the answer".into())
+    }
+
     /// What is shared by the file system and the fetchers: each piece's state, what to fetch next (asked-for pieces before
     /// ones fetched ahead), and the cache file the pieces are written into at their own offsets.
     struct Shared {
-        base: String,
+        source: Source,
         index: Index,
         cache: File,
         state: Mutex<State>,
@@ -231,7 +302,7 @@ mod linux {
 
         /// One fetcher: takes the next piece (asked-for ones first), fetches it whole, writes it into the cache file.
         fn fetch_loop(self: Arc<Self>) {
-            let agent = agent(&self.base, 60);
+            let agent = agent(&self.source.base, 60);
             loop {
                 let i = {
                     let mut s = self.state.lock().unwrap();
@@ -259,9 +330,7 @@ mod linux {
 
         fn fetch(&self, agent: &ureq::Agent, i: u64) -> Result<(), String> {
             let want = self.len_of(i) as usize;
-            let mut body = Vec::with_capacity(want);
-            let res = agent.get(&format!("{}/p/{i:06}", self.base)).header("user-agent", "image-reader").call().map_err(|e| e.to_string())?;
-            res.into_body().into_reader().take(want as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
+            let body = self.source.get(agent, &self.source.piece(&self.index, i), want as u64 + 1)?;
             if body.len() != want { return Err(format!("{} bytes, expected {want}", body.len())) }
             if let Some(sums) = &self.index.sums { if sha256_hex(&body) != sums[i as usize] { return Err("not what the index says it is (its checksum differs)".into()) } }
             // A full disk: the oldest pieces give way, once (what was written of this one given back first, each time).
@@ -365,18 +434,11 @@ mod linux {
         }
     }
 
-    /// https only, but for an address on this machine (to try things out).
+    /// https only, but for an address on this machine (to try things out). A refusal is an answer like any other (a
+    /// registry's 401 says where its token is had).
     fn agent(base: &str, seconds: u64) -> ureq::Agent {
         let local = base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost");
-        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(seconds))).https_only(!local).build().into()
-    }
-
-    fn get(base: &str, path: &str, seconds: u64, most: u64) -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
-        agent(base, seconds).get(&format!("{base}/{path}")).header("user-agent", "image-reader").call().map_err(|e| format!("{base}/{path}: {e}"))?
-            .into_body().into_reader().take(most + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
-        if body.len() as u64 > most { return Err(format!("{base}/{path}: more than {most} bytes")) }
-        Ok(body)
+        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(seconds))).https_only(!local).http_status_as_error(false).build().into()
     }
 
     fn stop(why: &str) -> ! { eprintln!("image-reader: {why}"); std::process::exit(1) }
@@ -397,7 +459,8 @@ mod linux {
         let started = Instant::now();
 
         // The index: what the address pins it to (its last part, or --pin), then nothing in it taken on trust.
-        let body = (0..3).find_map(|n| { if n > 0 { std::thread::sleep(Duration::from_millis(500)) } get(&base, "index.json", 10, 64 << 20).map_err(|e| eprintln!("{e}")).ok() }).unwrap_or_else(|| stop("no index.json at the address"));
+        let source = Source::new(&base);
+        let body = (0..3).find_map(|n| { if n > 0 { std::thread::sleep(Duration::from_millis(500)) } source.get(&agent(&base, 10), &source.index(), 64 << 20).map_err(|e| eprintln!("{e}")).ok() }).unwrap_or_else(|| stop("no index.json at the address"));
         let pin = flag("--pin").or_else(|| pin_of(&base).map(str::to_string));
         match &pin {
             Some(pin) if !sha256_hex(&body).starts_with(pin.as_str()) => stop(&format!("index.json is not the one the address names ({pin})")),
@@ -410,7 +473,7 @@ mod linux {
         std::fs::create_dir_all(cache_dir).unwrap_or_else(|e| stop(&format!("{cache_dir}: {e}")));
         let cache = File::options().read(true).write(true).create(true).truncate(true).open(format!("{cache_dir}/pieces")).unwrap_or_else(|e| stop(&format!("{cache_dir}/pieces: {e}")));
         cache.set_len(size).unwrap_or_else(|e| stop(&format!("{cache_dir}/pieces: {e}")));
-        let shared = Arc::new(Shared { base: base.clone(), index, cache, ahead, keep_free, max, pinned: pin.is_some(),
+        let shared = Arc::new(Shared { source, index, cache, ahead, keep_free, max, pinned: pin.is_some(),
             state: Mutex::new(State { pieces: vec![Piece::Missing; count], urgent: VecDeque::new(), later: VecDeque::new(), used: vec![], seen: vec![false; count], held: vec![0; count], kept: VecDeque::new(), kept_bytes: 0 }),
             changed: Condvar::new(), fetched_bytes: AtomicU64::new(0), fetched_pieces: AtomicU64::new(0), asked_pieces: AtomicU64::new(0), dropped_pieces: AtomicU64::new(0), failed_pieces: AtomicU64::new(0) });
 
@@ -421,7 +484,8 @@ mod linux {
         // the list. One the index names is used only if it is that one.
         { let s = shared.clone();
           let _ = std::thread::Builder::new().spawn(move || {
-            let Ok(body) = get(&s.base, "hot.json", 10, 16 << 20) else { return };
+            let Some(url) = s.source.hot(&s.index) else { return };
+            let Ok(body) = s.source.get(&agent(&s.source.base, 10), &url, 16 << 20) else { return };
             if s.index.hot.as_ref().is_some_and(|h| *h != sha256_hex(&body)) { return eprintln!("hot.json is not the one the index names: not used") }
             if s.pinned && s.index.hot.is_none() { return eprintln!("hot.json is not named by the pinned index: not used") }
             let Ok(hot) = serde_json::from_slice::<Vec<u64>>(&body) else { return };
@@ -491,6 +555,11 @@ mod tests {
     fn an_address_ending_in_a_checksum_pins_its_index() {
         assert_eq!(pin_of("https://images.example.com/ubuntu-24.04/0123456789abcdef0123456789abcdef/"), Some("0123456789abcdef0123456789abcdef"));
         for plain in ["https://images.example.com/ubuntu-24.04", "https://images.example.com/full-24.04-4m", "https://images.example.com/DEADBEEFDEADBEEF", "https://x.com/abc123"] { assert_eq!(pin_of(plain), None, "{plain}") }
+        // A registry blob's address pins it by its whole checksum; its repository's blobs are beside it.
+        let sum = "ab".repeat(32);
+        let at = format!("https://ghcr.io/v2/supercorp-ai/superci-image/blobs/sha256:{sum}");
+        assert_eq!((pin_of(&at), registry_blob(&at)), (Some(sum.as_str()), Some(("https://ghcr.io/v2/supercorp-ai/superci-image/blobs/", sum.as_str()))));
+        for not in [format!("https://ghcr.io/v2/r/blobs/sha256:{}", &sum[..63]), format!("https://ghcr.io/r/blobs/sha256:{sum}"), format!("https://ghcr.io/v2/r/blobs/sha512:{sum}")] { assert_eq!(registry_blob(&not), None, "{not}") }
     }
 
     #[test]

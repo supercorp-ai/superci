@@ -100,21 +100,40 @@ exec "$real" "$@"
 /// container's disk.
 ///
 /// An address that ends in its index's checksum (as `image-reader pack` names what it makes) is checked here: the
-/// index against the address, the reader program against the index (and the reader checks every piece).
+/// index against the address, the reader program against the index (and the reader checks every piece). In a container
+/// registry (`https://ghcr.io/v2/<repository>/blobs/sha256:<the index's checksum>`) each file is the blob of its own
+/// checksum, and a token for what anyone may read is taken where the registry's refusal says.
 ///
 /// If the image cannot be had, the job does not run in the container's small image instead (it would fail there for
 /// want of tools, without saying why): what was set up is taken down, and the job fails at once saying so (`SUPERCI_FAIL`,
 /// as for a job nothing can run).
 const FULL_IMAGE: &str = r#"full_image() {
-  local img=/mnt/image root=/mnt/image/merged pin="${SUPERCI_IMAGE##*/}" why="" want dev
+  local img=/mnt/image root=/mnt/image/merged pin="${SUPERCI_IMAGE##*/}" why="" want dev blobs="" token=""
   case "$pin" in *[!0-9a-f]*) pin="" ;; esac
   [ ${#pin} -ge 16 ] || pin=""
+  case "$SUPERCI_IMAGE" in */v2/*/blobs/sha256:*) blobs="${SUPERCI_IMAGE%sha256:*}"; pin="${SUPERCI_IMAGE##*sha256:}" ;; esac
+  # (A file at the address; from a registry, with its token once it asks for one.)
+  fetch() {
+    local code
+    if [ -n "$token" ]; then code=$(curl -sSL --retry 2 -m "$3" -o "$2" -D /tmp/image-headers -w '%{http_code}' -H "Authorization: Bearer $token" "$1")
+    else code=$(curl -sSL --retry 2 -m "$3" -o "$2" -D /tmp/image-headers -w '%{http_code}' "$1"); fi
+    if [ "$code" = 401 ] && [ -n "$blobs" ] && [ -z "$token" ]; then
+      local said realm
+      said=$(tr -d '\r' < /tmp/image-headers | sed -n 's/^[Ww][Ww][Ww]-[Aa]uthenticate: Bearer //p' | head -1)
+      realm=$(echo "$said" | sed -n 's/.*realm="\([^"]*\)".*/\1/p')
+      [ -n "$realm" ] || return 1
+      token=$(curl -fsS --retry 2 -m 15 "$realm?service=$(echo "$said" | sed -n 's/.*service="\([^"]*\)".*/\1/p')&scope=$(echo "$said" | sed -n 's/.*scope="\([^"]*\)".*/\1/p')" | tr -d ' \n' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+      [ -n "$token" ] || return 1
+      fetch "$@"; return
+    fi
+    [ "$code" = 200 ]
+  }
   up() {
     sudo mkdir -p $img/file $img/lower $img/cache $img/up $img/work $root $img/docker || { why="no room for it on this machine"; return 1; }
-    curl -fsSL --retry 2 -m 15 -o /tmp/image-index.json "$SUPERCI_IMAGE/index.json" || { why="its index could not be fetched"; return 1; }
+    fetch "$( [ -n "$blobs" ] && echo "$SUPERCI_IMAGE" || echo "$SUPERCI_IMAGE/index.json")" /tmp/image-index.json 15 || { why="its index could not be fetched"; return 1; }
     if [ -n "$pin" ]; then case "$(sha256sum /tmp/image-index.json | cut -d' ' -f1)" in "$pin"*) ;; *) why="its index is not the one the address names"; return 1 ;; esac; fi
-    curl -fsSL --retry 2 -m 30 -o /tmp/image-reader "$SUPERCI_IMAGE/reader-x86_64" && chmod +x /tmp/image-reader || { why="its reader program could not be fetched"; return 1; }
     want=$(tr -d ' \n' < /tmp/image-index.json | grep -o '"x86_64":"[0-9a-f]\{64\}"' | cut -d'"' -f4)
+    fetch "$( [ -n "$blobs" ] && echo "${blobs}sha256:$want" || echo "$SUPERCI_IMAGE/reader-x86_64")" /tmp/image-reader 30 && chmod +x /tmp/image-reader || { why="its reader program could not be fetched"; return 1; }
     if [ -n "$pin" ] || [ -n "$want" ]; then [ "$(sha256sum /tmp/image-reader | cut -d' ' -f1)" = "$want" ] || { why="its reader program is not the one its index names"; return 1; }; fi
     sudo sh -c "nohup /tmp/image-reader '$SUPERCI_IMAGE' $img/file $img/cache > /tmp/image-reader.log 2>&1 & echo \$! > /tmp/image-reader.pid"
     for i in $(seq 1 600); do ls $img/file/* >/dev/null 2>&1 && break; sudo kill -0 "$(cat /tmp/image-reader.pid 2>/dev/null)" 2>/dev/null || break; sleep 0.05; done
