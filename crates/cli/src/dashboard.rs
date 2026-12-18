@@ -4672,6 +4672,7 @@ impl Dashboard {
         // page stays as it is (a thin bar at the top) until the next one is ready, so nothing flashes in between.
         let script = r#"<script>(function(){var main=document.getElementById('live'),timer;
 var sections={plane:'planes',queue:'routing',provider:'providers',gitlab:'repos',job:'jobs',run:'jobs'};
+function superciTimes(){main.querySelectorAll('time[data-ms]').forEach(function(t){var d=new Date(+t.dataset.ms),h=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});t.textContent=t.dataset.day?d.toLocaleDateString([],{day:'numeric',month:'short'})+' · '+h:h})}
 function qp(n){return new URLSearchParams(location.search).get(n)||''}
 function cc(){return qp('c')}
 function keep(u){['w','c'].forEach(function(n){if(!u.searchParams.has(n)){if(qp(n))u.searchParams.set(n,qp(n))}else if(!u.searchParams.get(n))u.searchParams.delete(n)});return u}
@@ -4688,7 +4689,7 @@ function mark(){var sw=main.querySelector('[data-switch]'),ss=document.getElemen
 function frag(){var q=location.search;return '/'+(q?q+'&fragment=1':'?fragment=1')+(nav?'&went=1':'')}
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false;
-function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if(h===shown||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}nav=false;shown=h;var kept={};main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});main.innerHTML=h;main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});mark();superciLogs();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
+function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if(h===shown||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}nav=false;shown=h;var kept={};main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});mark();superciTimes();superciLogs();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=fresh?'<i class="dot"></i><span><strong>A new dashboard is running.</strong> Open the link it printed in your terminal. This is what the last one showed at '+at+'.</span>':'<span class="mini-spin"></span><span><strong>The dashboard stopped.</strong> This is what it showed at '+at+'. Run <code>superci dashboard</code> again.</span>'}
 function load(){var n=++loads;fetch(frag(),{credentials:'same-origin'}).then(function(r){if(r.status===403&&shown){document.body.classList.remove('busy');stale(true);return null}return r.text().then(function(t){if(!t.trim())throw new Error('cut off');return t})}).then(function(h){if(h!=null&&n===loads){var sb=document.getElementById('stale-bar');if(sb)sb.remove();document.body.classList.remove('stale');lastAt=Date.now();shownAt=location.pathname+location.search+location.hash;show(h)}}).catch(function(){document.body.classList.remove('busy');clearTimeout(timer);if(!shown){main.innerHTML='<div class="empty">The dashboard stopped. Run <code>superci dashboard</code> again.</div>'}else stale(false);timer=setTimeout(load,4000)})}
@@ -5263,7 +5264,8 @@ mark();load()})();</script>"#;
         // Still reading it: the page's own loading shape (the same as before the first answer), looked at again.
         if v.status.is_none() && setup.is_empty() { return (skeleton("overview", "Overview"), true) }
         let jobs_card = if v.status.is_none() { overview_skeleton_cards() } else { overview_cards(v, &jobs, &usage_shown()) };
-        (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1></div><div class="cards">{setup}{jobs_card}</div>"#), waiting)
+        let period = if v.status.as_ref().is_some_and(|s| s["usage"].is_object()) && !jobs.is_empty() { usage_switch(&usage_shown()) } else { String::new() };
+        (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1>{period}</div><div class="cards">{setup}{jobs_card}</div>"#), waiting)
     }
 
     /// Setting up after the control plane: numbered steps; each says what it does, shows its one action, and stays locked
@@ -5985,8 +5987,21 @@ impl Dashboard {
             }).collect();
             if rows.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>Its artifacts</h2><span class="card-sub">Kept a day</span></div><div class="limits">{rows}</div></section>"#) }
         };
-        format!(r#"{}<div class="bar"><h1 class="page-title">{}</h1>{back}</div><div class="cards"><section class="card"><div class="card-head"><h2>{}</h2>{at}</div><div class="limits">{facts}</div></section>{artifacts}<section class="card"><div class="card-head"><h2>Its jobs</h2></div>{}<p class="note" style="margin:10px 8px 0">Its time is from its first job queued here to its last one over; jobs of it on other runners are not counted.</p></section></div>"#,
-            if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), esc(&sub), job_table(&its))
+        // (The new design: back, the run's own page and its link above; its name and how it stands; four figures;
+        // then its jobs along one time axis.)
+        let _ = (facts, sub);
+        let machine_ms: u64 = its.iter().filter_map(|j| Some(j["ended_ms"].as_u64().unwrap_or(now_ms()).saturating_sub(j["started_ms"].as_u64()?))).sum();
+        let last = r["last"]["job"].as_str().map(|l| format!(r#"{}<span>{}</span>"#, superci_core::icons::icon("FlagCheckered", false), esc(l))).unwrap_or_else(|| "—".into());
+        let repo = r["repo"].as_str().unwrap_or_default();
+        let host = if r["code_host"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span>Attempt {a}</span>"#)).unwrap_or_default();
+        let branch = r["branch"].as_str().map(|b| format!(r#"<span>{}{}</span>"#, superci_core::icons::icon("GitBranch", false), esc(b))).unwrap_or_default();
+        let crumb = format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
+        let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, superci_core::icons::icon("LinkSimple", false));
+        let stats = runs_view::stats(&[("Duration", r["duration_ms"].as_u64().map(span).unwrap_or_else(|| "—".into())), ("Last to finish", last), ("Machine time", span(machine_ms)), ("Est. cost", r["cost_usd"].as_f64().map(usd_fine).unwrap_or_else(|| "$0.00".into()))]);
+        format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1><span class="pill {}">{word}</span></div><div class="meta-line"><span>{host}{}</span>{branch}<span>{}{}</span>{again}</div>{stats}{artifacts}{}<p class="note foot-note">Its time is from its first job queued here to its last one over; jobs of it on other runners are not counted.</p>"#,
+            if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", "open" => "open", _ => "" }, esc(repo),
+            superci_core::icons::icon("Clock", false), runs_view::clock(time_ms(&r["created_at"]), true), runs_view::run_jobs(&its))
     }
 
     /// One job's page: what it is and how it stands, its machine and cost, how its start went, and the end of its log
@@ -6042,9 +6057,31 @@ impl Dashboard {
         // opened), that reads its log itself while the job goes on (see `log_view` and `superciLog`).
         let gl = if j["provider"] == "gitlab" { j["gitlab"].as_str().unwrap_or_default().to_string() } else { String::new() };
         let host = match j["provider"].as_str().unwrap_or_default() { "gitlab" => "gitlab", "local" => "local", _ => "github" };
-        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Its log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><input class="log-search" type="search" placeholder="Search" aria-label="Search the log" data-log-search><button type="button" class="chip" data-log-times>Times</button><a class="chip" href="/job/raw?id={id}&amp;gl={gl}">Raw log</a></div></div><div class="log-steps" data-log-steps><p class="note"><span class="mini-spin"></span> Reading its log…</p></div></section>"#);
-        format!(r#"{}<div class="bar"><h1 class="page-title">{}</h1>{back}</div><div class="cards"><section class="card"><div class="card-head"><h2>{}</h2>{at}</div>{why}<div class="limits">{facts}</div></section>{start}<section class="card" data-estimates hidden><div class="card-head"><h2>On each row</h2><span class="card-sub">An estimate: the order decides where it runs</span></div><div class="limits" data-estimates-rows></div></section>{log}</div>"#,
-            if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), esc(&sub))
+        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><input class="log-search" type="search" placeholder="Search" aria-label="Search the log" data-log-search><button type="button" class="chip" data-log-times>Times</button><a class="chip" href="/job/raw?id={id}&amp;gl={gl}">Raw log</a></div></div><div class="log-steps" data-log-steps><p class="note"><span class="mini-spin"></span> Reading its log…</p></div></section>"#);
+        // (The new design: back to its run, its links; its name and how it stands, where it is from; one line of where
+        // it ran and how long; its details a press away; then its log.)
+        let _ = sub;
+        let ico = superci_core::icons::icon;
+        let its_run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
+        let crumb = match &its_run { Some(r) => format!(r#"<a class="crumb" href="{}">{}{}</a>"#, esc(&run_page_link(r)), ico("ArrowLeft", false), esc(&run_names(r).0)), None => format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, ico("ArrowLeft", false)) };
+        let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, ico("LinkSimple", false));
+        let host_logo = if j["provider"] == "gitlab" { logo("gitlab", 14) } else { logo("github", 14) };
+        let branch = j["branch"].as_str().filter(|b| !b.is_empty()).map(|b| format!(r#"<span>{}{}</span>"#, ico("GitBranch", false), esc(b))).unwrap_or_default();
+        let (cloud, prov) = runs_view::ran_on(&j);
+        let machine = runner_text(&j).1.split(" · ").take(2).collect::<Vec<_>>().join(" · ");
+        let machine = if machine == prov || machine == cloud_name(&cloud) { String::new() } else { machine };
+        let now = now_ms();
+        let wait = j["started_ms"].as_u64().unwrap_or(j["ended_ms"].as_u64().unwrap_or(now)).saturating_sub(j["at_ms"].as_u64().unwrap_or(now));
+        let ran = j["started_ms"].as_u64().map(|s| j["ended_ms"].as_u64().unwrap_or(now).saturating_sub(s));
+        let strip = format!(r#"<div class="job-strip">{}{}<span><span class="faint">Wait</span><strong>{}</strong></span><span><span class="faint">Run</span><strong>{}</strong></span><span><span class="faint">Est. cost</span><strong>{}</strong></span><button type="button" class="button secondary sm strip-more" onclick="var d=document.getElementById('job-details');d.open=!d.open;this.setAttribute('aria-expanded',d.open)">{}<span>Routing &amp; timing</span></button></div>"#,
+            if cloud.is_empty() { r#"<span class="faint">No machine yet</span>"#.to_string() } else { format!(r#"<span class="strong">{}{}</span>"#, logo(&cloud, 16), esc(&prov)) },
+            if machine.is_empty() { String::new() } else { format!(r#"<span>{}{}</span>"#, ico("Cpu", false), esc(&machine)) },
+            span(wait), ran.map(span).unwrap_or_else(|| "—".into()), job_cost(&j).map(usd_fine).unwrap_or_else(|| "—".into()), ico("FlowArrow", false));
+        let details = format!(r#"<details class="job-details" id="job-details" data-fold><summary hidden></summary><div class="limits">{facts}</div>{start}<section class="card" data-estimates hidden><div class="card-head"><h2>On each row</h2><span class="card-sub">An estimate: the order decides where it runs</span></div><div class="limits" data-estimates-rows></div></section></details>"#);
+        let why = if why.is_empty() { why } else { format!(r#"<div class="job-why">{why}</div>"#) };
+        format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1><span class="pill {}">{word}</span></div><div class="meta-line"><span>{host_logo}{}</span>{branch}<span>{}{}</span></div>{strip}{details}{why}{log}"#,
+            if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", "open" => "open", _ => "" },
+            esc(j["repo"].as_str().unwrap_or_default()), ico("Clock", false), runs_view::clock(j["at_ms"].as_u64().unwrap_or_default(), true))
     }
 
     /// GitLab's settings: the projects whose jobs run here (each turned on or off, or all at once), and the connection.
@@ -6896,6 +6933,8 @@ const PROVIDER_NAMES: [(&str, &str); 24] = [
 ];
 
 /// A name from a table of (id, name), or the id itself when the table has none for it.
+mod runs_view;
+
 fn named<'a>(table: &[(&str, &'static str)], id: &'a str) -> &'a str { table.iter().find(|(k, _)| *k == id).map_or(id, |(_, name)| *name) }
 
 fn provider_name(provider: &str) -> &str { superci_core::vendors::vendor(provider).map_or_else(|| named(&PROVIDER_NAMES, provider), |v| v.name) }
@@ -8583,7 +8622,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     if jobs.is_empty() { return overview_empty_cards(&v.label()) }
     // The latest runs (a run is what a push or a pull request starts; its jobs are a click away).
     let runs = runs_of(&jobs);
-    let latest = if runs.is_empty() { job_table(&jobs[..jobs.len().min(5)]) } else { run_table(&runs[..runs.len().min(5)]) };
+    let latest = if runs.is_empty() { job_table(&jobs[..jobs.len().min(10)]) } else { runs_view::run_list(&runs[..runs.len().min(10)], &jobs) };
     // Where they ran.
     let mut by: Vec<(String, String, usize, u64, f64)> = vec![];
     for j in &day {
@@ -8610,7 +8649,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
         Some(all) => {
             let period = if ["week", "month"].contains(&period) { period } else { "day" };
             let u = &all[period];
-            let head = format!(r#"<h2>Usage</h2><span class="card-sub"></span>{}"#, usage_switch(period));
+            let head = String::new();
             // (A period with none still has its four figures, at nothing, and their charts, empty.)
             let figures = usage_figures(u, period, &jobs);
             (head, figures, if period == "day" { split } else { String::new() })
@@ -8618,7 +8657,10 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
         None => (r#"<h2>Jobs</h2><span class="card-sub">Last 24 hours</span>"#.to_string(), figures, split),
     };
     // The period in one card; the latest jobs in their own, with all of them a click away.
-    let jobs_card = format!(r#"<section class="card big jobs-card"><div class="card-head">{head}</div>{figures}{split}</section><section class="card big jobs-card"><div class="card-head"><h2>Latest</h2></div>{latest}<div class="card-foot end"><a class="chip" href="/?p={}">All {} ›</a></div></section>"#, if runs.is_empty() { "jobs" } else { "runs" }, if runs.is_empty() { "jobs" } else { "runs" });
+    // (The new design: the figures on the page itself, no card around them; then the latest runs, each opening in
+    // place on its jobs.)
+    let head = if head.is_empty() { head } else { format!(r#"<div class="card-head">{head}</div>"#) };
+    let jobs_card = format!(r#"<section class="ov-figures">{head}{figures}{split}</section><section class="ov-runs"><div class="sec-head"><h2>Recent {}</h2><a class="button secondary" href="/?p={}">All {}</a></div>{latest}</section>"#, if runs.is_empty() { "jobs" } else { "runs" }, if runs.is_empty() { "jobs" } else { "runs" }, if runs.is_empty() { "jobs" } else { "runs" });
 
     jobs_card
 }
