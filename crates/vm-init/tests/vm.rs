@@ -978,7 +978,13 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
     // (From superci-init's own words on: systemd may have written its terminal's codes before them on that line.)
     let at_line = |what: &str| mended(&lines).lines().find(|l| l.contains(what)).and_then(|l| l.split_once("superci-init [")?.1.split_once("s]")?.0.parse::<f64>().ok()).unwrap();
     let (handed, ran) = (at_line("systemd from here on"), at_line("running /bin/bash"));
-    assert!(ran - handed < 10.0, "the job started {:.2} s after systemd did: {lines:#?}", ran - handed);
+    // (Less AppArmor's compiling, which is work, not a wait: as long as its CPUs take, more on a runner busy with other
+    // VMs. What it took is `blame`'s, "13.903s" or "853ms".)
+    let compiling = mended(&lines).lines().find_map(|l| {
+        let (took, _) = l.split_once("blame ")?.1.trim_start().split_once(" apparmor.service")?;
+        took.strip_suffix("ms").map_or_else(|| took.strip_suffix('s')?.parse::<f64>().ok(), |ms| ms.parse::<f64>().ok().map(|ms| ms / 1000.0))
+    }).unwrap_or(0.0);
+    assert!(ran - handed - compiling < 10.0, "the job started {:.2} s after systemd did, {compiling:.2} s of it AppArmor's compiling: {lines:#?}", ran - handed);
 }
 
 /// Asked to boot with systemd where the image has none: said, and the job runs as without it.
