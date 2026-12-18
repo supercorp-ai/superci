@@ -318,7 +318,9 @@ struct ResultMark: View {
 // MARK: Words
 
 /// Seconds as the dashboard says them: 49s, 1m 52s.
-func took(_ s: Int) -> String { s < 60 ? "\(s)s" : "\(s / 60)m \(String(format: "%02d", s % 60))s" }
+func took(_ s: Int) -> String {
+    s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(String(format: "%02d", s % 60))s" : "\(s / 3600)h \(String(format: "%02d", s % 3600 / 60))m"
+}
 
 /// A job's time since it started, said as `took`.
 func since(_ startedMs: Int, now: Date = Date()) -> String { took(max(0, (Int(now.timeIntervalSince1970 * 1000) - startedMs) / 1000)) }

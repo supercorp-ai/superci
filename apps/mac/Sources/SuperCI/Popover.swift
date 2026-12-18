@@ -261,7 +261,7 @@ struct Issue: Hashable {
         let rest = note.range(of: ": ").map { String(note[$0.upperBound...]) } ?? note
         title = head ?? note.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         detail = head == nil ? "" : Issue.reason(rest, free: free)
-        let disk = rest.contains("GB is free") || rest.contains("GB free") || rest.contains("is free.")
+        let disk = rest.contains("GB is free")
         fixes = !disk ? [] : title.hasPrefix("No macOS") ? [.images] : [.resources, .images]
     }
 
@@ -276,7 +276,9 @@ struct Issue: Hashable {
             let free = now ?? said
             return need > free ? "Needs \(need - free) GB more disk" : "Not enough disk"
         }
-        let first = s.components(separatedBy: CharacterSet(charactersIn: ".;")).first ?? s
+        // (Its first sentence or clause: a version's dots are not a sentence's end.)
+        var first = s.components(separatedBy: "; ")[0].components(separatedBy: ". ")[0]
+        if first.hasSuffix(".") { first.removeLast() }
         return first.prefix(1).uppercased() + first.dropFirst()
     }
 }

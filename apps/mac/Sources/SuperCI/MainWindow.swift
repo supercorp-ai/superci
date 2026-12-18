@@ -63,9 +63,12 @@ enum AppVersion {
 
     /// Where the app stands against the host: a newer one installed (restart), one the host runs (available), or none.
     enum State: Equatable { case current, restart(String), available(String) }
-    static func state(host: String?) -> State {
-        if let disk = onDisk, let run = running, disk != run { return .restart(disk) }
-        if let host, let run = running, host.compare(run, options: .numeric) == .orderedDescending { return .available(host) }
+    static func state(host: String?) -> State { state(host: host, running: running, onDisk: onDisk) }
+    /// (A build with no version, run from its folder, is current; so is one older on disk than running.)
+    static func state(host: String?, running: String?, onDisk: String?) -> State {
+        guard let run = running else { return .current }
+        if let disk = onDisk, disk.compare(run, options: .numeric) == .orderedDescending { return .restart(disk) }
+        if let host, host.compare(run, options: .numeric) == .orderedDescending { return .available(host) }
         return .current
     }
 
