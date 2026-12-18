@@ -6837,6 +6837,23 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     store.0.borrow_mut().insert("estimate:acme%2Fapp/CI/test/aws/2".into(), gh);
     let j = started(&auto, 25, "test");
     assert!(j["auto_note"].as_str().is_some_and(|n| n.ends_with("; its run waits 2m 20s for test anyway")), "{j}");
+    assert_eq!(j["auto_predicted"], serde_json::json!({ "aws": 200_000, "aws-on-demand": 200_000 }), "{j}");
+    // As they end, its estimates are checked where they ran: 22 in its time, 25 in a fraction of it (a miss); a failed
+    // one, and one Auto never placed (23, on-demand: learned under its own row), not.
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &auto, cache: &cache, containers: None };
+    let end = |id: u64, conclusion: &str, secs: u64| { block_on(plane.handle(event(id, "test", "superci/cpu=2", "completed", conclusion, secs))); };
+    let misses = || serde_json::from_str::<serde_json::Value>(store.0.borrow().get("estimatemiss:acme%2Fapp/CI/test/").map(String::as_str).unwrap_or("null")).unwrap();
+    end(22, "success", 200);
+    assert_eq!(misses(), serde_json::json!({ "n": 1, "share": 0.0 }));
+    end(25, "success", 30);
+    end(24, "failure", 30);
+    end(23, "success", 100);
+    assert_eq!(misses(), serde_json::json!({ "n": 2, "share": 0.5 }));
+    assert!(store.0.borrow().contains_key("estimate:acme%2Fapp/CI/test/aws-on-demand/2"));
+    // Missing more often than not, over four checked: the order, saying why.
+    store.0.borrow_mut().insert("estimatemiss:acme%2Fapp/CI/test/".into(), serde_json::json!({ "n": 4, "share": 0.75 }).to_string());
+    let j = started(&auto, 26, "test");
+    assert_eq!((j["on_demand"].as_bool(), j["auto_note"].as_str()), (Some(true), Some("Auto: its estimates missed by more than half lately, so the order")), "{j}");
 }
 
 /// Each kind of row a job may have, with the machine it would get there: your computers (free), Cloudflare's and

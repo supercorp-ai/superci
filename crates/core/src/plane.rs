@@ -8,7 +8,7 @@
 //! - `GET /health`: whether GitHub and AWS are connected (yes/no only), for the setup page.
 //! Each job labelled for it runs on a spot machine in the connected AWS account.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -384,6 +384,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
     /// In a queue with Auto: why its row came first ("Auto: Blacksmith · 2 CPU $0.09 (…) before GitHub · 4 CPU $0.16 (…)").
     #[serde(default, skip_serializing_if = "Option::is_none")] pub auto_note: Option<String>,
+    /// What Auto took its time to be on each row it weighed (ms), checked where it ran as it ends.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub auto_predicted: BTreeMap<String, u64>,
     pub error: Option<String>, pub seen_in_progress: bool,
     /// The label it asked for (`superci`, `superci/cpu=8/arch=arm64`): what machine, and what its runner registers as.
     #[serde(default)] pub label: String,
@@ -3538,16 +3540,23 @@ impl<'a> ControlPlane<'a> {
     /// Auto (a queue's `placement`): the places the order allows, ranked by what the job would come to on each (see
     /// `estimate::ranked`), with why; those that failed it before still last. As they are with nothing to weigh them,
     /// or its estimates not read.
-    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>) {
-        let Some(minute_usd) = queue.auto() else { return (places, None) };
-        let Ok(estimates) = self.estimates(j).await else { return (places, None) };
+    /// And what it took each row's time to be, to be checked as the job ends (see `estimate::check`); a job whose
+    /// estimates missed by more than half more often than not lately follows the order, saying so.
+    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
+        let Some(minute_usd) = queue.auto() else { return (places, None, BTreeMap::new()) };
+        let key = crate::estimate::job_key(&j.repo, &j.workflow, &j.name);
+        if crate::estimate::misses(self.store, &key).await.is_ok_and(|m| m.untrusted()) {
+            return (places, Some("Auto: its estimates missed by more than half lately, so the order".into()), BTreeMap::new())
+        }
+        let Ok(estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
         let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
         let pace = self.pace(j).await.unwrap_or_default();
         let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
+        let predicted = if why.is_some() { crate::estimate::predicted(&rows, &estimates) } else { BTreeMap::new() };
         let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
         let mut ranked: Vec<T> = order.into_iter().filter_map(|i| each[i].take()).collect();
         ranked.sort_by_key(|p| j.failed_at.iter().any(|f| f == row(p)));
-        (ranked, why)
+        (ranked, why, predicted)
     }
 
     /// What `j`'s run still waits for besides it (see `estimate::Pace`): the jobs of SuperCI's in its attempt not ended
@@ -3574,7 +3583,8 @@ impl<'a> ControlPlane<'a> {
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
     async fn keep_record(&self, payload: &serde_json::Value) {
         let Some(mut r) = crate::history::of_event(payload) else { return };
-        if let Ok(Some(j)) = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await {
+        let job = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await.ok().flatten();
+        if let Some(j) = job.clone() {
             r.place = Some(crate::history::Place { runner: j.cloud, computer: j.computer, region: j.region, machine_type: j.machine_type, cpu: j.cpu });
         }
         let now = self.clock.now_ms();
@@ -3591,8 +3601,14 @@ impl<'a> ControlPlane<'a> {
         }
         // (Learned from for estimates: a job that succeeded or failed, where it ran is known.)
         let ok = match r.conclusion.as_deref() { Some("success") => true, Some("failure") => false, _ => return };
-        let Some(at) = estimate_place(&r, payload["repository"]["private"].as_bool() == Some(false)) else { return };
+        let Some(mut at) = estimate_place(&r, payload["repository"]["private"].as_bool() == Some(false)) else { return };
+        // (AWS's first account's on-demand machines are its runner's word with `on_demand`: their own row here.)
+        if at.row == "aws" && job.as_ref().is_some_and(|j| j.on_demand) { at.row = AWS_ON_DEMAND.into() }
         let key = crate::estimate::job_key(&r.repo, &r.workflow, &r.name);
+        // (Auto's estimate where it ran, checked against its time: a success's alone.)
+        if let Some(predicted) = job.as_ref().and_then(|j| j.auto_predicted.get(&at.row)).filter(|_| ok) {
+            let _ = crate::estimate::check(self.store, &key, *predicted, r.ended_ms.saturating_sub(r.started_ms), now).await;
+        }
         let _ = crate::estimate::learn(self.store, &key, &at, ok, r.ended_ms.saturating_sub(r.started_ms), r.started_ms.saturating_sub(r.queued_ms), now).await;
     }
 
@@ -5042,8 +5058,8 @@ impl<'a> ControlPlane<'a> {
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                 Placement::Run(p, passed) => {
                     (job.computer_note, job.route_note) = (passed.computer, passed.route);
-                    let (p, why) = self.auto_order(&queue, job, p, |(c, _, _)| c.as_str()).await;
-                    job.auto_note = why;
+                    let (p, why, predicted) = self.auto_order(&queue, job, p, |(c, _, _)| c.as_str()).await;
+                    (job.auto_note, job.auto_predicted) = (why, predicted);
                     p
                 }
                 Placement::Wait(why) => {

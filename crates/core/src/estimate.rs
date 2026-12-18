@@ -278,6 +278,37 @@ fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> 
     }
 }
 
+/// How Auto's estimates of a job have held lately (`estimatemiss:<job>`): those checked, and the share that missed by
+/// more than half (a moving mean over the last `MISS_WINDOW`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Misses { pub n: u32, pub share: f64 }
+
+const MISS_WINDOW: u32 = 10;
+
+/// Checked enough, and missing more often than not: Auto follows the order for the job until its estimates hold again.
+pub const MISSES_CHECKED: u32 = 4;
+
+impl Misses {
+    pub fn add(&mut self, predicted_ms: u64, took_ms: u64) {
+        let missed = (took_ms as f64 - predicted_ms as f64).abs() > 0.5 * predicted_ms as f64;
+        self.n = self.n.saturating_add(1);
+        self.share += (if missed { 1.0 } else { 0.0 } - self.share) / self.n.min(MISS_WINDOW) as f64;
+    }
+    pub fn untrusted(&self) -> bool { self.n >= MISSES_CHECKED && self.share > 0.5 }
+}
+
+fn misses_key(job: &str) -> String { format!("estimatemiss:{job}") }
+
+/// Auto's estimate of a job checked against its time where it ran (kept 30 days from then).
+pub async fn check(store: &dyn Store, job: &str, predicted_ms: u64, took_ms: u64, now: u64) -> Result<()> {
+    let mut m = get_json::<Misses>(store, &misses_key(job)).await?.unwrap_or_default();
+    m.add(predicted_ms, took_ms);
+    store.put_until(&misses_key(job), crate::io::json(&m), now + KEPT_MS).await
+}
+
+/// How Auto's estimates of a job have held lately.
+pub async fn misses(store: &dyn Store, job: &str) -> Result<Misses> { Ok(get_json::<Misses>(store, &misses_key(job)).await?.unwrap_or_default()) }
+
 /// Auto's price of a minute of waiting when its queue sets none (dollars): leaning cheaper.
 pub const MINUTE_USD: f64 = 0.05;
 
@@ -321,6 +352,11 @@ pub fn ranked(rows: &[String], estimates: &[Estimate], minute_usd: f64, pace: &P
     let waits = if pace.ms > 0 { format!("; its run waits {} for {} anyway", minutes(pace.ms), pace.job) } else { String::new() };
     let why = format!("Auto: {} before {}, {} more in all at {} a minute{waits}", said(first), said(next), money(more), money(minute_usd));
     (order, Some(why))
+}
+
+/// What Auto took each row's time to be (ms), for those it weighed: checked as the job ends where it ran.
+pub fn predicted(rows: &[String], estimates: &[Estimate]) -> std::collections::BTreeMap<String, u64> {
+    estimates.iter().filter(|e| rows.contains(&e.row)).filter_map(|e| Some((e.row.clone(), e.run_ms?))).collect()
 }
 
 fn money(usd: f64) -> String { if usd >= 0.01 || usd == 0.0 { format!("${usd:.2}") } else { format!("${usd:.3}") } }
@@ -433,6 +469,16 @@ mod tests {
         assert_eq!(in_all(&Estimate { fits: Some(false), ..slow.clone() }, 1.0, 0), None);
         assert_eq!(ranked(&rows, &[fast.clone()], 0.05, &Pace::default()), (vec![0, 1, 2], None));
         assert_eq!(ranked(&rows, &[], 0.05, &Pace::default()), (vec![0, 1, 2], None));
+        // Its estimates checked: a miss is more than half off either way; past ten, each moves the share a tenth.
+        let mut m = Misses::default();
+        for (p, took) in [(100, 151), (100, 49), (100, 150), (100, 50)] { m.add(p, took) }
+        assert_eq!((m.n, m.share, m.untrusted()), (4, 0.5, false));
+        m.add(100, 200);
+        assert!(m.untrusted() && (m.share - 0.6).abs() < 1e-12);
+        for _ in 0..10 { m.add(100, 100) }
+        let s = m.share;
+        m.add(100, 0);
+        assert!((m.share - (s + (1.0 - s) / 10.0)).abs() < 1e-12 && !Misses { n: 3, share: 1.0 }.untrusted());
         // Free minutes this month's pace leaves: its price worth a part of itself.
         assert!((in_all(&Estimate { worth: 0.5, ..fast.clone() }, 0.0, 0).unwrap() - 0.015).abs() < 1e-12);
         // Its run waits 6 minutes for another job anyway: either ends in time, so the free one.

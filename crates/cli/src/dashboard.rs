@@ -978,8 +978,13 @@ pub fn choice_said(j: &serde_json::Value) -> Option<String> {
     let first = match kinds.as_slice() { [] => j["computer_note"].as_str().map(str::to_owned), [one] => Some(format!("Not the first choice: AWS had no spot {one}")), [most @ .., last] => Some(format!("Not the first choice: AWS had no spot {} or {last}", most.join(", "))) };
     // (And the runner services it passed over as it names SuperCI's label itself, first.)
     let first = match (j["route_note"].as_str(), first) { (Some(r), Some(f)) => Some(format!("{r}. {f}")), (Some(r), None) => Some(r.to_string()), (None, f) => f };
-    // (And Auto's choice, last.)
-    match (first, j["auto_note"].as_str()) { (Some(f), Some(a)) => Some(format!("{f}. {a}")), (f, a) => f.or(a.map(str::to_owned)) }
+    // (And Auto's choice, last, with what it took the job's time to be where it ran.)
+    let row = if j["on_demand"] == true && j["cloud"] == "aws" { "aws-on-demand" } else { j["cloud"].as_str().unwrap_or_default() };
+    let auto = j["auto_note"].as_str().map(|a| match j["auto_predicted"][row].as_u64() {
+        Some(ms) => format!("{a}. Its estimate here: {}", duration(&serde_json::json!({ "started_ms": 0, "ended_ms": ms }))),
+        None => a.to_owned(),
+    });
+    match (first, auto) { (Some(f), Some(a)) => Some(format!("{f}. {a}")), (f, a) => f.or(a) }
 }
 
 /// How a job's start went, step by step (see `Job::asks` and `MachineStart` in the control plane): from GitHub
@@ -12487,6 +12492,9 @@ mod rest_tests {
         // (Auto's choice, last, or alone.)
         assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room", "auto_note": "Auto: AWS first" })).as_deref(), Some("No computer had room. Auto: AWS first"));
         assert_eq!(choice_said(&serde_json::json!({ "auto_note": "Auto: AWS first" })).as_deref(), Some("Auto: AWS first"));
+        assert_eq!(choice_said(&serde_json::json!({ "auto_note": "Auto: AWS first", "cloud": "aws", "auto_predicted": { "aws": 200_000, "aws-on-demand": 190_000 } })).as_deref(), Some("Auto: AWS first. Its estimate here: 3m 20s"));
+        assert_eq!(choice_said(&serde_json::json!({ "auto_note": "Auto: on-demand first", "cloud": "aws", "on_demand": true, "auto_predicted": { "aws": 200_000, "aws-on-demand": 190_000 } })).as_deref(), Some("Auto: on-demand first. Its estimate here: 3m 10s"));
+        assert_eq!(choice_said(&serde_json::json!({ "auto_note": "Auto: x", "cloud": "aws-eu", "on_demand": true, "auto_predicted": { "aws-eu": 60_000 } })).as_deref(), Some("Auto: x. Its estimate here: 1m"));
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "computers", "machine_type": "4cpu-8gb", "computer": "build-box" })).1, "4 CPU · 8 GB · on build-box");
         assert_eq!((container_gb("4cpu-12gb"), container_gb("4cpu-12tb"), container_gb("basic")), (12.0, 0.0, 0.0));
         // A key's end, from a name that has none.
