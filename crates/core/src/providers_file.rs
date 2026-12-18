@@ -534,6 +534,43 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
         services.len(), join(&services), others.len(), join(&others), currencies.currencies.len())
 }
 
+/// What the benchmarks measured (`providers/benchmarks.json`: superci-benchmarks' `data/routing.json` at a commit of
+/// its, copied by `scripts/benchmarks-sync.sh`): each profile's speed on the standard workloads against GitHub's
+/// runner, how much its times spread, its wait for a machine and its failures.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Benchmarks { pub schema: u32, pub at: String, pub baseline: String, pub recent: u32, pub commit: String, pub profiles: Vec<Profile> }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub profile: String, pub provider: String, pub label: String, pub cores: u32, pub ram_gib: u32, pub arch: String,
+    pub speed: Option<f64>, pub workloads: u32, pub spread: Option<f64>, pub samples: u32, pub queue_ms: Option<u64>, pub failed: u32, pub attempts: u32,
+}
+
+/// The benchmarks' file checked (its providers among `ids`) and written as Rust statics.
+pub fn benchmarks_rust(text: &str, ids: &[&str]) -> Result<String, String> {
+    let b: Benchmarks = serde_json::from_str(text).map_err(|e| format!("benchmarks.json: {e}"))?;
+    if b.schema != 1 { return Err(format!("benchmarks.json: schema {} (this SuperCI reads 1)", b.schema)) }
+    if b.commit.len() != 40 || !b.commit.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("benchmarks.json: commit is the benchmarks' 40-letter commit".into()) }
+    let mut rows = vec![];
+    for p in &b.profiles {
+        if !ids.contains(&p.provider.as_str()) { return Err(format!("benchmarks.json: {} is no provider here", p.provider)) }
+        one_of(&format!("benchmarks.json: {}'s arch", p.profile), &p.arch, &ARCHES)?;
+        if p.samples > p.attempts || p.failed > p.attempts { return Err(format!("benchmarks.json: {} has more samples or failures than attempts", p.profile)) }
+        let Some(speed) = p.speed else { continue };
+        if !(speed > 0.0 && speed.is_finite()) { return Err(format!("benchmarks.json: {}'s speed is above 0", p.profile)) }
+        rows.push(format!("Speed {{ provider: {}, label: {}, cpu: {}, ram_gb: {}, arch: {}, speed: {speed:?}, workloads: {}, spread: {}, samples: {}, queue_ms: {}, failed: {}, attempts: {} }}",
+            s(&p.provider), s(&p.label), p.cores, p.ram_gib, s(&p.arch), p.workloads, p.spread.map_or("None".into(), |x| format!("Some({x:?})")), p.samples, opt_n(p.queue_ms), p.failed, p.attempts));
+    }
+    Ok(format!("pub static SPEEDS: [Speed; {}] = [
+    {}
+];
+pub static BENCHMARKS: Benchmarks = Benchmarks {{ at: {}, baseline: {}, commit: {}, recent: {} }};
+",
+        rows.len(), rows.join(",
+    "), s(&b.at), s(&b.baseline), s(&b.commit), b.recent))
+}
+
 /// The folders in a providers directory (each with a provider.json), by name, and its currencies.json.
 pub fn folders(dir: &std::path::Path) -> (Vec<Folder>, String) {
     let mut folders: Vec<Folder> = std::fs::read_dir(dir).map(|r| r.flatten().collect::<Vec<_>>()).unwrap_or_default().into_iter()
@@ -795,5 +832,30 @@ mod tests {
         assert_eq!(currencies, "{\"currencies\":{}}");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(folders(&dir), (vec![], String::new()));
+    }
+
+    /// The benchmarks' file: read whole, each profile checked, those with no speed left out.
+    #[test]
+    fn the_benchmarks_speeds_are_checked_and_built_in() {
+        let commit = "f".repeat(40);
+        let profile = |p: Value| { let mut b = json!({ "profile": "acme", "provider": "acme", "label": "acme-4", "cores": 4, "ram_gib": 16, "arch": "x64", "speed": 1.5, "workloads": 4, "spread": 0.1, "samples": 4, "queue_ms": 5000, "failed": 0, "attempts": 4 }); for (k, v) in p.as_object().unwrap() { b[k] = v.clone() } b };
+        let file = |profiles: Vec<Value>, fix: Value| { let mut f = json!({ "schema": 1, "at": "2026-12-15T21:26:22Z", "baseline": "github", "recent": 20, "commit": commit, "profiles": profiles }); for (k, v) in fix.as_object().unwrap() { f[k] = v.clone() } f.to_string() };
+        let rust = benchmarks_rust(&file(vec![profile(json!({})), profile(json!({ "profile": "slow", "speed": null, "spread": null, "queue_ms": null }))], json!({})), &["acme"]).unwrap();
+        assert!(rust.contains("pub static SPEEDS: [Speed; 1]") && rust.contains("speed: 1.5, workloads: 4, spread: Some(0.1), samples: 4, queue_ms: Some(5000)"), "{rust}");
+        assert!(rust.contains(&format!("pub static BENCHMARKS: Benchmarks = Benchmarks {{ at: \"2026-12-15T21:26:22Z\", baseline: \"github\", commit: \"{commit}\", recent: 20 }}")), "{rust}");
+        let no_spread = benchmarks_rust(&file(vec![profile(json!({ "spread": null }))], json!({})), &["acme"]).unwrap();
+        assert!(no_spread.contains("spread: None"), "{no_spread}");
+        for (f, said) in [
+            (String::from("{"), "benchmarks.json: EOF"),
+            (file(vec![], json!({ "schema": 2 })), "benchmarks.json: schema 2 (this SuperCI reads 1)"),
+            (file(vec![], json!({ "commit": "abc" })), "benchmarks.json: commit is the benchmarks' 40-letter commit"),
+            (file(vec![], json!({ "commit": "g".repeat(40) })), "benchmarks.json: commit is the benchmarks' 40-letter commit"),
+            (file(vec![profile(json!({ "provider": "nobody" }))], json!({})), "benchmarks.json: nobody is no provider here"),
+            (file(vec![profile(json!({ "arch": "riscv" }))], json!({})), "benchmarks.json: acme's arch"),
+            (file(vec![profile(json!({ "samples": 5 }))], json!({})), "benchmarks.json: acme has more samples or failures than attempts"),
+            (file(vec![profile(json!({ "failed": 5 }))], json!({})), "benchmarks.json: acme has more samples or failures than attempts"),
+            (file(vec![profile(json!({ "speed": 0.0 }))], json!({})), "benchmarks.json: acme's speed is above 0"),
+            (file(vec![profile(json!({ "extra": 1 }))], json!({})), "benchmarks.json: unknown field `extra`"),
+        ] { let e = benchmarks_rust(&f, &["acme"]).unwrap_err(); assert!(e.starts_with(said), "{e}") }
     }
 }

@@ -586,6 +586,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             said.extend(job_start_lines(&j));
             // Where its time went (see the control plane's `history`).
             said.extend(crate::log_view::facts(&got).into_iter().map(|f| format!("It {f}.")));
+            // What it would take on each row of its queue (shown only: where it runs follows the order).
+            let elsewhere = crate::log_view::estimates(&got);
+            if !elsewhere.is_empty() {
+                said.push("On each row of its queue (an estimate: the order decides where it runs):".into());
+                said.extend(elsewhere.iter().map(|e| format!("  {}: {}", e["name"].as_str().unwrap_or_default(), e["text"].as_str().unwrap_or_default())));
+            }
             match got["log"].as_str() {
                 Some(log) => {
                     said.push(if got["truncated"] == true { format!("The end of its log ({} bytes in all):", got["bytes"]) } else { "Its log:".to_string() });
@@ -594,7 +600,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 }
                 None => said.push(format!("No log: {}.", got["error"].as_str().unwrap_or("the control plane gave none").trim_end_matches('.'))),
             }
-            Ok(Done { said, data: json!({ "job": words, "log": got["log"], "truncated": got["truncated"], "log_error": got["error"], "record": got["record"], "moved": got["moved"] }) })
+            Ok(Done { said, data: json!({ "job": words, "log": got["log"], "truncated": got["truncated"], "log_error": got["error"], "record": got["record"], "moved": got["moved"], "estimates": got["estimates"] }) })
         }
         ("runs", "create") => {
             let Some(workflow) = args.get("workflow") else { return usage("Say which workflow: `superci runs create --workflow=.github/workflows/ci.yml` (and --job=NAME when it has several jobs).") };

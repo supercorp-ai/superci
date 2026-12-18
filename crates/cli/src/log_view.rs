@@ -22,7 +22,7 @@ pub fn view(job: &Value, got: &Value, going: bool) -> Value {
     let count = |k: &str| steps.iter().map(|s| s.lines.iter().filter(|l| l.1 == k).count()).sum::<usize>();
     let (errors, warnings) = (count("e"), count("w"));
     let shaped = shaped(steps, got["shape"].as_array().map(Vec::as_slice).unwrap_or_default());
-    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got),
+    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got), "estimates": estimates(got),
         "steps": shaped.iter().map(|(s, shape)| {
             let mut v = json!({ "name": s.name, "state": s.state, "ms": s.ms, "lines": s.lines.iter().map(|(t, k, h)| json!([t, k, h])).collect::<Vec<_>>() });
             if let Some(o) = shape.as_object() { for (k, x) in o { v[k] = x.clone() } }
@@ -49,6 +49,27 @@ pub fn facts(got: &Value) -> Vec<String> {
     }
     if let Some(more) = got["moved"]["more"].as_u64().filter(|n| *n > 0) { out.push(format!("moved {more} more, not counted here")) }
     out
+}
+
+/// What the job would take on each row of its queue (the control plane's `estimate`), a line each: the row and its
+/// CPUs, and in a few words its time, cost and why ("1m 40s, $0.013 · 6 runs here"). Shown only: the order decides.
+pub fn estimates(got: &Value) -> Vec<Value> {
+    got["estimates"].as_array().into_iter().flatten().map(|e| {
+        let mut said = vec![];
+        let usd = |x: f64| if x == 0.0 { "free".to_string() } else if x < 0.01 { format!("${x:.4}") } else { format!("${x:.2}") };
+        match (e["run_ms"].as_u64(), e["low_ms"].as_u64(), e["high_ms"].as_u64()) {
+            (Some(ms), Some(lo), Some(hi)) => {
+                let range = if e["sure"] == "high" || time_words(lo) == time_words(hi) { String::new() } else { format!(" ({}–{})", time_words(lo), time_words(hi)) };
+                said.push(format!("{}{range}{}", time_words(ms), e["usd"].as_f64().map_or(String::new(), |x| format!(", {}", usd(x)))));
+            }
+            _ => if let Some(m) = e["usd_per_minute"].as_f64() { said.push(if m == 0.0 { "free".into() } else { format!("{} a minute", usd(m)) }) },
+        }
+        if let Some(s) = e["start_ms"].as_u64() { said.push(format!("starts in about {}", time_words(s))) }
+        if e["fits"] == false { said.push(format!("too little memory: it needs about {:.0} GB", e["needs_gb"].as_f64().unwrap_or(0.0).ceil())) }
+        if let Some([f, all]) = e["failed"].as_array().map(|a| [a[0].as_u64().unwrap_or(0), a[1].as_u64().unwrap_or(0)]) { if f > 0 { said.push(format!("failed {f} of {all} here")) } }
+        said.push(e["why"].as_str().unwrap_or_default().to_string());
+        json!({ "row": e["row"], "name": format!("{} · {} CPU", e["name"].as_str().unwrap_or_default(), e["cpu"]), "text": said.join(" · "), "sure": e["sure"] })
+    }).collect()
 }
 
 /// A time in words: tenths of seconds under a minute, else minutes and seconds.

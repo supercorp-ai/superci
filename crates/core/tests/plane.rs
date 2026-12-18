@@ -6753,6 +6753,126 @@ fn every_job_that_ends_leaves_a_record_of_where_its_time_went() {
     assert_eq!((log["record"].is_null(), log["moved"].is_null()), (true, true), "{log}");
 }
 
+/// Each job that ends teaches its estimates (its time on its row, and how its rows compare); a job's page then says
+/// what it would take on each row of its queue, and why. Shown only: where it runs still follows the order.
+#[test]
+fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
+    use superci_core::plane::Pool;
+    let (store, http, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.routing.order = vec![Pool::of("aws"), Pool::of("aws-on-demand"), Pool::of("blacksmith"), Pool::of("github")];
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let event = |id: u64, name: &str, label: &str, action: &str, conclusion: &str, secs: u64| {
+        let end = format!("2026-12-14T10:{:02}:{:02}Z", (60 + secs) / 60, (60 + secs) % 60);
+        signed_event(serde_json::json!({ "action": action, "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+            "workflow_job": { "id": id, "run_id": 3, "run_attempt": 1, "name": name, "workflow_name": "CI", "labels": [label], "runner_name": "r", "conclusion": conclusion,
+                "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:01:00Z", "completed_at": end, "steps": [] } }))
+    };
+    // build: twice on GitHub's runner (2 minutes, and one that failed), then three times on Blacksmith's (1 minute).
+    run(event(1, "build", "ubuntu-24.04", "completed", "success", 120));
+    run(event(2, "build", "ubuntu-24.04", "completed", "failure", 30));
+    run(event(3, "build", "ubuntu-24.04", "completed", "cancelled", 30));
+    for id in 4..7 { run(event(id, "build", "blacksmith-2vcpu-ubuntu-2404", "completed", "success", 60)); }
+    // test: four times on GitHub's runner, 3 minutes 20 seconds each.
+    for id in 10..14 { run(event(id, "test", "ubuntu-24.04", "completed", "success", 200)); }
+    let pair: serde_json::Value = serde_json::from_str(&store.0.borrow()["estimatepair:blacksmith/2|github/2"]).unwrap();
+    assert_eq!(pair["n"], 3, "{pair}");
+    assert!((pair["mean"].as_f64().unwrap() - 0.5f64.ln()).abs() < 1e-9, "Blacksmith took half GitHub's time: {pair}");
+    let gh: serde_json::Value = serde_json::from_str(&store.0.borrow()["estimate:acme%2Fapp/CI/build/github/2"]).unwrap();
+    assert_eq!((gh["n"].as_u64(), gh["failed"].as_u64(), gh["wait_ms"].as_f64()), (Some(1), Some(1), Some(60_000.0)), "the cancelled one not counted: {gh}");
+    // A test job on SuperCI's label: its page says each row of the order.
+    run(event(20, "test", "superci/cpu=2", "queued", "", 0));
+    let log = json(&run(get("/job/log?id=20").with_header("authorization", "Bearer dashboard-session-key-1")));
+    let e = log["estimates"].as_array().expect("estimates").clone();
+    let said: Vec<(&str, u64, Option<u64>, &str, &str)> = e.iter().map(|x| (x["row"].as_str().unwrap(), x["cpu"].as_u64().unwrap(), x["run_ms"].as_u64(), x["sure"].as_str().unwrap(), x["why"].as_str().unwrap())).collect();
+    assert_eq!(said, [
+        ("aws", 2, Some(200_000), "low", "from 4 runs on GitHub, at the same CPUs"),
+        ("aws-on-demand", 2, Some(200_000), "low", "from 4 runs on GitHub, at the same CPUs"),
+        ("blacksmith", 2, Some(100_000), "some", "from 4 runs on GitHub; here 2.0× faster from 3 jobs on both"),
+        ("github", 2, Some(200_000), "some", "4 runs here"),
+    ], "{log}");
+    // Each priced: AWS at its standard prices (m8a.large), Blacksmith by its minutes, GitHub's by its minutes.
+    let at = 1_797_242_400_000;
+    let usd = |i: usize| e[i]["usd"].as_f64().unwrap();
+    assert!((usd(0) - superci_core::aws::listed_usd_per_hour("m8a.large", false, true, "us-east-1", at).unwrap() * 200.0 / 3600.0).abs() < 1e-12, "{log}");
+    assert!((usd(1) - superci_core::aws::listed_usd_per_hour("m8a.large", false, false, "us-east-1", at).unwrap() * 200.0 / 3600.0).abs() < 1e-12, "{log}");
+    let (bs, bm) = superci_core::vendors::of_label("blacksmith-2vcpu-ubuntu-2404").unwrap();
+    let (gv, gm) = superci_core::vendors::of_label("ubuntu-24.04").unwrap();
+    assert_eq!((usd(2), usd(3)), (bs.usd(bm, 100_000, at), gv.usd(gm, 200_000, at)), "{log}");
+    assert_eq!((e[3]["start_ms"].as_u64(), e[3]["failed"].clone()), (Some(60_000), serde_json::json!([0, 4])), "{log}");
+    // A job of a name never seen: the rows' prices only.
+    run(event(21, "lint", "superci/cpu=2", "queued", "", 0));
+    let log = json(&run(get("/job/log?id=21").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert!(log["estimates"].as_array().unwrap().iter().all(|x| x["run_ms"].is_null() && x["why"] == "no runs of this job yet" && x["usd_per_minute"].is_f64()), "{log}");
+}
+
+/// Each kind of row a job may have, with the machine it would get there: your computers (free), Cloudflare's and
+/// Modal's containers, GitHub's runners (free in a public repository, at their size there), a runner service, AWS at
+/// its standard prices; a row with no machine for the job, or not connected, is left out.
+#[test]
+fn each_kind_of_row_says_its_machine_and_price() {
+    use superci_core::plane::Pool;
+    let (store, http, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.records.accounts.push(superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None });
+    config.records.runners.push(superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false });
+    config.routing.order = vec![Pool::of("aws"), Pool::of("cloudflare"), Pool::of("modal"), Pool::of("github"), Pool::of("blacksmith"), Pool { off: true, ..Pool::of("groundbox") }];
+    let at = 1_797_242_400_000;
+    let queued = |config: &Config, id: u64, label: &str, private: bool| -> Vec<serde_json::Value> {
+        let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        let run = |r: Request| block_on(plane.handle(r));
+        run(signed_event(serde_json::json!({ "action": "queued", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": private },
+            "workflow_job": { "id": id, "run_id": 3, "name": "build", "workflow_name": "CI", "labels": [label], "created_at": "2026-12-14T10:00:00Z" } })));
+        json(&run(get(&format!("/job/log?id={id}")).with_header("authorization", "Bearer dashboard-session-key-1")))["estimates"].as_array().cloned().unwrap_or_default()
+    };
+    // (Prices to the nano-dollar: as they come back from JSON.)
+    let nano = |x: Option<f64>| x.map(|u| (u * 1e9).round() as u64);
+    let rows = |e: &[serde_json::Value]| e.iter().map(|x| (x["row"].as_str().unwrap().to_string(), x["cpu"].as_u64().unwrap(), nano(x["usd_per_minute"].as_f64()))).collect::<Vec<_>>();
+    let (bs, bm) = superci_core::vendors::of_label("blacksmith-2vcpu-ubuntu-2404").unwrap();
+    let cloudflare = superci_core::plane::cloudflare_usd_per_hour(superci_core::spec::Size { cpu: 2, ram_gb: 8, disk_gb: 20, gpu: None }, at) / 60.0;
+    let modal = superci_core::plane::modal_usd_per_hour(2, 8, at) / 60.0;
+    // A public repository's job of 2 CPUs: AWS not connected, left out; Groundbox turned off; GitHub's free, at 4 CPUs.
+    let e = queued(&config, 30, "superci/cpu=2", false);
+    assert_eq!(rows(&e), [("cloudflare".into(), 2, nano(Some(cloudflare))), ("modal".into(), 2, nano(Some(modal))), ("github".into(), 4, Some(0)), ("blacksmith".into(), 2, nano(Some(bs.usd_min(bm, at)))), ("office".into(), 2, Some(0))], "{e:?}");
+    // 8 CPUs: more than Cloudflare's containers have, and GitHub's in a public repository.
+    let e = queued(&config, 31, "superci/cpu=8", false);
+    assert_eq!(rows(&e).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal", "blacksmith", "office"], "{e:?}");
+    // A provider named: its rows alone. A queue that is not there: none.
+    assert_eq!(rows(&queued(&config, 32, "superci/provider=modal", true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal"]);
+    assert!(queued(&config, 33, "superci/queue=nope", true).is_empty());
+    // AWS connected: spot and on-demand at their standard prices; spot=false, on-demand's on both; 64 CPUs, no listed
+    // price (and no Blacksmith machine); macOS, no AWS machine.
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order.insert(1, Pool::of("aws-on-demand"));
+    let price = |i: &str, spot: bool| nano(superci_core::aws::listed_usd_per_hour(i, false, spot, "us-east-1", at).map(|u| u / 60.0));
+    let e = queued(&config, 34, "superci/cpu=2", true);
+    assert_eq!(rows(&e)[..2], [("aws".into(), 2, price("m8a.large", true)), ("aws-on-demand".into(), 2, price("m8a.large", false))], "{e:?}");
+    assert_eq!(rows(&queued(&config, 35, "superci/cpu=2/spot=false", true))[..2], [("aws".into(), 2, price("m8a.large", false)), ("aws-on-demand".into(), 2, price("m8a.large", false))]);
+    let e = queued(&config, 36, "superci/cpu=64", true);
+    assert_eq!(rows(&e).iter().map(|r| (r.0.as_str(), r.2.is_some())).collect::<Vec<_>>(), [("aws", false), ("aws-on-demand", false), ("modal", true), ("office", true)], "{e:?}");
+    let e = queued(&config, 37, "superci/os=macos", true);
+    assert!(rows(&e).iter().all(|r| !r.0.starts_with("aws")), "{e:?}");
+    // A label no longer this control plane's (its labels changed since): none.
+    let mut renamed = config.clone();
+    renamed.label = "acmeci".into();
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &renamed, cache: &cache, containers: None };
+    assert_eq!(json(&block_on(plane.handle(get("/job/log?id=34").with_header("authorization", "Bearer dashboard-session-key-1"))))["estimates"], serde_json::json!([]));
+    // Ended where no row is known (a runner of its own, or a SuperCI job that never had a machine): nothing learned.
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for (id, label) in [(40, "self-hosted"), (33, "superci/queue=nope")] {
+        block_on(plane.handle(signed_event(serde_json::json!({ "action": "completed", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+            "workflow_job": { "id": id, "run_id": 3, "name": "lint", "workflow_name": "CI", "labels": [label], "conclusion": "success",
+                "created_at": "2026-12-14T10:00:00Z", "started_at": "2026-12-14T10:00:05Z", "completed_at": "2026-12-14T10:01:05Z", "steps": [] } }))));
+    }
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("estimate:acme%2Fapp/CI/lint/")), "{:?}", store.0.borrow().keys().filter(|k| k.starts_with("estimate")).collect::<Vec<_>>());
+}
+
 #[test]
 fn a_label_asking_for_more_than_allowed_is_said_so() {
     let routing = superci_core::plane::Routing::default();
@@ -11320,7 +11440,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
         a_jobs_event_reads_the_live_jobs_once,
-        every_job_that_ends_leaves_a_record_of_where_its_time_went
+        every_job_that_ends_leaves_a_record_of_where_its_time_went,
+        a_job_says_what_it_would_take_on_each_row_from_what_ended,
+        each_kind_of_row_says_its_machine_and_price
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
@@ -11337,6 +11459,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         let (k, n) = said.split_once('/').and_then(|(k, n)| Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))).unwrap_or((1, 1));
         if n == 0 || k == 0 || k > n { (1, 1) } else { (k, n) }
     };
+    // (Only some tests, when named: `SUPERCI_SWEEP_ONLY=a_test,another`.)
+    let only = std::env::var("SUPERCI_SWEEP_ONLY").unwrap_or_default();
+    let tests: Vec<Swept> = tests.iter().copied().filter(|(n, _)| only.is_empty() || only.split(',').any(|o| o == *n)).collect();
     let next = std::sync::Mutex::new(0usize);
     let found: std::sync::Mutex<Vec<String>> = Default::default();
     let runs = std::sync::atomic::AtomicUsize::new(0);

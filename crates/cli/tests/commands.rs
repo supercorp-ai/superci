@@ -520,6 +520,14 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let job = json(&home, &["jobs", "retrieve", &job_id, "--bytes=200"]).1;
     assert_eq!((job["record"]["started_ms"].as_u64(), job["moved"]["more"].as_u64()), (Some(75_000), Some(3)), "{job}");
     assert!(text(&["jobs", "retrieve", &job_id]).contains("It moved 3 more, not counted here."));
+    // What it would take on each row of its queue: none of its runs yet, the row's price; then from three runs there.
+    assert!(text(&["jobs", "retrieve", &job_id]).contains("On each row of its queue (an estimate: the order decides where it runs):\n  Cloudflare · 4 CPU: $0.0067 a minute · no runs of this job yet"));
+    served.store.0.lock().unwrap().insert("estimate:local%2Fcheckout/.github%2Fworkflows%2Fci.yml/tests/cloudflare/4".into(),
+        serde_json::json!({ "n": 3, "mean": 90f64.ln(), "var": 0.0, "failed": 1, "wait_ms": 5000.0, "last_ms": 1 }).to_string());
+    let said = text(&["jobs", "retrieve", &job_id]);
+    assert!(said.contains("  Cloudflare · 4 CPU: 1m 30s, $0.01 · starts in about 5.0 s · failed 1 of 4 here · 3 runs here"), "{said}");
+    let job = json(&home, &["jobs", "retrieve", &job_id]).1;
+    assert_eq!((job["estimates"][0]["run_ms"].as_u64(), job["estimates"][0]["sure"].as_str()), (Some(90_000), Some("some")), "{job}");
 
     // Signed in: the control planes of the account, the images jobs run on in each region, the order of providers.
     let planes = json(&home, &["planes", "list"]).1;

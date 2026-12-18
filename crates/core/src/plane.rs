@@ -1244,6 +1244,15 @@ fn keep_default(before: (&Routing, &Records), routing: &mut Routing, records: &m
 
 pub const WORD_RULE: &str = "a word is 2 to 32 lowercase letters, digits and dashes, a dash at neither end";
 
+/// Where a job that ended ran, as estimates know rows: its row and CPUs when SuperCI started its machine, else the
+/// runner service (GitHub's own included) its label is, at the size it has in a public repository or a private one.
+pub fn estimate_place(r: &crate::history::Record, public: bool) -> Option<crate::estimate::Place> {
+    if let Some(p) = &r.place { return Some(crate::estimate::Place { row: p.runner.clone(), cpu: p.cpu? }) }
+    let (v, m) = r.labels.iter().find_map(|l| crate::vendors::of_label(l))?;
+    let cpu = if public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu };
+    Some(crate::estimate::Place { row: v.word.to_string(), cpu })
+}
+
 /// How long a read of the settings record stands for a request that need not see a write just made.
 pub const SETTINGS_READ_MS: u64 = 10_000;
 /// The most the settings record may hold: what the smallest store keeps in one record (a Modal Dict's value).
@@ -2942,7 +2951,9 @@ impl<'a> ControlPlane<'a> {
         };
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
-        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved }))) };
+        // (What it would take on each row of its queue: shown only.)
+        let estimates = self.estimates(&j).await.unwrap_or_default();
+        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved, "estimates": estimates }))) };
         // (Four MB at most: what the runtimes answer with, written as JSON, stays within their six.)
         let want = q("bytes").and_then(|b| b.parse::<usize>().ok()).unwrap_or(200_000).clamp(1_000, 4_000_000);
         // Its steps' shape (which run in the background, in a parallel group, wait for which), as its runner was
@@ -2964,7 +2975,7 @@ impl<'a> ControlPlane<'a> {
                 if at > 0 { cut = true; s["text"] = String::from_utf8_lossy(&text[at..]).into_owned().into() }
             }
             let body = serde_json::json!({ "log": String::from_utf8_lossy(&log[from..]), "bytes": log.len(), "truncated": from > 0 || cut, "steps": steps, "shape": shape,
-                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved }).to_string();
+                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved, "estimates": estimates }).to_string();
             if body.len() <= ANSWER_MAX || budget <= 1_000 { return Ok(Response::new(200, "application/json", body)) }
             budget /= 2;
         }
@@ -3449,13 +3460,82 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::text(202, "ok"))
     }
 
+    /// The rows a job may run on, as its queue's order has them, each with the machine it would have there and its
+    /// price (AWS at its standard prices in us-east-1: no AWS call while a page is read).
+    async fn estimate_rows(&self, j: &Job) -> Result<Vec<crate::estimate::Row>> {
+        use crate::estimate::{Cost, Place, Row};
+        let Some(Ok(label)) = self.config.parse(&j.label) else { return Ok(vec![]) };
+        let spec = self.config.machine_for(&label);
+        let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
+        let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
+        let now = self.clock.now_ms();
+        let records = &self.config.records;
+        // (The default queue: the order, then the places connected since, as placement has them.)
+        let mut order = queue.order.clone();
+        if queue.name == self.config.default_queue() {
+            let mut connected: Vec<String> = if aws { vec!["aws".into(), AWS_ON_DEMAND.into()] } else { vec![] };
+            if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
+            connected.extend(self.config.launchers.iter().map(|a| a.cloud.clone()));
+            connected.extend(self.computer_runners());
+            for c in connected { if !order.contains(&c) && !self.config.routing.pool(&c).is_some_and(|p| p.off) { order.push(c) } }
+        }
+        let mut rows = vec![];
+        for word in &order {
+            if spec.cloud.as_deref().is_some_and(|c| records.provider_of(word) != c) { continue }
+            let provider = records.provider_of(word);
+            let row = if let Some(v) = crate::vendors::vendor(word) {
+                // (GitHub's own in a public repository: free, at the size it has there.)
+                let (m, cost) = match (j.public && v.word == "github", v.machine(&spec, false, now)) {
+                    (true, _) => { let Some(m) = v.carrier_machine(&spec, true, now) else { continue }; (m, Cost::Free) }
+                    (false, Some(m)) => (*m, Cost::Service(v, m)),
+                    (false, None) => continue,
+                };
+                Row { place: Place { row: word.clone(), cpu: m.cpu }, name: v.name.into(), provider: Some(v.word.into()), arch: m.arch.into(), ram_gb: m.ram_gb, cost }
+            } else if provider == "aws" {
+                if !aws && (word == "aws" || word == AWS_ON_DEMAND) { continue }
+                let Ok(size) = Capacity::aws().fit(&spec) else { continue };
+                let spot = word != AWS_ON_DEMAND && spec.spot != Some(false);
+                let cost = crate::aws::standard_instance(spec.arch(), size.cpu).and_then(|i| crate::aws::listed_usd_per_hour(i, spec.os() == "windows", spot, "us-east-1", now))
+                    .map_or(Cost::Unknown, |usd| Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 60_000 });
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost }
+            } else if provider == crate::hosts::PROVIDER {
+                let Ok(size) = Capacity::aws().fit(&spec) else { continue };
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free }
+            } else {
+                // (Cloudflare's containers, or Modal's.)
+                let Ok(size) = capacity_of(provider).fit(&spec) else { continue };
+                let usd = if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_usd_per_hour(size.cpu, size.ram_gb, now) };
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 } }
+            };
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
+    /// What a job would take on each row that may run it (see `estimate`): shown with it, never used to place it.
+    async fn estimates(&self, j: &Job) -> Result<Vec<crate::estimate::Estimate>> {
+        if j.on_gitlab() { return Ok(vec![]) }
+        let rows = self.estimate_rows(j).await?;
+        if rows.is_empty() { return Ok(vec![]) }
+        let key = crate::estimate::job_key(&j.repo, &j.workflow, &j.name);
+        let peak = crate::history::memory_peak(self.store, &j.repo, &j.workflow, &j.name).await?;
+        let seen = crate::estimate::seen(self.store, &key, &rows, peak).await?;
+        Ok(crate::estimate::estimate(&rows, &seen, self.clock.now_ms()))
+    }
+
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
     async fn keep_record(&self, payload: &serde_json::Value) {
         let Some(mut r) = crate::history::of_event(payload) else { return };
         if let Ok(Some(j)) = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await {
             r.place = Some(crate::history::Place { runner: j.cloud, computer: j.computer, region: j.region, machine_type: j.machine_type, cpu: j.cpu });
         }
-        let _ = crate::history::keep(self.store, &r, self.clock.now_ms()).await;
+        let now = self.clock.now_ms();
+        let _ = crate::history::keep(self.store, &r, now).await;
+        // (Learned from for estimates: a job that succeeded or failed, where it ran is known.)
+        let ok = match r.conclusion.as_deref() { Some("success") => true, Some("failure") => false, _ => return };
+        let Some(at) = estimate_place(&r, payload["repository"]["private"].as_bool() == Some(false)) else { return };
+        let key = crate::estimate::job_key(&r.repo, &r.workflow, &r.name);
+        let _ = crate::estimate::learn(self.store, &key, &at, ok, r.ended_ms.saturating_sub(r.started_ms), r.started_ms.saturating_sub(r.queued_ms), now).await;
     }
 
     /// A GitLab project's job event: a pending job with this control plane's label in its tags gets a machine; later

@@ -1,0 +1,345 @@
+//! What a job would take on each row that may run it: when it would start, how long it would run, what it would cost,
+//! whether it fits, how often it failed there, and how sure that is, with a line saying why. Shown only: placement
+//! does not read it (yet).
+//!
+//! The evidence, most specific first (each fills in where the one before has too little):
+//! 1. this job's own runs on that row;
+//! 2. its runs on another row, times how much faster or slower that row is: learned from jobs this CI ran on both,
+//!    or else from the benchmarks (built into the release), or else from the two machines' CPUs;
+//! 3. nothing: no time, only the row's price.
+//!
+//! Nothing here leaves the control plane: a CI's runs make only its own estimates. Reading is cheap: one summary per
+//! job and row, kept up to date as each job ends (`learn`); routing never reads the jobs' history itself.
+
+use crate::io::{get_json, Result, Store};
+use serde::{Deserialize, Serialize};
+
+/// How long a summary is kept without a new run (as a job's records are).
+pub const KEPT_MS: u64 = crate::history::KEPT_MS;
+/// How many runs a summary remembers at full weight: past it, the newest count for more (a job changes).
+pub const WINDOW: u32 = 20;
+/// How many jobs seen on both of two rows make their ratio trusted over the benchmarks.
+pub const PAIR_TRUSTED: u32 = 3;
+/// How many runs of its own a time carried from another row weighs as much as: by a ratio from jobs seen on both,
+/// by the benchmarks, by CPUs.
+const PRIOR_RUNS: [f64; 3] = [2.0, 1.0, 0.5];
+/// How many runs of its own a row needs for its estimate to be them alone.
+pub const OWN_ENOUGH: u32 = 5;
+/// Memory kept beyond a job's highest recent peak (MB).
+pub const MEMORY_MARGIN_MB: u64 = 1024;
+
+/// Where a job ran: its row (the order's word: `aws`, `aws-on-demand`, `blacksmith`, a computers' runner) and its
+/// machine's CPUs. Written `row/cpu`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place { pub row: String, pub cpu: u32 }
+
+impl Place {
+    pub fn key(&self) -> String { format!("{}/{}", self.row, self.cpu) }
+    pub fn of_key(k: &str) -> Option<Place> { let (row, cpu) = k.rsplit_once('/')?; Some(Place { row: row.into(), cpu: cpu.parse().ok()? }) }
+}
+
+/// A job's runs on one row (successful ones timed, by the log of their seconds; failed ones counted), the newest
+/// weighted more past `WINDOW`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// Successful runs, and the mean and variance of their log seconds.
+    pub n: u32, pub mean: f64, pub var: f64,
+    pub failed: u32,
+    /// Its machine's wait, from GitHub making the job to its runner beginning it (ms, a moving mean).
+    pub wait_ms: f64,
+    pub last_ms: u64,
+}
+
+impl Summary {
+    /// One more run: its time (successful runs) and its wait.
+    pub fn add(&mut self, ok: bool, ms: u64, wait_ms: u64, at_ms: u64) {
+        let runs = self.n + self.failed + 1;
+        self.wait_ms += (wait_ms as f64 - self.wait_ms) / runs.min(WINDOW) as f64;
+        self.last_ms = at_ms;
+        if !ok { self.failed += 1; return }
+        let x = (ms.max(1000) as f64 / 1000.0).ln();
+        self.n += 1;
+        let w = 1.0 / self.n.min(WINDOW) as f64;
+        let d = x - self.mean;
+        self.mean += w * d;
+        self.var = if self.n == 1 { 0.0 } else { (1.0 - w) * (self.var + w * d * d) };
+    }
+    pub fn seconds(&self) -> f64 { self.mean.exp() }
+}
+
+/// How two rows' times compare, from jobs seen on both: the mean and variance of log(time on `a` / time on `b`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Pair { pub n: u32, pub mean: f64, pub var: f64 }
+
+impl Pair {
+    fn add(&mut self, x: f64) {
+        self.n += 1;
+        let w = 1.0 / self.n.min(WINDOW) as f64;
+        let d = x - self.mean;
+        self.mean += w * d;
+        self.var = if self.n == 1 { 0.0 } else { (1.0 - w) * (self.var + w * d * d) };
+    }
+}
+
+/// A job's key: as its records are kept (`history::prefix`), without the kind.
+pub fn job_key(repo: &str, workflow: &str, name: &str) -> String { crate::history::prefix(repo, workflow, name).trim_start_matches("history:").to_string() }
+fn summary_key(job: &str, p: &Place) -> String { format!("estimate:{job}{}", p.key()) }
+/// Two rows' pair, its rows in order (the ratio is the first's time over the second's).
+fn pair_key(a: &Place, b: &Place) -> String { format!("estimatepair:{}|{}", a.key(), b.key()) }
+
+/// A job that ended, learned from: its summary on its row, and the ratio of its row to each other row it has run on.
+pub async fn learn(store: &dyn Store, job: &str, at: &Place, ok: bool, ms: u64, wait_ms: u64, now: u64) -> Result<()> {
+    let key = summary_key(job, at);
+    let mut s = get_json::<Summary>(store, &key).await?.unwrap_or_default();
+    s.add(ok, ms, wait_ms, now);
+    store.put_until(&key, crate::io::json(&s), now + KEPT_MS).await?;
+    if !ok { return Ok(()) }
+    for (other, o) in summaries(store, job).await? {
+        if other == *at || o.n == 0 { continue }
+        let (a, b, x) = if *at < other { (at, &other, s.mean - o.mean) } else { (&other, at, o.mean - s.mean) };
+        let pk = pair_key(a, b);
+        let mut p = get_json::<Pair>(store, &pk).await?.unwrap_or_default();
+        p.add(x);
+        store.put_until(&pk, crate::io::json(&p), now + KEPT_MS).await?;
+    }
+    Ok(())
+}
+
+/// A job's summaries, by row (a handful: the rows it has run on).
+pub async fn summaries(store: &dyn Store, job: &str) -> Result<Vec<(Place, Summary)>> {
+    let prefix = format!("estimate:{job}");
+    Ok(store.list(&prefix).await?.into_iter().filter_map(|(k, v)| Some((Place::of_key(k.strip_prefix(&prefix)?)?, serde_json::from_str(&v).ok()?))).collect())
+}
+
+/// The ratio of row `a`'s times to row `b`'s, from this CI's jobs seen on both (log; with its count and variance).
+pub async fn pair(store: &dyn Store, a: &Place, b: &Place) -> Result<Option<Pair>> {
+    let (x, y, flip) = if a < b { (a, b, false) } else { (b, a, true) };
+    Ok(get_json::<Pair>(store, &pair_key(x, y)).await?.map(|p| if flip { Pair { mean: -p.mean, ..p } } else { p }))
+}
+
+/// What a row charges for a job's time.
+#[derive(Clone, Copy, Debug)]
+pub enum Cost {
+    /// Nothing (a computer of your own; GitHub's runners in a public repository).
+    Free,
+    /// By the hour, rounded up to `increment_ms`, at least `minimum_ms`.
+    PerHour { usd: f64, increment_ms: u64, minimum_ms: u64 },
+    /// As a runner service bills its machine.
+    Service(&'static crate::vendors::Vendor, &'static crate::vendors::Machine),
+    /// No price is listed for it.
+    Unknown,
+}
+
+impl Cost {
+    pub fn usd(&self, ms: u64, at_ms: u64) -> Option<f64> {
+        Some(match *self {
+            Cost::Unknown => return None,
+            Cost::Free => 0.0,
+            Cost::PerHour { usd, increment_ms, minimum_ms } => { let inc = increment_ms.max(1); usd * (ms.max(minimum_ms).div_ceil(inc) * inc) as f64 / 3_600_000.0 }
+            Cost::Service(v, m) => v.usd(m, ms, at_ms),
+        })
+    }
+    pub fn per_minute(&self, at_ms: u64) -> Option<f64> {
+        Some(match *self { Cost::Unknown => return None, Cost::Free => 0.0, Cost::PerHour { usd, .. } => usd / 60.0, Cost::Service(v, m) => v.usd_min(m, at_ms) })
+    }
+}
+
+/// A row that may run the job, with the machine it would have there.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub place: Place,
+    /// How people know it ("Blacksmith", "AWS spot", "MacBook Pro").
+    pub name: String,
+    /// The provider the benchmarks know it by (`github`, `blacksmith`, …), if any.
+    pub provider: Option<String>,
+    pub arch: String,
+    pub ram_gb: u32,
+    pub cost: Cost,
+}
+
+/// How sure an estimate is.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Sure { None, Low, Some, High }
+
+/// What a job would take on a row.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Estimate {
+    pub row: String, pub name: String, pub cpu: u32,
+    /// How long it would run (ms): the likeliest, and a range around it (one standard deviation).
+    #[serde(skip_serializing_if = "Option::is_none")] pub run_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub low_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub high_ms: Option<u64>,
+    /// How long its machine would take to begin it (ms).
+    #[serde(skip_serializing_if = "Option::is_none")] pub start_ms: Option<u64>,
+    /// What it would cost for that time, and the row's price a minute.
+    #[serde(skip_serializing_if = "Option::is_none")] pub usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub usd_per_minute: Option<f64>,
+    /// Whether its recent memory peak (and a margin) fits the row's machine, and what that needs (GB).
+    #[serde(skip_serializing_if = "Option::is_none")] pub fits: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub needs_gb: Option<f64>,
+    /// Its runs here that failed, of all its runs here.
+    #[serde(skip_serializing_if = "Option::is_none")] pub failed: Option<(u32, u32)>,
+    pub sure: Sure,
+    pub why: String,
+}
+
+/// What the estimate of one row is built from (read by `seen`): the job's summaries, the pairs between the rows it
+/// ran on and each row, each row's wait, and the job's recent memory peak (`history::memory_peak`).
+pub struct Seen { pub job: Vec<(Place, Summary)>, pub pairs: Vec<(Place, Place, Pair)>, pub waits: Vec<(Place, f64)>, pub peak_mb: Option<u64> }
+
+/// Reads what estimates for these rows need (each row's wait: the job's own there).
+pub async fn seen(store: &dyn Store, job: &str, rows: &[Row], peak_mb: Option<u64>) -> Result<Seen> {
+    let mine = summaries(store, job).await?;
+    let mut pairs = vec![];
+    for (p, s) in &mine {
+        if s.n == 0 { continue }
+        for r in rows { if r.place != *p { if let Some(x) = pair(store, &r.place, p).await? { pairs.push((r.place.clone(), p.clone(), x)) } } }
+    }
+    let waits = mine.iter().filter(|(_, s)| s.n + s.failed > 0).map(|(p, s)| (p.clone(), s.wait_ms)).collect();
+    Ok(Seen { job: mine, pairs, waits, peak_mb })
+}
+
+fn round_ms(s: f64) -> u64 { (s * 1000.0).round() as u64 }
+fn times(x: f64) -> String { if x >= 1.0 { format!("{x:.1}× faster") } else { format!("{:.1}× slower", 1.0 / x) } }
+fn runs(n: u32) -> String { if n == 1 { "1 run".into() } else { format!("{n} runs") } }
+
+/// The estimates for a job on each row, first to last as the rows are.
+pub fn estimate(rows: &[Row], seen: &Seen, at_ms: u64) -> Vec<Estimate> {
+    rows.iter().map(|r| one(r, rows, seen, seen.peak_mb, at_ms)).collect()
+}
+
+fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> Estimate {
+    let own = seen.job.iter().find(|(p, _)| *p == r.place).map(|(_, s)| s).filter(|s| s.n > 0);
+    let name_of = |p: &Place| rows.iter().find(|x| x.place == *p).map_or_else(|| p.row.clone(), |x| x.name.clone());
+    // (From each other row this job ran on: its time there, carried here by what is known of the two rows.)
+    let carried = seen.job.iter().filter(|(p, s)| *p != r.place && s.n > 0).filter_map(|(p, s)| {
+        let there = rows.iter().find(|x| x.place == *p);
+        let pair = seen.pairs.iter().find(|(a, b, x)| *a == r.place && b == p && x.n >= PAIR_TRUSTED).map(|t| &t.2);
+        if let Some(x) = pair {
+            // (Log time here = log time there + log(here/there).)
+            return Some((3, x.n, s.mean + x.mean, x.var + s.var, format!("from {} on {}; here {} from {} jobs on both", runs(s.n), name_of(p), times((-x.mean).exp()), x.n)));
+        }
+        let bench = |row: &Row| row.provider.as_deref().and_then(|pv| crate::catalog::speed_of(pv, &row.arch, row.place.cpu));
+        if let (Some(here), Some(there_b)) = (bench(r), there.and_then(bench)) {
+            let ratio = here.speed / there_b.speed;
+            let spread = here.spread.unwrap_or(0.15).powi(2) + there_b.spread.unwrap_or(0.15).powi(2);
+            return Some((2, s.n, s.mean - ratio.ln(), s.var + spread, format!("from {} on {}; here {} in the benchmarks", runs(s.n), name_of(p), times(ratio))));
+        }
+        // (By CPUs alone, as half of a job's time is taken to grow with them: the same architecture only.)
+        if there.is_some_and(|t| t.arch == r.arch) {
+            let ratio = (r.place.cpu as f64 / p.cpu as f64).sqrt();
+            return Some((1, s.n, s.mean - ratio.ln(), s.var + 0.35f64.powi(2), if r.place.cpu == p.cpu { format!("from {} on {}, at the same CPUs", runs(s.n), name_of(p)) } else { format!("from {} on {}, by CPUs ({} here, {} there)", runs(s.n), name_of(p), r.place.cpu, p.cpu) }));
+        }
+        None
+    }).max_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    let spread_of = |s: &Summary| if s.n >= 3 { s.var } else { 0.15f64.powi(2) };
+    let (mean, var, sure, why) = match (own, &carried) {
+        (Some(s), Some((level, _, m, v, w))) if s.n < OWN_ENOUGH => {
+            let (a, b) = (s.n as f64, PRIOR_RUNS[3 - *level as usize]);
+            let sure = if s.n >= 5 && s.var.sqrt() <= 0.25 { Sure::High } else if s.n >= 2 || *level >= 2 { Sure::Some } else { Sure::Low };
+            ((a * s.mean + b * m) / (a + b), (a * spread_of(s) + b * v) / (a + b), sure, format!("{} here; {w}", runs(s.n)))
+        }
+        (Some(s), _) => {
+            let sure = if s.n >= 5 && s.var.sqrt() <= 0.25 { Sure::High } else if s.n >= 2 { Sure::Some } else { Sure::Low };
+            (s.mean, spread_of(s), sure, format!("{} here", runs(s.n)))
+        }
+        (None, Some((level, _, m, v, w))) => (*m, *v, if *level == 3 { Sure::Some } else { Sure::Low }, w.clone()),
+        (None, None) => (f64::NAN, f64::NAN, Sure::None, if seen.job.iter().any(|(_, s)| s.n > 0) { "nothing says how its other rows compare with this one".into() } else { "no runs of this job yet".into() }),
+    };
+    let timed = mean.is_finite();
+    let run_ms = timed.then(|| round_ms(mean.exp()));
+    let sd = var.max(0.0).sqrt();
+    let start_ms = seen.waits.iter().find(|(p, _)| *p == r.place).map(|(_, w)| w.round() as u64)
+        .or_else(|| r.provider.as_deref().and_then(|pv| crate::catalog::speed_of(pv, &r.arch, r.place.cpu)).and_then(|s| s.queue_ms));
+    let needs_gb = peak_mb.map(|p| (p + MEMORY_MARGIN_MB) as f64 / 1024.0);
+    let failed = seen.job.iter().find(|(p, _)| *p == r.place).map(|(_, s)| (s.failed, s.n + s.failed)).filter(|(_, all)| *all > 0);
+    Estimate {
+        row: r.place.row.clone(), name: r.name.clone(), cpu: r.place.cpu,
+        run_ms, low_ms: timed.then(|| round_ms((mean - sd).exp())), high_ms: timed.then(|| round_ms((mean + sd).exp())),
+        start_ms, usd: run_ms.and_then(|ms| r.cost.usd(ms, at_ms)), usd_per_minute: r.cost.per_minute(at_ms),
+        fits: needs_gb.map(|g| g <= r.ram_gb as f64), needs_gb, failed, sure, why,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(word: &str, cpu: u32, provider: Option<&str>, cost: Cost) -> Row {
+        Row { place: Place { row: word.into(), cpu }, name: word.to_uppercase(), provider: provider.map(String::from), arch: "x64".into(), ram_gb: cpu * 4, cost }
+    }
+    fn ran(secs: &[u64]) -> Summary { let mut s = Summary::default(); for (i, x) in secs.iter().enumerate() { s.add(true, x * 1000, 5000, i as u64) } s }
+
+    #[test]
+    fn a_summary_keeps_the_log_mean_and_weighs_the_newest_past_its_window() {
+        let s = ran(&[100, 100, 100]);
+        assert_eq!(s.n, 3);
+        assert!((s.seconds() - 100.0).abs() < 1e-9 && s.var.abs() < 1e-12);
+        let mut s = ran(&[60; 40]);
+        s.add(true, 120_000, 0, 99);
+        // (Past the window a new run moves the mean by a twentieth.)
+        assert!((s.mean - (60f64.ln() + (120f64.ln() - 60f64.ln()) / 20.0)).abs() < 1e-9);
+        s.add(false, 1, 20_000, 100);
+        assert_eq!((s.n, s.failed, s.last_ms), (41, 1, 100));
+        // (Its wait, a moving mean over all its runs: 5 s each, then a twentieth of the way to each new one.)
+        assert!((s.wait_ms - (5000.0 + (0.0 - 5000.0) / 20.0 + (20_000.0 - (5000.0 + (0.0 - 5000.0) / 20.0)) / 20.0)).abs() < 1e-9);
+        assert_eq!(Place::of_key("aws-on-demand/8"), Some(Place { row: "aws-on-demand".into(), cpu: 8 }));
+        assert_eq!(Place::of_key("aws"), None);
+    }
+
+    #[test]
+    fn each_layer_of_evidence_and_why() {
+        let at = 1_766_000_000_000;
+        let gh = row("github", 4, Some("github"), Cost::Free);
+        let bs = row("blacksmith", 4, Some("blacksmith"), Cost::PerHour { usd: 0.48, increment_ms: 60_000, minimum_ms: 60_000 });
+        let mac = row("mac", 8, None, Cost::Free);
+        let mac2 = row("mac2", 2, None, Cost::Free);
+        let arm = Row { arch: "arm64".into(), ..row("arm", 4, None, Cost::Free) };
+        let rows = [gh.clone(), bs.clone(), mac.clone(), mac2.clone(), arm.clone()];
+        // Nothing yet.
+        let none = estimate(&rows, &Seen { job: vec![], pairs: vec![], waits: vec![], peak_mb: None }, at);
+        assert!(none.iter().all(|e| e.run_ms.is_none() && e.sure == Sure::None && e.why == "no runs of this job yet"));
+        assert_eq!(none[1].usd_per_minute, Some(0.008));
+        // Six runs on GitHub, 100 s each: GitHub sure; Blacksmith by the benchmarks; the Mac by a pair seen on 4 jobs
+        // (twice as fast); the small Mac by CPUs from the Mac; Arm by nothing.
+        let gh_runs = ran(&[100; 6]);
+        let mac_runs = ran(&[50]);
+        let seen = Seen { job: vec![(gh.place.clone(), gh_runs.clone()), (mac.place.clone(), mac_runs)], pairs: vec![(mac.place.clone(), gh.place.clone(), Pair { n: 4, mean: (0.5f64).ln(), var: 0.01 })], waits: vec![(gh.place.clone(), 7000.0)], peak_mb: Some(3000) };
+        let e = estimate(&rows, &seen, at);
+        assert_eq!((e[0].run_ms, e[0].sure, e[0].why.as_str(), e[0].start_ms), (Some(100_000), Sure::High, "6 runs here", Some(7000)));
+        assert_eq!((e[0].usd, e[0].fits, e[0].failed), (Some(0.0), Some(true), Some((0, 6))));
+        assert!((e[0].needs_gb.unwrap() - 4024.0 / 1024.0).abs() < 1e-9);
+        let speed = crate::catalog::speed_of("blacksmith", "x64", 4).unwrap().speed / crate::catalog::speed_of("github", "x64", 4).unwrap().speed;
+        assert_eq!(e[1].run_ms, Some(round_ms(100.0 / speed)));
+        assert_eq!(e[1].why, format!("from 6 runs on GITHUB; here {} in the benchmarks", times(speed)));
+        assert_eq!((e[1].sure, e[1].start_ms), (Sure::Low, crate::catalog::speed_of("blacksmith", "x64", 4).unwrap().queue_ms));
+        assert_eq!(e[1].usd, Some(0.48 * e[1].run_ms.unwrap().div_ceil(60_000) as f64 * 60_000.0 / 3_600_000.0));
+        let unknown = estimate(&[row("x", 4, None, Cost::Unknown)], &seen, at);
+        assert_eq!((unknown[0].usd, unknown[0].usd_per_minute), (None, None));
+        // (One run on the Mac, and the pair: the two weighed 1 to 2.)
+        assert_eq!(e[2].why, "1 run here; from 6 runs on GITHUB; here 2.0× faster from 4 jobs on both");
+        assert_eq!((e[2].run_ms, e[2].sure), (Some(50_000), Sure::Some));
+        // (The most runs, at the best evidence: GitHub's six by CPUs over the Mac's one.)
+        assert_eq!(e[3].why, "from 6 runs on GITHUB, by CPUs (2 here, 4 there)");
+        assert_eq!((e[3].run_ms, e[3].sure), (Some(round_ms(100.0 * 2f64.sqrt())), Sure::Low));
+        assert_eq!((e[4].run_ms, e[4].why.as_str()), (None, "nothing says how its other rows compare with this one"));
+        assert_eq!(e[4].fits, Some(true));
+        // A peak too big for the small Mac's 8 GB.
+        let e = estimate(&rows, &Seen { job: vec![(gh.place.clone(), gh_runs)], pairs: vec![], waits: vec![], peak_mb: Some(9000) }, at);
+        assert_eq!((e[0].fits, e[3].fits), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn costs_by_each_rule() {
+        let at = 1_766_000_000_000;
+        assert_eq!(Cost::Free.usd(3_600_000, at), Some(0.0));
+        let hour = Cost::PerHour { usd: 0.36, increment_ms: 1000, minimum_ms: 60_000 };
+        assert!((hour.usd(30_000, at).unwrap() - 0.006).abs() < 1e-12, "at least a minute");
+        assert!((hour.usd(90_500, at).unwrap() - 0.36 * 91.0 / 3600.0).abs() < 1e-12, "by the second");
+        assert!((hour.per_minute(at).unwrap() - 0.006).abs() < 1e-12);
+        let (v, m) = crate::vendors::of_label("blacksmith-4vcpu-ubuntu-2404").unwrap();
+        let svc = Cost::Service(v, m);
+        assert_eq!((svc.usd(61_000, at), svc.per_minute(at)), (Some(v.usd(m, 61_000, at)), Some(v.usd_min(m, at))));
+    }
+}

@@ -204,7 +204,21 @@ pub struct Provider {
     pub limits: &'static [Limits],
 }
 
+/// A benchmark profile: a provider's machine by its label, and how it ran the standard workloads (superci-benchmarks):
+/// its speed against the baseline (GitHub's runner: 1), the spread of its times (standard deviation of log time), its
+/// median wait for a machine, and its recent failures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Speed { pub provider: &'static str, pub label: &'static str, pub cpu: u32, pub ram_gb: u32, pub arch: &'static str, pub speed: f64, pub workloads: u32, pub spread: Option<f64>, pub samples: u32, pub queue_ms: Option<u64>, pub failed: u32, pub attempts: u32 }
+/// Which benchmarks the speeds are: when the latest round ran, its baseline, and the benchmarks' commit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Benchmarks { pub at: &'static str, pub baseline: &'static str, pub commit: &'static str, pub recent: u32 }
+
 include!(concat!(env!("OUT_DIR"), "/providers.rs"));
+
+/// A provider's benchmarked machine nearest a size: the same architecture, its CPUs nearest (fewer before more).
+pub fn speed_of(provider: &str, arch: &str, cpu: u32) -> Option<&'static Speed> {
+    SPEEDS.iter().filter(|s| s.provider == provider && s.arch == arch).min_by_key(|s| (s.cpu.abs_diff(cpu), s.cpu > cpu))
+}
 
 /// A provider's price for a meter in dollars for each `per` asked (from the row's own; `Each` as it is), at a time.
 pub fn usd_per(word: &str, meter: Meter, c: &Ctx, per: Per, at_ms: u64) -> f64 {
@@ -339,7 +353,15 @@ mod tests {
         // (The same as the files say, read again here.)
         let (folders, currencies) = crate::providers_file::folders(std::path::Path::new(env!("SUPERCI_PROVIDERS_DIR")));
         let (all, c) = crate::providers_file::check_all(&folders, &currencies).unwrap();
-        assert_eq!(crate::providers_file::rust(&all, &c), include_str!(concat!(env!("OUT_DIR"), "/providers.rs")));
+        let dir = std::path::Path::new(env!("SUPERCI_PROVIDERS_DIR"));
+        let ids: Vec<&str> = all.iter().map(|(f, _)| f.id.as_str()).collect();
+        let speeds = crate::providers_file::benchmarks_rust(&std::fs::read_to_string(dir.join("benchmarks.json")).unwrap(), &ids).unwrap();
+        assert_eq!(crate::providers_file::rust(&all, &c) + &speeds, include_str!(concat!(env!("OUT_DIR"), "/providers.rs")));
+        // The benchmarks: GitHub's runner the baseline; a provider's machine nearest a size, fewer CPUs first.
+        assert_eq!((BENCHMARKS.baseline, BENCHMARKS.commit.len()), ("github", 40));
+        assert_eq!(speed_of("github", "x64", 4).map(|s| (s.label, s.speed)), Some(("ubuntu-24.04", 1.0)));
+        assert_eq!([speed_of("blacksmith", "x64", 3).map(|s| s.cpu), speed_of("blacksmith", "x64", 64).map(|s| s.cpu), speed_of("blacksmith", "x64", 1).map(|s| s.cpu)], [Some(2), Some(4), Some(2)]);
+        assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4)), (None, None));
         // Each has its logo, and names its sources.
         for p in RUNNER_SERVICES.iter().chain(OTHERS.iter()) { assert!(p.logo.is_some() && !p.sources.is_empty() && p.website.starts_with("https://"), "{}", p.word) }
         assert_eq!((named("aws").kind, named("gitlab").kind, named("github").app, named("aws").regions.len()), (Kind::Cloud, Kind::CodeHost, None, 13));

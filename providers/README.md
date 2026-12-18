@@ -44,3 +44,17 @@ cargo test -p superci-core --lib catalog providers_file
 
 A provider that runs GitHub's runner image and takes jobs by a label is welcome: a folder with its offerings,
 prices, billing rule, free amount, longest job, GitHub App and logo, each with its source.
+
+## Benchmarks
+
+`benchmarks.json` is [superci-benchmarks](https://github.com/superci-benchmarks/providers)' `data/routing.json` at one
+of its commits, copied by `./scripts/benchmarks-sync.sh <its checkout>` before a release. For each benchmarked machine
+it gives:
+- its speed on the standard workloads against GitHub's 4-vCPU runner (1);
+- how much its times spread;
+- its median wait for a machine;
+- its recent failures.
+
+SuperCI builds it in, as it builds in the providers. A job's estimate on a row uses it only where this CI's own jobs
+have not shown how that row compares with the rows the job ran on (see `crates/core/src/estimate.rs`). Nothing about a
+CI's jobs goes back to the benchmarks.

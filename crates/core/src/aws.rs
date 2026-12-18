@@ -381,6 +381,14 @@ pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 { cpu as
 /// A machine type's standard price per hour (Windows: its licence included), in a region, spot or on demand, when the
 /// provider file has one: a reading to start from where AWS cannot be asked, or no history says better. Spot
 /// prices are read from AWS when a machine is started; this is not that.
+/// The machine AWS's standard prices list for an architecture and CPUs (m8a for x64, m8g for Arm; the next size up
+/// for CPUs between them), up to 32 CPUs.
+pub fn standard_instance(arch: &str, cpu: u32) -> Option<&'static str> {
+    const X64: [(u32, &str); 5] = [(2, "m8a.large"), (4, "m8a.xlarge"), (8, "m8a.2xlarge"), (16, "m8a.4xlarge"), (32, "m8a.8xlarge")];
+    const ARM: [(u32, &str); 5] = [(2, "m8g.large"), (4, "m8g.xlarge"), (8, "m8g.2xlarge"), (16, "m8g.4xlarge"), (32, "m8g.8xlarge")];
+    (if arch == "arm64" { ARM } else { X64 }).iter().find(|(c, _)| *c >= cpu).map(|(_, i)| *i)
+}
+
 pub fn listed_usd_per_hour(instance: &str, windows: bool, spot: bool, region: &str, at_ms: u64) -> Option<f64> {
     let aws = crate::catalog::named("aws");
     let id = if windows { format!("{instance}-windows") } else { instance.to_string() };
@@ -1820,6 +1828,7 @@ mod tests {
     /// to fall back on), Windows with its licence; another region, or a machine with no row, has none.
     #[test]
     fn listed_machines_have_their_standard_prices() {
+        assert_eq!([standard_instance("x64", 2), standard_instance("x64", 3), standard_instance("arm64", 32), standard_instance("arm64", 33)], [Some("m8a.large"), Some("m8a.xlarge"), Some("m8g.8xlarge"), None]);
         const T: u64 = 1_797_552_000_000;
         assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", false, true, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", true, false, "us-east-1", T),
             listed_usd_per_hour("g4dn.2xlarge", false, true, "us-east-1", T)], [Some(0.24344), Some(0.0723), Some(0.42744), Some(0.2467)]);
