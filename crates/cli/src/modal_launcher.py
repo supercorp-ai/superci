@@ -89,6 +89,13 @@ def function_name(reference=None, secret=None):
     return "run_" + hashlib.sha256(f"{reference}\n{secret or ''}".encode()).hexdigest()[:12]
 
 
+def cores_of(body):
+    # The cores the control plane sends; a control plane before 0.26.0 sends none, only CPUs as GitHub counts them
+    # (vCPUs), which it then took as Modal's cores of two each: so a launcher made by a newer CLI starts its jobs as
+    # that control plane always did, until it is updated.
+    return float(body["cores"]) if body.get("cores") else float(body.get("cpu") or 2) / 2
+
+
 async def start_function(jobs, q, cores, ram_gb, max_minutes, gpu):
     """A job's runner as a preemptible Function call of the app `jobs`, told the link it says a preemption with; its
     call's id (`fc-…`). A Function not deployed (Function mode set, or an image changed, and not deployed since) is
@@ -171,7 +178,7 @@ def web():
         if "jit" not in body:  # GitLab's jobs run in Docker, which Modal's sandboxes do not have
             raise HTTPException(status_code=400, detail="Modal runs no Docker for GitLab jobs")
         if body.get("function"):
-            id, error = await start_function(FUNCTIONS, body, float(body["cores"]), int(body.get("ram_gb") or 8), int(body.get("max_minutes", 70)), body.get("gpu"))
+            id, error = await start_function(FUNCTIONS, body, cores_of(body), int(body.get("ram_gb") or 8), int(body.get("max_minutes", 70)), body.get("gpu"))
             if error:
                 raise HTTPException(status_code=400, detail=error)
             # (A launcher from before Function mode says back a sandbox: the control plane stops it, see `kind`.)
@@ -183,7 +190,7 @@ def web():
                 # The cores the control plane sends: as many as the CPUs the job asks for, as a job sees them (one a
                 # core, see providers/modal). Held to what it asks for, so it is billed exactly that (Modal bills the
                 # higher of reserved and used).
-                cpu=(float(body["cores"]),) * 2, memory=(int(body.get("ram_gb") or 8) * 1024,) * 2, timeout=int(body.get("max_minutes", 70)) * 60,
+                cpu=(cores_of(body),) * 2, memory=(int(body.get("ram_gb") or 8) * 1024,) * 2, timeout=int(body.get("max_minutes", 70)) * 60,
                 gpu=body.get("gpu"),  # one of Modal's ("T4", "L4", …), or none
             )
         except modal.exception.InvalidError as e:
