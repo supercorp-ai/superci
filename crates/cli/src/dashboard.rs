@@ -6739,7 +6739,8 @@ jobs:
         // (On Deployments, the one in use heads the list: how it stands, as its head says (not answering, a sign-in
         // to make, its update), then In use and its version.)
         let in_use = {
-            let plain = v.online && self.signed_in_at(&v.plane) && !v.outdated() && !updating_used && !matches!(v.plane, Plane::Seen { .. });
+            // (One seen, not signed in to, is never signed in at: its state said.)
+            let plain = v.online && self.signed_in_at(&v.plane) && !v.outdated() && !updating_used;
             row(" current", v, format!(r#"{}{}<span class="mono faint">{}</span>"#, if plain { String::new() } else { state.clone() }, pill("accent", "In use"), esc(&v.version_name())))
         };
         // The one in use, as the page's head: the CI's name, where it runs and its address, how it stands.
@@ -14817,6 +14818,46 @@ mod rest_tests {
         assert!(auto.contains(r#"<span class="lim">Auto</span>"#) && auto.contains(r#"<p class="decide-why">Blacksmith passed over: it takes a job through a route job</p><p class="decide-why">Auto: AWS"#), "{auto}");
         let alone = page(&mut d, "4");
         assert!(alone.contains(r#"<a class="crumb" href="/?p=runs">"#) && !alone.contains(r#"<dl class="job-facts">"#), "{alone}");
+    }
+
+    /// Move's page: to Cloudflare from AWS, with the job records that come and the jobs still running where they
+    /// are; an address naming no other control plane: nothing to move to.
+    #[test]
+    fn the_move_page_says_what_comes_and_what_finishes_where_it_is() {
+        let t = now_ms() - 60_000;
+        let job = |id: u64, state: &str| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": state, "at_ms": t, "started_ms": t + 1_000, "cloud": "aws", "machine_id": "m", "name": "test", "workflow": "ci" });
+        let from = seen_as(aws_plane("p1", NOWHERE), serde_json::json!({ "jobs": [job(1, "running"), job(2, "running"), job(3, "done")] }));
+        let to = seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [] }));
+        let other = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
+        let views = [from, other, to];
+        let d = Dashboard::new();
+        *lock(&MOVE_TO) = "p3".into();
+        let page = d.move_page(&views);
+        let said = plain(&page.replace('<', " <"));
+        assert!(said.contains("· 3 job records") && said.contains("2 jobs") && page.contains(r#"data-p="cloudflare""#), "{said}");
+        let mut one = views.clone();
+        one[0].status.as_mut().unwrap()["jobs"][1]["state"] = "done".into();
+        assert!(d.move_page(&one).contains(r#"href="/?p=jobs">1 job</a>"#));
+        *lock(&MOVE_TO) = "nope".into();
+        assert!(plain(&d.move_page(&views)).contains("Nothing to move to"));
+        *lock(&MOVE_TO) = String::new();
+    }
+
+    /// The changelog's dates in words (one not a date as it is), and its page with no control plane: no head.
+    #[test]
+    fn the_changelog_says_dates_in_words_and_has_no_head_without_a_control_plane() {
+        assert_eq!([date_said("2026-12-17"), date_said("soon"), date_said("2026-13-01")], ["17 Dec 2026", "soon", "2026-13-01"]);
+        let page = changes_page(&[], &[]);
+        assert!(!page.contains("plane-hero") && page.contains("Releases"), "{}", plain(&page));
+        // A change's words: bold kept only when its marks pair up; code kept as code.
+        assert_eq!(change_html("**a** b `c`"), "<strong>a</strong> b <code>c</code>");
+        assert_eq!(change_html("2 ** 3"), "2  3");
+        // Snippets as files: none, as it is; one left open, as it is from there.
+        assert_eq!(code_windows("no code"), "no code");
+        assert!(code_windows(r#"a<pre class="snippet labels">runs-on: x"#).ends_with(r#"<pre class="snippet labels">runs-on: x"#));
+        // Your computers' row, by that name.
+        let v = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
+        assert_eq!(pool_text(&v, &Pool::of("computers")).1, "Your computers");
     }
 
     /// What each page and word says of further runners, whichever cloud its control plane is in.
