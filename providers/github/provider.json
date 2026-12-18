@@ -268,6 +268,33 @@
       "from": "2026-01-01"
     }
   ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-01-01",
+      "source": "included-usage"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-01-01",
+      "source": "included-usage"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-01-01",
+      "source": "included-usage"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-01-01",
+      "source": "included-usage"
+    }
+  ],
   "prices": [
     {
       "where": {

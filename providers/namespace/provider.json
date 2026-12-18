@@ -254,6 +254,27 @@
       "from": "2026-12-18"
     }
   ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "default": true,
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-05",
+      "source": "plans"
+    }
+  ],
   "prices": [
     {
       "meter": "unit",

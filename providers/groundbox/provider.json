@@ -216,6 +216,27 @@
       "from": "2026-12-18"
     }
   ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "starter",
+      "name": "Starter",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-01",
+      "source": "prices-and-billing"
+    }
+  ],
   "prices": [
     {
       "where": {

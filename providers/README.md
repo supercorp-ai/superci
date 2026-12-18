@@ -31,6 +31,41 @@ may hold; editors check against it.
 - `free`: none, minutes, minutes by plan, credit, a trial, or usage `included` each month; how it resets, whose it
   is, and the offerings it is for.
 
+- `plans`: the plans it sells, each with an id that rows name (`where.plan`, `minutes_by_plan`, `credit_usd_by_plan`);
+  one may be the `default`, the plan an account has unless it says. A plan a row names must be one of them.
+- `fees`: what is charged whatever the use, a row each: a `plan`'s fee, a `seat`, a `licence`, an `addon` (SSO, audit
+  logs), a `slot` (a job at once or an agent bought), a `resource` kept (a static IP) or a `minimum` (paid when use
+  comes to less; use counts toward it). Each is an amount `per` month or year, `billed` monthly or yearly (a monthly
+  price billed yearly is `per: month, billed: yearly`; a yearly price with "two months free" is its own row). Seats and
+  slots say what they are `counted` by (members, active users, committers, the month's peak of jobs at once…), how many
+  the plan `included`, and the `min` and `max`. A licence priced by how much is used has `tiers`, by what
+  `tiered_by` counts (RunsOn's launches a month). Usage a fee includes (a credit as big as the fee, or bigger) is a
+  `free` row for the plan, not part of the fee.
+- Prices may also be for a `quantity` (1,000,000 requests), in `tiers` by how much is used in a month (`graduated`, or
+  `volume`: all of it at the whole's tier), capped a month (`cap_per_month` in money, `cap_hours_per_month`), say their
+  `basis` (CPU used, memory set aside, idle time) and whether `tax` is included. A row's `where` may also say `usage`
+  (within the plan's included amount, or beyond it), `runner` (hosted, or self-hosted: a platform fee), `storage`
+  (artifacts, caches, packages…), `state` (a stopped machine's disk) and `program` (open source, startups…). Meters
+  beyond machines: `request`, `start`, `job`, `build`, `test`, `operation`, `storage_gb`, `data_received_gb`.
+- `billing` may also round `down` or to the `nearest` increment, add time up over the `month` before rounding, have a
+  `minimum_charge` in money, bill setting a machine up only to `boot_billed_up_to_seconds`, and bill `stopped` machines.
+- `free` may also reset each `day` or `year`, be each `repository`'s, `project`'s, `workspace`'s or `user`'s, last
+  `valid_days`, `require` a card or an application, and say what happens past it (`on_exceed`: jobs queue, are
+  refused, billed, or the account pauses).
+- `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb`), memory at once, `repositories`,
+  `seats`, machines started a minute, hour or day, and `on_exceed`.
+- `packs`: minutes, credits or storage bought ahead (`size` for an `amount`, how long they last, whether they roll over
+  or can be refunded), or a top-up of dollars from `min_amount` to `max_amount`.
+- `discounts`: commitments (`term_months`), sustained use, volume, yearly payment, programmes (startups, open source,
+  nonprofits, education), referrals, introductory prices and promotions: the most `percent` off and who may have it.
+  Where a provider gives exact prices for a discount, they are prices with a `where` instead.
+
+SuperCI prices jobs by machines' time. Its tables take the rows that do that and nothing it does not know: a price in a
+meter it prices by, billing rounded up a job or machine at a time, free amounts and limits whose `where` names only what
+it knows. A tiered price is taken at its first tier, a price for many as one's. The rest (fees, plans, packs,
+discounts, requests, storage, and rows for a plan's use beyond its amount or for self-hosted runners) is kept for what
+it says: the site's compare pages and calculator, and a whole bill.
+
 Each value is written once. A price change is a new row with its day; a mistake is put right in place, and git keeps
 what was there. Each SuperCI release carries the files as they were when it was built.
 

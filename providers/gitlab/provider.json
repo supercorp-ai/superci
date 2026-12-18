@@ -188,6 +188,27 @@
       "from": "2026-01-01"
     }
   ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-01-01",
+      "source": "plans"
+    },
+    {
+      "id": "premium",
+      "name": "Premium",
+      "from": "2026-01-01",
+      "source": "plans"
+    },
+    {
+      "id": "ultimate",
+      "name": "Ultimate",
+      "from": "2026-01-01",
+      "source": "plans"
+    }
+  ],
   "prices": [
     {
       "meter": "unit",

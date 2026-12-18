@@ -234,6 +234,26 @@
       "from": "2026-12-18"
     }
   ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "startup",
+      "name": "Startup",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
   "prices": [
     {
       "where": {
