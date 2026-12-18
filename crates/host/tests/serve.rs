@@ -1718,8 +1718,9 @@ fn a_disk_not_made_for_want_of_room_is_made_once_there_is_room() {
     for d in ["disks/older.ext4.kernel", "disks/running.ext4.kernel", "jobs/a"] { std::fs::create_dir_all(folder.join(d)).unwrap() }
     std::fs::write(folder.join("jobs/a/job.json"), serde_json::json!({ "disk": folder.join("disks/running.ext4"), "disk_gb": 1 }).to_string()).unwrap();
     // (Running for real, its folder locked by its process: a folder with none is a job that ended, removed as the host
-    // starts, at the same time as the disk is looked at, and its disk with it.)
-    let mut job = locked_job(&folder.join("jobs/a"));
+    // starts, at the same time as the disk is looked at, and its disk with it. Longer than a loaded computer takes to get
+    // there; ended by the test.)
+    let mut job = locked_job_for(&folder.join("jobs/a"), "300");
     std::fs::write(folder.join("jobs/a/state.json"), serde_json::json!({ "name": "a", "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 4102444800000u64, "version": "0" }).to_string()).unwrap();
     let (reg, kit) = (registry(images(), None, ""), saying_kit("build: /dev/vda made"));
     // (Its builder VM a second long: its step is seen by its control plane meanwhile.)
