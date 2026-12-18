@@ -2,12 +2,14 @@ name: SuperCI image
 # GitHub's runner image (ghcr.io/supercorp-ai/superci-image:ubuntu26 and :ubuntu24), copied each day GitHub has a new one from its own runners into SuperCI's registry: the image
 # own computers' Linux jobs run on, as they would on GitHub. One image per Ubuntu, both architectures. With each amd64 one,
 # its twins (`twins-<its manifest's sha256>`): one more layer, for a Mac running its x64 jobs on Rosetta (see .github/superci-image/twins.py).
+# With each amd64 one, the same files for Cloudflare's containers (`full-<its tag>`, `full-ubuntu26`, `full-ubuntu24`):
+# one squashfs file in pieces, read a piece at a time (see the full job below).
 on:
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
   push:
-    branches: [claude/runner-image]
+    branches: [claude/runner-image, provider-catalog]
     paths: [.github/workflows/superci-image.yml, .github/superci-image/**]
     # (Twins changed: made again for the images copied already, with no new copy.)
 permissions: {}
@@ -18,6 +20,8 @@ env:
   SETUP: "8"
   # (How the twins are made: a newer one makes them again for each image.)
   TWINS: "3"
+  # (How the full image for Cloudflare is made: a newer one makes it again for each copy.)
+  FULL: "1"
 jobs:
   # Where the jobs that need no GitHub machine run: the Mac while it has room, else GitHub's own runners (Supercorp
   # CI's order). (A copy reads GitHub's own runner image: GitHub's runners, named directly.)
@@ -115,6 +119,62 @@ jobs:
           sudo python3 .github/superci-image/twins.py /mnt/twins /tmp/twin-tools
           sudo TWINS=$TWINS python3 .github/superci-image/layer.py /mnt/twins /mnt/twins-image "${{ steps.tag.outputs.tag }}"
           sudo skopeo copy --retry-times 5 --dest-creds "x:$GH_TOKEN" "oci:/mnt/twins-image:image" "docker://$REPO:${{ steps.twins.outputs.name }}"
+  # The same image for Cloudflare's containers, whose disk cannot hold it: as one squashfs file in pieces, blobs of the
+  # same repository, which image-reader reads as a job needs them (see crates/image-reader). Tagged
+  # `full-<the copy's tag>` and `full-<ubuntu>`, the tag a Cloudflare runner's full image follows. The files the usual
+  # tools open first (recorded on GitHub's runner of the same Ubuntu, hot-paths.sh) are kept together at its end, so a
+  # job fetches them at once.
+  full:
+    needs: copy
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ubuntu: ubuntu26, runner: ubuntu-26.04 }
+          - { ubuntu: ubuntu24, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions: { contents: read, packages: write }
+    env:
+      TAG: ${{ needs.copy.outputs[format('{0}-amd64', matrix.ubuntu)] }}
+    steps:
+      - id: have
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          [ -n "$TAG" ] || { echo "::error::No copy of ${{ matrix.ubuntu }} (amd64) to make it from."; exit 1; }
+          token=$(curl -fsS -u "x:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:supercorp-ai/superci-image:pull" | jq -r .token)
+          had=$(curl -sS -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/supercorp-ai/superci-image/manifests/full-$TAG" | jq -r '.annotations["dev.superci.setup"] // ""' 2> /dev/null)
+          if [ "$had" = "$FULL" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "full-$TAG made already"; fi
+      - if: steps.have.outputs.have != '1'
+        uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - if: steps.have.outputs.have != '1'
+        name: The reader (static, x86_64) and the tools
+        run: |
+          sudo apt-get install -y -qq musl-tools squashfs-tools strace pigz > /dev/null
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked -p image-reader --target x86_64-unknown-linux-musl
+          sudo mkdir -p /mnt/full && sudo chown "$(id -u)" /mnt/full
+      - if: steps.have.outputs.have != '1'
+        name: The files a job opens first
+        run: |
+          bash .github/superci-image/hot-paths.sh > /mnt/full/hot-paths.txt
+          echo "$(wc -l < /mnt/full/hot-paths.txt) files"
+      - if: steps.have.outputs.have != '1'
+        name: As one squashfs file, in pieces
+        run: |
+          reader=target/x86_64-unknown-linux-musl/release/image-reader
+          python3 .github/superci-image/squash.py "$REPO" "$TAG" /mnt/full/hot-paths.txt "/mnt/full/full-$TAG.sqsh" /mnt/full/hot.json
+          $reader pack "/mnt/full/full-$TAG.sqsh" /mnt/full/packed --hot /mnt/full/hot.json --reader $reader
+          rm "/mnt/full/full-$TAG.sqsh"
+      - if: steps.have.outputs.have != '1'
+        name: Its pieces to ghcr.io
+        env: { GH_TOKEN: "${{ github.token }}", SETUP: "${{ env.FULL }}" }
+        run: python3 .github/superci-image/push-pieces.py /mnt/full/packed/* "$REPO" "full-$TAG,full-${{ matrix.ubuntu }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && steps.have.outputs.have != '1'
+        uses: actions/upload-artifact@v4
+        with: { name: "hot-paths-${{ matrix.ubuntu }}", path: /mnt/full/hot-paths.txt, if-no-files-found: ignore }
   # (Both architectures under one name: the newest of each.)
   name:
     needs: [superci, copy]

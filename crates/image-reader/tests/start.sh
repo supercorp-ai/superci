@@ -28,4 +28,8 @@ echo "== 5. from a container registry (a token taken where it says)"
 sleep 1
 run "http://127.0.0.1:8004/v2/r/blobs/sha256:$(sha256sum /srv/out/$PIN/index.json | cut -d' ' -f1)"
 umount -R -l /mnt/image/merged 2>/dev/null; umount -l /mnt/image/lower 2>/dev/null; pkill image-reader; umount -l /mnt/image/file 2>/dev/null; sleep 0.5; rm -rf /mnt/image/*
+echo "== 5b. a registry's tag: the image it names today, pinned"
+run "http://127.0.0.1:8004/v2/r/manifests/today"
+umount -R -l /mnt/image/merged 2>/dev/null; umount -l /mnt/image/lower 2>/dev/null; pkill image-reader; umount -l /mnt/image/file 2>/dev/null; sleep 0.5; rm -rf /mnt/image/*
+echo "== 5c. a tag naming no image, and one there is not"; run "http://127.0.0.1:8004/v2/r/manifests/nothing" | cut -c1-300; run "http://127.0.0.1:8004/v2/r/manifests/gone" | cut -c1-300
 echo "== 6. no image set"; sudo -u runner env SUPERCI_JIT=JIT SUPERCI_DOCKER=wrapper bash /t/start.sh 2>&1

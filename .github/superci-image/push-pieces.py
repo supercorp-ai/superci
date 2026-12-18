@@ -2,9 +2,10 @@
 # a blob named by its own SHA-256, as image-reader reads it there (see crates/image-reader). The pieces are read from
 # a packed folder or from the address an image is published at now, each checked against the index as it goes; what
 # the registry has already (a piece the last image had too) is passed by. One manifest holds them all, so the registry
-# keeps them; it is tagged `<tag>`. With --reader, the index names that reader program instead (a new index, so a new
+# keeps them; it is tagged with each of `<tag>` (several: comma between; SETUP in the environment: kept as its
+# `dev.superci.setup`). With --reader, the index names that reader program instead (a new index, so a new
 # address). Prints the image's address: the index's blob.
-#   GH_TOKEN=... python3 push-pieces.py <folder or https address> ghcr.io/<owner>/<repository> <tag> [--reader FILE]
+#   GH_TOKEN=... python3 push-pieces.py <folder or https address> ghcr.io/<owner>/<repository> <tag>[,<tag>…] [--reader FILE]
 import base64, concurrent.futures, hashlib, json, os, sys, time, urllib.error, urllib.request
 
 src, ref, tag = sys.argv[1:4]
@@ -93,7 +94,8 @@ for s, n in files:
     if s not in seen: seen.add(s); layers.append({"mediaType": "application/octet-stream", "digest": f"sha256:{s}", "size": n})
 manifest = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "artifactType": "application/vnd.superci.image-pieces.v1",
             "config": {"mediaType": "application/vnd.oci.empty.v1+json", "digest": f"sha256:{empty[0]}", "size": 2},
-            "layers": layers, "annotations": {"dev.superci.index": f"sha256:{isum}"}}
-call("PUT", f"{api}/manifests/{tag}", json.dumps(manifest).encode(), {"Content-Type": "application/vnd.oci.image.manifest.v1+json"})
+            "layers": layers, "annotations": {"dev.superci.index": f"sha256:{isum}", **({"dev.superci.setup": os.environ["SETUP"]} if os.environ.get("SETUP") else {})}}
+# (Each tag once every piece is there: one that moves, as `full-ubuntu24`, never names a part-sent image.)
+for t in tag.split(","): call("PUT", f"{api}/manifests/{t}", json.dumps(manifest).encode(), {"Content-Type": "application/vnd.oci.image.manifest.v1+json"})
 print(f"{len(sums)} pieces, {sent[0] >> 20} MB sent, {passed[0]} passed by, in {time.time() - started:.0f} s; manifest {len(json.dumps(manifest)) >> 10} KB, tagged {tag}")
 print(f"https://{host}/v2/{repo}/blobs/sha256:{isum}")
