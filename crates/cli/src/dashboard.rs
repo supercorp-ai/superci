@@ -4276,8 +4276,8 @@ impl Dashboard {
                 if let Some((before, after)) = default_machine_change(&status, &spec) { self.put_as_said(&plane, &status, before, after)? }
                 self.put_secret(&plane, "MACHINE", &want.to_string())?;
                 self.shown(&plane, |s| s["machine"] == want)?;
-                // (Back where it is set: Workflows.)
-                Ok(Response::redirect("/?p=workflows"))
+                // (Back where it is set: Settings, General.)
+                Ok(Response::redirect("/?p=settings&tab=general"))
             }
             // Review → Allow: the control plane's AWS runner role gets what this version asks for.
             ("POST", "/permissions/aws") => {
@@ -6108,7 +6108,7 @@ jobs:
         // (Only the tab shown asks the control plane for what it needs.)
         match tab.as_str() {
             "workspace" => return format!(r#"{bar}{tabs}<div class="cards set-page">{}<h2 class="list-title set-h">This workspace</h2>{here}</div>"#, self.on_this_device()),
-            "general" => return format!(r#"{bar}{tabs}<div class="cards set-page"><h2 class="list-title set-h top">Workspace</h2>{}{}</div>"#, called_card(v), limits_card(v, if v.github { cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())) } else { Some(vec![]) })),
+            "general" => return format!(r#"{bar}{tabs}<div class="cards set-page"><h2 class="list-title set-h top">Workspace</h2>{}{}{}</div>"#, called_card(v), machines_card(v).0, limits_card(v, if v.github { cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())) } else { Some(vec![]) })),
             "cache" => return format!(r#"{bar}{tabs}<div class="cards set-page">{}</div>"#, { let c = if v.aws { cloudflare::plane_get(v.plane.url(), &self.status_key, "/caches").ok() } else { None }; let card = cache_card(v, c.as_ref()); if card.is_empty() { format!(r#"<section class="card">{}</section>"#, empty_state(&icon("box"), "No cache here", "The cache keeps GitHub's cache for jobs on AWS, in a bucket of yours. It comes with an AWS provider.", "")) } else { card } }),
             _ => {}
         }
@@ -6974,6 +6974,16 @@ jobs:
 }
 
 /// What is new in SuperCI, every version, the ones a control plane here does not have yet marked.
+/// A release's date as the page says it: `2026-12-17` → 17 Dec 2026.
+fn date_said(date: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let parts: Vec<&str> = date.split('-').collect();
+    match (parts.first(), parts.get(1).and_then(|m| m.parse::<usize>().ok()).filter(|m| (1..=12).contains(m)), parts.get(2).and_then(|d| d.parse::<u32>().ok())) {
+        (Some(y), Some(m), Some(d)) => format!("{d} {} {y}", MONTHS[m - 1]),
+        _ => date.to_string(),
+    }
+}
+
 fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permissions::Need]) -> String {
     // Against the control plane in use (others, not in use, update when moved to).
     let oldest = views.get(view::in_use(views)).filter(|v| v.online).map(|v| v.version.clone());
@@ -6994,8 +7004,13 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
             let state = if !v.online { pill("bad", "not answering") }
                 else if v.outdated() { format!(r#"<span class="mv-warn">{}Update to {DASHBOARD_VERSION}</span><a class="button primary sm" href="/?p=planes">Update</a>"#, superci_core::icons::icon("WarningCircle", true)) }
                 else { format!(r#"<span class="hero-ok">{}Up to date</span>"#, superci_core::icons::icon("CheckCircle", true)) };
-            format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>Control plane <span class="faint">{}</span></strong><small>{}{}</small></span><span class="pick-end"><span class="hero-side">{state}<small class="faint">Dashboard {DASHBOARD_VERSION}</small></span></span></section>"#,
-                esc(&v.version_name()), logo(v.plane.cloud(), 16), esc(&v.plane.place()))
+            // Up to date: its update a press away again (as `superci planes update`), for a plane that drifted.
+            let again = if v.online && !v.outdated() { format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.lastChild.textContent='Reapplying…'"><input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button secondary sm">{}<span>Reapply</span></button></form>"#,
+                esc(v.plane.plane_id()), superci_core::icons::icon("ClockCounterClockwise", false)) } else { String::new() };
+            let named = v.version_name();
+            let named = if named.starts_with(|c: char| c.is_ascii_digit()) { format!("v{named}") } else { named };
+            format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>Control plane <span class="faint">{}</span></strong><small>{}{}</small></span><span class="pick-end"><span class="hero-side">{state}<small class="faint">CLI v{DASHBOARD_VERSION}</small></span>{again}</span></section>"#,
+                esc(&named), logo(v.plane.cloud(), 16), esc(&v.plane.place()))
         }
         None => String::new(),
     };
@@ -7007,11 +7022,15 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
         let t: String = plain[..cut].chars().take(90).collect();
         if t.chars().count() < plain[..cut].chars().count() { format!("{}…", t.trim_end()) } else { t }
     };
-    let news = changelog().iter().enumerate().map(|(n, (v, date, items))| format!(r#"<details class="rel" id="rel-{0}" data-fold{1} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary><ul>{7}</ul></details>"#,
+    let news = changelog().iter().enumerate().map(|(n, (v, date, items))| format!(r#"<details class="rel" id="rel-{0}" data-fold{1} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary>{7}</details>"#,
         esc(v), if n == 0 { " open" } else { "" }, esc(&format!("{v} {}", items.join(" ")).to_lowercase()), esc(&title(items)),
         if oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v)) { pill("open", "Not installed") } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() },
-        esc(date), superci_core::icons::icon("CaretRight", false),
-        items.iter().map(|i| format!("<li>{}</li>", change_html(i))).collect::<String>())).collect::<String>();
+        esc(&date_said(date)), superci_core::icons::icon("CaretRight", false),
+        // (Three changes at first, the rest a press away; its release at GitHub beside.)
+        format!(r#"<ul>{}</ul><div class="rel-do">{}<a class="button secondary sm" href="https://github.com/supercorp-ai/superci/releases/tag/v{}" target="_blank" rel="noopener">GitHub release{}</a></div>"#,
+            items.iter().enumerate().map(|(k, i)| format!("<li{}>{}</li>", if k >= 3 && items.len() > 4 { " hidden" } else { "" }, change_html(i))).collect::<String>(),
+            if items.len() > 4 { format!(r#"<button type="button" class="button secondary sm" onclick="this.closest('.rel').querySelectorAll('li[hidden]').forEach(function(l){{l.hidden=false}});this.remove()">Show {} more changes</button>"#, items.len() - 3) } else { String::new() },
+            esc(v), superci_core::icons::icon("ArrowUpRight", false)))).collect::<String>();
     let _ = versions;
     let find = format!(r#"<label class="find">{}<input type="search" placeholder="Search releases" aria-label="Search releases" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.rel').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false));
     format!(r#"<div class="bar"><h1 class="page-title">Changelog</h1></div>{head}<div class="sec-head"><h2>Releases</h2><span class="sec-tools">{find}</span></div>{asks}<div class="rels" id="whats-new">{news}</div>"#)
@@ -7449,9 +7468,9 @@ fn skeleton(section: &str, title: &str) -> String {
         "jobs" | "runs" => format!("{}{}", tools("seg"), rows(10, 5)),
         "settings" => format!("{}{}{}", tools("seg"), sec(rows(3, 2)), sec(rows(3, 2))),
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
-        "workflows" => format!(r#"<div class="sk-two"><div>{}</div><div><span class="sk sk-h"></span><span class="sk block tall"></span></div></div>{LOADING}"#, sec(rows(4, 2))),
+        "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
         "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
-        "changes" => format!("{LOADING}{}", rows(8, 2)),
+        "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
         _ => format!("{LOADING}{}", rows(6, 3)),
     };
@@ -8102,8 +8121,13 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
     // (Its availability: what holds it, or ready.)
     let ready = state.is_empty();
     let state = if ready { r#"<span class="avail ok">Available</span>"#.to_string() } else { state };
-    format!(r#"<li class="pool step" draggable="true" data-cloud="{}" data-ready="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what" title="{4}">{4}</span><span class="step-state"><span class="for-manual">{state}</span><span class="est-track for-auto" data-est-bar><i></i><b></b></span></span><span class="fig step-est" data-est-finish>—</span><span class="fig step-est" data-est-cost>—</span><span class="step-pick" data-pick>{5}</span>{menu}</div><template data-big>{6}</template></li>"#,
-        esc(&p.cloud), ready, logo(logo_key, 22), esc(name), esc(what), if ready { "" } else { "Busy" }, logo(logo_key, 49))
+    // (Its machine: the one its latest job ran on, as the design's table says it; what it offers, until it has one.)
+    let jobs = v.jobs();
+    let latest = jobs.iter().filter(|j| j["started_ms"].is_u64() && j["cloud"].as_str().is_some_and(|c| (if c == "aws" && j["on_demand"] == true { AWS_ON_DEMAND } else { c }) == p.cloud))
+        .max_by_key(|j| j["at_ms"].as_u64().unwrap_or_default()).map(runs_view::machine_said).filter(|m| !m.is_empty());
+    let shown = latest.as_deref().unwrap_or(what);
+    format!(r#"<li class="pool step" draggable="true" data-cloud="{}" data-ready="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what" title="{4}">{7}</span><span class="step-state"><span class="for-manual">{state}</span><span class="est-track for-auto" data-est-bar><i></i><b></b></span></span><span class="fig step-est" data-est-finish>—</span><span class="fig step-est" data-est-cost>—</span><span class="step-pick" data-pick>{5}</span>{menu}</div><template data-big>{6}</template></li>"#,
+        esc(&p.cloud), ready, logo(logo_key, 22), esc(name), esc(what), if ready { "" } else { "Busy" }, logo(logo_key, 49), esc(shown))
 }
 
 /// A runner's gear: what holds it (its jobs at once, its spend this month against its budget), its settings
@@ -9416,8 +9440,12 @@ fn workflow_inventory(v: &PlaneView) -> String {
         items.iter().map(|i| format!(r#"<button type="button" data-k="{what}" data-v="{0}" onclick="superciWfPick(this)">{0}</button>"#, esc(i))).collect::<String>());
     let tools = format!(r#"<span class="list-tools">{}{}<label class="lt-find">{}<input type="search" placeholder="Find a workflow" aria-label="Find a workflow" oninput="superciWfFind(this.value)"></label></span>"#, menu("repo", "All repositories", &repos), menu("queues", "All queues", &all_queues), ph("MagnifyingGlass"));
     let body = if groups.is_empty() { empty_state(&icon("play"), "No workflows ran here yet", "Set one up: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
-        else { format!(r#"<div class="wf-table"><div class="wf-row wf-head"><span>Workflow</span><span>Repository</span><span>Queue</span><span>Recent runs</span><span>Latest</span><span></span></div>{rows}<p class="rt-none faint" hidden>No workflow matches.</p></div>"#) };
-    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end"><a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span>{tools}</div>{body}"#,
+        else { format!(r#"<div class="wf-table"><div class="wf-row wf-head"><span class="wf-name">Workflow</span><span class="wf-repo">Repository</span><span class="wf-queue">Queue</span><span class="wf-bars">Recent runs</span><span class="faint">Latest</span><span class="wf-go"></span></div>{rows}<p class="rt-none faint" hidden>No workflow matches.</p></div>"#) };
+    // Switching workflows with a coding agent: a prompt to copy, beside setting one up by hand.
+    let (gh, gl) = (v.github, v.gitlab_url().is_some());
+    let (switch, prompt) = if gh || gl { (format!(r#"<button type="button" class="button secondary sm agent-switch" aria-label="Switch workflows with a coding agent" aria-haspopup="dialog" onclick="superciPrompt()"><span class="agent-marks" aria-hidden="true">{}</span><span>Switch workflows</span></button>"#,
+        crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>()), agent_prompt_dialog(v, gh, gl)) } else { (String::new(), String::new()) };
+    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span>{tools}</div>{body}{prompt}"#,
         ph("Code"), if n == 1 { "workflow" } else { "workflows" })
 }
 

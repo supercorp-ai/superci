@@ -1088,7 +1088,37 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .host-main .rchips{margin-left:0!important;padding-left:0!important}
 .set-page .sub-h{font-size:18px;font-weight:600;margin:30px 0 0;padding-bottom:12px;border-bottom:1px solid var(--rule-soft)}
 .set-page .sub-h+.note{display:none}
-.host-mark svg.ph{width:15px;height:15px;fill:var(--muted)!important}"#;
+.host-mark svg.ph{width:15px;height:15px;fill:var(--muted)!important}
+.set-page .dm-card{gap:0}
+.set-page .dm-card .default-machine+.default-machine{margin-top:0;padding-top:10px;border-top:0}
+.agent-switch{gap:7px}
+.agent-switch .agent-marks .jmark{background:var(--card-2,#1a1a1c)}
+.set-page .default-machine{border-radius:0!important}
+.rel .rel-date{font-family:inherit!important;font-variant-numeric:tabular-nums}
+.rel .rel-do{display:flex;gap:8px;margin:4px 0 4px 94px;flex-wrap:wrap}
+.rel .rel-do .button svg.ph{width:12px;height:12px}
+.plane-hero .pick-end form{margin:0}
+.plane-hero .pick-end{gap:16px}
+.set-page .list-head.set-head{padding-bottom:12px;border-bottom:1px solid var(--rule-soft)}
+@media (max-width:980px){.wf-two.setup{grid-template-columns:minmax(0,1fr)!important;gap:28px!important}.wf-two.setup>*{min-width:0}.wf-two.setup pre,.wf-two.setup .code-lines{overflow-x:auto}}
+@media (max-width:640px){
+.set-page .default-machine{flex-wrap:wrap;row-gap:8px}
+.set-page .default-machine .dm-main{flex:1 1 0;min-width:0}
+.set-page .default-machine .dm-spec{order:3;flex:1 1 100%;flex-wrap:wrap;justify-content:flex-start}
+.set-page .qsec.flat{flex-wrap:wrap;row-gap:8px}
+.set-page .qsec.flat .qsec-main{flex:1 1 100%;min-width:0}
+.set-page .qsec.flat .limit-do{flex:1 1 100%;justify-content:space-between;min-width:0}
+.list-head{flex-wrap:wrap;row-gap:10px}
+.list-head .list-tools{flex-wrap:wrap;row-gap:8px;margin-left:0}
+.bar .pick-end{flex-wrap:wrap;justify-content:flex-end;row-gap:8px}
+}
+@media (max-width:980px){.prov-strip>div:last-child{text-align:left}}
+@media (max-width:640px){
+.route-list .step-top .step-est{display:none!important}
+.route-list .step-top{grid-template-columns:18px 22px minmax(0,1fr) auto 28px!important}
+.route-foot{flex-wrap:wrap;row-gap:8px}
+.route-foot>*{white-space:nowrap}
+}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;
