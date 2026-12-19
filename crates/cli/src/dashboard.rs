@@ -5299,7 +5299,7 @@ mark();load()})();</script>"#;
         // Connected, and nothing found there: deploying is the first step of Set up (connecting never deploys), above
         // the page as it will be, still empty.
         let Some(v) = v else {
-            return (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1></div><div class="cards">{}{}</div>"#, self.first_setup_card(), overview_empty_cards("superci", &[])), false);
+            return (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1></div><div class="cards">{}{}</div>"#, self.first_setup_card(), overview_empty_cards("superci", "")), false);
         };
         // Not answering: said as it is (setting up again is not what it needs); the page looks again meanwhile.
         if !v.online {
@@ -5353,7 +5353,7 @@ mark();load()})();</script>"#;
         // 4. The one line a workflow needs, on Workflows.
         let label = esc(&v.label());
         // (Locked: once the steps before it are done the card is gone, and Overview's jobs card says the line.)
-        let line = if default_route_services(v).is_empty() { format!("Set <code>runs-on: {label}</code> in a workflow; nothing else changes.") } else { r#"Add a route job to a workflow: <a href="/?p=workflows">Workflows</a> has it."#.to_string() };
+        let line = if default_route_services(v).is_empty() { format!("Set <code>runs-on: {label}</code> in a workflow; nothing else changes.") } else { format!(r#"Add a route job to a workflow ({}): <a href="/?p=workflows">Workflows</a> has it."#, route_why(v)) };
         let workflow = step(4, "locked", "<h3>Use it in a workflow</h3>".into(), format!("<p>{line}</p>{}", locked("GitHub or GitLab, and runners")));
         let waiting = v.github && !v.installed;
         (format!(r#"<section class="card" id="setup"><div class="card-head"><h2>Set up</h2>{}</div><div class="steps">{plane}{github}{runners}{workflow}</div></section>"#, pill("open", "4 steps")), waiting)
@@ -5884,7 +5884,7 @@ impl Dashboard {
     steps:
       - uses: actions/checkout@v5</pre>"#)
         } else {
-            format!(r#"Add a route job: {} jobs only through it. It lists each job with your label, and each job's <code>runs-on</code> reads where it goes:<pre class="snippet labels">{}</pre>"#, services_take(&services), esc(&route_text(&v.label(), &v.label())))
+            format!(r#"Add a route job: {}. It lists each job with your label, and each job's <code>runs-on</code> reads where it goes:<pre class="snippet labels">{}</pre>"#, route_why(v), esc(&route_text(&v.label(), &v.label())))
         };
         let gh_steps = [
             step(1, first),
@@ -6727,14 +6727,17 @@ fn switch_prompts(v: &PlaneView) -> Vec<(&'static str, &'static str, String, Str
     let services = default_route_services(v);
     let route = if services.is_empty() { String::new() } else {
         let with = if l == "superci" { String::new() } else { format!(" and `label: {l}`") };
-        format!("- {} jobs only through a route job: add one job `superci:` to each workflow with `uses: {}`{with} and `with: {{ jobs: … }}`, a line per job with the label it would have (`build: {l}`), and give each such job `needs: superci` and `runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}` (its own name). A job that names `{l}` itself runs on SuperCI's clouds and computers only.\n", services_take(&services), superci_core::route::USES)
+        format!("- {} jobs only through a route job: add one job `superci:` to each workflow with `uses: {}`{with} and `with: {{ jobs: … }}`, a line per job with the label it would have (`build: {l}`), and give each such job `needs: superci` and `runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}` (its own name).\n", services_take(&services), superci_core::route::USES)
     };
     let route = route.as_str();
     let how = if services.is_empty() { format!("`runs-on: {l}`") } else { "through a route job".to_string() };
+    // (Through a route job: each label goes in its `jobs`, and it sends a public repository's forks to GitHub itself.)
+    let (labels, fork) = if services.is_empty() { ("Linux jobs".to_string(), format!(" (`${{{{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || '{l}' }}}}`)")) }
+        else { ("Each job's label, in the route job's `jobs`: Linux".to_string(), " (the route job sends those to GitHub's own runners itself)".to_string()) };
     let gh = |task: &str| format!("Move this repository's GitHub Actions jobs to SuperCI runners ({how}, a fresh self-hosted machine per job). {task}
 
-- Linux jobs: `{l}`, keeping their size as key=value pairs after it (`{l}/cpu=8`, `{l}/cpu=16/ram=64`, `{l}/arch=arm64`). Windows: `{l}/os=windows`. GPU: `{l}/gpu=any`.
-- Keep on GitHub, with a `# stays on GitHub: <why>` comment: macOS, npm publishing with provenance, jobs needing KVM, and fork pull requests in public repositories (`${{{{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || '{l}' }}}}`).
+- {labels}: `{l}`, keeping their size as key=value pairs after it (`{l}/cpu=8`, `{l}/cpu=16/ram=64`, `{l}/arch=arm64`). Windows: `{l}/os=windows`. GPU: `{l}/gpu=any`.
+- Keep on GitHub, with a `# stays on GitHub: <why>` comment: macOS, npm publishing with provenance, jobs needing KVM, and fork pull requests in public repositories{fork}.
 - Change matrix values rather than `runs-on: ${{{{ matrix.os }}}}`, and reusable workflows where they are defined. One label per job, not a list.
 {route}- Open one pull request with a before → after table. If a job fails only on the new runner, move it back and say why.");
     let gl = |task: &str| format!("Move this project's GitLab CI jobs to SuperCI runners (tag `{l}`, a fresh machine per job, in Docker). {task}
@@ -7655,6 +7658,16 @@ pub(crate) fn default_route_services(v: &PlaneView) -> Vec<&'static superci_core
 }
 
 /// Their names in a sentence, and the verb for them ("Blacksmith takes", "Blacksmith and GitHub take").
+/// Why a workflow needs a route job: the default queue (linked, as its runners are set there) has runner services,
+/// which take jobs only through one. Empty where it has none.
+fn route_why(v: &PlaneView) -> String {
+    let xs = default_route_services(v);
+    if xs.is_empty() { return String::new() }
+    let names: Vec<String> = xs.iter().map(|x| format!(r#"<a href="/?p=provider&id={}">{}</a>"#, esc(x.word), esc(x.name))).collect();
+    format!(r#"<a href="/?p=queue&name={0}">{0}</a>, your default queue, has {1} among its runners, which {2} jobs only through a route job"#,
+        esc(&view_queues(v).1), view::names_said(&names.iter().map(String::as_str).collect::<Vec<_>>()), if xs.len() == 1 { "takes" } else { "take" })
+}
+
 fn services_take(xs: &[&'static superci_core::vendors::Vendor]) -> String {
     format!("{} {}", view::names_said(&xs.iter().map(|x| x.name).collect::<Vec<_>>()), if xs.len() == 1 { "takes" } else { "take" })
 }
@@ -8678,7 +8691,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     let spend_kpi = kpi(usd(spent), if settled { "spent" } else { "spent, estimated" }, spend_spark, versus);
 
     // No jobs at all yet: the page as it will be, with nothing in it.
-    if jobs.is_empty() { return overview_empty_cards(&v.label(), &default_route_services(v)) }
+    if jobs.is_empty() { return overview_empty_cards(&v.label(), &route_why(v)) }
     // The latest runs (a run is what a push or a pull request starts; its jobs are a click away).
     let runs = runs_of(&jobs);
     let latest = if runs.is_empty() { job_table(&jobs[..jobs.len().min(5)]) } else { run_table(&runs[..runs.len().min(5)]) };
@@ -8804,13 +8817,13 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
 /// Overview's cards before any job has run: the same shapes with nothing in them yet, so the page already shows what
 /// it will say (the day's three figures, then the latest jobs).
 /// (`services`: the runner services in the default queue, which take jobs only through a route job: said under it.)
-fn overview_empty_cards(label: &str, services: &[&'static superci_core::vendors::Vendor]) -> String {
+fn overview_empty_cards(label: &str, why: &str) -> String {
     let spark = r#"<svg class="spark" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" y1="35.5" x2="240" y2="35.5"/></svg>"#;
     let kpi = |big: &str, caption: &str, sub: &str| format!(r#"<div class="kpi is-empty"><div class="kpi-num">{big}</div><div class="kpi-cap">{caption}</div>{spark}<div class="kpi-sub">{sub}</div></div>"#);
-    let snippet = if services.is_empty() { format!(r#"<pre class="snippet empty-snippet">jobs:
+    let snippet = if why.is_empty() { format!(r#"<pre class="snippet empty-snippet">jobs:
   test:
     <span class="hl">runs-on: {}</span></pre>"#, esc(label)) }
-        else { format!(r#"<pre class="snippet empty-snippet">{}</pre><p class="note">{} jobs only through a route job like this one.</p>"#, esc(&route_text(label, label)), services_take(services)) };
+        else { format!(r#"<pre class="snippet empty-snippet">{}</pre><p class="note">{why}, like this one.</p>"#, esc(&route_text(label, label))) };
     format!(r#"<section class="card big jobs-card"><div class="card-head"><h2>Usage</h2><span class="card-sub"></span>{}</div><div class="kpis four">{}{}{}{}</div></section><section class="card big jobs-card"><div class="card-head"><h2>Latest</h2></div>{}</section>"#,
         usage_switch("day"), kpi("0", "jobs", "Hour by hour, once jobs run"), kpi("0 min", "machine minutes", "Beside what GitHub or GitLab would bill"), kpi("—", "median wait for a machine", "From queued to running"), kpi("$0.00", "spent", "Beside what GitHub or GitLab would charge"),
         empty_state(&icon("play"), "No jobs yet", "Every job with your label shows up here, with the machine it ran on, how long it took and what it cost:", &snippet))
@@ -8836,12 +8849,12 @@ fn jobs_card(v: Option<&PlaneView>, limit: usize, form: &str) -> String {
     let rows = match v { Some(_) if !listed.is_empty() => job_table(&listed), _ => String::new() };
     let label = esc(&v.map(|v| v.label()).unwrap_or_else(|| "superci".into()));
     // (Runner services in the default queue: reached only through a route job, so that is the snippet.)
-    let services = v.map(default_route_services).unwrap_or_default();
+    let why = v.map(route_why).unwrap_or_default();
     let pre = r#"<pre class="snippet" style="text-align:left;padding:12px 16px;border-radius:10px;background:var(--card-2)">"#;
-    let snippet = if services.is_empty() { format!(r#"{pre}jobs:
+    let snippet = if why.is_empty() { format!(r#"{pre}jobs:
   test:
     <span class="hl">runs-on: {label}</span></pre>"#) }
-        else { format!(r#"{pre}{}</pre><p class="note">{} jobs only through a route job like this one.</p>"#, esc(&route_text(&v.map(|v| v.label()).unwrap_or_default(), &v.map(|v| v.label()).unwrap_or_default())), services_take(&services)) };
+        else { format!(r#"{pre}{}</pre><p class="note">{why}, like this one.</p>"#, esc(&route_text(&v.map(|v| v.label()).unwrap_or_default(), &v.map(|v| v.label()).unwrap_or_default()))) };
     // (A control plane whose status is not read yet, or not at all, never gets here: its page waits, or says why.)
     let body = match v {
         Some(_) if rows.is_empty() => empty_state(&icon("play"), "No jobs yet", "They show up here as soon as a workflow uses your label:", &snippet),
@@ -13406,22 +13419,23 @@ mod rest_tests {
         // picker copies a line of its jobs; the labels row says so; the agent's prompt moves jobs through it.)
         let page = d.workflows_page(Some(&v));
         let workflows = plain(&page);
-        assert!(workflows.contains("1Add a route job: Blacksmith and GitHub take jobs only through it.") && workflows.contains("2Another machine") && !workflows.contains("runs-on: acmeci"), "{workflows}");
+        assert!(workflows.contains("1Add a route job: standard, your default queue, has Blacksmith and GitHub among its runners, which take jobs only through a route job.") && page.contains(r#"<a href="/?p=queue&name=standard">standard</a>, your default queue"#) && workflows.contains("2Another machine") && !workflows.contains("runs-on: acmeci"), "{workflows}");
         assert!(page.contains(r#"<span class="k">build:</span>"#) && page.contains("writeText('build: '"), "{page}");
         assert!(workflows.contains("For acmeci in a route job, and any part a label leaves out."), "{workflows}");
         let card = jobs_card(Some(&v), 10, "");
-        assert!(card.contains(&esc(&route_text("acmeci", "acmeci"))) && !card.contains("runs-on: acmeci<") && plain(&card).contains("Blacksmith and GitHub take jobs only through a route job like this one."), "{card}");
+        assert!(card.contains(&esc(&route_text("acmeci", "acmeci"))) && !card.contains("runs-on: acmeci<") && plain(&card).contains("standard, your default queue, has Blacksmith and GitHub among its runners, which take jobs only through a route job, like this one."), "{card}");
         let overview = d.render("overview", &[v.clone()], None);
-        assert!(plain(&overview).contains("Blacksmith and GitHub take jobs only through a route job like this one.") && !overview.contains("runs-on: acmeci<"));
+        assert!(plain(&overview).contains("standard, your default queue, has Blacksmith and GitHub among its runners, which take jobs only through a route job, like this one.") && !overview.contains("runs-on: acmeci<"));
         assert!(plain(&called_card(&v)).contains("What workflows name in a route job's jobs."));
         let prompt = &switch_prompts(&v)[0].2;
-        assert!(prompt.contains("- Blacksmith and GitHub take jobs only through a route job: add one job `superci:`") && prompt.contains("and `label: acmeci`") && prompt.contains("to SuperCI runners (through a route job,"), "{prompt}");
+        assert!(prompt.contains("- Blacksmith and GitHub take jobs only through a route job: add one job `superci:`") && prompt.contains("and `label: acmeci`") && prompt.contains("to SuperCI runners (through a route job,") && prompt.contains("- Each job's label, in the route job's `jobs`: Linux: `acmeci`")
+            && prompt.contains("public repositories (the route job sends those to GitHub's own runners itself).") && !prompt.contains("head.repo.fork") && !prompt.contains("itself runs on"), "{prompt}");
         // Taken out of the order: the default queue has none, and runs-on is offered as before.
         let out = seen(serde_json::json!([{ "cloud": "aws" }, { "cloud": "blacksmith", "off": true }, { "cloud": "github", "off": true }]));
         assert!(plain(&label_offer(&out, &q("standard"), "acmeci", "")).starts_with("runs-on: acmeciCopy"));
         assert!(!plain(&d.render("overview", &[out.clone()], None)).contains("route job"));
         let page = d.workflows_page(Some(&out));
-        assert!(!plain(&page).contains("route job") && !plain(&jobs_card(Some(&out), 10, "")).contains("route job") && !switch_prompts(&out)[0].2.contains("route job") && switch_prompts(&out)[0].2.contains("(`runs-on: acmeci`,"));
+        assert!(!plain(&page).contains("route job") && !plain(&jobs_card(Some(&out), 10, "")).contains("route job") && !switch_prompts(&out)[0].2.contains("route job") && switch_prompts(&out)[0].2.contains("(`runs-on: acmeci`,") && switch_prompts(&out)[0].2.contains("- Linux jobs: `acmeci`") && switch_prompts(&out)[0].2.contains("head.repo.fork && 'ubuntu-latest' || 'acmeci'"));
         assert!(plain(&page).contains("1Set runs-on to your label") && plain(&page).contains("2Another machine") && page.contains(r#"<span class="k">runs-on:</span>"#));
         assert!(plain(&called_card(&out)).contains("What workflows name in runs-on."));
         // One service, and the label `superci` (which the route answers to without being told): said for it alone.
@@ -13429,7 +13443,7 @@ mod rest_tests {
         (one.github, one.aws) = (true, true);
         let prompt = &switch_prompts(&one)[0].2;
         assert!(prompt.contains("- GitHub takes jobs only through a route job") && !prompt.contains("`label: "), "{prompt}");
-        assert!(plain(&d.workflows_page(Some(&one))).contains("1Add a route job: GitHub takes jobs only through it."));
+        assert!(plain(&d.workflows_page(Some(&one))).contains(", your default queue, has GitHub among its runners, which takes jobs only through a route job."));
     }
 
     /// Workflows: with several queues, how a label names another one, and that the default machine is the default
