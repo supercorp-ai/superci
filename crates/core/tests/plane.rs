@@ -6186,38 +6186,59 @@ fn a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep() {
 }
 
 /// A GitHub event of the reassignment model (see `reassignment_holds_in_every_order_of_githubs_events`): a job queued,
-/// a job begun on the runner started for another (by that job's id), a job ended (on that runner, or before any runner
-/// took it), or a job kept here waiting for room before the model begins.
+/// a job begun on a runner started for a job (by that job's id: its newest runner, a machine started again for it
+/// registering under a name of its own), a job ended (where it began, or before any runner took it), a job kept here
+/// waiting for room before the model begins, so many minutes passing with a sweep each minute and nothing from GitHub, or
+/// a job begun on GitHub whose event does not come (lost, or late: an `S` of it later is that event).
 #[derive(Clone, Copy, Debug)]
-enum Ev { Q(u64), S(u64, u64), C(u64, Option<u64>, &'static str), Waiting(u64) }
+enum Ev { Q(u64), S(u64, u64), C(u64, Option<u64>, &'static str), Waiting(u64), Late(u64), Quiet(u64, u64) }
 
 /// GitHub as the model's timeline has it: the events in their true order (`canon`), of which those before `at` have
 /// happened, whatever has been delivered; the runners registered, taken back and whose machines were ended; and what
 /// went against what must hold, or made the order one GitHub could not have (a job given to a runner it no longer had).
-struct Truth<'a> {
+struct Truth {
     clouds: FakeClouds,
-    store: &'a Mem,
     canon: Vec<Ev>,
     at: std::cell::Cell<usize>,
     runners: RefCell<BTreeMap<u64, String>>,
+    /// The runner each beginning in `canon` was on, as GitHub chose it when it happened.
+    resolved: RefCell<BTreeMap<usize, String>>,
     taken_back: RefCell<Vec<String>>,
     ended: RefCell<Vec<String>>,
     started: RefCell<Vec<String>>,
+    /// Each machine's runner: the one registered just before it was started (a runner is registered, then its
+    /// machine started with it).
+    bound: RefCell<BTreeMap<String, String>>,
+    /// Machines as GitHub's own row has them: ending one does nothing while its runner runs a job, and each ends
+    /// itself once its runner's job ends.
+    ends_itself: bool,
     wrong: RefCell<Vec<String>>,
     impossible: std::cell::Cell<bool>,
 }
 
 fn model_runner(job: u64) -> String { format!("superci-{PLANE_ID}-{job}") }
 
-impl Truth<'_> {
+impl Truth {
     fn happened(&self) -> impl Iterator<Item = &Ev> { self.canon[..self.at.get()].iter() }
+    /// The runner a job began on, as GitHub has it.
+    fn runner_of_job(&self, job: u64) -> Option<String> {
+        self.canon[..self.at.get()].iter().enumerate().find_map(|(i, e)| match e { Ev::S(j, _) | Ev::Quiet(j, _) if *j == job => self.resolved.borrow().get(&i).cloned(), _ => None })
+    }
     /// The job a runner runs now, as GitHub has it.
     fn running_on(&self, name: &str) -> Option<u64> {
-        let begun = self.happened().find_map(|e| match e { Ev::S(j, r) if model_runner(*r) == name => Some(*j), _ => None })?;
+        let resolved = self.resolved.borrow();
+        let begun = self.canon[..self.at.get()].iter().enumerate().find_map(|(i, e)| match e { Ev::S(j, _) | Ev::Quiet(j, _) if resolved.get(&i).map(String::as_str) == Some(name) => Some(*j), _ => None })?;
         (!self.happened().any(|e| matches!(e, Ev::C(j, _, _) if *j == begun))).then_some(begun)
     }
+    /// A job's newest runner that GitHub could give a job now: registered, not taken back, its machine not ended, and
+    /// never given a job before (a just-in-time runner takes one job).
+    fn free_runner_of(&self, job: u64) -> Option<String> {
+        let base = model_runner(job);
+        let named: Vec<String> = self.runners.borrow().values().filter(|n| **n == base || n.starts_with(&format!("{base}-"))).cloned().collect();
+        named.into_iter().rev().find(|n| !self.taken_back.borrow().contains(n) && !self.machine_of(n).is_some_and(|m| self.ended.borrow().contains(&m)) && !self.resolved.borrow().values().any(|r| r == n))
+    }
     fn job_answer(&self, job: u64) -> serde_json::Value {
-        let runner = self.happened().find_map(|e| match e { Ev::S(j, r) if *j == job => Some(model_runner(*r)), _ => None });
+        let runner = self.runner_of_job(job);
         match self.happened().find_map(|e| match e { Ev::C(j, _, c) if *j == job => Some(*c), _ => None }) {
             Some(c) => serde_json::json!({ "status": "completed", "conclusion": c, "runner_name": runner }),
             None if runner.is_some() => serde_json::json!({ "status": "in_progress", "runner_name": runner }),
@@ -6228,26 +6249,28 @@ impl Truth<'_> {
     /// runner to give (registered, not taken back, its machine not ended), else no such order happens.
     fn reach(&self, idx: usize) {
         while self.at.get() <= idx {
-            if let Ev::S(_, r) = self.canon[self.at.get()] {
-                let name = model_runner(r);
-                let gone = self.taken_back.borrow().contains(&name) || self.machine_of(&name).is_some_and(|m| self.ended.borrow().contains(&m));
-                if !self.runners.borrow().values().any(|n| *n == name) || gone { self.impossible.set(true) }
+            if let (true, Ev::C(j, Some(_), _)) = (self.ends_itself, self.canon[self.at.get()]) {
+                if let Some(m) = self.runner_of_job(j).and_then(|n| self.machine_of(&n)) { self.ended.borrow_mut().push(m) }
+            }
+            if let Ev::S(j, r) | Ev::Quiet(j, r) = self.canon[self.at.get()] {
+                // (Told twice: the same runner.)
+                let again = self.runner_of_job(j);
+                match again.or_else(|| self.free_runner_of(r)) {
+                    Some(name) => { self.resolved.borrow_mut().insert(self.at.get(), name); }
+                    None => self.impossible.set(true),
+                }
             }
             self.at.set(self.at.get() + 1);
         }
     }
     fn machine_of(&self, runner: &str) -> Option<String> {
-        self.store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok())
-            .find(|j| j["runner"] == runner).and_then(|j| j["machine_id"].as_str().map(str::to_string))
+        self.bound.borrow().iter().rev().find(|(_, r)| *r == runner).map(|(m, _)| m.clone())
     }
-    fn runner_of_machine(&self, id: &str) -> Option<String> {
-        self.store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:")).filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok())
-            .find(|j| j["machine_id"] == id).and_then(|j| j["runner"].as_str().map(str::to_string))
-    }
+    fn runner_of_machine(&self, id: &str) -> Option<String> { self.bound.borrow().get(id).cloned() }
 }
 
 #[async_trait(?Send)]
-impl Http for Truth<'_> {
+impl Http for Truth {
     async fn send(&self, r: Request) -> io::Result<Response> {
         let (_outer, failed) = faults::call(&r); if let Some(f) = failed { return f }
         let body = String::from_utf8_lossy(&r.body).to_string();
@@ -6255,18 +6278,28 @@ impl Http for Truth<'_> {
         if body.contains("Action=RunInstances") {
             let id = format!("i-{}", self.started.borrow().len() + 1);
             self.started.borrow_mut().push(id.clone());
+            if let Some(name) = self.runners.borrow().values().last() { self.bound.borrow_mut().insert(id.clone(), name.clone()); }
             return Ok(Response::new(200, "text/xml", format!("<RunInstancesResponse><instancesSet><item><instanceId>{id}</instanceId><placement><availabilityZone>us-east-1b</availabilityZone></placement></item></instancesSet></RunInstancesResponse>")))
         }
         if body.contains("Action=TerminateInstances") {
             for (_, id) in url::form_urlencoded::parse(body.as_bytes()).filter(|(k, _)| k.starts_with("InstanceId")) {
-                if let Some(job) = self.runner_of_machine(&id).and_then(|n| self.running_on(&n)) { self.wrong.borrow_mut().push(format!("{id} ended while it ran job {job}")) }
+                if let Some(job) = self.runner_of_machine(&id).and_then(|n| self.running_on(&n)) {
+                    if self.ends_itself { continue }
+                    self.wrong.borrow_mut().push(format!("{id} ended while it ran job {job}"))
+                }
                 self.ended.borrow_mut().push(id.into_owned());
             }
             return Ok(Response::new(200, "text/xml", "<TerminateInstancesResponse/>".to_string()))
         }
         if r.url.ends_with("/actions/runners/generate-jitconfig") {
             let name = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["name"].as_str().map(str::to_string)).unwrap_or_default();
+            // (A name GitHub has and has not let go of is refused, as GitHub refuses it.)
+            if self.runners.borrow().values().any(|n| *n == name) && !self.taken_back.borrow().contains(&name) {
+                return json(409, serde_json::json!({ "message": format!("Already exists - A runner with the name {name} already exists."), "status": "409" }))
+            }
             let id = 1000 + self.runners.borrow().len() as u64;
+            // (A name let go of and registered again is a runner again.)
+            self.taken_back.borrow_mut().retain(|n| *n != name);
             self.runners.borrow_mut().insert(id, name);
             return json(201, serde_json::json!({ "encoded_jit_config": "JIT", "runner": { "id": id } }))
         }
@@ -6288,25 +6321,25 @@ impl Http for Truth<'_> {
 
 /// One run of the model: `setup` delivered in order, then `events` in `order`, a sweep after the `sweep`-th (a minute
 /// and a half on), then sweeps over a quarter of an hour. Ok(None): it held. Ok(Some): GitHub could not have done so.
-fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep: Option<usize>, ahead: bool, expect: &[(u64, &str)]) -> Result<bool, String> {
+fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep: Option<usize>, ahead: bool, ends_itself: bool, expect: &[(u64, &str)]) -> Result<bool, String> {
     let store = Mem::default();
     // GitHub's own order: as delivered, or (`ahead`) every job begun before any ends, so that GitHub may know of a
     // beginning or an end whose event has not come yet.
     let canon: Vec<Ev> = if ahead {
-        setup.iter().chain(events.iter().filter(|e| matches!(e, Ev::S(..)))).chain(events.iter().filter(|e| matches!(e, Ev::C(..)))).copied().collect()
+        setup.iter().chain(events.iter().filter(|e| matches!(e, Ev::S(..) | Ev::Quiet(..)))).chain(events.iter().filter(|e| matches!(e, Ev::C(..)))).copied().collect()
     } else {
         // (An end delivered before its beginning happened on GitHub just after it.)
         let (mut canon, mut held): (Vec<Ev>, Vec<Ev>) = (setup.to_vec(), vec![]);
         for e in order.iter().map(|i| events[*i]) {
             match e {
-                Ev::C(j, Some(_), _) if !canon.iter().any(|c| matches!(c, Ev::S(s, _) if *s == j)) => held.push(e),
-                Ev::S(j, _) => { canon.push(e); canon.extend(held.iter().filter(|c| matches!(c, Ev::C(k, ..) if *k == j))); held.retain(|c| !matches!(c, Ev::C(k, ..) if *k == j)) }
+                Ev::C(j, Some(_), _) if !canon.iter().any(|c| matches!(c, Ev::S(s, _) | Ev::Quiet(s, _) if *s == j)) => held.push(e),
+                Ev::S(j, _) | Ev::Quiet(j, _) => { canon.push(e); canon.extend(held.iter().filter(|c| matches!(c, Ev::C(k, ..) if *k == j))); held.retain(|c| !matches!(c, Ev::C(k, ..) if *k == j)) }
                 _ => canon.push(e),
             }
         }
         canon
     };
-    let truth = Truth { clouds: FakeClouds::default(), store: &store, canon, at: Default::default(), runners: Default::default(), taken_back: Default::default(), ended: Default::default(), started: Default::default(), wrong: Default::default(), impossible: Default::default() };
+    let truth = Truth { clouds: FakeClouds::default(), canon, at: Default::default(), runners: Default::default(), resolved: Default::default(), taken_back: Default::default(), ended: Default::default(), started: Default::default(), bound: Default::default(), ends_itself, wrong: Default::default(), impossible: Default::default() };
     let (wakes, cache) = (Wakes::default(), Cache::default());
     let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
     let mut config = Config::new(PLANE_ID.into());
@@ -6316,11 +6349,14 @@ fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep:
     let plane = ControlPlane { store: &store, http: &truth, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let deliver = |e: &Ev| {
         clock.0.set(clock.0.get() + 1_000);
-        if let Some(i) = truth.canon.iter().position(|c| std::mem::discriminant(c) == std::mem::discriminant(e) && format!("{c:?}") == format!("{e:?}")) { truth.reach(i) }
+        if let Some(i) = truth.canon.iter().position(|c| format!("{c:?}") == format!("{e:?}")) { truth.reach(i) }
+        if truth.impossible.get() { return }
         match *e {
             Ev::Q(j) => { block_on(plane.handle(job_event("queued", j, "acme/app", None))); }
-            Ev::S(j, r) => { block_on(plane.handle(job_event("in_progress", j, "acme/app", Some(&model_runner(r))))); }
-            Ev::C(j, Some(r), c) => { block_on(plane.handle(concluded(j, &model_runner(r), c))); }
+            Ev::S(j, _) => { block_on(plane.handle(job_event("in_progress", j, "acme/app", truth.runner_of_job(j).as_deref()))); }
+            Ev::C(j, Some(_), c) => { block_on(plane.handle(concluded(j, &truth.runner_of_job(j).unwrap_or_default(), c))); }
+            Ev::Quiet(..) => {}
+            Ev::Late(minutes) => for _ in 0..minutes { clock.0.set(clock.0.get() + 60_000); block_on(plane.alarm()).unwrap(); },
             Ev::C(j, None, c) => {
                 let payload = serde_json::json!({ "action": "completed", "workflow_job": { "id": j, "run_id": 3, "labels": ["superci"], "runner_name": null, "conclusion": c }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
                 let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
@@ -6330,11 +6366,11 @@ fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep:
         }
     };
     let dump = |when: &str| if std::env::var("SUPERCI_MODEL_DUMP").is_ok() {
-        println!("-- {when} (GitHub at {}: {:?})", truth.at.get(), &truth.canon[..truth.at.get()]);
+        println!("-- {when} (GitHub at {}: {:?}; runners {:?}; taken back {:?}; ended {:?}; wrong {:?})", truth.at.get(), &truth.canon[..truth.at.get()], truth.resolved.borrow().values().collect::<Vec<_>>(), truth.taken_back.borrow(), truth.ended.borrow(), truth.wrong.borrow());
         for (k, v) in store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:") || k.starts_with("runner:")) {
             let j: serde_json::Value = serde_json::from_str(v).unwrap_or_default();
             if k.starts_with("runner:") { println!("   {k} = {v}"); continue }
-            println!("   {k}: {}", ["state", "machine_id", "runner", "for_job", "ran", "began", "seen_in_progress", "over", "conclusion", "ended_ms"].iter().filter(|f| !j[**f].is_null()).map(|f| format!("{f}={}", j[*f])).collect::<Vec<_>>().join(" "));
+            println!("   {k}: {}", ["state", "machine_id", "runner", "for_job", "ran", "began", "seen_in_progress", "over", "conclusion", "ended_ms", "error", "runner_suffix"].iter().filter(|f| !j[**f].is_null()).map(|f| format!("{f}={}", j[*f])).collect::<Vec<_>>().join(" "));
         }
     };
     let sweep_now = |ms: u64| { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); dump("swept"); };
@@ -6386,6 +6422,17 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
         ("on an idle runner", vec![Q(7), Q(8), S(8, 7), C(7, None, "cancelled")], vec![Q(9), S(9, 8), C(9, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "cancelled"), (8, "failed"), (9, "passed")]),
         ("one waiting for room on another's runner", vec![Q(8), Waiting(9)], vec![S(9, 8), C(9, Some(8), "success"), C(8, None, "cancelled")], vec![(8, "cancelled"), (9, "passed")]),
         ("one cancelled, its runner given another", vec![], vec![Q(7), Q(8), S(8, 7), C(7, None, "cancelled"), C(8, Some(7), "success")], vec![(7, "cancelled"), (8, "passed")]),
+        // A runner GitHub does not hand its job for minutes: its machine is ended and started again later (as SuperCI
+        // does when GitHub is slow to hand out jobs), while another job may hold the runner name it had.
+        ("GitHub slow to hand out a job", vec![], vec![Q(7), Late(20), S(7, 7), C(7, Some(7), "success")], vec![(7, "passed")]),
+        ("one waiting for room takes another's runner, that one left waiting a long while", vec![Q(8), Waiting(9)], vec![S(9, 8), Late(20), S(8, 8), C(9, Some(8), "success"), C(8, Some(8), "failure")], vec![(8, "failed"), (9, "passed")]),
+        // A job begun on another job's runner, its event not come (lost, or late) while that other job waits on GitHub
+        // for minutes: the runner is busy with a job the control plane does not know of.
+        ("a beginning not told for minutes", vec![Q(7), Q(8), Quiet(8, 7), Late(10)], vec![S(8, 7), C(8, Some(7), "success"), S(7, 7), C(7, Some(7), "failure")], vec![(7, "failed"), (8, "passed")]),
+        ("a beginning not told for minutes, the other job then on its runner started again", vec![Q(7), Q(8), Quiet(8, 7), Late(10)], vec![S(7, 7), S(8, 7), C(8, Some(7), "success"), C(7, Some(7), "failure")], vec![(7, "failed"), (8, "passed")]),
+        ("on another's runner, that one then left waiting a long while", vec![Q(7), Q(8)], vec![S(8, 7), Late(10), S(7, 8), C(8, Some(7), "success"), C(7, Some(8), "failure")], vec![(7, "failed"), (8, "passed")]),
+        ("a beginning never told", vec![Q(7), Q(8), Quiet(8, 7), Late(10)], vec![C(8, Some(7), "success"), S(7, 7), C(7, Some(7), "failure")], vec![(7, "failed"), (8, "passed")]),
+        ("one left waiting a long while, then on the other's runner", vec![Q(7), Q(8)], vec![S(7, 8), Late(20), S(8, 7), C(7, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "passed"), (8, "failed")]),
         // GitHub delivers an event again (and the control plane asks again for those that failed): told twice, the
         // same as once.
         ("its beginning told twice", vec![], vec![Q(7), S(7, 7), S(7, 7), C(7, Some(7), "success")], vec![(7, "passed")]),
@@ -6397,11 +6444,14 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
     ];
     // (Each world and way of GitHub's timing on a thread of its own: runs share nothing.)
     let results: Vec<(String, usize, usize, BTreeMap<String, (usize, String)>)> = std::thread::scope(|sc| {
-        let handles: Vec<_> = worlds.iter().flat_map(|w| [false, true].map(|ahead| (w, ahead))).map(|((name, setup, events, expect), ahead)| { let the_app = the_app.clone(); std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+        // (Worlds where minutes pass, in which a machine may be ended under a job not told of: also as on GitHub's own
+        // row, where ending a machine leaves its job running.)
+        let ways = |events: &[Ev]| if events.iter().any(|e| matches!(e, Ev::Late(_))) { vec![(false, false), (true, false), (false, true), (true, true)] } else { vec![(false, false), (true, false)] };
+        let handles: Vec<_> = worlds.iter().flat_map(|w| ways(if w.1.iter().any(|e| matches!(e, Ev::Late(_))) { &w.1 } else { &w.2 }).into_iter().map(move |way| (w, way))).map(|((name, setup, events, expect), (ahead, ends_itself))| { let the_app = the_app.clone(); std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
         let (mut held, mut broke, mut impossible) = (0, BTreeMap::<String, (usize, String)>::new(), 0);
         for order in orders_of(events.len()) {
             for sweep in std::iter::once(None).chain((0..=events.len()).map(Some)) {
-                match model_run(&the_app, setup, events, &order, sweep, ahead, expect) {
+                match model_run(&the_app, setup, events, &order, sweep, ahead, ends_itself, expect) {
                     Ok(true) => held += 1,
                     Ok(false) => impossible += 1,
                     Err(e) => {
@@ -6413,7 +6463,7 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
                 }
             }
         }
-        (format!("{name}{}", if ahead { ", GitHub ahead of its events" } else { "" }), held, impossible, broke)
+        (format!("{name}{}{}", if ahead { ", GitHub ahead of its events" } else { "" }, if ends_itself { ", as on GitHub's own row" } else { "" }), held, impossible, broke)
         }).unwrap() }).collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
@@ -13016,4 +13066,9 @@ fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_ta
     let s: serde_json::Value = serde_json::from_str(&store.0.borrow()["settings"]).unwrap();
     assert_eq!((&s["routing"]["order"], &s["routing"]["known"]), (&serde_json::json!([{ "cloud": "modal" }]), &serde_json::Value::Null), "{s}");
 }
+
+
+
+
+
 
