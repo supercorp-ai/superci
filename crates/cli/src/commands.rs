@@ -2245,7 +2245,7 @@ fn jobs(page: &(String, usize, Option<String>)) -> Result<Done> {
 
 fn run_line(r: &Value) -> String {
     let count = r["jobs"].as_u64().unwrap_or_default();
-    let (title, sub) = crate::dashboard::run_names(r);
+    let (title, sub) = crate::dashboard::run_names_as(r, true);
     let tail: Vec<String> = [format!("{count} {}", if count == 1 { "job" } else { "jobs" }), r["duration_ms"].as_u64().map(crate::dashboard::span).unwrap_or_default(),
         r["cost_usd"].as_f64().map(|c| format!("${c:.3}")).unwrap_or_default(), r["last_said"].as_str().unwrap_or_default().to_string()].into_iter().filter(|t| !t.is_empty()).collect();
     format!("{:<12} {:<9} {} · {}  ({})", r["id"].as_u64().unwrap_or_default(), r["status"].as_str().unwrap_or_default(), title, sub, tail.join(" · "))
@@ -2253,7 +2253,7 @@ fn run_line(r: &Value) -> String {
 
 fn job_line(j: &Value) -> String {
     let s = |k: &str| j[k].as_str().unwrap_or_default().to_string();
-    let (title, sub) = crate::dashboard::job_title(j);
+    let (title, sub) = crate::dashboard::job_title_as(j, true);
     let tail: Vec<String> = [s("machine_words"), j["duration_ms"].as_u64().map(crate::dashboard::span).unwrap_or_default(), j["cost_usd"].as_f64().map(|c| format!("${c:.3}")).unwrap_or_default(), s("why"), s("choice")]
         .into_iter().filter(|t| !t.is_empty()).collect();
     format!("{:<12} {:<9} {} · {}{}", j["id"].as_u64().unwrap_or_default(), s("status"), title, sub, if tail.is_empty() { String::new() } else { format!("  ({})", tail.join(" · ")) })

@@ -2,6 +2,18 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.27.0
+- The dashboard has a new design. It follows your system's light or dark look and uses Inter, bundled. The side rail groups Overview, Runs and Usage, then Repositories, Workflows, Routing and Providers; on a narrow screen it becomes icons, and every page fits a phone.
+- Usage: machine time, median wait and estimated spend over a period, by provider or by repository, with what each provider bills (included minutes, metered use) and how much less it came to than GitHub's runners.
+- Search (⌘K or `/`) finds a page, a queue, a provider, or one of the latest runs and jobs, by its name.
+- Overview's charts are linked: pointing at a bar shows that hour or day's figures in each chart.
+- Routing shows one queue at a time: its label, the runner a job would take now and why, and its runners in order. Changing the order asks you to review where jobs would move before it is saved.
+- The Mac app has a new menu and one window (This Mac, Recent jobs, Resources, Images and cache, Workspaces, General). With updates turned off, **Update Now** updates it once and leaves them off.
+- Pages that say one thing (a link that has expired, a tab not connected to your dashboard) have the new look and say what to do; a tab not connected offers `superci dashboard` to copy.
+- `superci limits update --max-cpu` refuses a number it cannot be (from 1 to 192 CPUs) or a word. `--max-cpu=0`, `500` or `lots` was taken as no largest machine (the standard 32) while said as set.
+- `superci public_repos delete` takes a repository off whatever the case of its name, as GitHub takes names and as it is added. `Acme/App` did not take off `acme/app`, and said nothing.
+- A run's workflow is its own: a run whose first job came from a called workflow (`uses: ./.github/workflows/build.yml`) was named by that file.
+
 ## 0.26.0 — 2026-12-19
 - Jobs go only to the runners in the order. A cloud connected but not in a CI's saved order used to be taken at its end all the same (shown there by the dashboard and `superci runners list`); now it is written into the saved order once, so the order shown and the one jobs follow are the same, and one taken out of the order stays out even while it is connected. Updating changes no job's place: each CI's order is saved as it was shown, at its next settings change or job.
 - Where a queue's runners include a runner service (Blacksmith, GitHub's own, …), each place that offers its label offers the route job alone, never `runs-on` with the label (which would keep its jobs from the service): Routing's queue cards and each queue's page (a step, "Add a route job to your workflows", whose button shows the route job to copy), Workflows (its first step, the label picker and the default machine), Overview and the jobs card before any job, the labels row, the coding agent's prompt, and `superci runners list`, `queues retrieve`, `machine retrieve`, `labels create` and `workflows list|update` (the last where no workflow has a route job yet). `runs-on` with the label alone still runs a job on your clouds and computers only, as before.

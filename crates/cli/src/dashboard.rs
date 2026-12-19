@@ -550,10 +550,17 @@ fn workflow_said(v: &serde_json::Value) -> Option<String> {
 }
 
 /// A job's name for people and the line under it, from its record: "four" with "superci-bench · sizes".
-pub fn job_title(r: &serde_json::Value) -> (String, String) {
+pub fn job_title(r: &serde_json::Value) -> (String, String) { job_title_as(r, false) }
+
+/// A workflow as commands say it: its file's whole path, as GitHub has it (what scripts read from `superci runs` and
+/// `superci jobs` since before the pages said it short).
+fn workflow_whole(v: &serde_json::Value) -> Option<String> { v["workflow"].as_str().filter(|w| !w.is_empty()).map(str::to_string) }
+
+/// A job's name and the line under it, with its workflow's whole path for commands (`whole`), else as pages say it.
+pub fn job_title_as(r: &serde_json::Value, whole: bool) -> (String, String) {
     let repo = r["repo"].as_str().unwrap_or_default();
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
-    match (r["job"].as_str(), workflow_said(r)) {
+    match (r["job"].as_str(), if whole { workflow_whole(r) } else { workflow_said(r) }) {
         (None, _) => (short, repo.split('/').next().unwrap_or_default().to_string()),
         (Some(name), Some(w)) => (name.to_string(), format!("{short} · {w}")),
         (Some(name), None) => (name.to_string(), short),
@@ -886,13 +893,16 @@ pub fn run_last(r: &serde_json::Value) -> String {
 }
 
 /// A run's name and the line under it: its workflow, with its repository (and which attempt, after the first).
-pub fn run_names(r: &serde_json::Value) -> (String, String) {
+pub fn run_names(r: &serde_json::Value) -> (String, String) { run_names_as(r, false) }
+
+/// A run's name and the line under it, with its workflow's whole path for commands (`whole`), else as pages say it.
+pub fn run_names_as(r: &serde_json::Value, whole: bool) -> (String, String) {
     let repo = r["repo"].as_str().unwrap_or_default();
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
     let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(" · attempt {a}")).unwrap_or_default();
     // (A GitLab job keeps its stage where a GitHub job keeps its workflow: a pipeline goes by its number.)
     if r["code_host"] == "gitlab" { return (format!("Pipeline {}", r["id"].as_u64().unwrap_or_default()), format!("{short}{again}")) }
-    match workflow_said(r) { Some(w) => (w, format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
+    match if whole { workflow_whole(r) } else { workflow_said(r) } { Some(w) => (w, format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
 }
 
 /// How a run stands, as its row and its page say it: the dot's kind and the word.
@@ -15169,6 +15179,9 @@ mod rest_tests {
             (Some("Rows".into()), Some("rows.yml".into()), Some("CI".into()), None));
         assert_eq!((run_names(&local).0, run_names(&unnamed).0), ("Rows".to_string(), "rows.yml".to_string()));
         assert_eq!(job_title(&json!({ "repo": "acme/app", "job": "tests", "workflow": ".gitlab-ci.yml" })).1, "app · .gitlab-ci.yml");
+        // Commands say the file's whole path, as they did before the pages said it short (scripts read it).
+        assert_eq!((run_names_as(&local, true).0, job_title_as(&json!({ "repo": "acme/app", "job": "tests", "workflow": ".github/workflows/ci.yml", "workflow_name": "CI" }), true).1), (".github/workflows/rows.yml".to_string(), "app · .github/workflows/ci.yml".to_string()));
+        assert_eq!(run_names_as(&json!({ "repo": "acme/app" }), true).0, "app");
         let runs = superci_core::records::runs(&[json!({ "job_id": 1, "run_id": 7, "repo": "local/rows-check", "name": "tests", "workflow": ".github/workflows/rows.yml", "workflow_name": "Rows", "at_ms": 1, "provider": "local" })], 0);
         assert_eq!(runs[0]["workflow_name"], "Rows");
     }
