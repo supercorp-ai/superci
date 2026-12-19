@@ -9918,7 +9918,11 @@ fn admit(key: &str, req: &Req) -> Option<Response> {
     }
     // Redirects back from GitHub, Cloudflare, AWS and Modal come from their sites: no cookie; the state they carry guards them.
     if !req.cookie.as_deref().is_some_and(|c| safe_eq(c.as_bytes(), key.as_bytes())) && !CALLBACKS.contains(&req.path.as_str()) {
-        return Some(message(403, "This tab is not connected to your dashboard", &format!("Open the link `superci dashboard` printed in your terminal when it started (it begins with http://{}/?k=). Nothing has changed.", esc(&req.host))));
+        // (No dashboard to go back to from here: the command that prints its link again, to copy.)
+        let text = format!("Open the link that <code>superci dashboard</code> printed in your terminal (it begins with http://{}/?k=), or run it again:", esc(&req.host));
+        SAID.with(|s| *s.borrow_mut() = Some((403, "This tab is not connected to your dashboard".to_string(), text.clone())));
+        return Some(superci_core::page::message_with(403, "This tab is not connected to your dashboard", &text,
+            r#"<div class="msg-cmd"><span>superci dashboard</span><button type="button" class="button secondary sm" onclick="var b=this;navigator.clipboard.writeText('superci dashboard').then(function(){b.textContent='Copied'},function(){})">Copy</button></div>"#));
     }
     None
 }
@@ -10460,7 +10464,7 @@ fn changed_meanwhile(conflicts: &[Conflict], fields: &[(String, String)]) -> Res
     let text = format!("{}. Set yours anyway, over that, or go back and look again.", fields_now(conflicts));
     SAID.with(|s| *s.borrow_mut() = Some((409, heading.to_string(), esc(&text))));
     let hidden: String = fields.iter().map(|(k, v)| format!(r#"<input type="hidden" name="{}" value="{}">"#, esc(k), esc(v))).collect();
-    superci_core::page::html(409, "superci", &format!(r#"<h1>{heading}</h1><p class="note">{}</p><form method="post" action="/routing" style="margin-top:18px">{hidden}<button class="button">Set it anyway</button> <a class="chip" href="/">Back</a></form>"#, esc(&text)))
+    superci_core::page::message_with(409, heading, &esc(&text), &format!(r#"<form method="post" action="/routing" class="msg-do" style="margin:0">{hidden}<a class="button secondary" href="/">Back to the dashboard</a><button class="button primary">Set it anyway</button></form>"#))
 }
 
 /// A setting's name, as the pages say it: the provider it is of, and what it is.

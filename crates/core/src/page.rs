@@ -68,7 +68,7 @@ a.item:hover{color:var(--ink);background:var(--card)}.item[aria-current=true]{co
 .row-end{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}.mono{font:500 11px/1 var(--mono);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--faint)}.dot.good{background:var(--good-fill)}.dot.open{background:var(--open)}.dot.bad{background:var(--bad-fill)}.dot.accent{background:var(--accent)}
 .note{color:var(--muted);font-size:12.5px}.empty{padding:28px 12px;text-align:center;color:var(--muted)}
-.plain{max-width:640px;margin:0 auto;padding:64px 24px}.plain h1{font-size:26px;margin-bottom:12px}
+.plain{max-width:640px;margin:0 auto;padding:64px 24px}.msg{max-width:440px;margin:12vh auto 0;display:grid;justify-items:center;text-align:center;gap:0}.msg .msg-mark{margin-bottom:22px}.msg h1{font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 8px}.msg-text{margin:0;color:var(--muted);font-size:14px;line-height:1.6}.msg-text code{font-size:12.5px;padding:1px 5px;border-radius:5px;background:var(--card-2);color:var(--ink)}.msg-do{margin-top:24px;display:flex;flex-wrap:wrap;gap:10px;justify-content:center;width:100%}.msg-cmd{display:flex;align-items:center;gap:10px;width:100%;padding:10px 10px 10px 14px;border:1px solid var(--rule-soft);border-radius:11px;background:var(--card);font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;text-align:left}.msg-cmd span{flex:1;color:var(--ink)}.msg-cmd span::before{content:"$ ";color:var(--faint)}.plain h1{font-size:26px;margin-bottom:12px}
 .wait{display:grid;place-items:center;min-height:100vh;text-align:center;padding:24px}.wait .mark{width:34px;height:34px;margin:0 auto 18px}.wait h1{font-size:22px;margin-bottom:8px}.wait p{color:var(--muted)}
 /* A command's last page in the browser: what was done, its mark with a check drawn on, nothing to press. (The page's own: a set-up step that is done is called the same.) */
 body>.done{display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center}body>.done>div{display:grid;justify-items:center;max-width:420px}
@@ -973,7 +973,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .wf-two.setup{grid-template-columns:minmax(0,.75fr) minmax(0,1fr);gap:56px}
 .set-rows{display:grid}.set-row{display:flex;align-items:center;gap:12px;min-height:58px;border-bottom:1px solid var(--rule-soft)}.set-row>span:first-child{display:grid;gap:2px}.set-row strong{font-weight:550;font-size:13.5px}.set-row small{color:var(--muted);font-size:12px}.set-row code{font-size:12px}.set-row .button svg.ph{width:13px;height:13px;fill:currentColor;margin-right:5px}
 .set-row.elig{border-bottom:0}.set-row.elig .marks{display:flex!important;align-items:center;gap:5px;font-size:13px}.set-row.elig .marks>span:last-child{margin-left:4px}.set-row.elig a{font-size:12px;margin-left:auto}
-.wf-actions{display:grid;gap:12px}.wf-actions .sec-head{display:flex;align-items:center;justify-content:space-between}.wf-actions .button svg.ph{width:13px;height:13px;fill:currentColor;margin-right:6px}
+.wf-actions{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.wf-actions .sec-head{display:flex;align-items:center;justify-content:space-between}.wf-actions .button svg.ph{width:13px;height:13px;fill:currentColor;margin-right:6px}
 .wf-mode{display:flex;align-items:center;gap:12px;font-size:12.5px}
 .wf-actions.gl{margin-top:28px}
 @media (max-width:980px){.wf-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 24px}.wf-row>.wf-queue,.wf-row>.wf-bars,.wf-row>.faint{display:none}.wf-two.setup{grid-template-columns:1fr}}
@@ -1057,6 +1057,7 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .prov-runs .rt-head{display:none!important}
 .prov-runs .rec-row>.c-repo,.prov-runs .rec-row>.c-cost{display:none!important}
 .prov-runs .rt{--cols:minmax(0,1.6fr) minmax(0,1fr) minmax(76px,.8fr) minmax(110px,1fr) 74px 82px!important}
+@media (max-width:640px){.prov-runs .rt{--cols:minmax(0,1fr) auto 64px!important}}
 /* usage */
 .u-tile{padding:14px 16px!important;gap:6px!important}.u-tile strong,.u-tile .u-val{font-size:24px}
 .uc-bar,.uc-field i,.uc-field span{border-radius:3px 3px 0 0}
@@ -1221,8 +1222,15 @@ pub fn html_refreshing(status: u16, title: &str, body: &str, refresh_secs: Optio
     document(status, title, &format!(r#"<main class="plain">{body}</main>"#), refresh_secs)
 }
 
+/// A page that says one thing: what happened and what to do, with the way back to the dashboard.
 pub fn message(status: u16, heading: &str, text: &str) -> Response {
-    html(status, "superci", &format!(r#"<h1>{}</h1><p class="note">{text}</p><p style="margin-top:18px"><a class="chip" href="/">Back</a></p>"#, esc(heading)))
+    message_with(status, heading, text, r#"<a class="button secondary" href="/">Back to the dashboard</a>"#)
+}
+
+/// A page that says one thing, with its own way on (`action`: buttons, or a command to copy).
+/// (`text` is HTML.)
+pub fn message_with(status: u16, heading: &str, text: &str, action: &str) -> Response {
+    html(status, "SuperCI", &format!(r#"<section class="msg"><span class="plane-mark msg-mark"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{}"/></svg></span><h1>{}</h1><p class="msg-text">{text}</p><div class="msg-do">{action}</div></section>"#, mark_path!(), esc(heading)))
 }
 
 /// The page that posts the manifest to GitHub (GitHub requires a form POST from the browser).
@@ -1299,6 +1307,15 @@ pub fn sort_regions(regions: &mut [String]) { regions.sort_by_cached_key(|r| (AW
 
 #[cfg(test)]
 mod tests {
+    /// A page that says one thing: its heading, its text, and the way back to the dashboard, or its own way on.
+    #[test]
+    fn a_message_says_its_heading_its_text_and_the_way_on() {
+        let page = message(404, "No such page", "Run `superci dashboard` again.").body_text();
+        assert!(page.contains("<h1>No such page</h1>") && page.contains("Run `superci dashboard` again.") && page.contains(r#"href="/">Back to the dashboard</a>"#) && page.contains("msg-mark"), "{page}");
+        let other = message_with(409, "Other", "a b", "<b>on</b>");
+        assert!(other.status == 409 && other.body_text().contains("<b>on</b>") && !other.body_text().contains("Back to the dashboard"));
+    }
+
     use super::*;
 
     #[test]
