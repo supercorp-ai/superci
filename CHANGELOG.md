@@ -37,6 +37,8 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - GitHub's runners count against a plan's included usage by their price, as GitHub now bills it in dollars: a Windows minute as 1.67 Linux minutes ($0.010 against $0.006) and a macOS minute as 10.33 ($0.062), not the old 2 and 10. Its standard Windows runner has 8 GB in private repositories, as its page says, not 7.
 - superci-host makes one disk at a time: a newer image arriving while a disk was still being made started a second builder VM on the same disk, and the second failed ("already locked").
 
+Thanks to jayjain-splink (github.com/jayjain-splink), who found machines ended under running jobs, machines left idle for hours, and jobs listed twice, and sent what we needed to trace them.
+
 ## 0.25.3 — 2026-12-17
 - On a computer, a big layer's download says how far it is: the Mac app's menu read "layer 1 of 22 (4356 MB)" for the whole of a 4 GB download. It now goes on to "layer 1 of 22, 1280 of 4356 MB".
 - A layer a computer was downloading when its host restarted (an update, or changed settings) is no longer spoiled: the download the old host left running went on writing to the same file as the new one, and the layer failed its digest check ("came as sha256:…"), so no x64 jobs until the next restart. One download writes a layer at a time; the other waits and takes it.
