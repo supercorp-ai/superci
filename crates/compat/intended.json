@@ -11,7 +11,7 @@
     "why": "0.26.0 tells Modal's launcher how many cores to give a job (as many as the CPUs it asks for). A launcher from before 0.26.0 does not read it and keeps giving half (modal · launcher · control plane updated first).",
     "users": "approval: modal-cores"
   },
-  "plane · *GET /status · answer · body.label_rows.owners[*].vendors[*].free": {
+  "plane · *GET /status #* · answer · body.label_rows.owners[*].vendors[*].free": {
     "was": "the plan's included minutes",
     "now": "the plan's included usage",
     "why": "Words the dashboard shows of GitHub's row: GitHub's plans include usage of larger runners, not only minutes.",

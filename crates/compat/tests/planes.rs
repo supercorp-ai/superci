@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 const PLANE_ID: &str = "abc123def456";
 const PLANE_URL: &str = "https://plane.acme.workers.dev";
 const KEY: &str = "dashboard-session-key-1";
+/// The token a move is made with (the dashboard's, given to both control planes).
+const MOVE_TOKEN: &str = "move-token-0123456789abcdef";
 /// The moment both are asked at (fixed: some answers follow the date).
 const NOW_MS: u64 = 1_797_638_400_000; // 2026-12-19
 
@@ -35,8 +37,12 @@ const NOW_MS: u64 = 1_797_638_400_000; // 2026-12-19
 #[derive(Clone, Debug)]
 struct Asked { method: &'static str, path: String, headers: Vec<(String, String)>, body: String }
 
-/// One CI's setup: what its settings say, and the jobs sent to it, each queued, taken by its runner, and ended.
-struct Scenario { name: &'static str, settings: Value, labels: Vec<&'static str>, computers: bool, writes: Vec<Value> }
+/// One CI's setup: what its settings say, and the jobs sent to it, each queued, taken by its runner, and ended (or,
+/// where `custom` says, what happens instead: time passing, machines saying how they started, AWS taking one back, a
+/// job's events late, twice or in another order). `faults`: the clouds that fail (see `answer`); `gitlab`: its jobs
+/// come from GitLab.
+#[derive(Default)]
+struct Scenario { name: &'static str, settings: Value, labels: Vec<&'static str>, computers: bool, writes: Vec<Value>, faults: Vec<&'static str>, custom: Option<Vec<Asked>>, gitlab: bool }
 
 /// The rows and the labels each is tried with: every kind of machine a job may be given.
 fn scenarios() -> Vec<Scenario> {
@@ -44,19 +50,19 @@ fn scenarios() -> Vec<Scenario> {
     let order = |rows: &[&str]| json!({ "version": 1, "routing": { "order": rows.iter().map(|r| json!({ "cloud": r })).collect::<Vec<_>>() }, "launchers": launchers });
     let sizes = vec!["superci", "superci/cpu=2", "superci/cpu=4", "superci/cpu=8/ram=32", "superci/cpu=16", "superci/cpu=1/ram=8", "superci/arch=arm64", "superci/arch=arm64/cpu=8",
         "superci/disk=100", "superci/spot=false", "superci/image=ubuntu24", "superci/nested-virt=true", "superci/scratch=ramdisk", "superci/gpu=t4", "superci/family=m7g/cpu=4"];
-    vec![
-        Scenario { name: "aws", settings: order(&["aws"]), labels: sizes.clone(), computers: false, writes: vec![] },
-        Scenario { name: "aws-on-demand", settings: order(&["aws-on-demand"]), labels: sizes.clone(), computers: false, writes: vec![] },
-        Scenario { name: "cloudflare", settings: order(&["cloudflare"]), labels: sizes.clone(), computers: false, writes: vec![] },
-        Scenario { name: "modal", settings: order(&["modal"]), labels: sizes.clone(), computers: false, writes: vec![] },
-        Scenario { name: "modal-functions", settings: order(&["modal-functions"]), labels: sizes.clone(), computers: false, writes: vec![] },
+    let mut out = vec![
+        Scenario { name: "aws", settings: order(&["aws"]), labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
+        Scenario { name: "aws-on-demand", settings: order(&["aws-on-demand"]), labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
+        Scenario { name: "cloudflare", settings: order(&["cloudflare"]), labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
+        Scenario { name: "modal", settings: order(&["modal"]), labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
+        Scenario { name: "modal-functions", settings: order(&["modal-functions"]), labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
         // (A runner service in the order, for jobs not routed: passed over, said why.)
-        Scenario { name: "github passed over", settings: { let mut o = order(&["github"]); o["routing"]["public_repos"] = json!(["acme/app"]); o }, labels: sizes.clone(), computers: false, writes: vec![] },
-        Scenario { name: "order", settings: order(&["cloudflare", "modal", "aws"]), labels: sizes.clone(), computers: false, writes: vec![] },
+        Scenario { name: "github passed over", settings: { let mut o = order(&["github"]); o["routing"]["public_repos"] = json!(["acme/app"]); o }, labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
+        Scenario { name: "order", settings: order(&["cloudflare", "modal", "aws"]), labels: sizes.clone(), computers: false, writes: vec![], ..Default::default() },
         // (Route jobs, `uses: …/route.yml`: each job they list placed by the order, runner services first; for a
         // private repository and a public one, which GitHub's own runners take free.)
-        Scenario { name: "route", settings: order(&["blacksmith", "github", "cloudflare", "aws"]), labels: vec!["superci/route"], computers: false, writes: vec![] },
-        Scenario { name: "route public", settings: { let mut o = order(&["github", "blacksmith", "cloudflare", "aws"]); o["routing"]["public_repos"] = json!(["acme/app"]); o }, labels: vec!["superci/route"], computers: false, writes: vec![] },
+        Scenario { name: "route", settings: order(&["blacksmith", "github", "cloudflare", "aws"]), labels: vec!["superci/route"], computers: false, writes: vec![], ..Default::default() },
+        Scenario { name: "route public", settings: { let mut o = order(&["github", "blacksmith", "cloudflare", "aws"]); o["routing"]["public_repos"] = json!(["acme/app"]); o }, labels: vec!["superci/route"], computers: false, writes: vec![], ..Default::default() },
         // (Settings written as the dashboard and the CLI write them, a change at a time, then jobs under them.)
         Scenario { name: "settings written", settings: Value::Null, labels: vec!["superci", "superci/cpu=4", "superci/queue=release", "superci/cpu=8/queue=release", "superci/gpu=t4"], computers: false, writes: vec![
             json!([{ "op": "set", "path": ["launchers"], "value": launchers }]),
@@ -70,22 +76,148 @@ fn scenarios() -> Vec<Scenario> {
             // (Refused, as each says why: a change over one made meanwhile, and settings SuperCI does not take.)
             json!([{ "op": "set", "path": ["routing", "order", "aws", "max_jobs"], "value": 9, "from": 3 }]),
             json!([{ "op": "set", "path": ["routing", "order"], "value": "not a list" }]),
-        ] },
-        // (A CI that never set its order: what it was given at first.)
-        Scenario { name: "no settings", settings: Value::Null, labels: vec!["superci", "superci/cpu=4"], computers: false, writes: vec![] },
+        ], ..Default::default() },
+        // (Its other settings, as the dashboard names them: more labels, a name, a default machine, AWS's regions,
+    // Cloudflare's location.)
+    Scenario { name: "named settings", settings: { let mut o = order(&["cloudflare", "modal", "aws"]); o["named"] = json!({ "LABELS": "[\"superci\",\"acmeci\"]", "NAME": "AcmeCI", "MACHINE": "{\"cpu\":4,\"ram\":16}", "AWS_REGIONS": "[\"us-east-1\",\"us-west-2\"]", "CF_LOCATION": "weur" }); o },
+        labels: vec!["superci", "acmeci", "acmeci/cpu=8", "superci/cpu=2", "acmeci/arch=arm64", "acmeci/gpu=t4"], ..Default::default() },
+    // (A CI that never set its order: what it was given at first.)
+        Scenario { name: "no settings", settings: Value::Null, labels: vec!["superci", "superci/cpu=4"], computers: false, writes: vec![], ..Default::default() },
         // (Own computers, each runner's: a Linux one and a Mac that takes macOS and x64 jobs, joined, asking for work.)
         Scenario { name: "computers", settings: json!({ "version": 1, "routing": { "order": [{ "cloud": "linux" }, { "cloud": "mac" }, { "cloud": "cloudflare", "off": true }] }, "launchers": launchers,
             "records": { "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "linux", "account": "computers" }, { "name": "mac", "account": "computers" }] } }),
-            labels: [sizes.clone(), vec!["superci/os=macos", "superci/os=macos/cpu=4", "superci/arch=x64", "superci/arch=arm64/nested-virt=true"]].concat(), computers: true, writes: vec![] },
-    ]
+            labels: [sizes.clone(), vec!["superci/os=macos", "superci/os=macos/cpu=4", "superci/arch=x64", "superci/arch=arm64/nested-virt=true"]].concat(), computers: true, writes: vec![], ..Default::default() },
+    ];
+    // (A cloud that fails: the job goes on down the order, or waits and is tried again, as before.)
+    let few = vec!["superci", "superci/cpu=4", "superci/arch=arm64", "superci/gpu=t4"];
+    for (name, rows, faults) in [("spot short", vec!["aws", "aws-on-demand"], vec!["aws-spot"]), ("aws short", vec!["aws", "cloudflare"], vec!["aws"]), ("aws short only", vec!["aws"], vec!["aws"]),
+        ("cloudflare down", vec!["cloudflare", "modal"], vec!["cloudflare"]), ("modal down", vec!["modal", "aws"], vec!["modal"]), ("modal down only", vec!["modal-functions"], vec!["modal"]),
+        ("github refuses runners", vec!["aws", "cloudflare"], vec!["jit"]), ("github down", vec!["aws"], vec!["github"])] {
+        let labels = few.clone();
+        let mut steps = vec![];
+        for (i, l) in labels.iter().enumerate() { steps.push(webhook("queued", 10 + i as u64, l, None, true)) }
+        steps.extend([alarm(1), alarm(2), alarm(5)]);
+        out.push(Scenario { name, settings: order(&rows), labels, faults, custom: Some(steps), ..Default::default() });
+    }
+    // (Time passing, each minute's alarm: a machine whose runner never comes, a job running past its bound, one whose
+    // machine says how it started and is then taken back by AWS, one cancelled while it waited.)
+    for row in ["aws", "aws-on-demand", "cloudflare", "modal", "modal-functions"] {
+        out.push(Scenario { name: Box::leak(format!("time {row}").into_boxed_str()), settings: order(&[row]), labels: vec!["superci", "superci/cpu=4", "superci/cpu=2", "superci/arch=arm64"], custom: Some(time_steps()), ..Default::default() });
+    }
+    // (GitHub slow to hand jobs out: runners online and waiting, jobs still queued there.)
+    out.push(Scenario { name: "time github slow", settings: order(&["aws"]), labels: vec!["superci", "superci/cpu=4", "superci/cpu=2", "superci/arch=arm64"], faults: vec!["slow handout"], custom: Some(time_steps()), ..Default::default() });
+    out.push(Scenario { name: "time computers", settings: json!({ "version": 1, "routing": { "order": [{ "cloud": "linux" }] }, "launchers": launchers, "records": { "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "linux", "account": "computers" }] } }),
+        labels: vec!["superci", "superci/cpu=4", "superci/cpu=2", "superci/arch=arm64"], computers: true, custom: Some(time_computers_steps()), ..Default::default() });
+    // (A job's events as GitHub may send them: late, twice, crossed between runners, for labels not ours.)
+    out.push(Scenario { name: "events", settings: order(&["aws"]), labels: vec!["superci", "superci/cpu=4", "superci/cpu=8", "superci/cpu=2", "superci/arch=arm64", "ubuntu-latest", "superci/cpu=16", "superci/disk=200"], custom: Some(event_steps()), ..Default::default() });
+    // (GitLab's jobs, by its webhook: tagged for SuperCI, each given its own runner; never on Modal, which runs no Docker.)
+    out.push(Scenario { name: "gitlab", settings: { let mut o = order(&["cloudflare", "aws"]); o["gitlab"] = json!(true); o }, labels: few.clone(), gitlab: true, ..Default::default() });
+    out.push(Scenario { name: "gitlab running", settings: { let mut o = order(&["aws"]); o["gitlab"] = json!(true); o }, labels: few.clone(), gitlab: true, custom: Some((0..few.len() as u64).flat_map(|i| [gitlab_event("pending", 10 + i, None), gitlab_event("running", 10 + i, Some(500 + i))]).chain([alarm(1)]).collect()), ..Default::default() });
+    out.push(Scenario { name: "gitlab passes over modal", settings: { let mut o = order(&["modal"]); o["gitlab"] = json!(true); o }, labels: few.clone(), gitlab: true, ..Default::default() });
+    // (Every kind of label, sizes crossed with each other, and ones SuperCI refuses, on several rows.)
+    out.push(Scenario { name: "every label", settings: order(&["cloudflare", "modal", "aws"]), labels: every_label(), ..Default::default() });
+    out.push(Scenario { name: "every label aws", settings: order(&["aws"]), labels: every_label(), ..Default::default() });
+    out
 }
 
-fn webhook(action: &str, job: u64, label: &str, runner: Option<&str>, private: bool) -> Asked {
-    let body = json!({ "action": action, "workflow_job": { "id": job, "run_id": 3, "labels": [label], "runner_name": runner, "workflow_name": "CI", "name": "test" },
+/// Labels crossed: CPUs, memory, architecture, disk, spot, an image, a GPU; a sample of every crossing (each seventh),
+/// and labels SuperCI refuses or does not know.
+fn every_label() -> Vec<&'static str> {
+    let mut out = vec![];
+    let mut n = 0;
+    for cpu in ["", "cpu=1", "cpu=2", "cpu=4", "cpu=8", "cpu=16", "cpu=32", "cpu=64"] { for ram in ["", "ram=4", "ram=16", "ram=64", "ram=256"] { for arch in ["", "arch=arm64", "arch=x64"] { for more in ["", "disk=40", "disk=500", "spot=false", "image=ubuntu24", "gpu=t4", "gpu=a10g", "scratch=ramdisk", "nested-virt=true"] {
+        n += 1;
+        if n % 7 != 0 { continue }
+        let parts: Vec<&str> = [cpu, ram, arch, more].into_iter().filter(|p| !p.is_empty()).collect();
+        out.push(&*Box::leak(if parts.is_empty() { "superci".to_string() } else { format!("superci/{}", parts.join("/")) }.into_boxed_str()));
+    } } } }
+    out.extend(["superci/cpu=0", "superci/cpu=three", "superci/cpu=3", "superci/ram=0", "superci/what=1", "superci/gpu=h100", "superci/gpu=nope", "superci/os=windows", "superci/os=macos", "superci/disk=99999", "superci/cpu=4/cpu=8", "superci/", "superci//cpu=4", "SuperCI/CPU=4", "superci/family=c7i", "superci/family=nothing", "superci/queue=none", "superci/image=ubuntu22", "superci/image=docker.io/library/ubuntu:24.04"]);
+    out
+}
+
+/// The plane's minute alarm, `minutes` after the step before.
+fn alarm(minutes: u64) -> Asked { Asked { method: "ALARM", path: format!("+{minutes} min"), headers: vec![], body: minutes.to_string() } }
+
+/// The runner's name for job `job`, as SuperCI names it.
+fn runner_of(job: u64) -> String { format!("superci-{PLANE_ID}-{job}") }
+
+/// A machine telling its job's control plane how its start went, or that AWS is taking it back (`what`: hello,
+/// interrupted), with the job's link as kept.
+fn machine_says(what: &str, job: u64, query: &str) -> Asked {
+    let token = if what == "hello" { "hello" } else { "notice" };
+    Asked { method: "POST", path: format!("/{what}?runner={}&t={{store:job:{job}.{token}}}{query}", runner_of(job)), headers: vec![], body: String::new() }
+}
+
+/// Time passing for jobs on a row: see the scenario.
+fn time_steps() -> Vec<Asked> {
+    let l = ["superci", "superci/cpu=4", "superci/cpu=2", "superci/arch=arm64"];
+    let mut s = vec![];
+    for (i, label) in l.iter().enumerate() { s.push(webhook("queued", 10 + i as u64, label, None, true)) }
+    // (Job 11 runs on; 12's machine says how it started, runs, and AWS takes it back; 13 is cancelled while it waits.)
+    s.push(machine_says("hello", 12, &format!("&script={}&boot=12.5&ready={}&listening={}&gh=3", NOW_MS + 20_000, NOW_MS + 30_000, NOW_MS + 31_000)));
+    s.extend([webhook("in_progress", 11, l[1], Some(&runner_of(11)), true), webhook("in_progress", 12, l[2], Some(&runner_of(12)), true)]);
+    s.push(alarm(1));
+    s.push(webhook("completed", 13, l[3], None, true));
+    s.extend([alarm(2), machine_says("interrupted", 12, ""), alarm(1), webhook("completed", 12, l[2], Some(&runner_of(12)), true)]);
+    // (Ten minutes on, the machine whose runner never came; an hour; past the job bound; a day; two.)
+    for m in [8, 3, 50, 120, 240, 60, 600, 1440, 1440] { s.push(alarm(m)) }
+    s
+}
+
+/// Time passing for own computers: jobs given out, a computer silent, then back, a job never started.
+fn time_computers_steps() -> Vec<Asked> {
+    let l = ["superci", "superci/cpu=4", "superci/cpu=2", "superci/arch=arm64"];
+    let mut s = join(1, "linux", "x64");
+    s.push(hello(1, &[]));
+    for (i, label) in l.iter().enumerate() { s.push(webhook("queued", 10 + i as u64, label, None, true)) }
+    s.push(hello(1, &[]));
+    s.push(webhook("in_progress", 10, l[0], Some(&runner_of(10)), true));
+    s.extend([alarm(1), hello(1, &[]), alarm(3), alarm(10), hello(1, &[]), alarm(60), hello(1, &[]), webhook("completed", 10, l[0], Some(&runner_of(10)), true), alarm(400), hello(1, &[]), alarm(1440)]);
+    s
+}
+
+/// A job's events as GitHub may send them.
+fn event_steps() -> Vec<Asked> {
+    let l = ["superci", "superci/cpu=4", "superci/cpu=8", "superci/cpu=2", "superci/arch=arm64", "ubuntu-latest", "superci/cpu=16", "superci/disk=200"];
+    let mut s = vec![];
+    // (10: cancelled before its queued event arrives.)
+    s.extend([webhook("completed", 10, l[0], None, true), webhook("queued", 10, l[0], None, true)]);
+    // (11: queued twice, redelivered.)
+    s.extend([webhook("queued", 11, l[1], None, true), webhook("queued", 11, l[1], None, true)]);
+    // (12 and 13: each taken by the other's runner.)
+    s.extend([webhook("queued", 12, l[2], None, true), webhook("queued", 13, l[3], None, true), webhook("in_progress", 12, l[2], Some(&runner_of(13)), true), webhook("in_progress", 13, l[3], Some(&runner_of(12)), true)]);
+    // (14: several labels, SuperCI's among them; 15: not SuperCI's; 16: taken by GitHub's own runner; 17: completed
+    // before in progress.)
+    s.push(webhook_labels("queued", 14, &["self-hosted", "linux", l[4]], None, true));
+    s.push(webhook("queued", 15, l[5], None, true));
+    s.extend([webhook("queued", 16, l[6], None, true), webhook("in_progress", 16, l[6], Some("GitHub Actions 1000000016"), true)]);
+    s.extend([webhook("queued", 17, l[7], None, true), webhook("completed", 17, l[7], Some(&runner_of(17)), true), webhook("in_progress", 17, l[7], Some(&runner_of(17)), true)]);
+    s.push(alarm(1));
+    for (job, label) in [(11, l[1]), (12, l[2]), (13, l[3])] { s.push(webhook("in_progress", job, label, Some(&runner_of(job)), true)); s.push(webhook("completed", job, label, Some(&runner_of(job)), true)) }
+    s.push(webhook_labels("completed", 14, &["self-hosted", "linux", l[4]], Some(&runner_of(14)), true));
+    s.extend([webhook("completed", 16, l[6], Some("GitHub Actions 1000000016"), true), alarm(15)]);
+    s
+}
+
+fn webhook(action: &str, job: u64, label: &str, runner: Option<&str>, private: bool) -> Asked { webhook_labels(action, job, &[label], runner, private) }
+
+fn webhook_labels(action: &str, job: u64, labels: &[&str], runner: Option<&str>, private: bool) -> Asked {
+    let body = json!({ "action": action, "workflow_job": { "id": job, "run_id": 3, "labels": labels, "runner_name": runner, "workflow_name": "CI", "name": "test", "conclusion": if action == "completed" { json!("success") } else { Value::Null } },
         "repository": { "full_name": "acme/app", "private": private }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", superci_core::crypto::hex(&superci_core::crypto::hmac_sha256(b"whsec", body.as_bytes())));
     Asked { method: "POST", path: "/webhook".into(), headers: vec![("x-github-event".into(), "workflow_job".into()), ("x-hub-signature-256".into(), sig)], body }
 }
+
+/// GitLab's job event (`pending`, `running`, `success`, …), as its project webhook sends it; a running job's runner is
+/// the one made for it (GitLab's ids, 500 on, in the order they were made).
+fn gitlab_event(status: &str, job: u64, runner: Option<u64>) -> Asked {
+    let body = json!({ "object_kind": "build", "build_id": job, "build_status": status, "project_id": 7, "project": { "id": 7, "path_with_namespace": "acme/app", "default_branch": "main" },
+        "pipeline_id": 5, "build_name": "test", "build_stage": "test", "ref": "main", "tag": false, "runner": runner.map(|r| json!({ "id": r })) }).to_string();
+    Asked { method: "POST", path: "/gitlab/webhook".into(), headers: vec![("x-gitlab-token".into(), GITLAB_SECRET.into())], body }
+}
+
+const GITLAB: &str = "https://gitlab.acme.dev";
+const GITLAB_SECRET: &str = "gitlab-hook-secret-0123456789";
 
 fn post(path: &str, key: Option<&str>, body: Value) -> Asked {
     Asked { method: "POST", path: path.into(), headers: key.map(|k| vec![("authorization".into(), format!("Bearer {k}"))]).unwrap_or_default(), body: body.to_string() }
@@ -112,6 +244,30 @@ fn get(path: &str) -> Asked { Asked { method: "GET", path: path.into(), headers:
 fn answer(method: &str, url: &str, body: &str, launches: usize) -> (u16, &'static str, String) {
     let j = |v: Value| (201, "application/json", v.to_string());
     let x = |s: &str| (200, "text/xml", s.to_string());
+    // (The clouds a scenario has fail, each as it does: AWS has no machine, a launcher is down, GitHub refuses.)
+    let fails = |f: &str| SCENE.with(|s| s.borrow().0.contains(&f.to_string()));
+    let aws_short = (500, "text/xml", "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code><Message>We currently do not have sufficient capacity in the Availability Zone you requested.</Message></Error></Errors></Response>".to_string());
+    if body.contains("Action=RunInstances") && (fails("aws") || fails("aws-spot") && body.contains("MarketType=spot")) { return aws_short }
+    if body.contains("Action=CreateFleet") && (fails("aws") || fails("aws-spot")) { return aws_short }
+    if url.ends_with("/launch") && url.contains("workers.dev") && fails("cloudflare") { return (503, "text/plain", "Service Unavailable".into()) }
+    if url.ends_with("/launch") && url.contains("modal.run") && fails("modal") { return (500, "text/plain", "Internal Server Error".into()) }
+    if url.ends_with("/generate-jitconfig") && fails("jit") { return (422, "application/json", json!({ "message": "Validation Failed" }).to_string()) }
+    if url.starts_with("https://api.github.com/") && fails("github") { return (503, "application/json", json!({ "message": "Service Unavailable" }).to_string()) }
+    // (GitLab: its job as tagged, a runner made for it, the rest as GitLab answers.)
+    if let Some(p) = url.strip_prefix(GITLAB).and_then(|p| p.strip_prefix("/api/v4")) {
+        let p = p.split('?').next().unwrap_or(p);
+        if let Some(job) = p.strip_prefix("/projects/7/jobs/").and_then(|j| j.parse::<usize>().ok()) {
+            let tags = SCENE.with(|s| s.borrow().1.get(job.wrapping_sub(10)).cloned().map(|l| vec![l]).unwrap_or_default());
+            return (200, "application/json", json!({ "id": job, "status": "pending", "tag_list": tags, "ref": "main", "tag": false, "pipeline": { "id": 5, "source": "push", "sha": "abc123" }, "name": "test", "stage": "test" }).to_string())
+        }
+        if p == "/user/runners" { return j(json!({ "id": 500 + SCENE.with(|s| s.borrow().2), "token": "glrt-runnertoken0123456789" })) }
+        if p.starts_with("/runners/") && method == "DELETE" { return (204, "application/json", String::new()) }
+        if p.starts_with("/runners/") && p.ends_with("/jobs") { return (200, "application/json", "[]".into()) }
+        if p.starts_with("/runners/") { return (200, "application/json", "{}".into()) }
+        if p == "/projects/7/jobs" { return (200, "application/json", "[]".into()) }
+        if p == "/personal_access_tokens/self" { return (200, "application/json", json!({ "active": true, "scopes": ["api"], "expires_at": "2027-06-01" }).to_string()) }
+        if p.ends_with("/cancel") || p.ends_with("/retry") { return j(json!({})) }
+    }
     // (A route job's runner, as GitHub has one: its registration, the latest runner, the job handed over, then the
     // rest of its exchange as Test's route had it.)
     let path = url.split('?').next().unwrap_or(url);
@@ -130,6 +286,10 @@ fn answer(method: &str, url: &str, body: &str, launches: usize) -> (u16, &'stati
     if path.contains("/settings/billing/usage") { return (200, "application/json", json!({ "usageItems": [] }).to_string()) }
     if path == "https://api.github.com/orgs/acme/repos" { return (200, "application/json", "[]".into()) }
     if method == "DELETE" && path.contains("/actions/runners/") { return (204, "application/json", String::new()) }
+    // (A runner's state: gone, unless GitHub is slow to hand jobs out, when it is online and waits for its job.)
+    if method == "GET" && path.starts_with("https://api.github.com/orgs/acme/actions/runners/") {
+        return if fails("slow handout") { (200, "application/json", json!({ "status": "online", "busy": false }).to_string()) } else { (404, "application/json", json!({ "message": "Not Found" }).to_string()) }
+    }
     if url.ends_with("/app/installations") { return (200, "application/json", json!([{ "id": 42, "account": { "login": "acme" }, "repository_selection": "all" }]).to_string()) }
     if url.ends_with("/app/installations/42/access_tokens") { return j(json!({ "token": "ghs_test" })) }
     if url.ends_with("/actions/runners/generate-jitconfig") { return j(json!({ "encoded_jit_config": "JITCONFIG", "runner": { "id": 100 + launches } })) }
@@ -150,6 +310,14 @@ fn answer(method: &str, url: &str, body: &str, launches: usize) -> (u16, &'stati
     }
     (404, "text/plain", format!("unexpected {method} {url}"))
 }
+
+thread_local! {
+    /// The scenario being run, for the clouds' answers: what fails, its labels (GitLab tags a job by them), and how
+    /// many runners GitLab has made.
+    static SCENE: std::cell::RefCell<(Vec<String>, Vec<String>, usize)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), 0)) };
+}
+
+fn scene(s: &Scenario) { SCENE.with(|c| *c.borrow_mut() = (s.faults.iter().map(|f| f.to_string()).collect(), s.labels.iter().map(|l| l.to_string()).collect(), 0)) }
 
 /// The jobs a route job lists (its `jobs` input): one for each label it routes.
 const ROUTED: &[&str] = &["superci", "superci/cpu=2", "superci/cpu=4", "superci/cpu=8", "superci/cpu=16", "superci/arch=arm64", "superci/cpu=4/arch=arm64", "superci/os=windows",
@@ -192,7 +360,19 @@ fn pem() -> String {
 
 /// What one version did in one scenario: its calls out, its answers, what it kept.
 #[derive(Default, Debug)]
-struct Seen { calls: Vec<Value>, answers: Vec<(String, Value)>, store: BTreeMap<String, String> }
+struct Seen { calls: Vec<Value>, answers: Vec<(String, Value)>, store: BTreeMap<String, String>, at: u64 }
+
+/// `t` with each `{store:KEY.FIELD}` said as that record's field (a machine's link to its job, as it was given it).
+fn from_store(t: &str, store: &BTreeMap<String, String>) -> String {
+    let mut out = t.to_string();
+    while let Some(a) = out.find("{store:") {
+        let Some(b) = out[a..].find('}') else { break };
+        let (key, field) = out[a + 7..a + b].rsplit_once('.').unwrap();
+        let v = store.get(key).and_then(|v| serde_json::from_str::<Value>(v).ok()).and_then(|v| v[field].as_str().map(str::to_string)).unwrap_or_default();
+        out.replace_range(a..a + b + 1, &v);
+    }
+    out
+}
 
 /// The fakes and a scenario's run, for one version's core (`$core`), in a module of their own (`$m`).
 macro_rules! world {
@@ -221,43 +401,66 @@ macro_rules! world {
                 async fn send(&self, r: Request) -> io::Result<Response> {
                     let body = String::from_utf8_lossy(&r.body).to_string();
                     let launches = self.0.borrow().iter().filter(|c| c.1.ends_with("generate-jitconfig")).count();
+                    SCENE.with(|s| s.borrow_mut().2 = self.0.borrow().iter().filter(|c| c.1.ends_with("/user/runners")).count());
                     self.0.borrow_mut().push((r.method.clone(), r.url.clone(), body.clone()));
                     let (status, kind, said) = answer(&r.method, &r.url, &body, launches);
                     Ok(Response::new(status, kind, said))
                 }
             }
 
-            pub struct At;
-            impl Clock for At { fn now_ms(&self) -> u64 { NOW_MS } }
+            pub struct At(pub std::cell::Cell<u64>);
+            impl Clock for At { fn now_ms(&self) -> u64 { self.0.get() } }
             pub struct Never;
             #[async_trait::async_trait(?Send)]
             impl Timer for Never { async fn wake_in(&self, _: u64) -> io::Result<()> { Ok(()) } async fn pause(&self, _: u64) {} }
 
-            /// Its configuration, with `settings`' routing and launchers as its cloud keeps them (parsed by this version).
+            /// Its configuration as a control plane reads it: the settings the dashboard keeps in its cloud, by name
+            /// (`named`), read by this version; the records as kept.
             fn config(settings: &Value) -> Config {
                 let mut c = Config::new(PLANE_ID.into());
-                if !settings.is_null() {
-                    c.routing = serde_json::from_value(settings["routing"].clone()).expect("routing");
-                    c.launchers = serde_json::from_value(settings["launchers"].clone()).expect("launchers");
-                    if !settings["records"].is_null() { c.records = serde_json::from_value(settings["records"].clone()).expect("records") }
-                }
-                c.app = Some($core::github::App { id: 99, slug: "superci-acme".into(), pem: pem(), webhook_secret: "whsec".into(), owner: "acme".into(), owner_is_org: true, host: None });
+                let all: Vec<(String, String)> = super::named_settings(settings).into_iter().collect();
+                c.read_settings(&all);
+                if !settings["records"].is_null() { c.records = serde_json::from_value(settings["records"].clone()).expect("records") }
+                // (Each named setting read: one this version cannot read is dropped by it, unsaid; here it fails.)
+                assert!(c.app.is_some() && settings["routing"].is_null() == (c.routing == Default::default()) && c.launchers.len() == settings["launchers"].as_array().map_or(0, Vec::len) && c.gitlab.is_some() == (settings["gitlab"] == true),
+                    "{}: the settings as kept are not all read", stringify!($core));
                 c.aws_own = Some(("123456789012".into(), "us-east-1".into()));
                 c.aws_own_creds = Some($core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX });
-                c.device_keys = vec![(u64::MAX, KEY.into())];
                 c
             }
 
+            /// What this version's settings types make of what a control plane exported (the dashboard reads them so,
+            /// and writes them to the control plane it moves to): each read, and said again.
+            pub fn reads_export(exported: &Value) -> Result<Value, String> {
+                let routing: $core::plane::Routing = serde_json::from_value(exported["routing"].clone()).map_err(|e| format!("routing: {e}"))?;
+                let machine: $core::spec::Spec = serde_json::from_value(exported["machine"].clone()).map_err(|e| format!("machine: {e}"))?;
+                let app: Option<$core::github::App> = serde_json::from_value(exported["app"].clone()).map_err(|e| format!("app: {e}"))?;
+                let gitlab: Option<$core::gitlab::GitLab> = serde_json::from_value(exported["gitlab"].clone()).map_err(|e| format!("gitlab: {e}"))?;
+                Ok(json!({ "routing": routing, "machine": machine, "app": app, "gitlab": gitlab }))
+            }
+
             /// `steps` sent to this version's plane over `store`, in order: what it did.
-            pub fn run(settings: &Value, store: BTreeMap<String, String>, steps: &[Asked]) -> Seen {
-                let (store, clouds, cache, config) = (Mem(RefCell::new(store)), Clouds::default(), Cache::default(), config(settings));
-                let plane = ControlPlane { store: &store, http: &clouds, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            pub fn run(settings: &Value, store: BTreeMap<String, String>, steps: &[Asked]) -> Seen { run_at(NOW_MS, settings, store, steps) }
+
+            /// As `run`, from the moment `at`.
+            pub fn run_at(at: u64, settings: &Value, store: BTreeMap<String, String>, steps: &[Asked]) -> Seen {
+                let (store, clouds, cache, config, clock) = (Mem(RefCell::new(store)), Clouds::default(), Cache::default(), config(settings), At(std::cell::Cell::new(at)));
+                let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &Never, config: &config, cache: &cache, containers: None };
                 let mut seen = Seen::default();
                 // (What earlier answers said, for later steps: `{code}`, `{device}`, and each computer's `{key1}`, `{key2}`.)
                 let mut vars: Vec<(String, String)> = vec![];
                 for s in steps {
-                    let fill = |t: &str| vars.iter().fold(t.to_string(), |t, (k, v)| t.replace(&format!("{{{k}}}"), v));
-                    let mut r = Request::new(s.method, &format!("{PLANE_URL}{}", s.path));
+                    // (Time passing: the alarm each minute brings, as many minutes on.)
+                    if s.method == "ALARM" {
+                        let before = clouds.0.borrow().len();
+                        clock.0.set(clock.0.get() + s.body.parse::<u64>().unwrap() * 60_000);
+                        let done = futures::executor::block_on(plane.alarm());
+                        seen.answers.push((format!("ALARM {}", s.path), json!({ "ok": done.is_ok(), "error": done.err().map(|e| e.to_string()) })));
+                        for (method, url, body) in clouds.0.borrow()[before..].iter() { seen.calls.push(call(method, url, body)) }
+                        continue
+                    }
+                    let fill = |t: &str| super::from_store(&vars.iter().fold(t.to_string(), |t, (k, v)| t.replace(&format!("{{{k}}}"), v)), &store.0.borrow());
+                    let mut r = Request::new(s.method, &format!("{PLANE_URL}{}", fill(&s.path)));
                     for (k, v) in &s.headers { r = r.with_header(k, &fill(v)) }
                     let r = r.with_body(fill(&s.body));
                     let before = clouds.0.borrow().len();
@@ -269,6 +472,7 @@ macro_rules! world {
                     for (method, url, body) in clouds.0.borrow()[before..].iter() { seen.calls.push(call(method, url, body)) }
                 }
                 seen.store = store.0.into_inner();
+                seen.at = clock.0.get();
                 seen
             }
         }
@@ -277,6 +481,20 @@ macro_rules! world {
 
 world!(was, released);
 world!(now, superci_core);
+
+/// The settings a dashboard keeps in a control plane's cloud, by name, as it writes them (a scenario's `routing`,
+/// `launchers`, `gitlab`, and its `named` ones as they are): the GitHub App, a dashboard session's key, a move token.
+fn named_settings(settings: &Value) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    all.insert("GITHUB_APP".into(), json!({ "id": 99, "slug": "superci-acme", "pem": pem(), "webhook_secret": "whsec", "owner": "acme", "owner_is_org": true }).to_string());
+    all.insert("DEVICE_KEY_4102444800_a1b2c3".into(), KEY.into());
+    all.insert("MOVE_TOKEN".into(), MOVE_TOKEN.into());
+    if !settings["routing"].is_null() { all.insert("ROUTING".into(), settings["routing"].to_string()); }
+    if !settings["launchers"].is_null() { all.insert("LAUNCHERS".into(), settings["launchers"].to_string()); }
+    if settings["gitlab"] == true { all.insert("GITLAB".into(), json!({ "url": GITLAB, "token": "glpat-token0123456789", "hook_secret": GITLAB_SECRET }).to_string()); }
+    for (k, v) in settings["named"].as_object().into_iter().flatten() { all.insert(k.clone(), v.as_str().map_or(v.to_string(), str::to_string)); }
+    all
+}
 
 /// A call out, as comparable: a form's fields by name (AWS), its boot script decoded; a JSON body as JSON.
 fn call(method: &str, url: &str, body: &str) -> Value {
@@ -292,6 +510,15 @@ fn call(method: &str, url: &str, body: &str) -> Value {
 
 /// The steps of a scenario: each label's job queued, then taken by its runner and ended; then each page read.
 fn steps(s: &Scenario) -> Vec<Asked> {
+    if let Some(custom) = &s.custom { return [custom.clone(), read_steps(s)].concat() }
+    if s.gitlab {
+        let mut out = vec![];
+        for i in 0..s.labels.len() as u64 { out.extend([gitlab_event("pending", 10 + i, None), gitlab_event("pending", 10 + i, None), gitlab_event("running", 10 + i, Some(500 + i)), gitlab_event("success", 10 + i, Some(500 + i))]) }
+        out.extend([alarm(1), alarm(10)]);
+        out.extend(reads(0));
+        out.extend((0..s.labels.len()).map(|i| get(&format!("/job?id={}&gl=", 10 + i))));
+        return out
+    }
     let mut out: Vec<Asked> = s.writes.iter().map(|w| post("/settings", Some(KEY), json!({ "changes": w }))).collect();
     if s.computers {
         for (n, (os, arch)) in [("linux", "x64"), ("macos", "arm64")].iter().enumerate() { out.extend(join(n + 1, os, arch)) }
@@ -324,6 +551,19 @@ fn reads(jobs: usize) -> Vec<Asked> {
 }
 
 fn first_store(_: &Scenario) -> BTreeMap<String, String> { BTreeMap::new() }
+
+/// The pages read after a scenario's jobs (its GitLab jobs by their own ids).
+fn read_steps(s: &Scenario) -> Vec<Asked> {
+    if !s.gitlab { return reads(s.labels.len()) }
+    let mut r = reads(0);
+    r.extend((0..s.labels.len()).map(|i| get(&format!("/job?id={}&gl=", 10 + i))));
+    r
+}
+
+/// Whether a scenario's faults keep `row` from taking any job (it is then not asked to).
+fn faulted(s: &Scenario, row: &str) -> bool {
+    s.faults.iter().any(|f| match *f { "slow handout" => false, "aws" => row.starts_with("aws"), "aws-spot" => row == "aws", "modal" => row.starts_with("modal"), "cloudflare" => row == "cloudflare", _ => true })
+}
 
 /// A value as `intended.json` lists it: whole, or a long text by its fingerprint.
 fn listed(v: &Value) -> Value {
@@ -416,7 +656,12 @@ fn named(scenario: &str, steps: &[Asked], seen: &Seen) -> BTreeMap<String, Value
     let mut out = BTreeMap::new();
     let mut put = |key: String, v: Value| leaves(&format!("plane · {scenario} · {key}"), &v, &mut out);
     for (i, (step, answer)) in seen.answers.iter().enumerate() {
-        let what = steps.get(i).map(|s| if s.path.starts_with("/hosts/") || s.path == "/settings" { format!("{} {} #{i}", s.method, s.path) } else if s.path == "/webhook" { let b: Value = serde_json::from_str(&s.body).unwrap(); format!("{} {}", b["workflow_job"]["labels"][0].as_str().unwrap_or_default(), b["action"].as_str().unwrap_or_default()) } else { step.clone() }).unwrap_or_default();
+        let what = steps.get(i).map(|s| if s.path == "/webhook" {
+            let b: Value = serde_json::from_str(&s.body).unwrap();
+            let labels: Vec<&str> = b["workflow_job"]["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            format!("{} {} job {} #{i}", labels.join(","), b["action"].as_str().unwrap_or_default(), b["workflow_job"]["id"])
+        } else if s.path == "/gitlab/webhook" { let b: Value = serde_json::from_str(&s.body).unwrap(); format!("gitlab {} job {} #{i}", b["build_status"].as_str().unwrap_or_default(), b["build_id"]) }
+        else { format!("{} #{i}", step.split('?').next().unwrap_or(step)) }).unwrap_or_default();
         put(format!("{what} · answer"), steady(answer));
     }
     // (Calls by where they went, in order there: a step's calls may come in another order and mean the same.)
@@ -441,6 +686,8 @@ fn kept(store: &BTreeMap<String, String>) -> Vec<(String, Value)> {
     let mut plain = vec![];
     let mut by_kind: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (k, v) in store {
+        // (A queue's spend each day: money, left out as prices are.)
+        if k.starts_with("qday:") { continue }
         let (key, v) = (steady_text(k), steady(&serde_json::from_str::<Value>(v).unwrap_or(Value::String(v.clone()))));
         // (A change's record, a cache's and a move's are named at random always.)
         let random = key.contains("<random>") || ["change:", "cachem:", "moved:"].iter().any(|k| key.starts_with(k));
@@ -519,34 +766,90 @@ fn each_row_is_asked_answered_and_kept_as_the_last_release_did_and_each_reads_wh
     let intended = intended();
     let (mut problems, mut used) = (vec![], std::collections::BTreeSet::new());
     for s in scenarios() {
-        let (all, read) = (steps(&s), reads(s.labels.len()));
+        scene(&s);
+        let (all, read) = (steps(&s), read_steps(&s));
         let (w, n) = (was::run(&s.settings, first_store(&s), &all), now::run(&s.settings, first_store(&s), &all));
+        // (Each did what the scenario is for: the same steps answered, and no step failing in either.)
+        for (seen, which) in [(&w, "the last release"), (&n, "this one")] {
+            for (step, a) in &seen.answers { if a["status"].as_u64().is_some_and(|c| c >= 500) || a["ok"] == false { problems.push(format!("plane · {} · {step}: {which} failed: {a}", s.name)) } }
+        }
         // (A row given no job tries nothing: the same in both, and so no proof.)
         for (seen, which) in [(&w, "the last release"), (&n, "this one")].into_iter().filter(|_| s.name.starts_with("route")) {
             let r: Value = seen.store.get("route:10").and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
             assert!(r["state"] == "routed" && r["routes"].as_array().is_some_and(|a| a.len() == ROUTED.len()), "{}: {which}'s route did not route each job: {r}", s.name);
         }
-        for row in rows_of(&s).into_iter().filter(|_| !s.name.starts_with("route") && s.name != "github passed over") {
+        for row in rows_of(&s).into_iter().filter(|r| !s.name.starts_with("route") && !s.name.contains("passe") && !faulted(&s, r)) {
             let took = |seen: &Seen| seen.store.iter().filter(|(k, _)| k.starts_with("job:")).filter(|(_, v)| serde_json::from_str::<Value>(v).is_ok_and(|j| j["cloud"] == row || row == "aws-on-demand" && j["cloud"] == "aws" && j["on_demand"] == true)).count();
             assert!(took(&w) > 0 && took(&n) > 0, "{}: the row {row} took no job ({} in the last release, {} in this one)", s.name, took(&w), took(&n));
         }
         problems.extend(unlisted(&named(s.name, &all, &w), &named(s.name, &all, &n), &intended, &mut used));
         // (An update: this one reads the last release's store as the last release read it.)
-        let (old_by_old, old_by_new) = (was::run(&s.settings, w.store.clone(), &read), now::run(&s.settings, w.store.clone(), &read));
+        let (old_by_old, old_by_new) = (was::run_at(w.at, &s.settings, w.store.clone(), &read), now::run_at(w.at, &s.settings, w.store.clone(), &read));
         let only_answers = |seen: Seen| Seen { calls: vec![], store: BTreeMap::new(), ..seen };
         let update = format!("{} · update", s.name);
         problems.extend(unlisted(&named(&update, &read, &only_answers(old_by_old)), &named(&update, &read, &only_answers(old_by_new)), &intended, &mut used));
         // (A rollback, or a newer CLI beside a control plane not updated: the last release reads this one's store as
         // it reads its own, and fails on none of it.)
-        let (own, new_by_old) = (was::run(&s.settings, w.store.clone(), &read), was::run(&s.settings, n.store.clone(), &read));
+        let (own, new_by_old) = (was::run_at(w.at, &s.settings, w.store.clone(), &read), was::run_at(n.at, &s.settings, n.store.clone(), &read));
         for (step, a) in &new_by_old.answers {
             if a["status"].as_u64().unwrap_or(500) >= 500 { problems.push(format!("plane · {} · rollback · {step}: the last release fails on what this one kept: {a}", s.name)) }
         }
         let rollback = format!("{} · rollback", s.name);
         problems.extend(unlisted(&named(&rollback, &read, &only_answers(own)), &named(&rollback, &read, &only_answers(new_by_old)), &intended, &mut used));
+        problems.extend(moved(&s, &w, &n, &intended, &mut used));
     }
     for k in intended.keys().filter(|k| k.starts_with("plane · ") && !used.contains(*k)) { problems.push(format!("{k}: listed in intended.json, but nothing differs so")) }
     assert!(problems.is_empty(), "{} differences from the last release's control plane that intended.json does not say are meant (each: was, now; list it with why and users, or fix it):\n{}", problems.len(), problems.join("\n"));
+}
+
+/// A CI moved to another cloud while the versions differ (the dashboard exports one control plane and imports into
+/// another, `superci plane move`): what each exports is the same; each version's settings types read the other's
+/// export; what one imports from either reads as the same, and neither fails on the other's.
+fn moved(s: &Scenario, w: &Seen, n: &Seen, intended: &BTreeMap<String, Value>, used: &mut std::collections::BTreeSet<String>) -> Vec<String> {
+    let mut problems = vec![];
+    let token = vec![("x-move-token".to_string(), MOVE_TOKEN.to_string()), ("authorization".to_string(), format!("Bearer {KEY}"))];
+    let export = [Asked { method: "POST", path: "/move/export".into(), headers: token.clone(), body: "{}".into() }];
+    let (ew, en) = (was::run_at(w.at, &s.settings, w.store.clone(), &export), now::run_at(n.at, &s.settings, n.store.clone(), &export));
+    let body = |seen: &Seen| -> Value {
+        let a = &seen.answers[0].1;
+        assert_eq!(a["status"], 200, "{}: export: {a}", s.name);
+        let mut b = a["body"].clone();
+        // (Its records as what they say, each by its key: a record's added field is no difference.)
+        let state: serde_json::Map<String, Value> = b["state"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.to_string(), serde_json::from_str(p[1].as_str()?).unwrap_or(p[1].clone())))).collect();
+        b["state"] = Value::Object(state);
+        b
+    };
+    let (bw, bn) = (body(&ew), body(&en));
+    let as_seen = |b: &Value, store: &BTreeMap<String, String>| Seen { answers: vec![("POST /move/export".into(), b.clone())], store: store.clone(), ..Default::default() };
+    let key = format!("{} · moved", s.name);
+    problems.extend(unlisted(&named(&key, &export, &as_seen(&bw, &w.store)), &named(&key, &export, &as_seen(&bn, &n.store)), intended, used));
+    // (The settings, read by each version's types: the dashboard of either may move a control plane of either.)
+    for (reader, got_w, got_n) in [("the last release", was::reads_export(&bw), was::reads_export(&bn)), ("this one", now::reads_export(&bw), now::reads_export(&bn))] {
+        match (got_w, got_n) {
+            (Ok(a), Ok(b)) => {
+                let (mut la, mut lb) = (BTreeMap::new(), BTreeMap::new());
+                leaves(&format!("plane · {key} · settings read by {reader}"), &steady(&a), &mut la);
+                leaves(&format!("plane · {key} · settings read by {reader}"), &steady(&b), &mut lb);
+                problems.extend(unlisted(&la, &lb, intended, used));
+            }
+            (a, b) => problems.push(format!("plane · {key}: {reader} cannot read an export: {:?} {:?}", a.err(), b.err())),
+        }
+    }
+    // (Imported into a new control plane of either version: what it then shows.)
+    let import = |b: &Value| -> Vec<Asked> {
+        let state: Vec<Value> = b["state"].as_object().into_iter().flatten().map(|(k, v)| json!([k, if v.is_string() { v.clone() } else { Value::String(v.to_string()) }])).collect();
+        [vec![Asked { method: "POST", path: "/move/import".into(), headers: token.clone(), body: json!({ "state": state }).to_string() }], read_steps(s)].concat()
+    };
+    let (iw, in_) = (import(&bw), import(&bn));
+    // (What it then keeps too: a record the import leaves out is gone.)
+    let only = |seen: Seen| Seen { calls: vec![], ..seen };
+    for (when, a, b) in [("moved in from the last release", was::run_at(w.at, &s.settings, BTreeMap::new(), &iw), now::run_at(w.at, &s.settings, BTreeMap::new(), &iw)),
+        ("moved back from this one", was::run_at(w.at, &s.settings, BTreeMap::new(), &iw), was::run_at(n.at, &s.settings, BTreeMap::new(), &in_))] {
+        for (step, x) in a.answers.iter().chain(&b.answers) { if x["status"].as_u64().unwrap_or(500) >= 500 { problems.push(format!("plane · {} · {when} · {step}: fails: {x}", s.name)) } }
+        let k = format!("{} · {when}", s.name);
+        problems.extend(unlisted(&named(&k, &iw, &only(a)), &named(&k, &in_, &only(b)), intended, used));
+    }
+    problems
 }
 
 /// What the Modal programs (the runners' launcher, and a control plane on Modal) ask Modal for, given `bodies`: the
@@ -584,7 +887,8 @@ fn modal_bodies(s: &Scenario, seen: &Seen) -> Vec<(String, Value)> {
 fn modal_is_asked_for_what_it_was_asked_for() {
     let intended = intended();
     let (mut problems, mut used) = (vec![], std::collections::BTreeSet::new());
-    for s in scenarios().into_iter().filter(|s| s.name.starts_with("modal")) {
+    for s in scenarios().into_iter().filter(|s| ["modal", "modal-functions", "time modal", "time modal-functions"].contains(&s.name)) {
+        scene(&s);
         let steps = steps(&s);
         let (old, new) = (modal_bodies(&s, &was::run(&s.settings, first_store(&s), &steps)), modal_bodies(&s, &now::run(&s.settings, first_store(&s), &steps)));
         assert!(!old.is_empty() && old.len() == new.len(), "{}: Modal's launcher asked {} times by the last release, {} by this one", s.name, old.len(), new.len());
@@ -671,10 +975,11 @@ fn the_released_modal_programs_are_the_released_ones() {
 #[ignore]
 fn show() {
     let s = scenarios().into_iter().find(|s| s.name == std::env::var("SCENARIO").unwrap()).unwrap();
+    scene(&s);
     let steps = steps(&s);
     let n = now::run(&s.settings, first_store(&s), &steps);
     for c in &n.calls { if !c["to"].as_str().unwrap_or_default().contains("amazonaws") { println!("CALL {}", c.to_string().chars().take(300).collect::<String>()) } }
     for (k, v) in &n.store { if k.starts_with("job:") { let j: Value = serde_json::from_str(v).unwrap(); println!("JOB {k} {} cloud={} machine={} computer={} on_demand={} error={}", j["label"], j["cloud"], j["machine_type"], j["computer"], j["on_demand"], j["error"]) } }
     if let Some(r) = n.store.get("route:10") { let r: Value = serde_json::from_str(r).unwrap(); for x in r["routes"].as_array().unwrap() { println!("ROUTE {} -> {} {}", x["asked"], x["place"], x["routed"]) } }
-    for (step, a) in &n.answers { if step.contains("hosts") || step.contains("settings") { println!("ANSWER {step} {}", a.to_string().chars().take(200).collect::<String>()) } }
+    for (step, a) in &n.answers { if step.contains("hosts") || step.contains("settings") || step.contains("ALARM") || std::env::var_os("ALL").is_some() { println!("ANSWER {step} {}", a.to_string().chars().take(200).collect::<String>()) } }
 }
