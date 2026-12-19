@@ -507,7 +507,7 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let one = &got["runs"][0];
     assert_eq!((one["status"].as_str(), one["workflow"].as_str(), one["job_list"][0]["job"].as_str(), one["job_list"][0]["status"].as_str()), (Some("passed"), Some(".github/workflows/ci.yml"), Some("tests"), Some("passed")), "{got}");
     let said = text(&["runs", "retrieve", &run_id]);
-    assert!(said.contains(".github/workflows/ci.yml") && said.contains("tests") && said.contains("passed"), "{said}");
+    assert!(said.contains("ci.yml") && !said.contains(".github/") && said.contains("tests") && said.contains("passed"), "{said}");
     // Its jobs, and none of another run's (`--filter=run:ID`).
     let listed = json(&home, &["jobs", "list", &format!("--filter=run:{run_id}")]).1;
     assert_eq!(listed["jobs"].as_array().map(|j| j.iter().map(|j| j["id"].to_string()).collect::<Vec<_>>()), Some(vec![job_id.clone()]), "{listed}");
