@@ -7606,12 +7606,33 @@ fn changelog_of(text: &str) -> Vec<(String, String, Vec<String>)> {
     out
 }
 
-/// Changelog text as HTML: escaped, with `code` kept.
+/// Changelog text as HTML: escaped, with `code` kept and links (`[@name](https://github.com/name)`) as links.
 fn change_html(text: &str) -> String {
-    // (Code in backticks; **bold** outside it.)
+    // (Code in backticks; **bold** and links outside it.)
     esc(text).split('`').enumerate().map(|(i, part)| if i % 2 == 1 { format!("<code>{part}</code>") } else {
-        part.split("**").enumerate().map(|(k, bit)| if k % 2 == 1 && part.matches("**").count() % 2 == 0 { format!("<strong>{bit}</strong>") } else { bit.to_string() }).collect()
+        change_links(&part.split("**").enumerate().map(|(k, bit)| if k % 2 == 1 && part.matches("**").count() % 2 == 0 { format!("<strong>{bit}</strong>") } else { bit.to_string() }).collect::<String>())
     }).collect()
+}
+
+/// Escaped text with each `[text](https://address)` in it a link, opened beside the dashboard.
+fn change_links(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.split_once("](https://").filter(|(said, _)| !said.contains(['[', ']'])).and_then(|(said, to)| to.split_once(')').map(|(to, tail)| (said, to, tail)));
+        match link {
+            Some((said, to, tail)) => {
+                out.push_str(&rest[..open]);
+                out.push_str(&format!(r#"<a href="https://{to}" target="_blank" rel="noopener">{said}</a>"#));
+                rest = tail;
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out + rest
 }
 
 /// The page's own behaviour, for every fragment it shows: the machine picker (its label and which pools can run it) and
@@ -13239,6 +13260,15 @@ mod tests {
         let got = changelog_of(&text);
         assert_eq!(got.iter().map(|(v, d, _)| format!("{v} {d}")).collect::<Vec<_>>(), [format!("{DASHBOARD_VERSION} 2026-12-15"), "0.1.0 2026-01-01".to_string()]);
         assert_eq!(got[0].2, ["now", "also"]);
+    }
+
+    /// A changelog line's links are links; code, brackets that are no link and a link left open are said as they are.
+    #[test]
+    fn a_changelog_lines_links_are_links() {
+        let a = |to: &str, said: &str| format!(r#"<a href="https://{to}" target="_blank" rel="noopener">{said}</a>"#);
+        assert_eq!(change_html("By [@acme](https://github.com/acme) ([#54](https://github.com/o/r/issues/54))."), format!("By {} ({}).", a("github.com/acme", "@acme"), a("github.com/o/r/issues/54", "#54")));
+        assert_eq!(change_html("[x] then [a [b](https://c.d) and `[e](https://f)` and [g](https://h"), format!("[x] then [a {} and <code>[e](https://f)</code> and [g](https://h", a("c.d", "b")));
+        assert_eq!(change_html("[y](https://z\"<)"), format!("{}", a("z&quot;&lt;", "y")));
     }
 }
 

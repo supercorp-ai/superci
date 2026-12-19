@@ -74,6 +74,10 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
+      # (People, issues and addresses in the changelog are links: it is shown on superci.dev, in the release notes and
+      # in the dashboard.)
+      - if: github.event_name == 'pull_request'
+        run: python3 scripts/changelog-check.py
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
