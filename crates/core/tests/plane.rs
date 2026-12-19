@@ -12212,6 +12212,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come, a_machine_whose_spot_price_is_not_said_is_priced_by_its_cpus_and_ram_on_demand,
         jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_taken_out_stays_out,
         a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep,
+        a_machine_whose_runner_github_will_not_give_back_is_kept_running_a_job_by_each_sweep,
         a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended,
         a_job_begun_and_then_ended_on_another_jobs_runner_notes_which_machine_ran_it,
         a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more
@@ -13077,6 +13078,43 @@ fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_ta
 
 
 
+
+#[test]
+fn a_machine_whose_runner_github_will_not_give_back_is_kept_running_a_job_by_each_sweep() {
+    // GitHub refuses to take back a runner that runs a job. A machine the sweep would end is kept as running one,
+    // whether its job went elsewhere (1), its job still waits long after it came up (2), or its job was cancelled as it
+    // came up (3: the runner has taken another).
+    let t = 1_790_000_000_000u64;
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let json = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        match r.url.as_str() {
+            "https://api.github.com/repos/acme/app/actions/jobs/1" => return json(serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": null })),
+            "https://api.github.com/repos/acme/app/actions/jobs/2" | "https://api.github.com/repos/acme/app/actions/jobs/3" => return json(serde_json::json!({ "status": "queued", "runner_name": null })),
+            _ => {}
+        }
+        if r.url.contains("/actions/runners/") && r.method == "DELETE" { return Some(Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string())) }
+        if r.url.contains("/actions/runners/") && r.method == "GET" { return json(serde_json::json!({ "status": "online", "busy": false })) }
+        None
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(t));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
+    for (id, state, minutes) in [(1u64, "launched", 2u64), (2, "launched", 9), (3, "orphan", 2)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": state, "at_ms": t - minutes * 60_000, "launched_ms": t - minutes * 60_000,
+            "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "machine_id": format!("i-{id}"), "machine_type": "m8a.xlarge", "region": "us-east-1",
+            "runner": format!("r-{id}"), "runner_id": 100 + id, "label": "superci" }).to_string());
+        store.0.borrow_mut().insert(format!("runner:r-{id}"), id.to_string());
+    }
+    block_on(plane.alarm()).unwrap();
+    let states: Vec<String> = (1..=3).map(|id| job(&store, id)["state"].as_str().unwrap_or_default().to_string()).collect();
+    assert_eq!(states, ["running", "launched", "running"], "{:?}", (1..=3).map(|id| job(&store, id)).collect::<Vec<_>>());
+    // (The one whose job waits: its machine left to the job its runner runs, not ended nor started again.)
+    assert_eq!((job(&store, 2)["machine_id"].as_str(), job(&store, 2)["retries"].as_u64().unwrap_or(0)), (Some("i-2"), 0), "{}", job(&store, 2));
+}
 
 #[test]
 fn a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended() {
