@@ -3595,9 +3595,9 @@ fn a_public_repository_is_let_run_jobs_from_its_switch_on_code_hosts() {
     // Turned on: allowed, said so on the same page.
     b.click(r#"button[aria-label="Jobs from acme/docs"]"#, "");
     until("allowed", || served.aws.settings(PLANE).into_iter().any(|(k, v)| k == "ROUTING" && v.contains("acme/docs")));
+    // (Its row as the control plane says it once read again: the page drawn from the reading before may come first.)
     b.wait(&format!("location.search.includes('manage=1') && {}", shows("Code hosts")));
-    let said = rows(&mut b);
-    assert!(said.contains("Public · Receiving jobs · No jobs here yet"), "{said}");
+    b.wait("(document.querySelector('.rrs') || {innerText: ''}).innerText.includes('Public · Receiving jobs · No jobs here yet')");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

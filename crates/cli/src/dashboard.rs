@@ -5039,8 +5039,8 @@ mark();load()})();</script>"#;
             if section == "settings" {
                 // (Why, above whichever tab is open: after the tabs.)
                 let local = self.settings_page(None);
-                let at = local.find(r#"<nav class="set-tabs""#).and_then(|n| local[n..].find("</nav>").map(|e| n + e + 6)).unwrap_or(0);
-                let local = format!("{}{}{}", &local[..at], refused.as_deref().unwrap_or_default(), &local[at..]);
+                // (Its tabs are the page's first nav.)
+                let local = local.replacen("</nav>", &format!("</nav>{}", refused.as_deref().unwrap_or_default()), 1);
                 return format!(r#"<div data-refresh="{}"></div>{local}"#, if refused.is_some() { 5 } else { 2 });
             }
             if let Some(card) = refused {
