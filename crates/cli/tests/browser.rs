@@ -225,8 +225,8 @@ fn the_runs_and_jobs_pages_list_what_a_filter_holds_a_page_at_a_time() {
     let page = shown("/?p=jobs&filter=&after=5010&fragment=1");
     assert!(page.contains("tests 9") && !page.contains("tests 10<"), "{}", common::words(&page));
     // An address's odd characters left out: a Move to no control plane there, a queue named in capitals the default.
-    assert!(common::words(&shown("/?p=move&to=p%3Cx&fragment=1")).contains("Nothing to move to"));
-    assert!(shown("/?p=routing&q=Release&fragment=1").contains("standard"));
+    assert!(common::words(&shown("/?p=move&to=p-1.%3Cx&fragment=1")).contains("Nothing to move to"));
+    assert!(shown("/?p=routing&q=Release2&fragment=1").contains("standard"));
     // Usage keeps its period and its grouping from its link, each switch keeping the other.
     let page = shown("/?p=usage&by=queue&usage=week&fragment=1");
     assert!(page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=week" class="on""#) && page.contains(r#"<a href="/?p=usage&amp;by=queue&amp;usage=day">"#), "{}", common::words(&page));
@@ -20625,6 +20625,24 @@ fn a_workspace_whose_control_plane_refuses_the_key_can_still_be_removed_from_set
     b.click("#remove-workspace button", "Remove from this computer");
     until("the workspace forgotten here", || !home.join("workspaces/default").exists());
     assert!(other.exists(), "the other one kept");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Settings' Workspaces with another beside this one: this one to its control plane, the other opened by its own link.
+#[test]
+fn settings_lists_the_workspaces_on_this_computer_each_with_where_it_goes() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let other = home.join("workspaces/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::copy(home.join("workspaces/default/sign-ins.json"), other.join("sign-ins.json")).unwrap();
+    let (mut child, link) = dashboard(&home);
+    b.goto(&link);
+    b.wait(&page_shows("Overview"));
+    b.goto(&format!("{link}&p=settings&tab=workspace"));
+    b.wait("[...document.querySelectorAll('main a')].some(a => a.textContent.trim() === 'Open' && a.href.includes('w=other')) && [...document.querySelectorAll('main a')].some(a => a.textContent.trim() === 'Control plane' && a.href.includes('p=planes'))");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

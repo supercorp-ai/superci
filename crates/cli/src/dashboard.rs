@@ -5569,7 +5569,7 @@ impl Dashboard {
             let day = prov_figs(v, |c| c == p.cloud).1;
             // (Unset: the provider's own number at once, where SuperCI knows it.)
             let slots = match p.max_jobs.or_else(|| v.default_jobs_at_once(&provider)) { Some(m) if m <= 16 => format!(r#"<span class="slots">{}</span><span class="slots-n">{running} / {m}</span>"#, (0..m).map(|i| format!(r#"<i{}></i>"#, if (i as usize) < running { r#" class="on""# } else { "" })).collect::<String>()),
-                Some(m) if m > 16 => format!(r#"<span class="slots meter"><i class="on" style="width:{:.1}%"></i></span><span class="slots-n">{running} / {m}</span>"#, running as f64 / m as f64 * 100.0),
+                Some(m) => format!(r#"<span class="slots meter"><i class="on" style="width:{:.1}%"></i></span><span class="slots-n">{running} / {m}</span>"#, running as f64 / m as f64 * 100.0),
                 _ => format!(r#"<span class="slots meter open"><i class="on" style="width:{}%"></i></span><span class="slots-n">{running} · no limit</span>"#, if running > 0 { 6 } else { 0 }) };
             let in_queues = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).count();
             let not_ready = !pool_state(v, p, String::new(), look).1.is_empty();
@@ -8137,13 +8137,8 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
     // (Its rows' gears open each runner's settings: the same dialogs as the default's, drawn with them.)
     if let Some(AsQueue { head, note, own: Some(q) }) = &as_queue {
         let all = pools_card(v, quotas, look, None);
-        let mut dialogs = String::new();
-        let mut rest = all.as_str();
-        while let Some(at) = rest.find(r#"<dialog class="dlg" id="pool-"#) {
-            let end = rest[at..].find("</dialog>").map(|e| at + e + 9).unwrap_or(rest.len());
-            dialogs.push_str(&rest[at..end]);
-            rest = &rest[end..];
-        }
+        // (Each dialog, from its start to its end.)
+        let dialogs: String = all.split(r#"<dialog class="dlg" id="pool-"#).skip(1).map(|d| format!(r#"<dialog class="dlg" id="pool-{}</dialog>"#, d.split("</dialog>").next().unwrap_or_default())).collect();
         return format!("{}{dialogs}", own_queue_card(v, look, q, head, note, true))
     }
     let as_queue = as_queue.map(|a| (a.head, a.note));
@@ -9073,7 +9068,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
             let of: Vec<&serde_json::Value> = jobs.iter().filter(|j| now.saturating_sub(j["at_ms"].as_u64().unwrap_or_default()) < span_ms).collect();
             let mut counts: Vec<(String, usize)> = vec![];
             let mut never = 0;
-            for j in &of { if j["started_ms"].is_null() && !["waiting", "launching", "launched"].contains(&state(j).as_str()) { never += 1; continue } let (key, name) = runs_view::ran_on(j); if key.is_empty() || j["started_ms"].is_null() { continue } match counts.iter_mut().find(|c| c.0 == name) { Some(c) => c.1 += 1, None => counts.push((name, 1)) } }
+            for j in &of { if j["started_ms"].is_null() { if !["waiting", "launching", "launched"].contains(&state(j).as_str()) { never += 1 } continue } let (key, name) = runs_view::ran_on(j); if key.is_empty() { continue } match counts.iter_mut().find(|c| c.0 == name) { Some(c) => c.1 += 1, None => counts.push((name, 1)) } }
             counts.sort_by(|a, b| b.1.cmp(&a.1));
             let mut rows: String = counts.iter().map(|(name, n)| format!(r#"<span class="where-row"><span>{}</span><b>{n}</b></span>"#, esc(name))).collect();
             if never > 0 { rows.push_str(&format!(r#"<span class="where-row faint"><span>Didn't start</span><b>{never}</b></span>"#)) }
@@ -9348,8 +9343,9 @@ fn repos_overview(v: &PlaneView) -> String {
     let mut repos: Vec<(String, Vec<serde_json::Value>)> = vec![];
     for r in runs { let k = r["repo"].as_str().unwrap_or_default().to_string(); match repos.iter_mut().find(|x| x.0 == k) { Some(x) => x.1.push(r), None => repos.push((k, vec![r])) } }
     let rows: String = repos.iter().map(|(repo, rs)| {
-        let mut wfs: Vec<String> = vec![];
-        for r in rs { let n = run_names(r).0; if !wfs.contains(&n) { wfs.push(n) } }
+        let mut wfs: Vec<String> = rs.iter().map(|r| run_names(r).0).collect();
+        wfs.sort_unstable();
+        wfs.dedup();
         let latest = &rs[0];
         let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
@@ -9361,13 +9357,10 @@ fn repos_overview(v: &PlaneView) -> String {
     let inv = workflow_inventory(v);
     let wf = inv.find(r#"<div class="wf-table">"#).map(|a| {
         let table = &inv[a..];
-        let mut out = String::new(); let mut rest = table; let mut n = 0;
-        // (The table's head, then its rows: there is a row whenever there is the table.)
-        let h = rest.find(r#"<a class="wf-row""#).unwrap_or(rest.len());
-        out.push_str(&rest[..h]);
-        rest = &rest[h..];
-        while n < 5 { let Some(e) = rest.find("</a>") else { break }; out.push_str(&rest[..e + 4]); rest = &rest[e + 4..]; n += 1; if !rest.starts_with(r#"<a class="wf-row""#) { break } }
-        format!("{out}</div>")
+        // (The table's head, then its rows, each an `<a>` of its own, up to five.)
+        let (head, rest) = table.split_at(table.find(r#"<a class="wf-row""#).unwrap_or(table.len()));
+        let rows: String = rest.split_inclusive("</a>").take_while(|r| r.starts_with(r#"<a class="wf-row""#)).take(5).collect();
+        format!("{head}{rows}</div>")
     }).unwrap_or_default();
     let wf = if wf.is_empty() { String::new() } else { format!(r#"<div class="list-head rp-head"><h2>Recently active workflows</h2><span class="list-tools"><a class="button secondary sm" href="/?p=workflows">All workflows{}</a></span></div>{wf}"#, ph("ArrowRight")) };
     // (A code host that needs a look says so here too, one line, to Code hosts.)
@@ -9408,8 +9401,8 @@ fn workflow_inventory(v: &PlaneView) -> String {
         let latest = &rs[0];
         let (kind, word) = run_state(latest);
         let mut qs: Vec<String> = vec![];
-        for r in rs { for j in runs_view::jobs_of(r, &jobs) { let q = j["queue"].as_str().filter(|x| !x.is_empty()).unwrap_or(&default_q).to_string(); if !qs.contains(&q) { qs.push(q) } } }
-        for q in &qs { if !all_queues.contains(q) { all_queues.push(q.clone()) } }
+        rs.iter().flat_map(|r| runs_view::jobs_of(r, &jobs)).map(|j| j["queue"].as_str().filter(|x| !x.is_empty()).unwrap_or(&default_q).to_string()).for_each(|q| if !qs.contains(&q) { qs.push(q) });
+        qs.iter().for_each(|q| if !all_queues.contains(q) { all_queues.push(q.clone()) });
         if !repos.contains(repo) { repos.push(repo.clone()) }
         // (A run's jobs always have a queue: theirs, or the default.)
         let queue = if qs.len() > 1 { format!("{} queues", qs.len()) } else { qs.first().map(|q| esc(q)).unwrap_or_default() };
@@ -12461,6 +12454,7 @@ mod tests {
             job(10, "cloudflare-two", serde_json::json!({})), job(11, "blacksmith", serde_json::json!({})),
             job(12, "machine", serde_json::json!({ "computer": "office" })), job(13, "computers", serde_json::json!({})),
             job(14, "aws", serde_json::json!({ "ended_ms": null, "state": "running" })),
+            job(17, "aws", serde_json::json!({ "started_ms": null, "ended_ms": null, "state": "launched" })),
             job(15, "", serde_json::json!({ "machine_id": null, "started_ms": null, "ended_ms": null, "state": "waiting" })),
             // (Before the period: not among its rows.)
             job(16, "aws", serde_json::json!({ "at_ms": t - 3 * 86_400_000, "name": "an old one" })),
@@ -12479,7 +12473,7 @@ mod tests {
         assert!(day.contains("per hour") && day.contains(r#"data-only="hm""#) && day.contains(">Now<") && day.contains("$0.60 below GitHub") && day.contains(r#"<i style="height:0.0%">"#), "{day}");
         // By provider: each by its name, your computers as one, a job with no machine as that; none from before the period.
         for name in ["AWS spot", "AWS on-demand", "Cloudflare", "Modal", "Your computers", "No machine"] { assert!(said.contains(name), "{name}: {said}") }
-        assert!(!said.contains("an old one") && said.contains("rows from the latest 15 of 100 jobs"), "{said}");
+        assert!(!said.contains("an old one") && said.contains("rows from the latest 16 of 100 jobs"), "{said}");
         assert!(day.contains(r#"href="/?p=provider&amp;id=aws""#) && day.contains(r#"<div class="ub-row"><span class="ub-name">No machine</span>"#), "{day}");
         // By queue, by repository, by pricing: how each job's cost was come by, and a note on what may still change.
         let queue = plain(&usage_view::usage_page(&v, "day", "queue"));
@@ -12498,6 +12492,11 @@ mod tests {
         assert!(plain(&usage_view::usage_page(&view(serde_json::json!({ "jobs": [] })), "day", "provider")).contains("No usage yet"));
         // No jobs listed in the period: said so.
         assert!(plain(&usage_view::usage_page(&view(serde_json::json!({ "jobs": [], "usage": { "day": usage(1.0, 0.0, 0.0, None, 24) } })), "day", "queue")).contains("No jobs listed in this period"));
+        // Every job of the period listed: no word on the rows being only the latest.
+        let mut all = usage(1.0, 0.0, 0.0, None, 24);
+        all["jobs"] = 1.into();
+        let whole = usage_view::usage_page(&view(serde_json::json!({ "jobs": [job(1, "aws", serde_json::json!({}))], "usage": { "day": all } })), "day", "provider");
+        assert!(!whole.contains("rows from the latest"), "{}", plain(&whole));
         // (The page as the dashboard draws it.)
         assert!(plain(&d.render("usage", &[v.clone()], None)).contains("Breakdown"));
     }
@@ -12756,8 +12755,11 @@ mod tests {
         keyless.status = None;
         d.keyed.insert("p2".into());
         d.first_asked.insert("p2".into(), now_ms());
-        let html = d.render("runs", &[keyless], None);
+        let html = d.render("runs", &[keyless.clone()], None);
         assert!(html.starts_with(r#"<div data-refresh="2"></div>"#) && html.contains("Reading your control plane"), "{html}");
+        // (Settings meanwhile: this computer's own part, its tabs first.)
+        let html = d.render("settings", &[keyless], None);
+        assert!(html.starts_with(r#"<div data-refresh="2"></div>"#) && html.contains("set-tabs"), "{html}");
         // A control plane that did not answer just now (its Worker restarting after a setting changed) keeps its last
         // full view for a minute: its runners do not seem to vanish.
         let mut good = views[1].clone();
@@ -13198,9 +13200,19 @@ mod rest_tests {
         let done = serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/web", "state": "done", "at_ms": at, "started_ms": at + 60_000, "ended_ms": at + 120_000, "cpu": 2, "cloud": "aws", "machine_id": "i-1", "usd_per_hour": 0.5 });
         let failed = serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/web", "state": "failed", "at_ms": at, "started_ms": at + 60_000, "ended_ms": at + 120_000, "cpu": 2, "cloud": "aws" });
         assert!(overview_cards(&v, &[done, failed], "day").contains("1 did not"));
-        // One started with no machine said: in no provider's count.
+        // One started with no machine said: in no provider's count (counted by a control plane that keeps usage).
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "usage": { "day": { "jobs": 2, "runs": 1 } } }));
+        let started = serde_json::json!({ "job_id": 6, "run_id": 1, "repo": "acme/web", "state": "running", "at_ms": at, "started_ms": at + 60_000, "cloud": "aws" });
+        assert!(plain(&overview_cards(&v, &[started], "day")).contains("AWS spot1"), "{}", plain(&overview_cards(&v, &[], "day")));
         let nowhere = serde_json::json!({ "job_id": 3, "run_id": 1, "repo": "acme/web", "state": "running", "at_ms": at, "started_ms": at + 60_000, "cloud": "" });
         assert!(!overview_cards(&v, &[nowhere], "day").contains(r#"<span class="where-row">"#));
+        // One launched and not started yet: neither counted nor said not to have run; one ended that never started: as not started.
+        let launched = serde_json::json!({ "job_id": 4, "run_id": 1, "repo": "acme/web", "state": "launched", "at_ms": at, "cloud": "aws" });
+        let never = serde_json::json!({ "job_id": 5, "run_id": 1, "repo": "acme/web", "state": "done", "at_ms": at });
+        let cards = overview_cards(&v, &[launched.clone()], "day");
+        assert!(!cards.contains(r#"<span class="where-row">"#) && !cards.contains("Didn't start"), "{cards}");
+        let both = overview_cards(&v, &[launched, never], "day");
+        assert!(plain(&both).contains("Didn't start1"), "{}", plain(&both));
     }
 
     fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
@@ -14360,13 +14372,14 @@ mod rest_tests {
         (od["on_demand"], od["machine_type"]) = (true.into(), "c8a.large".into());
         jobs.push(od);
         let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand" }] },
-            "queues": [{ "name": "standard" }, { "name": "fast", "order": ["aws", "aws-on-demand"], "placement": "auto" }, { "name": "release", "order": ["aws"] }], "jobs": jobs });
+            "queues": [{ "name": "standard" }, { "name": "fast", "order": ["aws", "aws-on-demand"], "placement": "auto", "minute_usd": 0.01, "monthly_usd": 50.0, "daily_usd": 5.0, "max_jobs": 3 }, { "name": "release", "order": ["aws"] }], "jobs": jobs });
         *lock(routing_q()) = "fast".into();
         *lock(routing_job()) = "5".into();
         let fast = cards(status.clone());
         let said = plain(&fast.replace('<', " <"));
         assert!(said.contains("fast Auto · 2 runners") && fast.contains(r#"data-mode="auto""#) && said.contains("Preview · t5") && said.contains("Reading estimates"), "{said}");
         assert_eq!(fast.matches(r#"<a href="/?p=routing&q=fast&job="#).count(), 8, "{said}");
+        assert!(said.contains("$50/month · $5/day · 3 at once") && fast.contains(r#"data-minute="0.01""#), "{said}");
         assert!(!fast.contains("&job=12&") && !fast.contains(r#"&job=12""#) && fast.contains("c8a.large"), "{said}");
         *lock(routing_job()) = String::new();
         *lock(routing_q()) = String::new();
@@ -14867,6 +14880,9 @@ mod rest_tests {
         let mut one = views.clone();
         one[0].status.as_mut().unwrap()["jobs"][1]["state"] = "done".into();
         assert!(d.move_page(&one).contains(r#"href="/?p=jobs">1 job</a>"#));
+        let to_modal = [views[0].clone(), seen_as(modal_plane("p4", NOWHERE), serde_json::json!({ "jobs": [] }))];
+        *lock(&MOVE_TO) = "p4".into();
+        assert!(d.move_page(&to_modal).contains(r#"data-p="modal""#));
         *lock(&MOVE_TO) = "nope".into();
         assert!(plain(&d.move_page(&views)).contains("Nothing to move to"));
         *lock(&MOVE_TO) = String::new();
@@ -14916,8 +14932,8 @@ mod rest_tests {
         let mut uninstalled = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
         (uninstalled.github, uninstalled.installed) = (true, false);
         assert!(!repos_overview(&uninstalled).contains("installed nowhere yet") && repos_overview(&uninstalled).contains(r#"href="/?p=repos&manage=1">Code hosts</a>"#));
-        let none = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
-        assert!(plain(&repos_overview(&none)).contains("Connect a code host, then set up a workflow."));
+        let none = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "app": { "slug": "acmeci-acme" } }));
+        assert!(plain(&repos_overview(&none)).contains("Connect a code host, then set up a workflow.") && !repos_overview(&none).contains("installed nowhere"));
         // A list's card with its tabs: one without a title as it is; the latest runs, none: said so.
         // Search: a job with no id of its own (its record cut short) is no item to find.
         let index = search_view::index(Some(&seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "run_id": 1, "repo": "acme/app", "name": "test", "state": "done", "at_ms": 1 }] }))));
@@ -14925,6 +14941,52 @@ mod rest_tests {
         assert_eq!(with_tabs("<p>none</p>", true), "<p>none</p>");
         assert_eq!(with_tabs("</h2><h2>", false), "</h2><h2>");
         assert!(plain(&runs_card(None, "")).contains("No runs yet"));
+    }
+
+    /// Edges of each page: an older control plane's Access, a page with no control plane, an AWS row with no account
+    /// number known, your computers' page, a job with no repository, a queue no longer there, runners not ready and
+    /// jobs waiting on Deployments, a run's jobs counted each way.
+    #[test]
+    fn each_page_at_its_edges() {
+        let d = Dashboard::new();
+        // Access, of a control plane from before secrets: no secrets asked; its keys not read: none said.
+        let mut old = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
+        old.version = Some("0.19.0".into());
+        *lock(settings_tab()) = "access".into();
+        let access = d.settings_page(Some(&old));
+        assert!(access.contains("set-tabs") && !access.contains("NPM_TOKEN"), "{}", plain(&access));
+        *lock(settings_tab()) = String::new();
+        // No control plane: Usage as Overview, Providers its way to add one.
+        assert!(!d.render_page("usage", &[], None).is_empty() && !d.providers_page(None).is_empty());
+        // An AWS row on a Cloudflare control plane whose AWS account is not said: no number.
+        let mut cf = seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "aws" }] } }));
+        cf.aws = true;
+        let rows = plain(&d.providers_page(Some(&cf)));
+        assert!(rows.contains("AWS") && !rows.contains("Account "), "{rows}");
+        // Your computers' page.
+        let mine = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
+        assert_eq!(d.provider_said(&mine, "computers").0, "Your own computers");
+        // A job with no repository: in no repository's row.
+        let t = now_ms() - 60_000;
+        let norepo = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 1, "repo": "", "state": "done", "at_ms": t }] }));
+        assert!(!d.repo_rows(&norepo).contains("acme/"));
+        // A queue no longer there: the default's setup.
+        assert!(!d.workflow_setup(&norepo, "nope").is_empty());
+        // Deployments: a runner not ready counted, two jobs waiting said as jobs.
+        let waiting = |id: u64| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "waiting", "at_ms": t });
+        let mut busy = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [waiting(1), waiting(2)], "routing": { "order": [{ "cloud": "blacksmith" }] },
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [{ "vendor": "blacksmith", "stalled": true }] }] } }));
+        busy.aws = true;
+        let planes = plain(&d.planes_page(&[busy]));
+        assert!(planes.contains("2 jobs waiting for capacity") && planes.contains("1 not ready"), "{planes}");
+        // A run's jobs: one listed for the run but not among its ids left out; passed and failed counted, failed first.
+        let run = serde_json::json!({ "id": 1, "repo": "acme/app", "job_ids": [1, 2] });
+        let job = |id: u64, conclusion: &str| serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "conclusion": conclusion, "at_ms": t });
+        let jobs = [job(1, "success"), job(2, "failure"), job(3, "success")];
+        assert_eq!(runs_view::jobs_of(&run, &jobs).len(), 2);
+        let counts = runs_view::run_jobs(&jobs[..2]);
+        let (bad, good) = (counts.find("<b>1</b>").unwrap_or(0), counts.rfind("<b>1</b>").unwrap_or(0));
+        assert!(bad < good, "{counts}");
     }
 
     /// What each page and word says of further runners, whichever cloud its control plane is in.
