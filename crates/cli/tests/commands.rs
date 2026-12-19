@@ -678,7 +678,7 @@ fn a_control_plane_from_before_the_new_names_has_its_settings_moved_by_its_updat
     // (A Modal launcher's jobs get more cores from 0.26.0: refused until approved, nothing written.)
     let o = superci(&home, &["planes", "update"]);
     let said = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success() && said.contains("Approve Modal's new sizes to update") && said.contains("In a terminal: superci planes update --confirm."), "{said}");
+    assert!(!o.status.success() && said.contains("Approve Modal's new sizes to update") && said.contains("In a terminal: superci planes update --confirm.") && !said.contains("Approve and update"), "{said}");
     assert!(!served.aws.settings(plane).iter().any(|(k, _)| k == "LAUNCHERS"));
     let o = superci(&home, &["planes", "update", "--confirm"]);
     let said = String::from_utf8_lossy(&o.stdout);

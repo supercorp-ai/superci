@@ -575,6 +575,16 @@ fn plain(html: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What a page says, as a terminal says it: its words (`plain`) without its buttons' (what is clicked in a browser).
+fn said_in_terminal(html: &str) -> String {
+    let mut rest = html.to_string();
+    while let Some(at) = rest.find("<button") {
+        let end = rest[at..].find("</button>").map_or(rest.len(), |e| at + e + "</button>".len());
+        rest.replace_range(at..end, " ");
+    }
+    plain(&rest)
+}
+
 /// What `superci status` says when SuperCI is signed in nowhere, and when its only sign-in was AWS's and has ended.
 pub const NOT_SIGNED_IN: &str = "SuperCI is not signed in on this computer. Run `superci login` (it opens your browser).";
 pub const AWS_ENDED: &str = "SuperCI's AWS sign-in has ended (AWS ends one after twelve hours at most). Run `superci login aws` to sign in again.";
@@ -1485,7 +1495,7 @@ impl Dashboard {
         self.keep();
         let ended = |e: String| self.ended_said(e);
         let answer = answer.map_err(ended)?;
-        let said = SAID.with(|s| s.borrow_mut().take()).map(|(_, heading, text)| { let text = plain(&text); if text.is_empty() { heading } else { format!("{}: {text}", heading.trim_end_matches('.')) } });
+        let said = SAID.with(|s| s.borrow_mut().take()).map(|(_, heading, text)| { let text = said_in_terminal(&text); if text.is_empty() { heading } else { format!("{}: {text}", heading.trim_end_matches('.')) } });
         match (answer.status, said) {
             (300..=399, _) => Ok(self.flash.take().unwrap_or_default()),
             // (A page that refuses says why: `message` is how every one does.)
