@@ -109,10 +109,15 @@ jobs:
           shared-key: compat
       # (The last release's tag, for the programs between SuperCI and the clouds changed since; Python runs Modal's.)
       - run: ./scripts/released-cli.sh --tag
-      # (Each CLI reads each control plane: the last release's program from npm, and this one's, built.)
+      # (Each CLI reads each control plane: the last release's program from npm, and this one's, built. The programs
+      # it carries to the clouds stand empty here, where a crate from crates.io has them: reading uses none of them.)
       - run: |
           at=$(timeout 120 ./scripts/released-cli.sh)
           echo "SUPERCI_RELEASED_CLI=$at" >> "$GITHUB_ENV"
+          for crate in crates/programs-*; do
+            grep -ohE '\("[A-Z0-9_]+", "[^"]+", "[^"]+"\)' "$crate/build.rs" | sed -E 's/.*"([^"]+)"\)$/\1/' |
+              while read -r packed; do mkdir -p "$crate/embedded" && : > "$crate/embedded/$packed"; done
+          done
           cargo build --locked -p superci
           echo "SUPERCI_THIS_CLI=$PWD/target/debug/superci" >> "$GITHUB_ENV"
       - run: cargo test --locked -p superci-compat
