@@ -48,7 +48,17 @@ fi
 
 if [ "${1:-}" = "--dry-run" ]; then
   # Each packed and built from its package alone, each after those it needs as packed.
-  cargo package $(for c in $crates; do printf -- '-p %s ' "$c"; done) --locked --allow-dirty
+  # (Until a release moves this commit's version on, the compatibility suite's last release, crates/compat's
+  # `released`, has the same version as the crates packed here: cargo would take its checksum for theirs. It is left
+  # out of the lock for the packing, as the publish has it once the version moved; the lock is checked current first.)
+  cargo metadata --locked --format-version 1 >/dev/null
+  if grep -q "^released = { package = \"superci-core\", version = \"=$version\" }" crates/compat/Cargo.toml; then
+    cp Cargo.lock target/Cargo.lock.kept && cp crates/compat/Cargo.toml target/compat.toml.kept
+    trap 'cp target/Cargo.lock.kept Cargo.lock; cp target/compat.toml.kept crates/compat/Cargo.toml' EXIT
+    sed -i.bak '/^released = /d' crates/compat/Cargo.toml && rm -f crates/compat/Cargo.toml.bak
+    cargo update --workspace --offline -q
+  fi
+  cargo package $(for c in $crates; do printf -- '-p %s ' "$c"; done) --allow-dirty
   ls -l target/package/*-"$version".crate
   # (crates.io takes 10 MB a crate.)
   for f in target/package/*-"$version".crate; do [ "$(wc -c < "$f")" -lt 10000000 ] || { echo "$f is over crates.io's 10 MB" >&2; exit 1; }; done
