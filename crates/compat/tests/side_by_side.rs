@@ -101,6 +101,6 @@ fn where_jobs_run_and_on_what_is_as_the_last_release_did_but_what_is_meant() {
         }
     }
     // (The CLI's own, `cli · …`, are crates/cli/tests/released_surface.rs's.)
-    for key in intended.keys().filter(|k| !k.starts_with("cli · ") && !was.contains_key(*k) && !now.contains_key(*k)) { problems.push(format!("{key}: listed in intended.json, but asked of neither")) }
+    for key in intended.keys().filter(|k| !k.starts_with("cli · ") && !k.starts_with("plane · ") && !k.starts_with("modal · ") && !k.starts_with("program · ") && !was.contains_key(*k) && !now.contains_key(*k)) { problems.push(format!("{key}: listed in intended.json, but asked of neither")) }
     assert!(problems.is_empty(), "{} differences from the last release that intended.json does not say are meant (each: was, now; list it with why, or fix it):\n{}", problems.len(), problems.join("\n"));
 }

@@ -2401,9 +2401,15 @@ dependencies = [
 name = "superci-compat"
 version = "0.26.0"
 dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "rsa",
  "serde_json",
+ "sha2",
  "superci-core 0.25.3",
  "superci-core 0.26.0",
+ "url",
 ]
 
 [[package]]

@@ -13,3 +13,11 @@ publish = false
 superci-core = { path = "../core" }
 released = { package = "superci-core", version = "=0.25.3" }
 serde_json.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+rsa.workspace = true
+base64.workspace = true
+url.workspace = true
+sha2.workspace = true

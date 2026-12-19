@@ -6,6 +6,12 @@ set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^released = .*version = "=\([^"]*\)".*/\1/p' crates/compat/Cargo.toml)
 [ -n "$version" ] || { echo "no released version in crates/compat/Cargo.toml" >&2; exit 1; }
+# --tag: the release's git tag here (what crates/compat compares its programs' sources against), fetched if missing.
+# --programs: its Modal programs kept in crates/compat/released (run beside this build's), from that tag.
+case "${1:-}" in
+  --tag) git rev-parse -q --verify "refs/tags/v$version" >/dev/null || git fetch -q --depth=1 origin "refs/tags/v$version:refs/tags/v$version"; exit 0 ;;
+  --programs) for f in modal_launcher.py modal_plane.py modal_runner.py; do git show "v$version:crates/cli/src/$f" > "crates/compat/released/$f"; done; exit 0 ;;
+esac
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) platform=darwin-arm64 ;; Darwin-x86_64) platform=darwin-x64 ;;
   Linux-aarch64 | Linux-arm64) platform=linux-arm64 ;; Linux-x86_64) platform=linux-x64 ;;
