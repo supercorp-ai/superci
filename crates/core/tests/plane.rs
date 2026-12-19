@@ -12609,6 +12609,10 @@ fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_ta
     assert_eq!(queued(2, "superci")["cloud"], "modal");
     block_on(plane.alarm()).unwrap();
     assert_eq!(saved().0, vec!["modal".to_string()]);
+    // (Nor is it among the rows a job is said to take: Modal alone.)
+    let log: serde_json::Value = serde_json::from_slice(&block_on(plane.handle(Request::new("GET", &format!("{PLANE_URL}/job/log?id=2")).with_header("authorization", "Bearer dashboard-session-key-1"))).body).unwrap();
+    let rows: Vec<&str> = log["estimates"].as_array().into_iter().flatten().filter_map(|e| e["row"].as_str()).collect();
+    assert_eq!(rows, ["modal"], "{log}");
 
     // Modal off too: nowhere to run, said, and Cloudflare (connected) not taken.
     assert_eq!(write(serde_json::json!([set(&["routing", "order", "modal", "off"], true.into(), None)])).status, 200);
