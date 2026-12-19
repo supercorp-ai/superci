@@ -675,7 +675,14 @@ fn a_control_plane_from_before_the_new_names_has_its_settings_moved_by_its_updat
     served.aws.put(&format!("/superci/{plane}/DASHBOARD_KEY_4102444800_TEST"), &served.key);
     served.aws.put(&format!("/superci/{plane}/DASHBOARD_KEY_1700000000_GONE"), "a-key-of-another-device");
     *served.aws.old_version.lock().unwrap() = Some("0.19.12".into());
-    // (A Modal launcher's jobs get more cores from 0.26.0: refused until approved, nothing written.)
+    // (A Modal launcher's jobs get more cores from 0.26.0: refused until approved, nothing written; a dry run says so,
+    // and one with --confirm does not.)
+    let o = superci(&home, &["planes", "update", "--dry-run"]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && said.contains("from 0.19.12 to") && said.contains("once Modal's new sizes are approved (`superci planes update --confirm`)"), "{said}{}", String::from_utf8_lossy(&o.stderr));
+    let o = superci(&home, &["planes", "update", "--dry-run", "--confirm"]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && said.contains("from 0.19.12 to") && !said.contains("Modal"), "{said}{}", String::from_utf8_lossy(&o.stderr));
     let o = superci(&home, &["planes", "update"]);
     let said = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success() && said.contains("Approve Modal's new sizes to update") && said.contains("In a terminal: superci planes update --confirm.") && !said.contains("Approve and update"), "{said}");

@@ -405,7 +405,14 @@ fn message(status: u16, heading: &str, text: &str) -> Response {
 }
 
 /// The version from which a job on Modal gets as many cores as the CPUs it asks for (before, half as many).
-const MODAL_CORES_SINCE: &str = "0.26.0";
+pub(crate) const MODAL_CORES_SINCE: &str = "0.26.0";
+
+/// Whether updating this control plane changes jobs' machines on Modal (one from before `MODAL_CORES_SINCE` with jobs
+/// there), so that it is updated only once that is approved.
+fn modal_cores_needed(plane: &Plane, status: &serde_json::Value, launchers: &serde_json::Value, version: Option<&str>) -> bool {
+    let on_modal = matches!(plane, Plane::Modal { .. }) || launchers.as_array().is_some_and(|a| a.iter().any(|l| l["cloud"].as_str().is_some_and(|w| view::records_in(status).provider_of(w) == "modal")));
+    on_modal && version.is_some_and(|v| view::older(Some(v), MODAL_CORES_SINCE))
+}
 
 /// What updating a control plane from before `MODAL_CORES_SINCE` changes for its jobs on Modal, and the press that
 /// approves it (in a terminal, `--confirm`).
@@ -1539,6 +1546,14 @@ impl Dashboard {
 
     /// The control plane in use, read for a command: with the kept key when its control plane has it (no cloud is
     /// asked), else after looking in the clouds signed in to. None: signed in, and no control plane found.
+    /// Whether updating this control plane waits for Modal's new sizes to be approved (for a dry run to say so).
+    pub fn modal_cores_unapproved(&self, plane: &Plane) -> bool {
+        // (One that does not answer has nothing on Modal to say: its update says why it cannot go ahead.)
+        let status = status_soon(plane.url(), &self.status_key).unwrap_or_default();
+        let version = cloudflare::health(plane.url()).and_then(|h| h["version"].as_str().map(str::to_string));
+        let launchers = if before_names(plane.url()) { status["agents"].clone() } else { status["launchers"].clone() };
+        modal_cores_needed(plane, &status, &launchers, version.as_deref())
+    }
     pub fn current(&mut self) -> Result<Option<PlaneView>> {
         // Signed in nowhere: the control plane kept here is still reached with this computer's key (a sign-in that
         // ended, or was made elsewhere, leaves it as it was).
@@ -3734,8 +3749,7 @@ impl Dashboard {
                 let launchers = if before { status["agents"].clone() } else { status["launchers"].clone() };
                 // (One from before `MODAL_CORES_SINCE` with jobs on Modal: their machines change, so it is updated only
                 // once that is approved, never by a press that did not say it.)
-                let on_modal = matches!(plane, Plane::Modal { .. }) || launchers.as_array().is_some_and(|a| a.iter().any(|l| l["cloud"].as_str().is_some_and(|w| view::records_in(&status).provider_of(w) == "modal")));
-                if on_modal && plane_version.as_deref().is_some_and(|v| view::older(Some(v), MODAL_CORES_SINCE)) && field("approve") != "modal-cores" {
+                if modal_cores_needed(&plane, &status, &launchers, plane_version.as_deref()) && field("approve") != "modal-cores" {
                     return Ok(message(409, "Approve Modal's new sizes to update", &modal_cores_ask(plane.plane_id(), &field("next"))))
                 }
                 // In the background, its steps shown where its Update button was (the sidebar, the Control plane page).
