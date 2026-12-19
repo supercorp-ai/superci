@@ -1018,7 +1018,12 @@ fn the_programs_jobs_start_in_are_as_they_were() {
     // <path>`) with why and how users are moved. (The Modal programs and Cloudflare's start are run above.)
     let tag = format!("v{}", released::plane::VERSION);
     for path in ["crates/runners-cloudflare/src", "crates/plane-cloudflare/src", "crates/plane-aws/src", "crates/plane-modal/src", "crates/vm-init/src", "crates/cli/src/modal_jobs.py", "crates/core/src/setup.sh"] {
-        let Ok(out) = std::process::Command::new("git").args(["--no-optional-locks", "diff", "--quiet", &tag, "--", path]).current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).output() else { continue };
+        // (Named from the repository's top: a coverage tool runs this in a copy inside the checkout, where a path
+        // from here names an ignored folder git finds nothing of. What it names is tracked, or this compares nothing.)
+        let (top, here) = (format!(":(top){path}"), concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let Ok(tracked) = std::process::Command::new("git").args(["--no-optional-locks", "ls-files", "--", &top]).current_dir(here).output() else { continue };
+        if tracked.status.success() && tracked.stdout.is_empty() { problems.push(format!("program · {path}: not tracked by the git that is here, so not compared")); continue }
+        let Ok(out) = std::process::Command::new("git").args(["--no-optional-locks", "diff", "--quiet", &tag, "--", &top]).current_dir(here).output() else { continue };
         let key = format!("program · {path}");
         match (out.status.code(), intended.get(&key)) {
             (Some(0), None) => {}
