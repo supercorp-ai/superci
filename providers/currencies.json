@@ -1,0 +1,8 @@
+{
+  "$schema": "./currencies.schema.json",
+  "currencies": {
+    "EUR": [
+      { "usd": "1.0711", "from": "2026-12-17", "source": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml" }
+    ]
+  }
+}

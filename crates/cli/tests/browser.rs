@@ -2497,9 +2497,12 @@ fn a_modal_control_plane_from_before_the_new_names_is_updated_and_its_aws_runner
         .map(|(name, value)| (name.clone(), value.clone()));
     until("the old plane has its renewed device key", || old_key().is_some());
     let (old_name, old_value) = old_key().unwrap();
+    // (A Modal control plane from before 0.26.0: its jobs' cores change, so the update is approved first.)
+    let (status, _, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
+    assert!(status == 409 && common::words(&said).contains("Approve and update"), "{status} {}", common::words(&said));
     for (confirm, aws) in [(false, serde_json::json!({ "account_id": "222222222222", "region": "us-east-1", "connected": true })), (true, serde_json::json!({ "account_id": "111111111111", "region": "us-east-1", "connected": false }))] {
         *runners.lock().unwrap() = aws.clone();
-        let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003")]);
+        let (status, to, said) = common::post(&link, "/plane/update?c=mdplane00003", &[("plane", "mdplane00003"), ("approve", "modal-cores")]);
         assert!(status == 303, "{aws}: {status} {to} {}", common::words(&said));
         // The second deployment becomes healthy after the update has been submitted.
         switched.store(confirm, std::sync::atomic::Ordering::SeqCst);
@@ -3154,6 +3157,11 @@ fn a_jobs_log_is_read_in_steps_searched_and_shown_with_its_times() {
     b.wait("document.querySelector('details.lstep')");
     assert_eq!(b.text("details.lstep summary"), "Run make test 7s");
     assert!(b.eval("document.querySelector('details.lstep').classList.contains('success')") == true);
+    // What it would take on each row of its queue, drawn with its log: from its own run, ended (its time as it took).
+    b.wait("!document.querySelector('[data-estimates]').hidden");
+    assert_eq!(b.text("[data-estimates] .limit strong"), "Cloudflare · 4 CPU");
+    let said = b.text("[data-estimates] .limit small");
+    assert!(said.contains("$0.0001 · starts in about") && said.ends_with(" · 1 run here"), "{said}");
     // A step that passed is closed; opened, its lines, in colour.
     b.click("details.lstep summary", "");
     b.wait("document.querySelector('details.lstep').open");
@@ -3343,8 +3351,9 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
     // Its page: each part a line, none open.
     b.goto(&format!("{link}&p=queue&name=release"));
-    b.wait("document.querySelectorAll('details.qsec').length === 3");
-    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false]));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.id)"), serde_json::json!(["q-allow", "q-limits", "q-placement", "q-machine"]));
+    assert_eq!(b.eval("[...document.querySelectorAll('details.qsec')].map(d => d.open)"), serde_json::json!([false, false, false, false]));
     // Who may use it: a branch typed as a chip, the push event ticked; saved, and said on its line.
     b.click("#q-allow summary", "Who may use it");
     b.click(r#"#q-allow .seg-any label:has(input[name="branches-any"][value="only"])"#, "Only these");
@@ -15680,6 +15689,10 @@ mod dashboard_suite_in_browser {
         let step = &view["steps"][0];
         assert_eq!((step["name"].as_str(), step["state"].as_str(), step["lines"].as_array().map(Vec::len)), (Some("Run make test"), Some("success"), Some(12)));
         assert_eq!(step["lines"][11], serde_json::json!(["10:00:01", "", r#"<span class="a32">test 12 passed</span>"#]));
+        // With what it would take on each row of its queue.
+        let e = &view["estimates"];
+        assert!(e.as_array().map(Vec::len) == Some(1) && e[0]["row"] == "cloudflare" && e[0]["name"] == "Cloudflare · 4 CPU" && e[0]["sure"] == "low" && e[0]["text"].as_str().is_some_and(|t| t.ends_with(" · 1 run here")), "{e}");
+        assert!(shown.contains("On each row An estimate: the order decides where it runs"), "{shown}");
         // And as it is, to save.
         let (status, raw) = part(&link, &format!("/job/raw?id={id}"));
         assert!(status == 200 && raw.lines().count() == 12 && raw.trim_end().ends_with("test 12 passed\u{1b}[0m"), "{raw}");
@@ -16448,7 +16461,7 @@ mod commands_dashboard_in_browser {
             assert!(code == 0 && images["images"].as_array().is_some_and(|i| !i.is_empty()), "{name}: {images}");
             let (mut child, link) = common::dashboard(&home);
             // (Looked at in the background once signed in: shown when it is in.)
-            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("AWS account aws 111111111111") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
+            let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); common::words(&common::part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("AWS account 111111111111") && !p.contains("Asking AWS") && !p.contains("Looking")).unwrap_or_default();
             for want in shown { assert!(page.contains(want), "{name}: no {want:?} in {page}") }
             // Looked at again when asked (on the page's next view).
             let before = served.aws.asked.lock().unwrap().len();
@@ -16851,6 +16864,11 @@ fn a_control_plane_is_updated_from_its_page_its_launchers_with_it_or_said_as_not
         b.goto(&format!("{link}&p=planes"));
         b.wait(&format!("document.querySelector('form[action=\"/plane/update\"] button') && {}", shows("Control plane")));
         b.eval("document.querySelector('form[action=\"/plane/update\"] button').click()");
+        // (With a Modal launcher, from before 0.26.0: its jobs' new cores approved first, on the page that asks.)
+        if launchers.is_some_and(|l| l.contains("modal")) {
+            b.wait(&page_shows("Approve and update"));
+            b.eval("document.querySelector('input[name=\"approve\"]').form.querySelector('button').click()");
+        }
         b.wait(&format!("{} || {}", page_shows("Updating to"), page_shows(said)));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {

@@ -4,6 +4,9 @@
 #![recursion_limit = "256"]
 pub mod aws;
 pub mod cache;
+pub mod catalog;
+pub mod estimate;
+pub use superci_providers as providers_file;
 pub mod crypto;
 pub mod docker;
 pub mod github;

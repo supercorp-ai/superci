@@ -1,0 +1,308 @@
+{
+  "$schema": "../schema.json",
+  "id": "netlify",
+  "name": "Netlify",
+  "type": "cloud",
+  "website": "https://www.netlify.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "Netlify Functions with Blobs."
+  },
+  "notes": "Credit-based plans price all use in credits (its prices); the credits' dollar price is the packs'. Enterprise plans use other rates.",
+  "sources": {
+    "pricing": {
+      "url": "https://www.netlify.com/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "Free $0 forever, 300 credit limit; Personal $9/month, 1,000 credits; Pro $20/month with unlimited members, 3,000 credits; Enterprise custom"
+    },
+    "credits": {
+      "url": "https://docs.netlify.com/manage/accounts-and-billing/billing/billing-for-credit-based-plans/how-credits-work/",
+      "read_on": "2026-12-18",
+      "quote": "Once your credit balance is completely used up, all of your web projects (sites/apps) are paused; monthly plan credits reset at the start of each cycle"
+    },
+    "credit-packs": {
+      "url": "https://docs.netlify.com/manage/accounts-and-billing/billing/billing-for-credit-based-plans/buy-credit-packs/",
+      "read_on": "2026-12-18",
+      "quote": "Personal 500 credits for $5; Pro 1,500 credits for $10; credits in a credit pack or from auto recharge do not have an expiration date"
+    }
+  },
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "personal",
+      "name": "Personal",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom prices; unlimited credits."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "name": "Personal",
+      "amount": "9",
+      "per": "month",
+      "where": {
+        "plan": "personal"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "For one person."
+    },
+    {
+      "fee": "plan",
+      "name": "Pro",
+      "amount": "20",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A team's, with unlimited members."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "product": "production-deploy"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "15",
+      "currency": "credit",
+      "notes": "Production deploys; build minutes no longer counted.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "deploy-preview"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "0",
+      "currency": "credit",
+      "notes": "Deploy Previews and branch deploys.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "compute"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "10",
+      "currency": "credit",
+      "notes": "Functions, Preview server, Agent Runners and Database compute.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "netlify-server",
+        "accounts_from": "2026-12-16"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "3",
+      "currency": "credit",
+      "notes": "Netlify Server compute, accounts made on or after 2026-12-16.",
+      "from": "2026-12-16",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "netlify-server"
+      },
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "3",
+      "currency": "credit",
+      "notes": "Netlify Server compute, every account.",
+      "from": "2027-01-07",
+      "source": "credits"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "20",
+      "currency": "credit",
+      "notes": "Bandwidth: web and database data sent to the internet.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "meter": "request",
+      "per": "each",
+      "amount": "2",
+      "currency": "credit",
+      "quantity": 10000,
+      "notes": "Web requests.",
+      "from": "2026-12-18",
+      "source": "credits"
+    },
+    {
+      "where": {
+        "product": "ai-inference"
+      },
+      "meter": "item",
+      "name": "USD of AI model use",
+      "per": "each",
+      "amount": "180",
+      "currency": "credit",
+      "notes": "Agent Runners and AI Gateway.",
+      "source": "credits",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "product": "forms"
+      },
+      "meter": "item",
+      "name": "form submission",
+      "per": "each",
+      "amount": "0",
+      "currency": "credit",
+      "notes": "Free on every credit plan.",
+      "source": "credits",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "Its pages do not say how compute time rounds: whole minutes, the most any bills. Compute is memory allocated times the time functions run, added up over the billing cycle."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "unit",
+          "per": "month",
+          "amount": "300"
+        }
+      ],
+      "where": {
+        "plan": "free"
+      },
+      "resets": "billing-cycle",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "300 credits a month, a hard limit: when they are used up every project is paused ('Site not available') until the next cycle. Free cannot buy credits."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "unit",
+          "per": "month",
+          "amount": "1000"
+        }
+      ],
+      "where": {
+        "plan": "personal"
+      },
+      "resets": "billing-cycle",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "1,000 credits a month, not rolled over; projects pause when the balance is used up unless auto recharge (off by default) buys more."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "unit",
+          "per": "month",
+          "amount": "3000"
+        }
+      ],
+      "where": {
+        "plan": "pro"
+      },
+      "resets": "billing-cycle",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "3,000 credits a month; a Pro plan with 5,000 or more monthly credits rolls leftovers over for one more month. Projects pause when the balance is used up unless auto recharge (off by default) buys more."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "credits",
+      "size": 500,
+      "amount": "5",
+      "rollover": true,
+      "where": {
+        "plan": "personal"
+      },
+      "from": "2026-12-18",
+      "source": "credit-packs",
+      "notes": "Bought by a Team Owner, any number at a time; no expiry."
+    },
+    {
+      "unit": "credits",
+      "size": 1500,
+      "amount": "10",
+      "rollover": true,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "credit-packs",
+      "notes": "Bought by a Team Owner, any number at a time; no expiry."
+    },
+    {
+      "unit": "credits",
+      "size": 500,
+      "amount": "5",
+      "rollover": true,
+      "auto_refill": true,
+      "where": {
+        "plan": "personal"
+      },
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "Auto recharge when the balance runs out; off by default; its credits do not expire."
+    },
+    {
+      "unit": "credits",
+      "size": 1500,
+      "amount": "10",
+      "rollover": true,
+      "auto_refill": true,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "credits",
+      "notes": "Auto recharge when the balance runs out; off by default; its credits do not expire."
+    }
+  ]
+}

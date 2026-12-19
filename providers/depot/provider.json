@@ -1,0 +1,750 @@
+{
+  "$schema": "../schema.json",
+  "id": "depot",
+  "name": "Depot",
+  "type": "runner-service",
+  "website": "https://depot.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://depot.dev/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Developer $20/month: 2,000 sandbox minutes, 2,000 GitHub Actions minutes, 500 container build minutes, 25 GB of cache, registry and package storage, 1 user; Startup $200/month: 20,000, 20,000, 5,000, 250 GB, unlimited users; SSO $500/month on Startup; storage $0.20 per GB per month"
+    },
+    "runner-types": {
+      "url": "https://depot.dev/docs/github-actions/runner-types",
+      "read_on": "2026-12-18",
+      "quote": "Billed minutes equals the minutes multiplier times the elapsed minutes"
+    },
+    "actions-overview": {
+      "url": "https://depot.dev/docs/github-actions/overview",
+      "read_on": "2026-12-18",
+      "quote": "Pricing is based on a per-minute basis, tracked per second, with no enforced one-minute minimum; we track builds by the second and bill for whole minutes used at the end of the month"
+    }
+  },
+  "offerings": [
+    {
+      "id": "depot-ubuntu-24.04",
+      "label": "depot-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "aliases": [
+        "depot-ubuntu-latest"
+      ],
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-24.04-sized",
+      "label": "depot-ubuntu-24.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-24.04-arm",
+      "label": "depot-ubuntu-24.04-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-24.04-arm-sized",
+      "label": "depot-ubuntu-24.04-arm-{cpu}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04",
+      "label": "depot-ubuntu-22.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04-sized",
+      "label": "depot-ubuntu-22.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04-arm",
+      "label": "depot-ubuntu-22.04-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 1.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-ubuntu-22.04-arm-sized",
+      "label": "depot-ubuntu-22.04-arm-{cpu}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 0.5
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2025",
+      "label": "depot-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 2.0,
+      "aliases": [
+        "depot-windows-latest"
+      ],
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2025-sized",
+      "label": "depot-windows-2025-{cpu}",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2022",
+      "label": "depot-windows-2022",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 100,
+      "units_per_minute": 2.0,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "depot-windows-2022-sized",
+      "label": "depot-windows-2022-{cpu}",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "source": "runner-types",
+      "from": "2026-12-18"
+    }
+  ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "startup",
+      "name": "Startup",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom price and usage. Adds deploying in your own AWS account (Depot Managed), dedicated infrastructure, GPU builds, custom regions, static IPs, firewall rules, PrivateLink, SSO with SAML and SCIM, audit logging, AWS Marketplace billing."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.096",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.192",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.096",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.192",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "Its table gives Windows a 2x minutes multiplier at 2 CPUs (4x at 4, and so on) beside this price."
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.128",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.256",
+      "from": "2026-12-18",
+      "source": "runner-types"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "depot-macos-27 (depot-macos-latest) and depot-macos-26: M4, 8 CPUs, 20 GB; no minutes multiplier listed."
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 7
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "runner-types",
+      "notes": "depot-macos-15: M2, 7 CPUs, 17 GB; no minutes multiplier listed."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.00005",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Depot CI, Sandboxes, Managed Agents and Review Agents' compute beyond the plan's sandbox minutes; a 2-vCPU sandbox is $0.0001 a second."
+    },
+    {
+      "where": {
+        "product": "container-build",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Container builds beyond the plan's build minutes, on the default 16-vCPU builder."
+    },
+    {
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Cache, registry and package storage beyond the plan's amount."
+    },
+    {
+      "meter": "test",
+      "per": "each",
+      "amount": "0.000001",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Each passing test's result, beyond the 1,000,000 Developer and Startup include."
+    },
+    {
+      "where": {
+        "product": "fast-cdn"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.1",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Fast CDN; standard CDN transfer is free."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "month",
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "actions-overview",
+      "notes": "Tracked by the second, with no one-minute minimum per job; whole minutes billed at the end of the month."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "developer": 2000,
+        "startup": 20000
+      },
+      "resets": "month",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Minutes included in the Developer ($20 a month) and Startup ($200 a month) plans, counted at each runner's minutes multiplier (a 2-CPU Linux minute is 1). Business is custom."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "2000"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "developer",
+        "product": "sandbox"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Sandbox minutes, shared by Depot CI, Sandboxes, Managed Agents and Review Agents (compute only), counted as a 2-vCPU Linux sandbox."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "500"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "developer",
+        "product": "container-build"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Container build minutes."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        },
+        {
+          "meter": "test",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "GB of cache, registry and package storage, and passing tests' results."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "20000"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "startup",
+        "product": "sandbox"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Sandbox minutes, shared by Depot CI, Sandboxes, Managed Agents and Review Agents (compute only), counted as a 2-vCPU Linux sandbox."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "startup",
+        "product": "container-build"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Container build minutes."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "250"
+        },
+        {
+          "meter": "test",
+          "per": "each",
+          "amount": "1000000"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "GB of cache, registry and package storage, and passing tests' results."
+    },
+    {
+      "kind": "trial",
+      "trial_days": 7,
+      "resets": "never",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A 7-day trial of Developer or Startup; its docs say no credit card is needed."
+    }
+  ],
+  "limits": [
+    {
+      "seats": 1,
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "One user; Startup has unlimited users. Build concurrency is unlimited on every plan."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "20",
+      "per": "month",
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "200",
+      "per": "month",
+      "where": {
+        "plan": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "addon",
+      "name": "SSO",
+      "amount": "500",
+      "per": "month",
+      "where": {
+        "plan": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Included on Business."
+    }
+  ]
+}

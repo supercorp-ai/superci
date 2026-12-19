@@ -190,7 +190,7 @@ async def started(fails=None, **asked):
     modal.reset_mock()
     call = mock.Mock(object_id="fc-1")
     modal.Function.from_name.return_value.with_options.return_value.spawn.aio = mock.AsyncMock(side_effect=fails, return_value=call)
-    q = {"jit": "J", "cpu": 8, "ram_gb": 16, "max_minutes": 60, "function": True, "notice": "https://plane.example/interrupted?runner=r&t=t", **asked}
+    q = {"jit": "J", "cpu": 8, "cores": 8, "ram_gb": 16, "max_minutes": 60, "function": True, "notice": "https://plane.example/interrupted?runner=r&t=t", **asked}
     if kind == "launcher":
         ns["verify"] = lambda *_: None
         ns["web"]()
@@ -206,7 +206,7 @@ async def started(fails=None, **asked):
 said = asyncio.run(started(image="ghcr.io/acme/ci:1", image_secret="ghcr-read", gpu="T4"))
 assert said == ({"id": "fc-1", "kind": "function", "image": "ghcr.io/acme/ci:1"} if kind == "launcher" else {"id": "fc-1"}), said
 modal.Function.from_name.assert_called_once_with("superci-functions-abc", name("ghcr.io/acme/ci:1", "ghcr-read"))
-modal.Function.from_name.return_value.with_options.assert_called_once_with(cpu=(4.0, 4.0), memory=(16384, 16384), timeout=3600, gpu="T4")
+modal.Function.from_name.return_value.with_options.assert_called_once_with(cpu=(8.0, 8.0), memory=(16384, 16384), timeout=3600, gpu="T4")
 modal.Function.from_name.return_value.with_options.return_value.spawn.aio.assert_called_once_with("J", None, "https://plane.example/interrupted?runner=r&t=t")
 modal.Sandbox.create.aio.assert_not_called()
 # A queue's check (base64 of its hook): passed on to the Function; its runner's hook asks before the job's steps.

@@ -1,0 +1,332 @@
+{
+  "$schema": "../schema.json",
+  "id": "luxor",
+  "name": "Luxor",
+  "type": "runner-service",
+  "website": "https://luxor.ai",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://luxor.ai/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Starter $0, pay as you go: 250 concurrent vCPUs, 500 GiB memory, 1,000 GiB storage, machines up to 16 cores and 64 GiB, 10 members; Growth custom: 1,000 vCPUs, 2,000 GiB, 10,000 GiB, 32 cores and 128 GiB, 50 members; $100 free credits when a payment method is first added; top-ups from $20; billed per second, queue time not billed"
+    },
+    "runners": {
+      "url": "https://luxor.ai/products/runners",
+      "read_on": "2026-12-18",
+      "quote": "luxor-ubuntu-small-2c-4g $0.004 … large-plus-16c-32g $0.032; luxor-macos-26-half 9 vCPU $0.080, -full 18 vCPU $0.160; extra cache and sticky disks $0.20 per GiB per month"
+    },
+    "sandbox": {
+      "url": "https://luxor.ai/products/sandbox",
+      "read_on": "2026-12-18",
+      "quote": "vCPU $0.00084, memory $0.00027 per GiB, disk $0.0000018 per GiB a minute, first 5 GiB of disk free; billed per second; pausing stops compute charges"
+    },
+    "startups": {
+      "url": "https://luxor.ai/startups",
+      "read_on": "2026-12-18",
+      "quote": "Up to $10K in free credits; startups that haven't raised beyond Series B"
+    }
+  },
+  "plans": [
+    {
+      "id": "starter",
+      "name": "Starter",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "growth",
+      "name": "Growth",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom price, volume discounts, audit logs, priority support."
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom price and limits, SAML SSO, dedicated nodes."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "$0.002 a vCPU-minute, AMD Ryzen, 2 GB a vCPU (luxor-ubuntu-small-2c-4g, medium-4c-8g, large-8c-16g, large-plus-16c-32g); larger on request."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 9
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "luxor-macos-26-half: half an M5 Pro Mac, 19 GB, macOS 26."
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 18
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.16",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "luxor-macos-26-full: a whole M5 Pro Mac, 38 GB."
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.2",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "Extra runner cache; the included amount is not said."
+    },
+    {
+      "where": {
+        "storage": "volume"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.2",
+      "from": "2026-12-18",
+      "source": "runners",
+      "notes": "Sticky disks."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "cpu",
+      "per": "minute",
+      "amount": "0.00084",
+      "from": "2026-12-18",
+      "source": "sandbox",
+      "notes": "Billed per second while a sandbox runs; paused sandboxes stop compute charges."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "memory_gib",
+      "per": "minute",
+      "amount": "0.00027",
+      "from": "2026-12-18",
+      "source": "sandbox"
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "disk_gb",
+      "per": "minute",
+      "amount": "0.0000018",
+      "from": "2026-12-18",
+      "source": "sandbox",
+      "notes": "Per GiB, beyond the first 5 GiB."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.2",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Sandbox storage."
+    },
+    {
+      "meter": "item",
+      "name": "code review",
+      "per": "each",
+      "amount": "1.00",
+      "notes": "Code Reviewer: a flat price, whatever the PR size.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per second with no minimum; runner VMs bill only while a job runs. Setup and cancelled jobs not said."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "never",
+      "per": "account",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "When a payment method is first added; used before purchased credit."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "disk_gb",
+          "per": "minute",
+          "amount": "5"
+        }
+      ],
+      "where": {
+        "product": "sandbox"
+      },
+      "from": "2026-12-18",
+      "source": "sandbox",
+      "notes": "The first 5 GiB of a sandbox's disk."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "10000",
+      "resets": "never",
+      "requires": [
+        "application"
+      ],
+      "where": {
+        "program": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "startups",
+      "notes": "Up to $10K, for startups not past Series B; purchased credit matched 1:1 up to $40K more. Terms confirmed on acceptance."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_cpus": 250,
+      "seats": 10,
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per workspace, runners and sandboxes together. The page says the largest machine in cores; its labels' 16c is 16 vCPUs.",
+      "concurrent_memory_gib": 500,
+      "largest_cpus": 16,
+      "largest_memory_gib": 64,
+      "named": [
+        {
+          "what": "storage (GiB)",
+          "at_most": 1000
+        }
+      ]
+    },
+    {
+      "concurrent_cpus": 1000,
+      "seats": 50,
+      "where": {
+        "plan": "growth"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "concurrent_memory_gib": 2000,
+      "largest_cpus": 32,
+      "largest_memory_gib": 128,
+      "named": [
+        {
+          "what": "storage (GiB)",
+          "at_most": 10000
+        }
+      ]
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "0",
+      "per": "month",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "No monthly or seat fee; Growth and Enterprise are custom."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "20",
+      "auto_refill": true,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Purchased credits never expire. When the balance runs out new jobs and sessions do not start (an email comes first)."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "volume",
+      "eligibility": "Growth and Enterprise get discounts on list rates; no percent given.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
+}

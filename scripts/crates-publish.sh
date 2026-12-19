@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 [ $# -le 1 ] || { echo "one way at a time: --dry-run, --embed or --embedded" >&2; exit 2; }
 case "${1:-}" in "" | --dry-run | --embed | --embedded) ;; *) echo "$1 is not a way to run this (--dry-run, --embed, --embedded)" >&2; exit 2 ;; esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-crates="superci-core superci-programs-planes superci-programs-cache superci-programs-layers superci"
+crates="superci-providers superci-core superci-programs-planes superci-programs-cache superci-programs-layers superci"
 for dep in core programs-planes programs-cache programs-layers; do
   grep -q "superci-$dep = { path = \"../$dep\", version = \"=$version\" }" crates/cli/Cargo.toml \
     || { echo "crates/cli/Cargo.toml does not ask for superci-$dep =$version" >&2; exit 1; }
@@ -26,6 +26,8 @@ carried() {
   echo "crates/programs-cache target/x86_64-unknown-linux-musl/release/superci-cache:cache-x86_64 target/aarch64-unknown-linux-musl/release/superci-cache:cache-aarch64 target/x86_64-pc-windows-gnu/release/superci-cache.exe:cache-windows.exe"
   echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64"
   echo "crates/cli CHANGELOG.md:CHANGELOG.md"
+  # (Core's build script reads the provider files: in a packed crate, from its embedded/.)
+  echo "crates/core $(for f in providers/currencies.json providers/benchmarks.json providers/*/provider.json providers/*/logo.*; do printf '%s:%s ' "$f" "${f#providers/}"; done)"
 }
 carried | while read -r dir files; do
   embedded=$dir/embedded
@@ -35,7 +37,7 @@ carried | while read -r dir files; do
     rm -rf "$embedded" && mkdir -p "$embedded"
     for f in $files; do
       [ -f "${f%%:*}" ] || { echo "${f%%:*} is not built: run ./build.sh first" >&2; exit 1; }
-      cp "${f%%:*}" "$embedded/${f#*:}"
+      mkdir -p "$(dirname "$embedded/${f#*:}")" && cp "${f%%:*}" "$embedded/${f#*:}"
     done
   fi
 done

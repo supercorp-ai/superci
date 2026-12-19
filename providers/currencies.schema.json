@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superci.dev/providers/currencies.schema.json",
+  "title": "Currencies",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "currencies"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "currencies": {
+      "type": "object",
+      "description": "What a unit of each currency (not USD) is in US dollars, from a day on.",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "usd",
+            "from",
+            "source"
+          ],
+          "properties": {
+            "usd": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]{1,9})?$",
+              "description": "An exact decimal (at most nine places)."
+            },
+            "from": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            "until": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            "source": {
+              "type": "string",
+              "pattern": "^https://"
+            }
+          }
+        }
+      }
+    }
+  }
+}

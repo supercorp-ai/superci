@@ -5,8 +5,8 @@ What is there is not shown; it is asked again on the next page.
 Routing $0.00 this month · no limit + New queue Where jobs go.
 A job goes to its queue, which tries its runners in order: the first with room takes it.
 standard Default runs-on: superci Copy Jobs whose label names no queue.
-aws AWS spot Spot machines of any size · x64, arm64 · N.
-Virginia As many as your AWS account allows $0.00 this month · no budget Settings… Take out of the order aws aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Up to 4 jobs at once $0.00 this month · no budget Settings… Take out of the order modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 of $50.00 this month Settings… Take out of the order cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Up to 20 jobs at once $0.00 this month · no budget Settings… Take out of the order Modal Sandboxes · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 this month · no budget Settings… Take out of the order Add a runner Add a runner to standard It goes last in the order; drag it where you want it aws AWS on-demand Taken out: its settings are kept Modal Functions Taken out: its settings are kept modal-acme-two-functions Taken out: its settings are kept aws aws-acme-on-demand Taken out: its settings are kept Connect a provider AWS, Cloudflare, Modal, Blacksmith and more aws AWS spot Spot machines of any size · x64, arm64 · N.
+AWS spot Spot machines of any size · x64, arm64 · N.
+Virginia As many as your AWS account allows $0.00 this month · no budget Settings… Take out of the order aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Up to 4 jobs at once $0.00 this month · no budget Settings… Take out of the order modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 of $50.00 this month Settings… Take out of the order cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Up to 20 jobs at once $0.00 this month · no budget Settings… Take out of the order Modal Sandboxes · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 this month · no budget Settings… Take out of the order Add a runner Add a runner to standard It goes last in the order; drag it where you want it AWS on-demand Taken out: its settings are kept Modal Functions Taken out: its settings are kept modal-acme-two-functions Taken out: its settings are kept aws-acme-on-demand Taken out: its settings are kept Connect a provider AWS, Cloudflare, Modal, Blacksmith and more AWS spot Spot machines of any size · x64, arm64 · N.
 Virginia Jobs at once When this many run, the next job goes to the next provider (or waits).
 Left empty: as many as your AWS account allows.
 Monthly spend Up to $ a month No limit $0.00 this month.
@@ -16,7 +16,7 @@ Virginia) us-east-1 · up to 96 spot CPUs · closest to GitHub + Add a region…
 Drag to reorder.
 Your account may run up to 96 spot CPUs at once in these (24 jobs of 4 CPU).
 The runner image is not published in Canada, Stockholm: adding one copies it into your account with it (about seven minutes, and about $1.50 a month for its storage).
-Take out of the order Cancel Save aws aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Jobs at once When this many run, the next job goes to the next provider (or waits).
+Take out of the order Cancel Save aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Jobs at once When this many run, the next job goes to the next provider (or waits).
 Left empty: as many as your AWS account allows.
 Monthly spend Up to $ a month No limit $0.00 this month.
 At a limit, jobs go to the next provider.

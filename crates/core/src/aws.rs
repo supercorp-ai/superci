@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{b64, hex, hmac_sha256, sha256_hex};
+use crate::catalog::{Meter, Per};
 use crate::io::{Clock, Http, Request, Result};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -375,7 +376,33 @@ pub fn amz_iso(ms: u64) -> String {
 
 /// An on-demand machine's price per hour, estimated from its size (fitted to us-east-1 list prices of the c7a, m7a and
 /// r7a families: about $0.042 a CPU and $0.0045 a GB of memory).
-pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { cpu as f64 * 0.0423 + ram_gb as f64 * 0.0045 }
+pub fn on_demand_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 { cpu as f64 * aws_rate(Meter::Cpu, None, Per::Hour, at_ms) + ram_gb as f64 * aws_rate(Meter::MemoryGb, None, Per::Hour, at_ms) }
+
+/// A machine type's standard price per hour (Windows: its licence included), in a region, spot or on demand, when the
+/// provider file has one: a reading to start from where AWS cannot be asked, or no history says better. Spot
+/// prices are read from AWS when a machine is started; this is not that.
+/// The machine AWS's standard prices list for an architecture and CPUs (m8a for x64, m8g for Arm; the next size up
+/// for CPUs between them), up to 32 CPUs.
+pub fn standard_instance(arch: &str, cpu: u32) -> Option<&'static str> {
+    const X64: [(u32, &str); 5] = [(2, "m8a.large"), (4, "m8a.xlarge"), (8, "m8a.2xlarge"), (16, "m8a.4xlarge"), (32, "m8a.8xlarge")];
+    const ARM: [(u32, &str); 5] = [(2, "m8g.large"), (4, "m8g.xlarge"), (8, "m8g.2xlarge"), (16, "m8g.4xlarge"), (32, "m8g.8xlarge")];
+    (if arch == "arm64" { ARM } else { X64 }).iter().find(|(c, _)| *c >= cpu).map(|(_, i)| *i)
+}
+
+pub fn listed_usd_per_hour(instance: &str, windows: bool, spot: bool, region: &str, at_ms: u64) -> Option<f64> {
+    let aws = crate::catalog::named("aws");
+    let id = if windows { format!("{instance}-windows") } else { instance.to_string() };
+    let m = aws.offering(&id)?;
+    let c = crate::catalog::Ctx { machine: Some(m), region: Some(region), capacity: Some(if spot { "spot" } else { "on-demand" }), ..Default::default() };
+    // (Only a row for this machine: the provider's general rows are for meters, not machines.)
+    aws.price(Meter::Machine, &c, at_ms).filter(|p| p.at.offering == Some(m.id)).map(|p| crate::catalog::usd(p.amount) / (p.per.ms().unwrap_or(3_600_000) as f64 / 3_600_000.0))
+}
+
+/// An AWS price for a meter (in a region, when it has one of its own) in dollars for each `per`, at a time
+/// (`providers/aws/provider.json`).
+pub fn aws_rate(meter: Meter, region: Option<&str>, per: Per, at_ms: u64) -> f64 {
+    crate::catalog::usd_per("aws", meter, &crate::catalog::Ctx { region, ..Default::default() }, per, at_ms)
+}
 
 /// A one-time machine (spot or on-demand): the first instance type with capacity (or that the region has); it terminates
 /// itself when it powers off.
@@ -420,7 +447,7 @@ pub async fn run_instance(http: &dyn Http, creds: &Credentials, l: &Launch<'_>, 
         pools.sort_by_key(|(t, p)| { let z = zone_of(p); l.avoid.iter().any(|(at, az)| at == *t && *az == z) });
         // Never more than the cheapest of these types costs on-demand: spot is for paying less, and a job is better
         // off on an on-demand machine than on a spot one priced over it.
-        let cap = l.types.iter().filter_map(|t| on_demand_estimate(t)).fold(f64::MAX, f64::min);
+        let cap = l.types.iter().filter_map(|t| on_demand_estimate(t, now_ms)).fold(f64::MAX, f64::min);
         let over = |t: &String, p: &(Option<&(String, String)>, Option<String>)| prices.get(&(t.clone(), zone_of(p))).is_some_and(|usd| *usd > cap);
         for (t, p) in &pools { if over(t, p) && !told.priced_out.contains(*t) { told.priced_out.push((*t).clone()) } }
         let before = pools.len();
@@ -519,10 +546,10 @@ pub const BAND: f64 = 1.25;
 
 /// What a machine type costs on-demand, about (by its CPUs and its family's memory for each; see
 /// `on_demand_usd_per_hour`). None: a family not known here.
-pub fn on_demand_estimate(kind: &str) -> Option<f64> {
+pub fn on_demand_estimate(kind: &str, at_ms: u64) -> Option<f64> {
     let per_cpu = crate::spec::FAMILIES.iter().find(|(f, _)| *f == kind.split('.').next().unwrap_or_default())?.1;
     let cpu = cpus(kind);
-    (cpu != 0).then(|| on_demand_usd_per_hour(cpu, cpu * per_cpu))
+    (cpu != 0).then(|| on_demand_usd_per_hour(cpu, cpu * per_cpu, at_ms))
 }
 
 /// With so many spot pools left after the first has no machine, they are asked in one request (see `fleet`).
@@ -661,15 +688,24 @@ pub fn cpus(kind: &str) -> u32 {
 /// costs, not what an hour costs: a job on a faster machine is over sooner. Each generation of a family is taken
 /// as a fifth faster than the last (AWS says "up to 30%" of M8a over M7a, and of Graviton4 over Graviton3; a job is
 /// rarely all CPU). By the number in the family's name: `m8a` 8, `c7g` 7, `m6id` 6. Only among the families a
-/// job's CPUs come from (c, m, r): a GPU family's number says which GPU it has, not how new it is. An Intel family
-/// (`c7i`, `m8i`, `c6id`) counts a quarter slower: each of its CPUs is half a core (hyperthreading), where AMD's
-/// (from the 7th generation) and Graviton's are a whole one.
+/// job's CPUs come from (c, m, r): a GPU family's number says which GPU it has, not how new it is. A family whose CPUs
+/// are hyperthreads, two to a core (Intel's: `c7i`, `m8i`, `c6id`), counts a quarter slower than one whose CPUs are
+/// each a whole core (AMD's from the 7th generation, Graviton's), as providers/aws says each family's threads per core;
+/// one it does not list, by its name (an `i` after the generation: Intel).
 pub fn speed(kind: &str) -> f64 {
     if !kind.starts_with(['c', 'm', 'r']) { return 1.0 }
     let generation = kind.chars().find(|c| c.is_ascii_digit()).and_then(|c| c.to_digit(10)).unwrap_or(7) as i32;
     let family = kind.split('.').next().unwrap_or_default();
-    let intel = family.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('i');
-    1.2f64.powi(generation - 7) * if intel { 0.75 } else { 1.0 }
+    let threads = threads_per_core(family).unwrap_or_else(|| {
+        let intel = family.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('i');
+        if intel { 2 } else { 1 }
+    });
+    1.2f64.powi(generation - 7) * if threads > 1 { 0.75 } else { 1.0 }
+}
+
+/// Threads per physical core of an EC2 family, as providers/aws lists them.
+pub fn threads_per_core(family: &str) -> Option<u32> {
+    crate::catalog::named("aws").families.iter().find(|f| f.family == family).map(|f| f.threads_per_core)
 }
 
 /// The spot price now of each of these machine types in each of a region's zones, by (type, zone). One request.
@@ -1035,11 +1071,9 @@ fn first_price(products: &[serde_json::Value]) -> Option<f64> {
 }
 
 /// A gp3 volume's price per GB-month by region, as published (used when the Price List cannot be read).
-pub fn disk_gb_month(region: &str) -> f64 {
-    match region {
-        "us-east-1" | "us-east-2" | "us-west-2" => 0.08, "eu-west-1" => 0.088, "eu-central-1" => 0.0952, "us-west-1" | "ap-northeast-1" | "ap-southeast-1" | "ap-southeast-2" => 0.096,
-        "ca-central-1" => 0.088, "eu-west-2" => 0.0928, "eu-north-1" => 0.0836, "ap-south-1" => 0.0912, _ => 0.096,
-    }
+pub fn disk_gb_month(region: &str, at_ms: u64) -> f64 {
+    // (A region not listed: the most a listed one costs.)
+    aws_rate(Meter::DiskGb, Some(region), Per::Month, at_ms)
 }
 
 /// Bytes a machine sent between two times (CloudWatch's NetworkOut, summed over five-minute periods): at most what
@@ -1053,17 +1087,17 @@ pub async fn bytes_sent(http: &dyn Http, region: &str, creds: &Credentials, inst
 }
 
 /// Data sent from AWS to the internet, per GB (the first 10 TB a month, after the account's free 100 GB).
-pub const DATA_OUT_USD_PER_GB: f64 = 0.09;
+pub fn data_out_usd_per_gb(at_ms: u64) -> f64 { aws_rate(Meter::DataSentGb, None, Per::Each, at_ms) }
 
 /// A public IPv4 address, per hour (every machine in a default VPC gets one).
-pub const PUBLIC_IPV4_USD_PER_HOUR: f64 = 0.005;
+pub fn public_ipv4_usd_per_hour(at_ms: u64) -> f64 { aws_rate(Meter::Ipv4, None, Per::Hour, at_ms) }
 
 /// What a machine pays per hour besides itself: its disk (gp3, `gb_month` per GB-month), the disk's speed above
 /// what AWS includes, and its public address (none in a private subnet). AWS prices a MiB a second for a month at
 /// half a GB's price and an IOPS at a sixteenth, in every region ($0.040 and $0.005 where a GB is $0.08).
-pub fn extras_usd_per_hour(gb_month: f64, disk_gb: u32, disk_mibs: u32, disk_iops: u32, public_address: bool) -> f64 {
+pub fn extras_usd_per_hour(gb_month: f64, disk_gb: u32, disk_mibs: u32, disk_iops: u32, public_address: bool, at_ms: u64) -> f64 {
     let (mibs, iops) = (disk_mibs.saturating_sub(crate::spec::DISK_MIBS_INCLUDED) as f64, disk_iops.saturating_sub(crate::spec::DISK_IOPS_INCLUDED) as f64);
-    (disk_gb as f64 + mibs / 2.0 + iops / 16.0) * gb_month / 730.0 + if public_address { PUBLIC_IPV4_USD_PER_HOUR } else { 0.0 }
+    (disk_gb as f64 + mibs / 2.0 + iops / 16.0) * gb_month / 730.0 + if public_address { public_ipv4_usd_per_hour(at_ms) } else { 0.0 }
 }
 
 /// Whether a launch failed for want of room in the region (spot capacity, or the account's quota there), so the next
@@ -1799,6 +1833,35 @@ mod faults;
 mod tests {
     use super::*;
 
+    /// A family's speed from the threads per core providers/aws lists is what its name said before (nothing moves):
+    /// Intel's at three quarters, AMD's and Graviton's whole; one not listed (Graviton 9, `r8id`) still by its name.
+    #[test]
+    fn families_threads_per_core_come_from_the_provider_file_and_keep_their_speeds() {
+        let by_name = |family: &str| {
+            let g = family.chars().find(|c| c.is_ascii_digit()).and_then(|c| c.to_digit(10)).unwrap() as i32;
+            let intel = family.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('i');
+            1.2f64.powi(g - 7) * if intel { 0.75 } else { 1.0 }
+        };
+        for (family, _) in crate::spec::FAMILIES { assert_eq!(speed(&format!("{family}.xlarge")), by_name(family), "{family}") }
+        assert_eq!([threads_per_core("m7i"), threads_per_core("m8a"), threads_per_core("c8g"), threads_per_core("r9g")], [Some(2), Some(1), Some(1), None]);
+        assert_eq!((speed("m7i.xlarge"), speed("m7a.xlarge"), speed("g4dn.xlarge")), (0.75, 1.0, 1.0));
+    }
+
+    /// The machines SuperCI's sums start from have their standard prices in us-east-1, on demand and spot (a reading
+    /// to fall back on), Windows with its licence; another region, or a machine with no row, has none.
+    #[test]
+    fn listed_machines_have_their_standard_prices() {
+        assert_eq!([standard_instance("x64", 2), standard_instance("x64", 3), standard_instance("arm64", 32), standard_instance("arm64", 33)], [Some("m8a.large"), Some("m8a.xlarge"), Some("m8g.8xlarge"), None]);
+        const T: u64 = 1_797_552_000_000;
+        assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", false, true, "us-east-1", T), listed_usd_per_hour("m8a.xlarge", true, false, "us-east-1", T),
+            listed_usd_per_hour("g4dn.2xlarge", false, true, "us-east-1", T)], [Some(0.24344), Some(0.0723), Some(0.42744), Some(0.2467)]);
+        assert_eq!([listed_usd_per_hour("m8a.xlarge", false, false, "eu-north-1", T), listed_usd_per_hour("m8g.large", true, false, "us-east-1", T), listed_usd_per_hour("x9.huge", false, false, "us-east-1", T)], [None, None, None]);
+        // (Over a dollar an hour: the whole of it.)
+        assert_eq!(listed_usd_per_hour("m8a.8xlarge", false, false, "us-east-1", T), Some(1.94752));
+        let spot = crate::catalog::named("aws").prices.iter().find(|p| p.at.capacity == Some("spot")).unwrap();
+        assert_eq!(spot.live, Some("aws-spot"));
+    }
+
     #[test]
     fn ec2_setup_info_uses_the_launch_region_and_never_crowds_out_the_runner() {
         let job = crate::io::Work::GitHub { jit: "abc".into(), check: None };
@@ -2099,7 +2162,7 @@ mod tests {
         assert!(with_hello(gl.clone(), "https://plane.example/hello?gl=g-1&t=tokentokentokentoken").unwrap().contains("&ready=$superci_t2"));
         // The disk's speed above what AWS includes is in the price of the hour: 1,000 MiB a second and 4,000 IOPS on
         // 60 GB, where a GB is $0.08 a month, add $0.055.
-        let (plain, fast) = (extras_usd_per_hour(0.08, 60, 125, 3000, false), extras_usd_per_hour(0.08, 60, 1000, 4000, false));
+        let (plain, fast) = (extras_usd_per_hour(0.08, 60, 125, 3000, false, 0), extras_usd_per_hour(0.08, 60, 1000, 4000, false, 0));
         assert!((plain - 60.0 * 0.08 / 730.0).abs() < 1e-9 && (fast - plain - 0.0548).abs() < 0.0002, "{plain} {fast}");
     }
 

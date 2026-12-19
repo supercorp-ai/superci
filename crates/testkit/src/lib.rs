@@ -35,7 +35,7 @@ use superci_core::io::{self, Clock, Containers, Request, Store, Timer, Work};
 use superci_core::plane::{Cache, Config, ControlPlane};
 
 /// What a test needs (Chrome, Node and the built Worker), or `None` where it is not here: the test is then skipped,
-/// unless this run skips nothing (`SUPERCI_NO_SKIPS`, set by Coverage and its mutants), where it panics, so that a
+/// unless this run skips nothing (`SUPERCI_NO_SKIPS`, set by Coverage), where it panics, so that a
 /// change that keeps it from starting fails the tests rather than leaving them passed unrun.
 pub(crate) fn needed<T>(got: Option<T>, what: &str, skips: bool) -> Option<T> {
     if got.is_none() && !skips { panic!("{what} is not here, and this run skips nothing (SUPERCI_NO_SKIPS)") }
@@ -429,6 +429,7 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
             if older("0.16.0") { o.remove("daily_limits"); }
             if older("0.20.5") { o.remove("region_label"); }
             if older("0.22.0") { o.remove("spend_choices"); }
+            if older("0.26.0") { o.remove("account_plans"); }
             v.to_string().into_bytes()
         }
         _ => res.body,

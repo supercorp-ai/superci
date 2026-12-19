@@ -1,0 +1,743 @@
+{
+  "$schema": "../schema.json",
+  "id": "namespace",
+  "name": "Namespace",
+  "type": "runner-service",
+  "website": "https://namespace.so",
+  "github_app": "namespace-managed-runners",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "plans": {
+      "url": "https://namespace.so/pricing",
+      "read_on": "2026-12-18",
+      "quote": "While we account for a minimum of 1 minute, we always round the next 15 seconds down."
+    },
+    "billing": {
+      "url": "https://namespace.so/docs/workspaces/billing-and-limits",
+      "read_on": "2026-12-18",
+      "quote": "additional unit minutes are charged at $0.0015 / unit minute"
+    },
+    "labels": {
+      "url": "https://namespace.so/docs/reference/github-actions/runner-configuration",
+      "read_on": "2026-12-18"
+    }
+  },
+  "offerings": [
+    {
+      "id": "namespace-profile-default",
+      "label": "namespace-profile-default",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-05",
+      "source": "labels",
+      "units_per_minute": 8.0,
+      "notes": "A runner profile, set in Namespace's dashboard; its default is 4 vCPUs and 16 GB."
+    },
+    {
+      "id": "namespace-profile-default-arm64",
+      "label": "namespace-profile-default-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-05",
+      "source": "labels",
+      "units_per_minute": 8.0,
+      "notes": "A runner profile, set in Namespace's dashboard; its default is 4 vCPUs and 16 GB."
+    },
+    {
+      "id": "nscloud-ubuntu-24.04-amd64",
+      "label": "nscloud-ubuntu-24.04-amd64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-24.04-arm64",
+      "label": "nscloud-ubuntu-24.04-arm64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "notes": "Its pricing page gives no arm64 Linux price: counted as Linux.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-26.04-amd64",
+      "label": "nscloud-ubuntu-26.04-amd64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-26.04-arm64",
+      "label": "nscloud-ubuntu-26.04-arm64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "notes": "Its pricing page gives no arm64 Linux price: counted as Linux.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-22.04-amd64",
+      "label": "nscloud-ubuntu-22.04-amd64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-ubuntu-22.04-arm64",
+      "label": "nscloud-ubuntu-22.04-arm64-{cpu}x{ram_gb}",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 1
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "notes": "Its pricing page gives no arm64 Linux price: counted as Linux.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-windows-2022-amd64",
+      "label": "nscloud-windows-2022-amd64-{cpu}x{ram_gb}",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "units_per_minute": {
+        "per_cpu": 2
+      },
+      "ram_gb_per_cpu": 2,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-macos-sequoia-arm64-6x14",
+      "label": "nscloud-macos-sequoia-arm64-6x14",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 14,
+      "units_per_minute": 60.0,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "nscloud-macos-sonoma-arm64-6x14",
+        "nscloud-macos-tahoe-arm64-6x14"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-macos-sequoia-arm64-12x28",
+      "label": "nscloud-macos-sequoia-arm64-12x28",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 12,
+      "ram_gb": 28,
+      "units_per_minute": 120.0,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "nscloud-macos-sonoma-arm64-12x28",
+        "nscloud-macos-tahoe-arm64-12x28"
+      ],
+      "from": "2026-12-18"
+    },
+    {
+      "id": "nscloud-macos-sequoia-arm64-12x56",
+      "label": "nscloud-macos-sequoia-arm64-12x56",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 12,
+      "ram_gb": 56,
+      "units_per_minute": 180.0,
+      "by_label_only": true,
+      "source": "labels",
+      "aliases": [
+        "nscloud-macos-sonoma-arm64-12x56",
+        "nscloud-macos-tahoe-arm64-12x56"
+      ],
+      "from": "2026-12-18"
+    }
+  ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "default": true,
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-05",
+      "source": "plans"
+    }
+  ],
+  "prices": [
+    {
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.0015",
+      "from": "2026-12-05",
+      "source": "billing",
+      "notes": "A unit minute: 1 vCPU and 2 GB for a minute (Windows twice, macOS ten times). Developer's pay-as-you-go rate is not stated: the rate past a plan's included minutes."
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "from": "2026-12-05",
+      "source": "plans",
+      "notes": "$100 a month for 100,000."
+    },
+    {
+      "where": {
+        "plan": "business"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "from": "2026-12-05",
+      "source": "plans",
+      "notes": "$250 a month for 250,000."
+    },
+    {
+      "where": {
+        "plan": "team",
+        "usage": "included"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "notes": "A prepaid unit minute.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "team",
+        "usage": "beyond"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.0015",
+      "notes": "Overage, billed in arrears.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "team",
+        "usage": "beyond"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "10",
+      "quantity": 1000,
+      "notes": "Docker builds past the plan's.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business",
+        "usage": "included"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.001",
+      "notes": "A prepaid unit minute.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business",
+        "usage": "beyond"
+      },
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.0015",
+      "notes": "Overage, billed in arrears.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business",
+        "usage": "beyond"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "10",
+      "quantity": 1000,
+      "notes": "Docker builds past the plan's.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "developer"
+      },
+      "meter": "build",
+      "per": "each",
+      "amount": "0.05",
+      "notes": "A Docker build, pay as you go.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "snapshot"
+      },
+      "meter": "storage_gb",
+      "per": "hour",
+      "amount": "0.002",
+      "notes": "Cache volume snapshots, a GB-hour.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "package",
+        "product": "registry"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Container Registry.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "artifact",
+        "product": "artifacts"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "GitHub Artifacts.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "turborepo"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Turborepo cache.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "gradle"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Gradle cache.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "bazel"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.2",
+      "notes": "Bazel CAS storage.",
+      "from": "2026-12-18",
+      "source": "plans",
+      "block": 100
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "bazel"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.10",
+      "quantity": 1000,
+      "notes": "Bazel Action Cache hits; CAS reads included.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "bazel",
+        "usage": "beyond"
+      },
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "100",
+      "quantity": 1000,
+      "notes": "$100 a TB past the included traffic (the greater of 100 GB or 2 GB per 1,000 Action Cache hits).",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "storage": "cache"
+      },
+      "meter": "storage_gb",
+      "per": "day",
+      "amount": "0.0048",
+      "notes": "Cache volume storage, a GB-day.",
+      "source": "plans",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "minimum_seconds": 60.0,
+      "grace_seconds": 15.0,
+      "basis": "stated",
+      "from": "2026-12-05",
+      "source": "billing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 30,
+      "minutes": 0,
+      "resets": "never",
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "build",
+          "per": "month",
+          "amount": "1000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "usage": "included"
+      },
+      "notes": "Docker builds.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "hour",
+          "amount": "5000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "storage": "snapshot"
+      },
+      "notes": "GB-hours of cache volume snapshots a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "build",
+          "per": "month",
+          "amount": "2500"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "usage": "included"
+      },
+      "notes": "Docker builds.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "hour",
+          "amount": "15000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "storage": "snapshot"
+      },
+      "notes": "GB-hours of cache volume snapshots a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "day",
+          "amount": "3000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "team",
+        "storage": "cache"
+      },
+      "notes": "GB-days of cache volume storage a month.",
+      "source": "plans",
+      "from": "2026-12-18"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "day",
+          "amount": "9000"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "where": {
+        "plan": "business",
+        "storage": "cache"
+      },
+      "notes": "GB-days of cache volume storage a month.",
+      "source": "plans",
+      "from": "2026-12-18"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 180,
+      "concurrent_cpus": 32,
+      "from": "2026-12-05",
+      "source": "plans",
+      "notes": "The Developer plan's; the plan is not known here."
+    },
+    {
+      "where": {
+        "plan": "team"
+      },
+      "longest_job_minutes": 300,
+      "concurrent_cpus": 64,
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "plan": "business"
+      },
+      "longest_job_minutes": 1440,
+      "concurrent_cpus": 160,
+      "from": "2026-12-05",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "os": "macos"
+      },
+      "concurrent_cpus": 12,
+      "notes": "macOS vCPUs at once. The Developer plan's.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "plan": "team"
+      },
+      "concurrent_cpus": 24,
+      "notes": "macOS vCPUs at once.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "plan": "business"
+      },
+      "concurrent_cpus": 48,
+      "notes": "macOS vCPUs at once.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "notes": "Prepaid; includes 100,000 unit minutes and 1,000 Docker builds a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "fee": "plan",
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "business"
+      },
+      "notes": "Prepaid; includes 250,000 unit minutes and 2,500 Docker builds a month.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "volume",
+      "eligibility": "Ask sales for CI and Devbox volume discounts",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "kind": "open-source",
+      "where": {
+        "program": "open-source"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "eligibility": "Apply to the OSS program; no figure given"
+    }
+  ]
+}

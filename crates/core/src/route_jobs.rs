@@ -248,7 +248,9 @@ impl<'a> ControlPlane<'a> {
             let public = match &github["event"]["repository"]["private"] { Value::Bool(p) => !p, _ => r.public };
             let run_id = github["run_id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(r.run_id);
             // (The run it is part of, as a job's record says it, for its queue's rules.)
-            let run = Job { repo, run_id, public, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
+            // (Its workflow by name, as GitHub's job events say it: what its jobs' estimates are kept under.)
+            let workflow = github["workflow"].as_str().unwrap_or_default().to_string();
+            let run = Job { repo, run_id, public, workflow, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
             let inputs = route::plain(&job["contextData"]["inputs"]);
             let (routes, out, fails) = match listed(inputs["jobs"].as_str().unwrap_or_default()) {
                 Ok(list) => self.route_placed(&list, &run, app, gh).await,
@@ -282,6 +284,18 @@ impl<'a> ControlPlane<'a> {
             let Some(l) = each.next() else { break };
             if !bases.contains_key(&l.label) { let b = self.route_base(&l.label, run, outside.as_deref()).await; bases.insert(l.label.clone(), b); }
             let base = &bases[&l.label];
+            // (Auto, in its queue: its rows ranked for this job, by its key as its name.)
+            let (auto, said) = match base {
+                // (Its queue read as `route_base` read it: there is one.)
+                Base::Places(spec, places) => {
+                    // (By the name GitHub gave it in an earlier run, where its key told it apart: see `keep_record`.)
+                    let name = self.store.get(&format!("{ROUTE_NAME}{}", crate::estimate::job_key(&run.repo, &run.workflow, &l.job))).await.ok().flatten().unwrap_or_else(|| l.job.clone());
+                    let (queue, job) = (self.config.queue_for(spec.queue.as_deref()).unwrap_or_default(), Job { label: l.label.clone(), name, ..run.clone() });
+                    let (auto, said, _) = self.auto_order(&queue, &job, spec, places.iter().collect(), |(row, _)| row.as_str()).await;
+                    (auto, said)
+                }
+                _ => (vec![], None),
+            };
             let (mut legs, mut why) = (vec![], None);
             let mut legs_left = 0..l.count.unwrap_or(1);
             loop {
@@ -289,12 +303,15 @@ impl<'a> ControlPlane<'a> {
                 let to = match base {
                     Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None) }
                     Base::Given(label, place, note) => (label.clone(), place.clone(), note.clone()),
-                    Base::Places(spec, places) => match self.route_pick(&l.label, spec, places, run, &mut room).await {
-                        Ok((label, place, note)) => (label, Some(place), note),
+                    Base::Places(spec, _) => match self.route_pick(&l.label, spec, &auto, run, &mut room).await {
+                        Ok((label, place, note)) => (label, Some(place), Some([said.clone(), note].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty())),
                         Err(w) => { why.get_or_insert(w); (l.label.clone(), None, None) }
                     },
                 };
                 legs.push(Value::String(to.0.clone()));
+                // (Kept for the run's jobs as they end: which key a label was given to, for its name. A route job is
+                // always of a run.)
+                let _ = self.store.put_until(&format!("{ROUTED}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.job.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await;
                 routes.push(Routed { job: l.job.clone(), leg: l.count.map(|_| leg), asked: l.label.clone(), routed: to.0, place: to.1, note: to.2 });
             }
             // (Why a job's label can never run: said once for the job, whatever its legs.)
@@ -315,7 +332,7 @@ impl<'a> ControlPlane<'a> {
             None => return Base::Fails(format!("{asked} is not this control plane's label")),
         };
         if let Some(why) = outside {
-            let own = crate::vendors::vendor("github").and_then(|v| v.carrier_machine(&spec, true)).map_or("ubuntu-latest".to_string(), |m| m.label.to_string());
+            let own = crate::vendors::vendor("github").and_then(|v| v.carrier_machine(&spec, true, self.clock.now_ms())).map_or("ubuntu-latest".to_string(), |m| m.label.to_string());
             return Base::Given(own, Some("github".into()), Some(format!("{why}: GitHub's own runner")));
         }
         let same = |note: String| Base::Given(asked.to_string(), None, Some(note));
@@ -332,7 +349,7 @@ impl<'a> ControlPlane<'a> {
 
     /// The row one job takes, the first in order with room for it now, counting what the route gave the jobs before
     /// it: its label, the row, and a note of the rows full. With every row full, it waits at the first.
-    async fn route_pick(&self, asked: &str, spec: &Spec, places: &[(String, Runner)], run: &Job, room: &mut Room) -> std::result::Result<(String, String, Option<String>), String> {
+    async fn route_pick(&self, asked: &str, spec: &Spec, places: &[&(String, Runner)], run: &Job, room: &mut Room) -> std::result::Result<(String, String, Option<String>), String> {
         let (repo, public) = (run.repo.as_str(), run.public);
         // (A public repository not allowed on your own machines: only a runner service's row can take it.)
         let refused = public && !self.config.routing.allows_public(repo);
@@ -368,6 +385,11 @@ impl<'a> ControlPlane<'a> {
         }
     }
 }
+
+/// A route's job by its label in a run (`routed:<run>:<label>:<key>`), and the name GitHub gave a key's job
+/// (`routename:<repo>/<workflow>/<key>`), both kept as long as estimates are.
+pub const ROUTED: &str = "routed:";
+pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).
 enum Base { Places(Box<Spec>, Vec<(String, Runner)>), Given(String, Option<String>, Option<String>), Fails(String) }

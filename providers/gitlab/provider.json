@@ -1,0 +1,413 @@
+{
+  "$schema": "../schema.json",
+  "id": "gitlab",
+  "name": "GitLab.com",
+  "type": "code-host",
+  "website": "https://about.gitlab.com",
+  "sources": {
+    "compute-minutes": {
+      "url": "https://docs.gitlab.com/ci/pipelines/compute_minutes/",
+      "read_on": "2026-12-18",
+      "quote": "Job duration / 60 * Cost factor"
+    },
+    "linux": {
+      "url": "https://docs.gitlab.com/ci/runners/hosted_runners/linux/",
+      "read_on": "2026-12-18"
+    },
+    "other-runners": {
+      "url": "https://docs.gitlab.com/ci/runners/hosted_runners/",
+      "read_on": "2026-12-18"
+    },
+    "plans": {
+      "url": "https://about.gitlab.com/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "$29 per user/month, billed annually … $10 per 1,000 minutes, one time payment … $5 per month for 10GiB of storage, billed annually"
+    },
+    "storage": {
+      "url": "https://docs.gitlab.com/user/storage_usage_quotas/",
+      "read_on": "2026-12-18",
+      "quote": "Each project in a Free tier namespace on GitLab.com has 10 GiB of free storage."
+    },
+    "open-source": {
+      "url": "https://about.gitlab.com/solutions/open-source/join/",
+      "read_on": "2026-12-18",
+      "quote": "50,000 compute minutes calculated at a program-specific cost factor"
+    },
+    "minute-packs": {
+      "url": "https://docs.gitlab.com/subscriptions/gitlab_com/compute_minutes/",
+      "read_on": "2026-12-18",
+      "quote": "Are valid for 12 months from date of purchase if not consumed earlier."
+    }
+  },
+  "offerings": [
+    {
+      "id": "saas-linux-small-amd64",
+      "label": "saas-linux-small-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "units_per_minute": 1.0,
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 30
+    },
+    {
+      "id": "saas-linux-medium-amd64",
+      "label": "saas-linux-medium-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 50
+    },
+    {
+      "id": "saas-linux-large-amd64",
+      "label": "saas-linux-large-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 3.0,
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 100,
+      "notes": "Premium and Ultimate."
+    },
+    {
+      "id": "saas-linux-xlarge-amd64",
+      "label": "saas-linux-xlarge-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 6.0,
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 200,
+      "notes": "Premium and Ultimate."
+    },
+    {
+      "id": "saas-linux-2xlarge-amd64",
+      "label": "saas-linux-2xlarge-amd64",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 12.0,
+      "source": "linux",
+      "from": "2026-01-01",
+      "disk_gb": 200,
+      "notes": "Premium and Ultimate."
+    },
+    {
+      "id": "saas-linux-small-arm64",
+      "label": "saas-linux-small-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 30,
+      "source": "linux",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-medium-arm64",
+      "label": "saas-linux-medium-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "disk_gb": 50,
+      "source": "linux",
+      "notes": "Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-large-arm64",
+      "label": "saas-linux-large-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 3.0,
+      "disk_gb": 100,
+      "source": "linux",
+      "notes": "Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-linux-medium-amd64-gpu-standard",
+      "label": "saas-linux-medium-amd64-gpu-standard",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 15,
+      "units_per_minute": 7.0,
+      "disk_gb": 50,
+      "gpu": "t4",
+      "source": "other-runners",
+      "notes": "Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-macos-medium-m1",
+      "label": "saas-macos-medium-m1",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "units_per_minute": 6.0,
+      "disk_gb": 50,
+      "source": "other-runners",
+      "notes": "Beta; Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-macos-large-m2pro",
+      "label": "saas-macos-large-m2pro",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 16,
+      "units_per_minute": 12.0,
+      "disk_gb": 50,
+      "source": "other-runners",
+      "notes": "Beta; Premium and Ultimate.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "saas-windows-medium-amd64",
+      "label": "saas-windows-medium-amd64",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 7,
+      "disk_gb": 75,
+      "source": "other-runners",
+      "notes": "Beta; 7.5 GB.",
+      "from": "2026-01-01"
+    }
+  ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-01-01",
+      "source": "plans"
+    },
+    {
+      "id": "premium",
+      "name": "Premium",
+      "from": "2026-01-01",
+      "source": "plans"
+    },
+    {
+      "id": "ultimate",
+      "name": "Ultimate",
+      "from": "2026-01-01",
+      "source": "plans"
+    }
+  ],
+  "prices": [
+    {
+      "meter": "unit",
+      "per": "each",
+      "amount": "0.01",
+      "from": "2026-10-12",
+      "source": "plans",
+      "notes": "A compute minute ($10 for 1,000); each machine uses its units_per_minute of them a minute."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-10-12",
+      "source": "compute-minutes",
+      "notes": "A job's running seconds over 60, times the runner's cost factor, added to its namespace's count: no rounding up per job. Pending time is not counted."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "free": 400,
+        "premium": 10000,
+        "ultimate": 50000
+      },
+      "resets": "month",
+      "per": "organization",
+      "from": "2026-01-01",
+      "source": "plans",
+      "notes": "Compute minutes, for each top-level group."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "10.73741824"
+        }
+      ],
+      "per": "project",
+      "where": {
+        "plan": "free",
+        "storage": "repository"
+      },
+      "on_exceed": "pause",
+      "notes": "10 GiB a project: the Git repository and LFS (not the registries or artifacts). Past it, with no storage bought, the project is read-only.",
+      "from": "2026-12-18",
+      "source": "storage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "536.870912"
+        }
+      ],
+      "per": "project",
+      "where": {
+        "plan": "premium",
+        "storage": "repository"
+      },
+      "on_exceed": "notice",
+      "notes": "500 GiB a project: the Git repository and LFS (not the registries or artifacts). Past it, owners are notified.",
+      "from": "2026-12-18",
+      "source": "storage"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "536.870912"
+        }
+      ],
+      "per": "project",
+      "where": {
+        "plan": "ultimate",
+        "storage": "repository"
+      },
+      "on_exceed": "notice",
+      "notes": "500 GiB a project: the Git repository and LFS (not the registries or artifacts). Past it, owners are notified.",
+      "from": "2026-12-18",
+      "source": "storage"
+    },
+    {
+      "kind": "minutes",
+      "minutes": 50000,
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "program": "open-source"
+      },
+      "requires": [
+        "application"
+      ],
+      "notes": "GitLab for Open Source: Ultimate with 50,000 compute minutes, used at the programme's cost factor.",
+      "from": "2026-12-18",
+      "source": "open-source"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "seat",
+      "amount": "29",
+      "per": "month",
+      "billed": "yearly",
+      "counted": "member",
+      "where": {
+        "plan": "premium"
+      },
+      "notes": "Per licensed user. Ultimate: custom pricing, no figure.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "fee": "addon",
+      "name": "Storage, 10 GiB",
+      "amount": "5",
+      "per": "month",
+      "billed": "yearly",
+      "where": {
+        "plan": "premium"
+      },
+      "notes": "Each 10 GiB pack; covers repository and LFS storage past each project's amount; renews each year.",
+      "from": "2026-12-18",
+      "source": "plans"
+    },
+    {
+      "fee": "addon",
+      "name": "Storage, 10 GiB",
+      "amount": "5",
+      "per": "month",
+      "billed": "yearly",
+      "where": {
+        "plan": "ultimate"
+      },
+      "notes": "Each 10 GiB pack; covers repository and LFS storage past each project's amount; renews each year.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "minutes",
+      "size": 1000,
+      "amount": "10",
+      "expires_days": 365,
+      "rollover": true,
+      "notes": "$10 per 1,000 one time (about.gitlab.com/pricing). Used only after the month's included minutes; carried over month to month; 12 months from purchase, though the expiry is not yet enforced.",
+      "from": "2026-12-18",
+      "source": "minute-packs"
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "open-source",
+      "percent": 100,
+      "eligibility": "OSI-licensed, public, non-profit-seeking groups on the Free tier; renewed yearly",
+      "where": {
+        "program": "open-source"
+      },
+      "notes": "Ultimate seats as needed, without support.",
+      "from": "2026-12-18",
+      "source": "open-source"
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "free"
+      },
+      "seats": 5,
+      "notes": "5 users per top-level group, private groups on GitLab.com only.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ],
+  "multipliers": [
+    {
+      "of": "units",
+      "factor": 0.5,
+      "where": {
+        "program": "open-source",
+        "repos": "public"
+      },
+      "notes": "Public projects in the GitLab for Open Source program: 1 minute per 2 minutes of job time. Public forks of them use 0.008 (1 minute per 125); community contributions get a dynamic discount.",
+      "source": "compute-minutes",
+      "from": "2026-12-18"
+    }
+  ]
+}

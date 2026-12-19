@@ -684,7 +684,7 @@ fn answers_to_come_are_counted_and_containers_are_on_only_as_said() {
 }
 
 /// What a test needs and is not here: skipped where skipping is allowed, a failure where this run skips nothing; and
-/// this run's own setting read as it is (Coverage and its mutants set `SUPERCI_NO_SKIPS`).
+/// this run's own setting read as it is (Coverage sets `SUPERCI_NO_SKIPS`).
 #[test]
 fn what_a_test_needs_and_is_not_here_fails_a_run_that_skips_nothing() {
     assert_eq!(needed(Some(1), "Chrome", false), Some(1));

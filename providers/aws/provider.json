@@ -1,0 +1,1223 @@
+{
+  "$schema": "../schema.json",
+  "id": "aws",
+  "name": "AWS",
+  "type": "cloud",
+  "website": "https://aws.amazon.com",
+  "notes": "Spot prices are read from AWS when a machine is started (the rows here are a reading to start from, when they cannot be), and disk prices from its Price List when it can be read (gp3 when not). Machines it has no row for are estimated from their CPUs and memory.",
+  "regions": [
+    {
+      "id": "us-east-1",
+      "name": "US East (N. Virginia)",
+      "country": "US"
+    },
+    {
+      "id": "us-east-2",
+      "name": "US East (Ohio)",
+      "country": "US"
+    },
+    {
+      "id": "us-west-1",
+      "name": "US West (N. California)",
+      "country": "US"
+    },
+    {
+      "id": "us-west-2",
+      "name": "US West (Oregon)",
+      "country": "US"
+    },
+    {
+      "id": "eu-west-1",
+      "name": "Europe (Ireland)",
+      "country": "IE"
+    },
+    {
+      "id": "eu-west-2",
+      "name": "Europe (London)",
+      "country": "GB"
+    },
+    {
+      "id": "eu-central-1",
+      "name": "Europe (Frankfurt)",
+      "country": "DE"
+    },
+    {
+      "id": "eu-north-1",
+      "name": "Europe (Stockholm)",
+      "country": "SE"
+    },
+    {
+      "id": "ap-northeast-1",
+      "name": "Asia Pacific (Tokyo)",
+      "country": "JP"
+    },
+    {
+      "id": "ap-southeast-1",
+      "name": "Asia Pacific (Singapore)",
+      "country": "SG"
+    },
+    {
+      "id": "ap-southeast-2",
+      "name": "Asia Pacific (Sydney)",
+      "country": "AU"
+    },
+    {
+      "id": "ap-south-1",
+      "name": "Asia Pacific (Mumbai)",
+      "country": "IN"
+    },
+    {
+      "id": "ca-central-1",
+      "name": "Canada (Central)",
+      "country": "CA"
+    }
+  ],
+  "sources": {
+    "on-demand-prices-and-billing": {
+      "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "read_on": "2026-12-18"
+    },
+    "disk": {
+      "url": "https://aws.amazon.com/ebs/pricing/",
+      "read_on": "2026-10-12"
+    },
+    "public-ipv4-addresses-and-data-sent": {
+      "url": "https://aws.amazon.com/vpc/pricing/",
+      "read_on": "2026-10-12"
+    },
+    "on-demand-price-list": {
+      "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "read_on": "2026-12-18"
+    },
+    "spot-prices": {
+      "url": "https://aws.amazon.com/ec2/spot/pricing/",
+      "read_on": "2026-10-12"
+    },
+    "measured-cpus": {
+      "url": "https://github.com/future-framework/superci-own-rows/actions/runs/50212217578",
+      "read_on": "2026-12-18",
+      "quote": "A 4-CPU m8a machine: AMD EPYC 9R45, 1 thread per core, 4 cores."
+    },
+    "cpu-options": {
+      "url": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cpu-options-supported-instances-values.html",
+      "read_on": "2026-12-18",
+      "quote": "Default threads per core"
+    },
+    "savings-plans": {
+      "url": "https://aws.amazon.com/savingsplans/compute-pricing/",
+      "read_on": "2026-12-18",
+      "quote": "reduce your costs by up to 66% … savings up to 72%"
+    },
+    "mac": {
+      "url": "https://aws.amazon.com/ec2/instance-types/mac/",
+      "read_on": "2026-12-18",
+      "quote": "Billing for EC2 Mac instances is per second with a 24-hour minimum allocation period"
+    },
+    "lambda-price-list": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSLambda/current/us-east-1/index.json",
+      "read_on": "2026-12-18"
+    },
+    "lambda-free": {
+      "url": "https://aws.amazon.com/lambda/pricing/",
+      "read_on": "2026-12-18",
+      "quote": "The free tier includes one million requests and 400,000 GB-seconds per month."
+    },
+    "dynamodb-price-list": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonDynamoDB/current/us-east-1/index.json",
+      "read_on": "2026-12-18"
+    },
+    "on-demand-data-transfer": {
+      "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "read_on": "2026-12-18",
+      "quote": "AWS customers receive 100 GB of free data transfer out to the internet"
+    }
+  },
+  "offerings": [
+    {
+      "id": "m8a.large",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.large-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.2xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.2xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.4xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.4xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.8xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8a.8xlarge-windows",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12",
+      "notes": "Its Windows licence included.",
+      "processor": {
+        "model": "AMD EPYC 9R45",
+        "threads_per_core": 1,
+        "source": "measured-cpus"
+      }
+    },
+    {
+      "id": "m8g.large",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.2xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.4xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "m8g.8xlarge",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    },
+    {
+      "id": "g4dn.2xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "gpu": "t4",
+      "source": "on-demand-price-list",
+      "from": "2026-10-12"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "m8a.large",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.12172",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.large",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0371",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.large-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.21372",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.large-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1042",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.24344",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0723",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.42744",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.2083",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.48688",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1663",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.85488",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.2xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.4167",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.97376",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.3386",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.70976",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.4xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.8334",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.94752",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.5978",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "3.41952",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8a.8xlarge-windows",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.6668",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.large",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.08976",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.large",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0344",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.17952",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.074",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.2xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.35904",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.2xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1088",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.4xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.71808",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.4xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.2651",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "m8g.8xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.43616",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "m8g.8xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.5316",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "where": {
+        "offering": "g4dn.2xlarge",
+        "region": "us-east-1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.752",
+      "from": "2026-10-12",
+      "source": "on-demand-price-list"
+    },
+    {
+      "where": {
+        "offering": "g4dn.2xlarge",
+        "region": "us-east-1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.2467",
+      "live": "aws-spot",
+      "from": "2026-10-12",
+      "source": "spot-prices"
+    },
+    {
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.0423",
+      "from": "2026-10-12",
+      "source": "on-demand-prices-and-billing",
+      "notes": "An estimate for on-demand machines when AWS cannot be asked; SuperCI reads its prices, and spot prices, from AWS."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.0045",
+      "from": "2026-10-12",
+      "source": "on-demand-prices-and-billing",
+      "notes": "As the CPU row."
+    },
+    {
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0.005",
+      "from": "2026-10-12",
+      "source": "public-ipv4-addresses-and-data-sent"
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.09",
+      "from": "2026-10-12",
+      "source": "public-ipv4-addresses-and-data-sent"
+    },
+    {
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3, where a region has no row of its own."
+    },
+    {
+      "where": {
+        "region": "us-east-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-east-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-west-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.08",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-west-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.088",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-central-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0952",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-west-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-northeast-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-southeast-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-southeast-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.096",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ca-central-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.088",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-west-2"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0928",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "eu-north-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0836",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "ap-south-1"
+      },
+      "meter": "disk_gb",
+      "per": "month",
+      "amount": "0.0912",
+      "from": "2026-10-12",
+      "source": "disk",
+      "notes": "gp3"
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "lambda",
+        "usage": "beyond"
+      },
+      "meter": "request",
+      "per": "each",
+      "amount": "0.20",
+      "quantity": 1000000,
+      "from": "2026-12-18",
+      "source": "lambda-price-list",
+      "notes": "x86 and Arm alike."
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "lambda",
+        "arch": "x64",
+        "usage": "beyond"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "tiers": [
+        {
+          "up_to": 6000000000,
+          "amount": "0.000166667"
+        },
+        {
+          "up_to": 15000000000,
+          "amount": "0.00015"
+        },
+        {
+          "amount": "0.000133334"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "lambda-price-list",
+      "notes": "Duration in GB-seconds a month; AWS's price for one has ten decimal places, so it is said for ten.",
+      "quantity": 10
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "lambda",
+        "arch": "arm64",
+        "usage": "beyond"
+      },
+      "meter": "memory_gb",
+      "per": "second",
+      "tiers": [
+        {
+          "up_to": 7500000000,
+          "amount": "0.000133334"
+        },
+        {
+          "up_to": 18750000000,
+          "amount": "0.000120001"
+        },
+        {
+          "amount": "0.000106667"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "lambda-price-list",
+      "notes": "Duration in GB-seconds a month; AWS's price for one has ten decimal places, so it is said for ten.",
+      "quantity": 10
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "tiers": [
+        {
+          "up_to": 25,
+          "amount": "0"
+        },
+        {
+          "amount": "0.25"
+        }
+      ],
+      "tiered": "graduated",
+      "from": "2026-12-18",
+      "source": "dynamodb-price-list",
+      "notes": "Standard table class; the first 25 GB-months free."
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb",
+        "operation": "read"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.125",
+      "quantity": 1000000,
+      "notes": "On-demand read request units, Standard table class.",
+      "source": "dynamodb-price-list",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "us-east-1",
+        "product": "dynamodb",
+        "operation": "write"
+      },
+      "meter": "operation",
+      "per": "each",
+      "amount": "0.625",
+      "quantity": 1000000,
+      "notes": "On-demand write request units, Standard table class.",
+      "source": "dynamodb-price-list",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 60.0,
+      "basis": "stated",
+      "from": "2026-10-12",
+      "source": "on-demand-prices-and-billing"
+    },
+    {
+      "where": {
+        "os": "macos"
+      },
+      "increment_seconds": 1.0,
+      "minimum_seconds": 86400.0,
+      "scope": "machine",
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "mac",
+      "notes": "Mac Dedicated Hosts: a 24-hour minimum allocation, then by the second."
+    }
+  ],
+  "families": [
+    {
+      "family": "c6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c7i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "c8id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m7i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8i",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "m8id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r6id",
+      "threads_per_core": 2,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r7a",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    },
+    {
+      "family": "r7g",
+      "threads_per_core": 1,
+      "source": "cpu-options"
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "request",
+          "per": "each",
+          "amount": "1000000"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "second",
+          "amount": "400000"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "where": {
+        "product": "lambda"
+      },
+      "from": "2026-12-18",
+      "source": "lambda-free"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "100"
+        }
+      ],
+      "resets": "month",
+      "per": "account",
+      "from": "2026-12-18",
+      "source": "on-demand-data-transfer",
+      "notes": "Each month, across all of an account's AWS services and regions (not China or GovCloud): shared with whatever else the account sends, so a job's own share of it is not known."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 66,
+      "eligibility": "Compute Savings Plans: a commitment of dollars an hour for 1 or 3 years.",
+      "from": "2026-12-18",
+      "source": "savings-plans"
+    },
+    {
+      "kind": "commitment",
+      "percent": 72,
+      "eligibility": "EC2 Instance Savings Plans: one instance family in one region, for 1 or 3 years.",
+      "from": "2026-12-18",
+      "source": "savings-plans"
+    },
+    {
+      "kind": "commitment",
+      "percent": 44,
+      "term_months": 36,
+      "where": {
+        "os": "macos"
+      },
+      "eligibility": "Mac Dedicated Hosts on Savings Plans.",
+      "from": "2026-12-18",
+      "source": "mac"
+    }
+  ]
+}

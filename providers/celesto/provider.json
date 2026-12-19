@@ -1,0 +1,274 @@
+{
+  "$schema": "../schema.json",
+  "id": "celesto",
+  "name": "Celesto",
+  "type": "runner-service",
+  "website": "https://celesto.ai",
+  "notes": "Stopped root disks are kept free for 30 days.",
+  "github_app": "celesto-ci",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices": {
+      "url": "https://celesto.ai/ci",
+      "read_on": "2026-12-18",
+      "quote": "CI computers have a two-hour safety limit."
+    },
+    "pricing": {
+      "url": "https://celesto.ai/pricing",
+      "read_on": "2026-12-19",
+      "quote": "View your balance, trial eligibility, and top-up options in Billing."
+    }
+  },
+  "offerings": [
+    {
+      "id": "celesto-micro",
+      "label": "celesto-micro",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 2,
+      "from": "2026-12-05",
+      "source": "prices",
+      "disk_gb": 20
+    },
+    {
+      "id": "celesto-small",
+      "label": "celesto-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 4,
+      "from": "2026-12-05",
+      "source": "prices",
+      "disk_gb": 25
+    },
+    {
+      "id": "celesto-standard",
+      "label": "celesto-standard",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-05",
+      "source": "prices",
+      "disk_gb": 30
+    },
+    {
+      "id": "celesto-memory",
+      "label": "celesto-memory",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "disk_gb": 40,
+      "source": "prices",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "celesto-large",
+      "label": "celesto-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "by_label_only": true,
+      "disk_gb": 60,
+      "source": "prices",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "celesto-xl",
+      "label": "celesto-xl",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "by_label_only": true,
+      "disk_gb": 100,
+      "source": "prices",
+      "from": "2026-12-18"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "celesto-micro"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.015",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-small"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.02",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-standard"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.03",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-memory"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.04",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-large"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.08",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "offering": "celesto-xl"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.16",
+      "from": "2026-12-05",
+      "source": "prices"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "Its page says billing starts when the computer starts, not how it rounds: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "resets": "never",
+      "per": "account",
+      "offerings": [
+        "celesto-micro",
+        "celesto-small",
+        "celesto-standard",
+        "celesto-memory"
+      ],
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "Trial credit, given once; it expires after 30 days.",
+      "valid_days": 30
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "With paid or promotional credit; entries expire after 7 idle days."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "5"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache",
+        "trial": true
+      },
+      "notes": "Entries expire after 7 idle days.",
+      "source": "prices",
+      "from": "2026-12-18"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 120,
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "trial": true
+      },
+      "named": [
+        {
+          "what": "retained sandboxes, stopped ones included",
+          "at_most": 10
+        }
+      ],
+      "source": "pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "trial": false
+      },
+      "concurrent_jobs": 50,
+      "notes": "Running sandboxes, by default on paid accounts; higher by total payments, subject to host capacity.",
+      "source": "pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "2.01",
+      "from": "2026-12-18",
+      "until": "2026-12-19",
+      "source": "pricing",
+      "notes": "Prepaid credit in one-cent steps, from $2.01, as its page said on 2026-12-18; on 2026-12-19 it no longer said a smallest top-up (only that top-ups are in Billing)."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "where": {
+        "program": "startup"
+      },
+      "eligibility": "A startup credit programme is linked; no terms given.",
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ]
+}

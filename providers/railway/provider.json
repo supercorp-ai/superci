@@ -1,0 +1,345 @@
+{
+  "$schema": "../schema.json",
+  "id": "railway",
+  "name": "Railway",
+  "type": "cloud",
+  "website": "https://railway.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "A service with a volume."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://railway.com/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Hobby $5/month, Pro $20/month (per workspace, seats unlimited); billed per second: vCPU $0.00000772 per vCPU/s, memory $0.00000386 per GB/s, volume $0.00000006 per GB/s, egress $0.05 per GB"
+    },
+    "plans": {
+      "url": "https://docs.railway.com/reference/pricing/plans",
+      "read_on": "2026-12-18",
+      "quote": "If your total resource usage exceeds $5 in any given billing period, you will be charged the delta; the subscription fee goes towards your usage-costs"
+    },
+    "trial": {
+      "url": "https://docs.railway.com/reference/pricing/free-trial",
+      "read_on": "2026-12-18",
+      "quote": "a one-time grant of $5 in credits that expire in 30 days; after 30 days pass or the $5 is spent, the trial ends and your services stop"
+    }
+  },
+  "plans": [
+    {
+      "id": "trial",
+      "name": "Free Trial",
+      "from": "2026-12-18",
+      "source": "trial",
+      "notes": "A new account's first 30 days."
+    },
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "trial",
+      "notes": "After the trial; no card. 1 project with up to 3 services, 1 volume (0.5 GB) and 1 bucket (10 GB)."
+    },
+    {
+      "id": "hobby",
+      "name": "Hobby",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom prices and limits."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "minimum",
+      "name": "Hobby subscription",
+      "amount": "5",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "hobby"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "The subscription goes toward usage: a month's usage up to $5 costs nothing more, beyond it the difference is charged. Fees may be waived for a few active builders (automated, not on request)."
+    },
+    {
+      "fee": "minimum",
+      "name": "Pro subscription",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "plans",
+      "notes": "Per workspace, not per seat (seats unlimited); goes toward usage: up to $20 of usage costs nothing more, beyond it the difference is charged."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.00000772",
+      "where": {
+        "product": "services"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "About $20 a vCPU a month."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "second",
+      "amount": "0.00000386",
+      "where": {
+        "product": "services"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "About $10 a GB a month."
+    },
+    {
+      "meter": "storage_gb",
+      "per": "second",
+      "amount": "0.00000006",
+      "where": {
+        "storage": "volume"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Volume storage, about $0.15 a GB a month."
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.05",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Egress, services and VMs."
+    },
+    {
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.015",
+      "where": {
+        "product": "buckets"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Object storage, egress free."
+    },
+    {
+      "meter": "cpu",
+      "per": "minute",
+      "amount": "0.000926",
+      "where": {
+        "product": "vm"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "VMs (sandboxes, cloud agents, Express), $40 a vCPU a month of active use."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "minute",
+      "amount": "0.000463",
+      "where": {
+        "product": "vm"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "VMs, $20 a GB a month while awake."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Usage is billed per second. Service builds are free."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "valid_days": 30,
+      "resets": "never",
+      "where": {
+        "plan": "trial"
+      },
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "trial",
+      "notes": "One-time $5 for 30 days, no card; when spent or after 30 days services stop. Free credit is used before purchased credit."
+    },
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "free": "5"
+      },
+      "resets": "billing-cycle",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "trial",
+      "notes": "$5 of usage each month on Free, not rolled over. Railway's pages say Free is for apps that can sleep when idle; what happens past the $5 is not said exactly (paused here)."
+    }
+  ],
+  "limits": [
+    {
+      "where": {
+        "plan": "trial"
+      },
+      "largest_cpus": 2,
+      "largest_memory_gb": 1,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per service; 7 days of logs.",
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 2
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 0.5
+        },
+        {
+          "what": "projects",
+          "at_most": 2
+        },
+        {
+          "what": "services",
+          "at_most": 5
+        },
+        {
+          "what": "builds at once",
+          "at_most": 3
+        }
+      ]
+    },
+    {
+      "where": {
+        "plan": "free"
+      },
+      "largest_cpus": 1,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per service; 3 days of logs.",
+      "largest_memory_gb": 0.5,
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 1
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 0.5
+        },
+        {
+          "what": "projects",
+          "at_most": 1
+        },
+        {
+          "what": "services",
+          "at_most": 3
+        },
+        {
+          "what": "builds at once",
+          "at_most": 1
+        }
+      ]
+    },
+    {
+      "where": {
+        "plan": "hobby"
+      },
+      "largest_cpus": 48,
+      "largest_memory_gb": 48,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per service; 7 days of logs.",
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 6
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 5
+        },
+        {
+          "what": "projects",
+          "at_most": 50
+        },
+        {
+          "what": "services",
+          "at_most": 50
+        },
+        {
+          "what": "builds at once",
+          "at_most": 3
+        }
+      ]
+    },
+    {
+      "where": {
+        "plan": "pro"
+      },
+      "largest_cpus": 1000,
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Per service; 30 days of logs.",
+      "largest_memory_gb": 1000,
+      "named": [
+        {
+          "what": "replicas a service",
+          "at_most": 42
+        },
+        {
+          "what": "volume size (GB)",
+          "at_most": 1000
+        },
+        {
+          "what": "projects",
+          "at_most": 100
+        },
+        {
+          "what": "services",
+          "at_most": 100
+        },
+        {
+          "what": "builds at once",
+          "at_most": 10
+        }
+      ]
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "promotion",
+      "percent": 100,
+      "where": {
+        "plan": "hobby"
+      },
+      "eligibility": "Hobby fees may be waived for a small set of active builders; eligibility is automated and requests are not answered.",
+      "from": "2026-12-18",
+      "source": "plans"
+    }
+  ]
+}

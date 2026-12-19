@@ -1,0 +1,430 @@
+{
+  "$schema": "../schema.json",
+  "id": "render",
+  "name": "Render",
+  "type": "cloud",
+  "website": "https://render.com",
+  "status": "coming",
+  "coming": {
+    "control_plane": "A web service with Key Value."
+  },
+  "spend_cap": "provider-budget",
+  "sources": {
+    "pricing": {
+      "url": "https://render.com/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Hobby $0/month + compute, Pro $25/month + compute, Scale $499/month + compute; bandwidth $0.15/GB, builds $5 per 1K mins past the included amount"
+    },
+    "free": {
+      "url": "https://render.com/docs/free",
+      "read_on": "2026-12-18",
+      "quote": "Render grants 750 Free instance hours to each workspace per calendar month; Free web services are suspended until the start of the next month when they run out"
+    }
+  },
+  "plans": [
+    {
+      "id": "hobby",
+      "name": "Hobby",
+      "default": true,
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Unlimited team seats."
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Custom prices."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "name": "Pro",
+      "amount": "25",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A workspace's fee, plus compute; seats unlimited."
+    },
+    {
+      "fee": "plan",
+      "name": "Scale",
+      "amount": "499",
+      "per": "month",
+      "where": {
+        "plan": "scale"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "A workspace's fee, plus compute."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "7",
+      "where": {
+        "product": "web-service-0.5c-512mb"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 0.5c-512mb: Less than 1 CPU, 512 MB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "25",
+      "where": {
+        "product": "web-service-1c-2g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 1c-2g: 1 CPU, 2 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "85",
+      "where": {
+        "product": "web-service-2c-4g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 2c-4g: 2 CPU, 4 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "135",
+      "where": {
+        "product": "web-service-2c-8g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 2c-8g: 2 CPU, 8 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "200",
+      "where": {
+        "product": "web-service-2c-16g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 2c-16g: 2 CPU, 16 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "175",
+      "where": {
+        "product": "web-service-4c-8g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 4c-8g: 4 CPU, 8 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "225",
+      "where": {
+        "product": "web-service-4c-16g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 4c-16g: 4 CPU, 16 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "350",
+      "where": {
+        "product": "web-service-4c-32g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 4c-32g: 4 CPU, 32 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "300",
+      "where": {
+        "product": "web-service-8c-16g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 8c-16g: 8 CPU, 16 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "450",
+      "where": {
+        "product": "web-service-8c-32g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 8c-32g: 8 CPU, 32 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "1000",
+      "where": {
+        "product": "web-service-8c-64g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 8c-64g: 8 CPU, 64 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "450",
+      "where": {
+        "product": "web-service-12c-24g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 12c-24g: 12 CPU, 24 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "800",
+      "where": {
+        "product": "web-service-12c-48g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 12c-48g: 12 CPU, 48 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "1500",
+      "where": {
+        "product": "web-service-12c-96g"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Web service instance 12c-96g: 12 CPU, 96 GB RAM."
+    },
+    {
+      "meter": "machine",
+      "per": "month",
+      "amount": "10",
+      "where": {
+        "product": "key-value-256mb"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Key Value (Redis-compatible) 256mb: Standard CPU, 256 MB RAM and storage; its smallest paid instance."
+    },
+    {
+      "meter": "data_sent_gb",
+      "per": "each",
+      "amount": "0.15",
+      "where": {
+        "usage": "beyond"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Outbound bandwidth past the plan's included amount, every plan."
+    },
+    {
+      "meter": "machine",
+      "per": "minute",
+      "amount": "5",
+      "quantity": 1000,
+      "where": {
+        "usage": "beyond",
+        "product": "build-pipeline"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Build pipeline minutes past the plan's included amount, $5 per 1,000, every plan."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "Its pricing page gives monthly prices and no proration rule: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "5"
+        }
+      ],
+      "where": {
+        "plan": "hobby"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "5 GB of bandwidth a month. Without a payment method Free services are suspended for the rest of the month past it (free-tier docs)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "500"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "build-pipeline"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "25"
+        }
+      ],
+      "where": {
+        "plan": "pro"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "1000"
+        }
+      ],
+      "where": {
+        "plan": "pro",
+        "product": "build-pipeline"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "data_sent_gb",
+          "per": "each",
+          "amount": "1000"
+        }
+      ],
+      "where": {
+        "plan": "scale"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "1 TB a month (written as 1,000 GB)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "minute",
+          "amount": "5000"
+        }
+      ],
+      "where": {
+        "plan": "scale",
+        "product": "build-pipeline"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "bill",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "hour",
+          "amount": "750"
+        }
+      ],
+      "where": {
+        "product": "web-service-free"
+      },
+      "resets": "month",
+      "per": "workspace",
+      "on_exceed": "pause",
+      "from": "2026-12-18",
+      "source": "free",
+      "notes": "750 Free instance hours a workspace each calendar month (512 MB RAM), not carried over; when used up, all Free web services are suspended until the next month. A Free web service spins down after 15 minutes without inbound traffic."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "month",
+          "amount": "1"
+        }
+      ],
+      "where": {
+        "product": "key-value-free"
+      },
+      "per": "workspace",
+      "from": "2026-12-18",
+      "source": "free",
+      "notes": "One Free Key Value instance a workspace (25 MB RAM, 50 connections; pricing page); not persisted to disk, data lost on restart."
+    }
+  ]
+}

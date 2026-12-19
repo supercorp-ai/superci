@@ -1,0 +1,741 @@
+{
+  "$schema": "../schema.json",
+  "id": "blacksmith",
+  "name": "Blacksmith",
+  "type": "runner-service",
+  "website": "https://www.blacksmith.sh",
+  "notes": "Spend limits (docs.blacksmith.sh/blacksmith-administration/spend-limits, read 2026-12-18): a team may set its own, which either block new jobs (a blocked job \"bills no runner minutes\") or only notify; spend is counted when a job finishes. None is set by default, so past the free minutes only SuperCI's counting stops jobs (spend_cap superci-counts).",
+  "github_app": "blacksmith-sh",
+  "runs_from_a_computer": true,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "prices": {
+      "url": "https://www.blacksmith.sh/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Docker layer caching (+$0.50/GB/mo.) Sticky disks (+$0.50/GB/mo.) Static IPs (+$100/IP/mo.)"
+    },
+    "sizes-and-free-minutes": {
+      "url": "https://docs.blacksmith.sh/blacksmith-runners/overview",
+      "read_on": "2026-12-18",
+      "quote": "3000 x64 2vCPU minutes for free per month per organization"
+    },
+    "sticky-disks": {
+      "url": "https://docs.blacksmith.sh/blacksmith-caching/dependencies-sticky-disks",
+      "read_on": "2026-12-18",
+      "quote": "Sticky disks are charged at $0.50/GB/mo."
+    },
+    "actions-cache": {
+      "url": "https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions",
+      "read_on": "2026-12-18",
+      "quote": "25GB of free storage per repo per week"
+    },
+    "flex": {
+      "url": "https://docs.blacksmith.sh/blacksmith-runners/flex-scheduling",
+      "read_on": "2026-12-18",
+      "quote": "It costs 40% less."
+    },
+    "per-minute": {
+      "url": "https://news.ycombinator.com/item?id=44659618",
+      "read_on": "2026-12-18",
+      "quote": "no plans for more resolution than per minute currently"
+    }
+  },
+  "offerings": [
+    {
+      "id": "blacksmith-2vcpu-ubuntu-2404",
+      "label": "blacksmith-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-4vcpu-ubuntu-2404",
+      "label": "blacksmith-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-8vcpu-ubuntu-2404",
+      "label": "blacksmith-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-16vcpu-ubuntu-2404",
+      "label": "blacksmith-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-32vcpu-ubuntu-2404",
+      "label": "blacksmith-32vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-2vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-2vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 6,
+      "units_per_minute": 0.625,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-4vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-4vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 12,
+      "units_per_minute": 1.25,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-8vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-8vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 24,
+      "units_per_minute": 2.5,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-16vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-16vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 48,
+      "units_per_minute": 5.0,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes"
+    },
+    {
+      "id": "blacksmith-32vcpu-ubuntu-2404-arm",
+      "label": "blacksmith-32vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 96,
+      "units_per_minute": 10.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-2vcpu-ubuntu-2604",
+      "label": "blacksmith-2vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-4vcpu-ubuntu-2604",
+      "label": "blacksmith-4vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-8vcpu-ubuntu-2604",
+      "label": "blacksmith-8vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-16vcpu-ubuntu-2604",
+      "label": "blacksmith-16vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-32vcpu-ubuntu-2604",
+      "label": "blacksmith-32vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-2vcpu-ubuntu-2604-arm",
+      "label": "blacksmith-2vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 6,
+      "units_per_minute": 0.625,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-4vcpu-ubuntu-2604-arm",
+      "label": "blacksmith-4vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 12,
+      "units_per_minute": 1.25,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-8vcpu-ubuntu-2604-arm",
+      "label": "blacksmith-8vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 24,
+      "units_per_minute": 2.5,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-16vcpu-ubuntu-2604-arm",
+      "label": "blacksmith-16vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 48,
+      "units_per_minute": 5.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-32vcpu-ubuntu-2604-arm",
+      "label": "blacksmith-32vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 96,
+      "units_per_minute": 10.0,
+      "by_label_only": true,
+      "source": "sizes-and-free-minutes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-2vcpu-windows-2025",
+      "label": "blacksmith-2vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 7,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "disk_gb": 130,
+      "source": "sizes-and-free-minutes",
+      "notes": "Public beta.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-4vcpu-windows-2025",
+      "label": "blacksmith-4vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 14,
+      "units_per_minute": 4.0,
+      "by_label_only": true,
+      "disk_gb": 130,
+      "source": "sizes-and-free-minutes",
+      "notes": "Public beta.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-8vcpu-windows-2025",
+      "label": "blacksmith-8vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 28,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "disk_gb": 130,
+      "source": "sizes-and-free-minutes",
+      "notes": "Public beta.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-16vcpu-windows-2025",
+      "label": "blacksmith-16vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 56,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "disk_gb": 130,
+      "source": "sizes-and-free-minutes",
+      "notes": "Public beta.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-32vcpu-windows-2025",
+      "label": "blacksmith-32vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 112,
+      "units_per_minute": 32.0,
+      "by_label_only": true,
+      "disk_gb": 130,
+      "source": "sizes-and-free-minutes",
+      "notes": "Public beta.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-6vcpu-macos-latest",
+      "label": "blacksmith-6vcpu-macos-latest",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 24,
+      "units_per_minute": 20.0,
+      "by_label_only": true,
+      "disk_gb": 150,
+      "source": "sizes-and-free-minutes",
+      "aliases": [
+        "blacksmith-6vcpu-macos-15",
+        "blacksmith-6vcpu-macos-26",
+        "blacksmith-6vcpu-macos-27"
+      ],
+      "notes": "Apple M4; latest is macOS 26.",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "blacksmith-12vcpu-macos-latest",
+      "label": "blacksmith-12vcpu-macos-latest",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 12,
+      "ram_gb": 48,
+      "units_per_minute": 40.0,
+      "by_label_only": true,
+      "disk_gb": 250,
+      "source": "sizes-and-free-minutes",
+      "aliases": [
+        "blacksmith-12vcpu-macos-15",
+        "blacksmith-12vcpu-macos-26",
+        "blacksmith-12vcpu-macos-27"
+      ],
+      "notes": "Apple M4; latest is macOS 26.",
+      "from": "2026-12-18"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.02",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.04",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.128",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 6
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.08",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 12
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.16",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "storage": "volume",
+        "product": "sticky-disk"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "notes": "Billed hourly (GB-hours); evicted after 7 days unused.",
+      "from": "2026-12-18",
+      "source": "sticky-disks"
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "docker-layer-cache"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.50",
+      "notes": "Docker layer caches live on sticky disks, at their rate; evicted after 7 days unused.",
+      "from": "2026-12-18",
+      "source": "prices"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-05",
+      "source": "per-minute",
+      "notes": "Billed by the minute (a Blacksmith engineer, 2025-07-23; prices only per minute). How a job's time is rounded is not published: its docs once said \"rounded to the nearest minute\" (docs.blacksmith.sh/runners/pricing, archived 2024-04-08 and 2024-11-26), a page gone by 2025-09; today's docs say nothing of rounding, a minimum, or boot and setup time. Assumed: each job's time rounded up to whole minutes, the most it could be."
+    },
+    {
+      "where": {
+        "class": "flex"
+      },
+      "increment_seconds": 60.0,
+      "waiting_billed": false,
+      "cancelled_billed": false,
+      "basis": "stated",
+      "from": "2026-12-18",
+      "source": "flex",
+      "notes": "Flex jobs: \"Time spent waiting in the queue is free\"; \"a cancelled job that never started costs nothing\"; one cut at the 8-hour limit is billed for the minutes it ran. Rounding as for all (not published)."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes",
+      "per": "organization"
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "notes": "Actions cache, \"per repo per week\"; least recently used entries last read more than 7 days ago evicted. No cost for using it.",
+      "from": "2026-12-18",
+      "source": "actions-cache",
+      "resets": "week"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-05",
+      "source": "sizes-and-free-minutes",
+      "notes": "Its pages give no longest job; GitHub's 6 hours. No limit on jobs or vCPUs at once."
+    },
+    {
+      "where": {
+        "class": "flex"
+      },
+      "longest_job_minutes": 480,
+      "notes": "Or the organization's job timeout if shorter; a job still running is shut down, marked failed and its minutes billed.",
+      "source": "flex",
+      "from": "2026-12-18"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "resource",
+      "name": "Static IP",
+      "amount": "100",
+      "per": "month",
+      "notes": "Each IP; all the organization's runners go through it. Not counted by spend limits.",
+      "from": "2026-12-18",
+      "source": "prices"
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "startup",
+      "eligibility": "Under 100 employees, under $50M raised, under 5 years old; ask for the discount",
+      "where": {
+        "program": "startup"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "kind": "open-source",
+      "eligibility": "Actively maintained public repository, permissive OSS licence, clear community use",
+      "where": {
+        "program": "open-source"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    }
+  ],
+  "multipliers": [
+    {
+      "of": "price",
+      "factor": 0.6,
+      "where": {
+        "class": "flex"
+      },
+      "notes": "Flex scheduling (;scheduling=flex on any label): the job starts within 24 hours of being queued; waiting is free; never preempted once started; free upgrades don't apply. The 3,000 free minutes cover 5,000 flex x64 2 vCPU minutes.",
+      "source": "flex",
+      "from": "2026-12-18"
+    }
+  ]
+}

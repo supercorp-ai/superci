@@ -33,6 +33,13 @@ for arch in x86_64 aarch64; do
   cp target/$arch-unknown-linux-musl/release/superci-init target/vm/$arch/superci-init
   cp target/$arch-unknown-linux-musl/release/superci-cache target/vm/$arch/superci-cache
 done
+# (All of it now as new as its sources: cargo leaves a program that was already up to date as old as it was, and the
+# program crates refuse to carry one older than its sources into a release build.)
+touch crates/plane-aws/build/bootstrap.zip crates/plane-cloudflare/build/index.js crates/plane-cloudflare/build/index_bg.wasm \
+  crates/plane-modal/build/superci-plane crates/runners-cloudflare/build/index.js crates/runners-cloudflare/build/index_bg.wasm \
+  target/x86_64-unknown-linux-musl/release/superci-cache target/aarch64-unknown-linux-musl/release/superci-cache \
+  target/x86_64-unknown-linux-musl/release/superci-layers target/aarch64-unknown-linux-musl/release/superci-layers \
+  target/x86_64-pc-windows-gnu/release/superci-cache.exe
 # (SUPERCI_PROGRAMS_ONLY=1: what the program carries alone, for a release that builds the program for each system on
 # its own machine.)
 [ "${SUPERCI_PROGRAMS_ONLY:-}" = 1 ] && exit 0

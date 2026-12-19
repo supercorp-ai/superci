@@ -435,7 +435,7 @@ fn small_readings_of_aws_s_words_take_every_shape() {
     assert_eq!((budget_name("p1"), budget_role_name("p1"), stop_policy_name("p1")), ("superci-p1".into(), "superci-budget-p1".into(), "superci-stop-p1".into()));
     assert!(spot_quota_link("eu-north-1").ends_with(SPOT_CPU_QUOTA));
     assert_eq!((cpus("t3.micro"), cpus("m7a.weird")), (1, 0));
-    for (region, usd) in [("us-west-1", 0.096), ("eu-north-1", 0.0836), ("ap-south-1", 0.0912), ("ca-central-1", 0.088), ("eu-west-2", 0.0928), ("eu-central-1", 0.0952), ("eu-west-1", 0.088), ("us-east-1", 0.08), ("nowhere-1", 0.096)] { assert_eq!(disk_gb_month(region), usd) }
+    for (region, usd) in [("us-west-1", 0.096), ("eu-north-1", 0.0836), ("ap-south-1", 0.0912), ("ca-central-1", 0.088), ("eu-west-2", 0.0928), ("eu-central-1", 0.0952), ("eu-west-1", 0.088), ("us-east-1", 0.08), ("nowhere-1", 0.096)] { assert_eq!(disk_gb_month(region, 0), usd) }
     assert_eq!(image_flavor("my-own-image-*"), "my-own-image");
     // A table's row with one cell, and a region that is none: left out.
     assert!(published_images("### `k`\n\n| Region | AMI ID |\n| only |\n| |\n| US-EAST-1 | `ami-0123456789abcdef0` |\n", "k").is_empty());

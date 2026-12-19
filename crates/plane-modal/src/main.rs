@@ -109,7 +109,7 @@ impl Sandboxes<'_> {
         if matches!(work, Work::GitLab { .. }) { return Err("Modal runs no Docker for GitLab jobs".into()) }
         // (As every machine is told it: the runner's configuration, and why it fails or the hook that checks its job.)
         let told = work.json();
-        let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
+        let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "cores": superci_core::plane::modal_cores(if notice.is_some() { "functions" } else { "sandbox" }, size.cpu, now_ms()), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
         if let Some(n) = notice { q["function"] = true.into(); q["notice"] = n.into() }
         let a = self.0.ask(q)?;
         a["id"].as_str().map(str::to_string).ok_or_else(|| "no sandbox id".to_string())

@@ -151,6 +151,18 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     // The AWS account's own limit (no budget in AWS itself: nothing asked of AWS for it).
     let account = ok(&["accounts", "update", "aws", "--monthly-usd=80", "--daily-usd=8"]);
     assert_eq!((account["monthly_usd"].as_f64(), account["daily_usd"].as_f64(), account["aws_budget"].as_str()), (Some(80.0), Some(8.0), None), "{account}");
+    // An account's plan, for its month's bill: one of its provider's, said by its fee; none taken back.
+    let text = |args: &[&str]| { let o = superci(&home, args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned() };
+    let cf = text(&["accounts", "update", "cloudflare", "--plan=workers-paid"]);
+    assert!(cf.contains("Workers Paid plan $5.00") && routing()["account_plan"]["cloudflare"] == "workers-paid", "{cf}");
+    let (code, wrong) = json(&home, &["accounts", "update", "cloudflare", "--plan=gold"]);
+    assert!(code != 0 && wrong["error"].as_str().unwrap().contains("cloudflare's plans: workers-free, workers-paid"), "{wrong}");
+    assert!(text(&["accounts", "update", "cloudflare", "--plan=none"]).contains("no plan said") && routing()["account_plan"].is_null());
+    // A plan with no fee of its own, set with a limit: both taken, the bill said with the limit.
+    let free = text(&["accounts", "update", "cloudflare", "--plan=workers-free", "--monthly-usd=40"]);
+    assert!(free.contains("workers-free has no fee of its own") && routing()["account_plan"]["cloudflare"] == "workers-free" && routing()["account_usd"]["cloudflare"].as_f64() == Some(40.0), "{free}");
+    let _ = text(&["accounts", "update", "cloudflare", "--plan=none", "--monthly-usd=none"]);
+    assert!(text(&["accounts", "update", "aws", "--monthly-usd=80"]).contains("This month, estimated: $"));
 
     // The cache: what a repository keeps, how long an unused entry stays, and off.
     let cache = ok(&["caches", "update", "--size-gb=50", "--days=3"]);
@@ -253,6 +265,13 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     ok(&["queues", "update", "standard", "--default"]);
     // Already the default, with a change: the change alone.
     assert_eq!(ok(&["queues", "update", "standard", "--default", "--max-jobs=9"])["queue"]["max_jobs"], 9);
+    // Auto, at a minute's price; 0 the cheapest; back to the order, its price cleared.
+    let auto = ok(&["queues", "update", "standard", "--placement=auto", "--minute-usd=0.1"]);
+    assert_eq!((auto["queue"]["placement"].as_str(), auto["queue"]["minute_usd"].as_f64()), (Some("auto"), Some(0.1)), "{auto}");
+    assert!(String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "standard"]).stdout).contains("Placement: auto, where a job would come to least in money and minutes, a minute at $0.10."));
+    assert_eq!(ok(&["queues", "update", "standard", "--minute-usd=0"])["queue"]["minute_usd"].as_f64(), Some(0.0));
+    let order = ok(&["queues", "update", "standard", "--placement=order", "--minute-usd=none"]);
+    assert!(order["queue"]["placement"].is_null() && order["queue"]["minute_usd"].is_null(), "{order}");
     assert_eq!(ok(&["queues", "delete", "release", "--confirm"])["deleted"], "release");
     assert_eq!(names(&ok(&["queues", "list"])), vec!["standard".to_string()]);
     // Refused before anything is written.
@@ -264,6 +283,9 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
         (&["queues", "update", "standard"][..], "Say what to change"),
         (&["queues", "update", "standard", "--forks=maybe"][..], "--forks is allow or refuse"),
         (&["queues", "update", "standard", "--max-jobs=0"][..], "--max-jobs is a whole number above 0"),
+        (&["queues", "update", "standard", "--placement=fast"][..], "--placement is order or auto"),
+        (&["queues", "update", "standard", "--minute-usd=-1"][..], "--minute-usd is dollars a minute of waiting is worth"),
+        (&["queues", "update", "standard", "--minute-usd=inf"][..], "--minute-usd is dollars a minute of waiting is worth"),
         (&["queues", "delete", "standard"][..], "Add --confirm"),
         (&["queues", "retrieve"][..], "Say which: `superci queues retrieve standard`"),
         (&["queues", "update"][..], "Say which: `superci queues update release`"),
@@ -520,6 +542,16 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     let job = json(&home, &["jobs", "retrieve", &job_id, "--bytes=200"]).1;
     assert_eq!((job["record"]["started_ms"].as_u64(), job["moved"]["more"].as_u64()), (Some(75_000), Some(3)), "{job}");
     assert!(text(&["jobs", "retrieve", &job_id]).contains("It moved 3 more, not counted here."));
+    // What it would take on each row of its queue: from its own run; then from three runs there.
+    // (Its own run, ended, taught it: its time there, as the run took it.)
+    let said = text(&["jobs", "retrieve", &job_id]);
+    assert!(said.contains("On each row of its queue (an estimate: the order decides where it runs):\n  Cloudflare · 4 CPU: ") && said.contains(" · 1 run here\n"), "{said}");
+    served.store.0.lock().unwrap().insert("estimate:local%2Fcheckout/.github%2Fworkflows%2Fci.yml/tests/cloudflare/4".into(),
+        serde_json::json!({ "n": 3, "mean": 90f64.ln(), "var": 0.0, "failed": 1, "wait_ms": 5000.0, "last_ms": 1 }).to_string());
+    let said = text(&["jobs", "retrieve", &job_id]);
+    assert!(said.contains("  Cloudflare · 4 CPU: 1m 30s, $0.01 · starts in about 5.0 s · failed 1 of 4 here · 3 runs here"), "{said}");
+    let job = json(&home, &["jobs", "retrieve", &job_id]).1;
+    assert_eq!((job["estimates"][0]["run_ms"].as_u64(), job["estimates"][0]["sure"].as_str()), (Some(90_000), Some("some")), "{job}");
 
     // Signed in: the control planes of the account, the images jobs run on in each region, the order of providers.
     let planes = json(&home, &["planes", "list"]).1;
@@ -544,6 +576,19 @@ fn a_run_its_job_and_the_control_plane_are_read_signed_in() {
     assert_eq!(json(&home, &["usage", "retrieve", "--period=week"]).1["usage"]["jobs"], 1);
     let said = text(&["usage", "retrieve", "--period=week"]);
     assert!(said.contains('1'), "{said}");
+    // (And by the calendar month, each account that spent: its bill at this pace, no plan said.)
+    let month = text(&["usage", "retrieve", "--period=month"]);
+    assert!(month.contains("cloudflare: This month, estimated: $") && month.contains("no plan said"), "{month}");
+    // (One that spent nothing this month, AWS's: no line of its own.)
+    {
+        let mut kept = served.store.0.lock().unwrap();
+        let k = kept.keys().find(|k| k.starts_with("job:")).unwrap().clone();
+        let mut j: serde_json::Value = serde_json::from_str(&kept[&k]).unwrap();
+        (j["job_id"], j["cloud"], j["usd_per_hour"], j["waiting_usd_per_hour"]) = (999_999.into(), "aws".into(), serde_json::Value::Null, serde_json::Value::Null);
+        kept.insert("job:999999".into(), j.to_string());
+    }
+    let month = text(&["usage", "retrieve", "--period=month"]);
+    assert!(month.contains("cloudflare: This month") && !month.contains("aws:"), "{month}");
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -630,7 +675,12 @@ fn a_control_plane_from_before_the_new_names_has_its_settings_moved_by_its_updat
     served.aws.put(&format!("/superci/{plane}/DASHBOARD_KEY_4102444800_TEST"), &served.key);
     served.aws.put(&format!("/superci/{plane}/DASHBOARD_KEY_1700000000_GONE"), "a-key-of-another-device");
     *served.aws.old_version.lock().unwrap() = Some("0.19.12".into());
+    // (A Modal launcher's jobs get more cores from 0.26.0: refused until approved, nothing written.)
     let o = superci(&home, &["planes", "update"]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && said.contains("Approve Modal's new sizes to update") && said.contains("In a terminal: superci planes update --confirm.") && !said.contains("Approve and update"), "{said}");
+    assert!(!served.aws.settings(plane).iter().any(|(k, _)| k == "LAUNCHERS"));
+    let o = superci(&home, &["planes", "update", "--confirm"]);
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && said.contains(&format!("Updated to {}", env!("CARGO_PKG_VERSION"))), "{said}{}", String::from_utf8_lossy(&o.stderr));
     let names: Vec<(String, String)> = served.aws.settings(plane);
@@ -1201,7 +1251,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     let before = routing();
     for (version, args, said) in [("0.15.3", &["limits", "update", "--monthly-usd=50", "--daily-usd=5"][..], "A limit for a day, and a budget in AWS itself, need a newer control plane"),
         ("0.14.0", &["limits", "update", "--monthly-usd=50"], "A limit for the whole CI or for a provider needs a newer control plane"),
-        ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane")] {
+        ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane"),
+        ("0.25.3", &["accounts", "update", "cloudflare", "--plan=workers-paid"], "An account's plan needs a newer control plane")] {
         *served.aws.old_version.lock().unwrap() = Some(version.into());
         let o = superci(&home, args);
         let e = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
@@ -1211,6 +1262,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     // One that keeps them: taken.
     *served.aws.old_version.lock().unwrap() = Some("0.22.0".into());
     assert!(superci(&home, &["accounts", "update", "cloudflare", "--monthly-usd=free"]).status.success());
+    *served.aws.old_version.lock().unwrap() = Some("0.26.0".into());
+    assert!(superci(&home, &["accounts", "update", "cloudflare", "--plan=workers-paid"]).status.success());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -3613,5 +3666,17 @@ fn an_image_of_ones_own_moves_to_a_new_tag_in_one_write_and_an_unknown_name_is_r
     let said = ok(&["runner_images", "delete", "rust-ci"]);
     assert_eq!((said["said"].as_str(), images()), (Some("rust-ci is no longer an image here."), serde_json::Value::Null));
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A further account's plan, named by its provider's plans (a further Cloudflare account's, by Cloudflare's).
+#[test]
+fn a_further_accounts_plan_is_one_of_its_providers() {
+    let served = serve(|_| {});
+    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1, "routing": {}, "launchers": [], "accounts": [{ "name": "cf-two", "provider": "cloudflare", "cloud_id": "2" }], "runners": [{ "name": "cf-two", "account": "cf-two" }] }).to_string());
+    let home = common::signed_in(&served);
+    let o = superci(&home, &["accounts", "update", "cf-two", "--plan=workers-paid"]);
+    let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && said.contains("Workers Paid plan $5.00"), "{said}");
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -1,0 +1,344 @@
+{
+  "$schema": "../schema.json",
+  "id": "monkci",
+  "name": "Monk CI",
+  "type": "runner-service",
+  "website": "https://monkci.com",
+  "github_app": "monk-ci-runners",
+  "runs_from_a_computer": true,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "prices": {
+      "url": "https://monkci.com/docs/pricing",
+      "read_on": "2026-12-18"
+    },
+    "sizes": {
+      "url": "https://monkci.com/docs/performance/fast-runners",
+      "read_on": "2026-12-18",
+      "quote": "All tiers include high-speed NVMe storage and unlimited concurrency"
+    },
+    "trial": {
+      "url": "https://monkci.com/pricing",
+      "read_on": "2026-12-18"
+    }
+  },
+  "offerings": [
+    {
+      "id": "monkci-ubuntu-24.04-2",
+      "label": "monkci-ubuntu-24.04-2",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-05",
+      "source": "sizes"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-4",
+      "label": "monkci-ubuntu-24.04-4",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 15,
+      "units_per_minute": 2.0,
+      "by_label_only": true,
+      "source": "sizes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-8",
+      "label": "monkci-ubuntu-24.04-8",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 31,
+      "units_per_minute": 4.0,
+      "from": "2026-12-05",
+      "source": "sizes"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-16",
+      "label": "monkci-ubuntu-24.04-16",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 62,
+      "units_per_minute": 8.0,
+      "by_label_only": true,
+      "source": "sizes",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "monkci-ubuntu-24.04-32",
+      "label": "monkci-ubuntu-24.04-32",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 124,
+      "units_per_minute": 16.0,
+      "by_label_only": true,
+      "source": "sizes",
+      "aliases": [
+        "monkci-ubuntu-latest"
+      ],
+      "notes": "ubuntu-latest is its biggest size, now 32 vCPUs.",
+      "from": "2026-12-18"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-05",
+      "source": "prices"
+    },
+    {
+      "where": {
+        "usage": "beyond"
+      },
+      "meter": "cpu",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Past a paid plan's minutes; the trial stops instead."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "basis": "assumed",
+      "from": "2026-12-05",
+      "source": "prices",
+      "notes": "Its pages do not say: whole minutes, the most any bills."
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 14,
+      "minutes": 5000,
+      "resets": "never",
+      "per": "organization",
+      "from": "2026-12-05",
+      "source": "trial",
+      "notes": "In 2-vCPU minutes. Pro ($20 a month) includes 5,000 a month and Max ($100) 20,000; past them, $0.002 a vCPU-minute."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 5000,
+      "resets": "billing-cycle",
+      "per": "organization",
+      "on_exceed": "bill",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "In 2-vCPU minutes; resets on the renewal day."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 20000,
+      "resets": "billing-cycle",
+      "per": "organization",
+      "on_exceed": "bill",
+      "where": {
+        "plan": "max"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "In 2-vCPU minutes; resets on the renewal day."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "20"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Actions cache, on the trial and Pro."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "100"
+        }
+      ],
+      "per": "repository",
+      "where": {
+        "storage": "cache",
+        "plan": "max"
+      },
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Actions cache."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-05",
+      "source": "sizes",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. No limit on jobs at once."
+    }
+  ],
+  "plans": [
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "id": "max",
+      "name": "Max",
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "id": "custom",
+      "name": "Custom",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "Volume prices by its order form."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    },
+    {
+      "fee": "plan",
+      "amount": "100",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "max"
+      },
+      "from": "2026-12-18",
+      "source": "prices"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "credits",
+      "size": 1,
+      "amount": "0.10",
+      "from": "2026-12-18",
+      "source": "prices",
+      "notes": "An AI credit, on Pro and Max (10 on the trial, 20 on Pro, 100 on Max included)."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "introductory",
+      "percent": 50,
+      "term_months": 3,
+      "where": {
+        "plan": "pro"
+      },
+      "eligibility": "$10 a month for the first 3 months, then $20.",
+      "from": "2026-12-18",
+      "source": "trial"
+    },
+    {
+      "kind": "introductory",
+      "percent": 50,
+      "term_months": 3,
+      "where": {
+        "plan": "max"
+      },
+      "eligibility": "$50 a month for the first 3 months, then $100.",
+      "from": "2026-12-18",
+      "source": "trial"
+    },
+    {
+      "kind": "promotion",
+      "percent": 50,
+      "term_months": 3,
+      "eligibility": "CHRISTMAS50: Pro and Max's fee for the first 3 billing cycles; first-time paying customers (trial organizations too), not current or former paid ones; not usage, add-ons or top-ups.",
+      "from": "2026-12-17",
+      "until": "2026-12-27",
+      "source": "trial"
+    }
+  ]
+}

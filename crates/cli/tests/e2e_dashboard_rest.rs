@@ -645,8 +645,9 @@ fn a_key_is_taken_out_of_a_control_plane_in_cloudflare_or_modal_with_its_sign_in
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A control plane in Cloudflare from before the new names, its launchers said as agents: its update writes them as
-/// LAUNCHERS first, and stops there when Cloudflare will not keep that: nothing is deployed.
+/// A control plane in Cloudflare from before the new names, its launchers said as agents: its update (with a Modal
+/// launcher, once approved) writes them as LAUNCHERS first, and stops there when Cloudflare will not keep that: nothing
+/// is deployed.
 #[test]
 fn an_update_that_cannot_move_a_control_planes_old_names_stops_before_deploying() {
     let served = serve(|_| {});
@@ -662,7 +663,13 @@ fn an_update_that_cannot_move_a_control_planes_old_names_stops_before_deploying(
     kept_as(&home, |k| k["plane"]["Cloudflare"]["url"] = plane.clone().into());
     served.aws.fail("/secrets|LAUNCHERS", 500, CF_FAILED, None);
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    // (Its jobs on Modal get more cores from 0.26.0: asked first, in the dashboard and in a terminal; nothing written.)
     let (status, said) = sent(&link, "/plane/update", &[("plane", superci_testkit::PLANE)]);
+    assert!(status == 409 && said.contains("Approve Modal") && said.contains("superci/cpu=1/ram=8") && said.contains("Approve and update"), "{status} {said}");
+    assert!(said.contains("superci planes update --confirm"), "{said}");
+    assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["asked"].as_str().is_some_and(|s| s.contains("LAUNCHERS"))), "nothing written");
+    // Approved: updated.
+    let (status, said) = sent(&link, "/plane/update", &[("plane", superci_testkit::PLANE), ("approve", "modal-cores")]);
     assert!(status == 303, "{status} {said}");
     // (Its launchers written first, refused: nothing deployed after.)
     until("its launchers refused", || served.aws.asked.lock().unwrap().iter().any(|a| a["method"] == "PUT" && a["status"] == 500 && a["asked"].as_str().is_some_and(|s| s.contains("LAUNCHERS"))));
@@ -1326,6 +1333,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     for (fields, shown) in [
         (vec![("part", "machine"), ("cpu", "2"), ("ram", "8")], "2 CPU"),
         (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "$0.00 of $20.00 today · 2 at once · up to 30 minutes a job"),
+        (vec![("part", "placement"), ("placement", "auto"), ("minute_usd", "0.1")], "Auto: least money and minutes, a minute at $0.10"),
+        (vec![("part", "placement"), ("placement", "order"), ("minute_usd", "")], "The order: the first runner with room"),
         (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("pins", "acme/eu-*")], "branches main, release/* · tags v* · events push · forks' pull requests refused · pinned here: acme/eu-*"),
     ] {
         let mut all = vec![("action", "update"), ("name", "release")];
@@ -1347,6 +1356,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "0")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_cpu", "x")], "max_cpu is a whole number above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "-1")], "That price is not understood"),
+        (vec![("action", "update"), ("name", "release"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "inf")], "That price is not understood"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_minutes", "0")], "max_minutes is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "rows"), ("rows", "nowhere")], "release: no runner called nowhere"),
         (vec![("action", "update"), ("name", "release"), ("part", "colour")], "Say what to change"),
@@ -1415,5 +1426,32 @@ fn a_change_on_a_providers_page_comes_back_to_it() {
         let (status, back, said) = common::post(&link, "/routing", &[("action", "max_cpu"), ("max_cpu", "16"), ("provider", provider)]);
         assert_eq!((status, back.as_str()), (303, to), "{provider:?}: {}", common::words(&said));
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// An account's plan from the dashboard: refused for an account this CI does not have, and for a plan its provider does
+/// not have (one with none to choose says so); taken for one it has, and taken back with none.
+#[test]
+fn an_accounts_plan_is_taken_only_for_an_account_and_plan_there_are() {
+    // (A further Cloudflare account of this CI's besides.)
+    let served = serve(|_| {});
+    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1, "routing": {}, "launchers": [], "accounts": [{ "name": "cf-two", "provider": "cloudflare", "cloud_id": "2" }], "runners": [{ "name": "cf-two", "account": "cf-two" }] }).to_string());
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    let routing = || served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "ROUTING").map(|(_, v)| v).unwrap_or_default();
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "nowhere"), ("plan", "team")]);
+    assert!(status == 400 && said.contains("Which account?"), "{status} {said}");
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "aws"), ("plan", "team")]);
+    assert!(status == 400 && said.contains("aws has no plans to choose."), "{status} {said}");
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "gold")]);
+    assert!(status == 400 && said.contains("modal's plans: starter, team, enterprise."), "{status} {said}");
+    assert_eq!(sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "team")]).0, 303);
+    assert!(routing().contains(r#""account_plan":{"modal":"team"}"#), "{}", routing());
+    assert_eq!(sent(&link, "/routing", &[("action", "account_plan"), ("account", "modal"), ("plan", "none")]).0, 303);
+    assert!(!routing().contains("account_plan\":{\"modal"), "{}", routing());
+    // (A further account's plan, by its provider's plans.)
+    let (status, said) = sent(&link, "/routing", &[("action", "account_plan"), ("account", "cf-two"), ("plan", "workers-paid")]);
+    assert_eq!(status, 303, "{said}");
+    assert!(routing().contains(r#""account_plan":{"cf-two":"workers-paid"}"#), "{}", routing());
     let _ = std::fs::remove_dir_all(&home);
 }

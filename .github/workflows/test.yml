@@ -159,7 +159,7 @@ jobs:
       - id: key
         run: |
           echo "arch=$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
-          echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
+          echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/providers/src/**', 'crates/providers/Cargo.toml', 'crates/core/Cargo.toml', 'crates/core/build.rs', 'providers/**', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
@@ -181,6 +181,11 @@ jobs:
         with:
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
+      # (Restored: as new as the checkout, which they are, the key being what they are built from. Kept with their old
+      # times, a release build's check took every one for older than its sources, and refused them.)
+      - name: The programs restored, dated now
+        if: steps.programs.outputs.cache-hit == 'true'
+        run: for p in $PROGRAMS; do [ ! -e "$p" ] || find "$p" -exec touch {} +; done
       # (No cache of Zig's own: one of 250 MB a run filled the repository's cache, and the Rust cache was evicted.)
       - uses: mlugg/setup-zig@v2
         with:
@@ -263,8 +268,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-programs
+      # (Dated now, not as built: the checkout above is newer than the build was, and the release build refuses a
+      # program older than what it is built from.)
       - name: Extract the programs
-        run: tar -xf test-programs.tar && rm test-programs.tar
+        run: tar -m -xf test-programs.tar && rm test-programs.tar
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0

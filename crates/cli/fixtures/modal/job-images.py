@@ -67,7 +67,7 @@ async def launches(fails, **asked):
     and the answer, as the control plane gets it."""
     modal.reset_mock()
     modal.Sandbox.create.aio = mock.AsyncMock(side_effect=fails, return_value=mock.Mock(object_id="sb-1"))
-    q = {"jit": "J", "cpu": 2, "ram_gb": 8, "max_minutes": 60, **asked}
+    q = {"jit": "J", "cpu": 2, "cores": 2, "ram_gb": 8, "max_minutes": 60, **asked}
     if kind == "launcher":
         ns["verify"] = lambda *_: None
         ns["web"]()
@@ -87,11 +87,17 @@ for image in [None, "ghcr.io/acme/ci:1"]:
     assert said == ({"id": "sb-1", "kind": "sandbox", "image": image} if kind == "launcher" else {"id": "sb-1"}), said
     assert call.args[:2] == ("bash", "-c") and "machine='Modal, 2 CPU, 8 GB'" in call.args[2], call
     assert call.args[4] == "J" and call.kwargs["workdir"] == "/home/runner", call
+    # (The cores the control plane sends, held to: a 2-CPU job sees 2.)
+    assert call.kwargs["cpu"] == (2.0, 2.0), call
     if image:
         modal.Image.from_registry.assert_called_once_with(image, secret=modal.Secret.from_name.return_value)
         modal.Secret.from_name.assert_called_once_with("ghcr-read")
     else:
         modal.Image.from_registry.assert_not_called()
+# (A launcher asked by a control plane before 0.26.0, which sends no cores: Modal's cores of two CPUs each, as it was.)
+if kind == "launcher":
+    call, _ = launched(None, cpu=4, cores=None)
+    assert call.kwargs["cpu"] == (2.0, 2.0), call
 # An image Modal could not make fails the job, saying why; the same with no image of its own is Modal's to say.
 _, said = launched(RemoteError("Image build for im-1 failed. See build logs for more details."), image="ghcr.io/acme/ci:1")
 assert said["error"].startswith("Modal could not start from the image ghcr.io/acme/ci:1:") and said.get("status", 400) == 400, said

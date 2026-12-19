@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "at": "2026-12-18T03:13:49Z",
+  "baseline": "github",
+  "recent": 20,
+  "commit": "f5a6b464acf9a009a44dd4608c7d0e65e6368624",
+  "profiles": [
+    {
+      "profile": "avrea",
+      "provider": "avrea",
+      "label": "avrea-ubuntu-24.04-4-vcpu",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 1.543,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 5000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 4585PX 16-Core Processor"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "blacksmith",
+      "provider": "blacksmith",
+      "label": "blacksmith-4vcpu-ubuntu-2404",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 1.105,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 8000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC",
+        "Intel(R) Xeon(R) Processor"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "blacksmith-2",
+      "provider": "blacksmith",
+      "label": "blacksmith-2vcpu-ubuntu-2404",
+      "cores": 2,
+      "ram_gib": 8,
+      "arch": "x64",
+      "speed": 0.782,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 8000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "celesto",
+      "provider": "celesto",
+      "label": "celesto-standard",
+      "cores": 2,
+      "ram_gib": 4,
+      "arch": "x64",
+      "speed": 0.52,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 7500,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "celesto-memory",
+      "provider": "celesto",
+      "label": "celesto-memory",
+      "cores": 2,
+      "ram_gib": 8,
+      "arch": "x64",
+      "speed": 0.567,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 8000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "github",
+      "provider": "github",
+      "label": "ubuntu-24.04",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 1.0,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 2000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 9V45 96-Core Processor",
+        "AMD EPYC 9V74 80-Core Processor",
+        "INTEL(R) XEON(R) PLATINUM 8573C",
+        "Intel(R) Xeon(R) 6975P-C"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "groundbox",
+      "provider": "groundbox",
+      "label": "groundbox-4vcpu-ubuntu-2404",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 0.989,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 5000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "groundbox-2",
+      "provider": "groundbox",
+      "label": "groundbox-2vcpu-ubuntu-2404",
+      "cores": 2,
+      "ram_gib": 8,
+      "arch": "x64",
+      "speed": 0.687,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 6000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "superci-aws",
+      "provider": "aws",
+      "label": "superci/cpu=4/provider=aws/image=ubuntu24",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 1.261,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 18000,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 9R14",
+        "Intel(R) Xeon(R) Platinum 8488C"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "superci-cloudflare",
+      "provider": "cloudflare",
+      "label": "superci/cpu=4/provider=cloudflare/image=ubuntu24",
+      "cores": 4,
+      "ram_gib": 12,
+      "arch": "x64",
+      "speed": 0.938,
+      "workloads": 2,
+      "spread": null,
+      "samples": 2,
+      "queue_ms": 7000,
+      "failed": 2,
+      "attempts": 4,
+      "cpu_models": [
+        "AMD EPYC 9684X 96-Core Processor"
+      ],
+      "threads_per_core": null
+    },
+    {
+      "profile": "superci-modal",
+      "provider": "modal",
+      "label": "superci/cpu=4/provider=modal/image=ubuntu24",
+      "cores": 4,
+      "ram_gib": 16,
+      "arch": "x64",
+      "speed": 0.81,
+      "workloads": 4,
+      "spread": null,
+      "samples": 4,
+      "queue_ms": 7500,
+      "failed": 0,
+      "attempts": 4,
+      "cpu_models": [],
+      "threads_per_core": null
+    }
+  ]
+}

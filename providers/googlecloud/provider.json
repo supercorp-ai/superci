@@ -1,0 +1,534 @@
+{
+  "$schema": "../schema.json",
+  "id": "googlecloud",
+  "name": "Google Cloud",
+  "type": "cloud",
+  "website": "https://cloud.google.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Compute Engine spot VMs, one per job.",
+    "control_plane": "Cloud Run with Firestore."
+  },
+  "regions": [
+    {
+      "id": "us-central1",
+      "name": "Iowa",
+      "country": "US"
+    }
+  ],
+  "sources": {
+    "general-purpose": {
+      "url": "https://cloud.google.com/products/compute/pricing/general-purpose",
+      "read_on": "2026-12-18",
+      "quote": "Iowa (us-central1): e2-standard-2 $0.06701142 / 1 hour (Flexible CUD 1 year $0.048248226, 3 year $0.036186166; Resource CUD 1 year $0.042217196, 3 year $0.030155144); t2a-standard-2 $0.077; c4a-standard-2 $0.0898"
+    },
+    "spot": {
+      "url": "https://cloud.google.com/spot-vms/pricing",
+      "read_on": "2026-12-18",
+      "quote": "Iowa: e2-standard-2 current Spot $0.040212 / 1 hour; t2a-standard-2 $0.043464; c4a-standard-2 $0.053568; Spot prices are variable and can change up to once every day"
+    },
+    "vm-pricing": {
+      "url": "https://cloud.google.com/compute/vm-instance-pricing",
+      "read_on": "2026-12-18",
+      "quote": "bills for a minimum of 1 minute; after 1 minute, per second; not charged after the STOPPING state; CUDs up to 55% (70% memory-optimized); SUDs up to 30% net for VMs running the whole month"
+    },
+    "network-pricing": {
+      "url": "https://cloud.google.com/vpc/network-pricing",
+      "read_on": "2026-12-18",
+      "quote": "External IP in use on standard VM instances $0.005 / 1 hour; on preemptible and Spot VM instances $0.0025 / 1 hour; static IP assigned but unused $0.01 / 1 hour"
+    },
+    "free-features": {
+      "url": "https://docs.cloud.google.com/free/docs/free-cloud-features",
+      "read_on": "2026-12-18",
+      "quote": "a $300 Welcome credit to spend over 90 days; new customers only; a credit card or other payment method; billing account closes when credit or 90 days run out"
+    }
+  },
+  "offerings": [
+    {
+      "id": "e2-standard-2",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "E2: Intel or AMD, chosen by Google; memory in GiB."
+    },
+    {
+      "id": "e2-standard-4",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "E2; memory in GiB."
+    },
+    {
+      "id": "e2-standard-8",
+      "os": "linux",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "E2; memory in GiB."
+    },
+    {
+      "id": "t2a-standard-2",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "Tau T2A, Ampere Altra, one core per vCPU; memory in GiB.",
+      "processor": {
+        "model": "Ampere Altra",
+        "threads_per_core": 1
+      }
+    },
+    {
+      "id": "t2a-standard-4",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "Tau T2A; memory in GiB.",
+      "processor": {
+        "model": "Ampere Altra",
+        "threads_per_core": 1
+      }
+    },
+    {
+      "id": "t2a-standard-8",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "Tau T2A; memory in GiB.",
+      "processor": {
+        "model": "Ampere Altra",
+        "threads_per_core": 1
+      }
+    },
+    {
+      "id": "c4a-standard-2",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "C4A, Google Axion; memory in GiB."
+    },
+    {
+      "id": "c4a-standard-4",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "C4A; memory in GiB."
+    },
+    {
+      "id": "c4a-standard-8",
+      "os": "linux",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "general-purpose",
+      "from": "2026-12-18",
+      "notes": "C4A; memory in GiB."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "e2-standard-2",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.06701142",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "e2-standard-2",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.040212",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "e2-standard-4",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.13402284",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "e2-standard-4",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.080424",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "e2-standard-8",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.26804568",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "e2-standard-8",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.160848",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "t2a-standard-2",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.077",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "t2a-standard-2",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.043464",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "t2a-standard-4",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.154",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "t2a-standard-4",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.086928",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "t2a-standard-8",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.308",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "t2a-standard-8",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.173856",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "c4a-standard-2",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.0898",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "c4a-standard-2",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.053568",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "c4a-standard-4",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.1796",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "c4a-standard-4",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.107136",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "offering": "c4a-standard-8",
+        "region": "us-central1",
+        "capacity": "on-demand"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.3592",
+      "from": "2026-12-18",
+      "source": "general-purpose",
+      "notes": "vCPUs and memory; the boot disk and an external IP are extra."
+    },
+    {
+      "where": {
+        "offering": "c4a-standard-8",
+        "region": "us-central1",
+        "capacity": "spot"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.214272",
+      "from": "2026-12-18",
+      "source": "spot",
+      "notes": "Current Spot price; changes up to once a day."
+    },
+    {
+      "where": {
+        "capacity": "on-demand"
+      },
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0.005",
+      "from": "2026-12-18",
+      "source": "network-pricing",
+      "notes": "An external IP in use on a standard VM."
+    },
+    {
+      "where": {
+        "capacity": "spot"
+      },
+      "meter": "ipv4",
+      "per": "hour",
+      "amount": "0.0025",
+      "from": "2026-12-18",
+      "source": "network-pricing",
+      "notes": "An external IP in use on a Spot or preemptible VM."
+    },
+    {
+      "where": {
+        "region": "us-central1",
+        "class": "premium-tier"
+      },
+      "meter": "data_sent_gib",
+      "per": "each",
+      "tiers": [
+        {
+          "up_to": 1,
+          "amount": "0"
+        },
+        {
+          "up_to": 1024,
+          "amount": "0.12"
+        },
+        {
+          "up_to": 10240,
+          "amount": "0.11"
+        },
+        {
+          "amount": "0.08"
+        }
+      ],
+      "tiered": "graduated",
+      "notes": "Internet egress to North America on the Premium Tier (the default), a month an account; other destinations cost more.",
+      "source": "network-pricing",
+      "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "region": "us-central1",
+        "class": "standard-tier"
+      },
+      "meter": "data_sent_gib",
+      "per": "each",
+      "tiers": [
+        {
+          "up_to": 200,
+          "amount": "0"
+        },
+        {
+          "up_to": 10240,
+          "amount": "0.085"
+        },
+        {
+          "up_to": 153600,
+          "amount": "0.065"
+        },
+        {
+          "amount": "0.045"
+        }
+      ],
+      "tiered": "graduated",
+      "notes": "Internet egress on the Standard Tier, priced by where it leaves from, a month an account; its first 200 GiB are free across all regions; past 500 TiB, by asking sales.",
+      "source": "network-pricing",
+      "from": "2026-12-18"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1,
+      "minimum_seconds": 60,
+      "scope": "machine",
+      "basis": "stated",
+      "stopped_billed": false,
+      "from": "2026-12-18",
+      "source": "vm-pricing",
+      "notes": "vCPUs and memory: at least 1 minute, then per second, until the instance is STOPPING; disks and static IPs go on."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "300",
+      "valid_days": 90,
+      "per": "account",
+      "resets": "never",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-18",
+      "source": "free-features",
+      "notes": "New customers who have never paid for Google Cloud, Maps or Firebase; one per customer; at its end the billing account closes and resources stop unless upgraded."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 37,
+      "term_months": 12,
+      "eligibility": "Resource-based CUD, 1 year (E2 in us-central1: $0.042217196 against $0.06701142).",
+      "from": "2026-12-18",
+      "source": "general-purpose"
+    },
+    {
+      "kind": "commitment",
+      "percent": 55,
+      "term_months": 36,
+      "eligibility": "Resource-based CUD, 3 years (E2 in us-central1: $0.030155144); up to 70% for memory-optimized.",
+      "from": "2026-12-18",
+      "source": "vm-pricing"
+    },
+    {
+      "kind": "commitment",
+      "percent": 28,
+      "term_months": 12,
+      "eligibility": "Compute Flexible (spend-based) CUD, 1 year (E2: $0.048248226).",
+      "from": "2026-12-18",
+      "source": "general-purpose"
+    },
+    {
+      "kind": "commitment",
+      "percent": 46,
+      "term_months": 36,
+      "eligibility": "Compute Flexible (spend-based) CUD, 3 years (E2: $0.036186166).",
+      "from": "2026-12-18",
+      "source": "general-purpose"
+    },
+    {
+      "kind": "sustained",
+      "percent": 30,
+      "eligibility": "Resources used more than 25% of a month with no other discount; up to 30% net for a whole month; E2 has none.",
+      "from": "2026-12-18",
+      "source": "vm-pricing"
+    }
+  ]
+}

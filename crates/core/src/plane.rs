@@ -8,12 +8,13 @@
 //! - `GET /health`: whether GitHub and AWS are connected (yes/no only), for the setup page.
 //! Each job labelled for it runs on a spot machine in the connected AWS account.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{self, Credentials, Launch};
 use crate::cache;
+use crate::catalog::{Ctx, Meter, Per};
 use crate::crypto::{safe_eq, sha256_hex, verify_hub_signature, SigningKeyStore};
 use crate::github::{self, App, Owner};
 use crate::gitlab::{self, GitLab};
@@ -24,9 +25,9 @@ pub const AUDIENCE: &str = "superci";
 /// How long a job's machine lives in a cloud, in minutes: the longest a job may run as set (six hours unless set),
 /// never more than that cloud lets a machine live.
 /// The layer store's own disk of a machine that has one, an hour (its size, and its speed above what AWS includes).
-pub fn store_disk_usd_per_hour(gb_month: f64, layers: bool) -> f64 {
+pub fn store_disk_usd_per_hour(gb_month: f64, layers: bool, at_ms: u64) -> f64 {
     if !layers { return 0.0 }
-    aws::extras_usd_per_hour(gb_month, cache::STORE_DISK.0, cache::STORE_DISK.1, DISK_IOPS_INCLUDED, false)
+    aws::extras_usd_per_hour(gb_month, cache::STORE_DISK.0, cache::STORE_DISK.1, DISK_IOPS_INCLUDED, false, at_ms)
 }
 
 /// How long a machine that keeps its job's images after the job may take before it is ended all the same (it gives
@@ -381,6 +382,13 @@ pub struct Job {
     /// The runner services before the row it ran on, passed over as the job names SuperCI's label itself, not
     /// through a route job ("Blacksmith passed over: …").
     #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
+    /// In a queue with Auto: why its row came first ("Auto: Blacksmith · 2 CPU $0.09 (…) before GitHub · 4 CPU $0.16 (…)").
+    /// A run from a computer's job: its workflow's name, as GitHub would say it, where `workflow` is its file's path
+    /// (none: the same). What its estimates are kept under.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub workflow_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub auto_note: Option<String>,
+    /// What Auto took its time to be on each row it weighed (ms), checked where it ran as it ends.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub auto_predicted: BTreeMap<String, u64>,
     pub error: Option<String>, pub seen_in_progress: bool,
     /// The label it asked for (`superci`, `superci/cpu=8/arch=arm64`): what machine, and what its runner registers as.
     #[serde(default)] pub label: String,
@@ -724,8 +732,9 @@ pub fn needs_care(j: &Job, now: u64) -> bool {
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour> }
 
-/// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and the minutes the code
-/// host bills (each job rounded up); what they cost and what the code host's runners would have; each one's wait.
+/// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and their minutes, each
+/// job rounded up (as GitHub bills); what they cost and what the code host's runners would have (by its own rule:
+/// GitLab counts seconds); each one's wait.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Hour {
     /// Runs: each counted once, in the hour of its first job counted.
@@ -767,75 +776,109 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
     if let Some(start) = j.started_ms {
         let took = j.ended_ms.unwrap_or(if active(j) { now } else { start }).saturating_sub(start);
         let minutes = took.div_ceil(60_000).max(1);
-        (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, minutes as f64 * host_price);
+        // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
+        let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
+        (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
         h.waits.push(start.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)));
     }
     (j.at_ms / 3_600_000, h)
 }
 
+/// A provider's price for a meter at a time, in dollars for each `per` (`providers/<word>/provider.json`).
+fn rate(word: &str, meter: Meter, c: &Ctx, per: Per, at_ms: u64) -> f64 { crate::catalog::usd_per(word, meter, c, per, at_ms) }
+/// The same, for whatever is asked.
+fn rate_all(word: &str, meter: Meter, per: Per, at_ms: u64) -> f64 { rate(word, meter, &Ctx::default(), per, at_ms) }
+
 /// Published prices, per hour, for the machines other clouds started before jobs were sized (jobs recorded without a
 /// price): a Cloudflare container of 2 vCPU, 8 GiB, 16 GB (CPU counted as fully busy, so an upper bound) and a Modal
 /// sandbox of 2 CPU cores and 8 GiB (sandbox rates).
-pub const CLOUDFLARE_CONTAINER_USD_PER_HOUR: f64 = (2.0 * 0.000020 + 8.0 * 0.0000025 + 16.0 * 0.00000007) * 3600.0;
-pub const MODAL_SANDBOX_USD_PER_HOUR: f64 = (2.0 * 0.00003942 + 8.0 * 0.00000667) * 3600.0;
+pub fn unsized_usd_per_hour(cloud: &str, at_ms: u64) -> Option<f64> {
+    match cloud {
+        "cloudflare" => Some(cloudflare_usd_per_hour(Size { cpu: 2, ram_gb: 8, disk_gb: 16, gpu: None }, at_ms)),
+        "modal" => Some(modal_usd_per_hour(4, 8, at_ms)),
+        _ => None,
+    }
+}
 
 /// A Cloudflare container of this size, per hour, at most: memory and disk are billed as provisioned, CPU only while
 /// used (counted here as always busy).
-pub fn cloudflare_usd_per_hour(size: Size) -> f64 { (size.cpu as f64 * 0.000020 + size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
+pub fn cloudflare_usd_per_hour(size: Size, at_ms: u64) -> f64 { size.cpu as f64 * cloudflare_cpu_usd_per_hour(at_ms) + cloudflare_waiting_usd_per_hour(size, at_ms) }
+/// A Cloudflare vCPU, busy, per hour.
+pub fn cloudflare_cpu_usd_per_hour(at_ms: u64) -> f64 { rate_all("cloudflare", Meter::Cpu, Per::Hour, at_ms) }
 /// What Cloudflare bills for a container's measured usage (its usage analytics: CPU seconds used, memory and disk
 /// byte-seconds provisioned, bytes sent), at list prices: the same numbers Cloudflare's own usage page shows.
-pub fn cloudflare_measured_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64) -> f64 {
-    cpu_secs * 0.000020 + memory_byte_secs / 1_073_741_824.0 * 0.0000025 + disk_byte_secs / 1e9 * 0.00000007 + tx_bytes / 1e9 * 0.025
+pub fn cloudflare_measured_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64, at_ms: u64) -> f64 {
+    let r = |meter, per| rate_all("cloudflare", meter, per, at_ms);
+    cpu_secs * r(Meter::Cpu, Per::Second) + memory_byte_secs / 1_073_741_824.0 * r(Meter::MemoryGib, Per::Second) + disk_byte_secs / 1e9 * r(Meter::DiskGb, Per::Second) + tx_bytes / 1e9 * r(Meter::DataSentGb, Per::Each)
+}
+
+/// What Workers Paid includes each month: CPU seconds, memory and disk byte-seconds, bytes sent.
+fn cloudflare_included(at_ms: u64) -> [f64; 4] {
+    // (Each amount in seconds of its meter, or as it is for one counted once.)
+    let r = |meter| crate::catalog::named("cloudflare").included(meter, at_ms).map_or(0.0, |(per, n)| crate::catalog::usd(n) * per.ms().map_or(1.0, |ms| ms as f64 / 1000.0));
+    [r(Meter::Cpu), r(Meter::MemoryGib) * 1_073_741_824.0, r(Meter::DiskGb) * 1e9, r(Meter::DataSentGb) * 1e9]
 }
 
 /// What Cloudflare bills for a month of an account's containers, after the usage Workers Paid includes each month
 /// (25 GiB-hours of memory, 375 vCPU-minutes, 200 GB-hours of disk, 1 TB sent from North America and Europe).
-pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64) -> f64 {
+pub fn cloudflare_billed_usd(cpu_secs: f64, memory_byte_secs: f64, disk_byte_secs: f64, tx_bytes: f64, at_ms: u64) -> f64 {
     let over = |used: f64, included: f64| (used - included).max(0.0);
-    cloudflare_measured_usd(over(cpu_secs, 375.0 * 60.0), over(memory_byte_secs, 25.0 * 3600.0 * 1_073_741_824.0), over(disk_byte_secs, 200.0 * 3600.0 * 1e9), over(tx_bytes, 1e12))
+    let [cpu, memory, disk, sent] = cloudflare_included(at_ms);
+    cloudflare_measured_usd(over(cpu_secs, cpu), over(memory_byte_secs, memory), over(disk_byte_secs, disk), over(tx_bytes, sent), at_ms)
 }
 
 /// What Workers Paid includes each month, at list prices: the free usage of a Cloudflare account (see
 /// `cloudflare_billed_usd`), when no bill of it was read.
-pub fn cloudflare_included_usd() -> f64 { cloudflare_measured_usd(375.0 * 60.0, 25.0 * 3600.0 * 1_073_741_824.0, 200.0 * 3600.0 * 1e9, 0.0) }
+pub fn cloudflare_included_usd(at_ms: u64) -> f64 { let [cpu, memory, disk, _] = cloudflare_included(at_ms); cloudflare_measured_usd(cpu, memory, disk, 0.0, at_ms) }
 
 /// Modal's monthly credits on its Starter plan: a Modal workspace's free usage when no bill of it was read.
-pub const MODAL_CREDITS_USD: f64 = 30.0;
+pub fn modal_credits_usd(at_ms: u64) -> f64 {
+    crate::catalog::named("modal").free(&Ctx::default(), at_ms).credit_usd()
+}
 
 /// Whether a cloud account's free usage this month is used: anything billed, when its bill was read this month
 /// (`billed`); else SuperCI's own spend there (`spent`) against what the cloud gives. AWS gives nothing for this.
-pub fn free_used(provider: &str, billed: Option<f64>, spent: f64) -> bool {
+pub fn free_used(provider: &str, billed: Option<f64>, spent: f64, at_ms: u64) -> bool {
     match (billed, provider) {
         (Some(billed), _) => billed > 0.0,
-        (None, "cloudflare") => spent >= cloudflare_included_usd(),
-        (None, "modal") => spent >= MODAL_CREDITS_USD,
+        (None, "cloudflare") => spent >= cloudflare_included_usd(at_ms),
+        (None, "modal") => spent >= modal_credits_usd(at_ms),
         (None, _) => true,
     }
 }
 
 /// A Cloudflare container's price while its runner waits: memory and disk (CPU is billed as used, and it idles).
-pub fn cloudflare_waiting_usd_per_hour(size: Size) -> f64 { (size.ram_gb as f64 * 0.0000025 + size.disk_gb as f64 * 0.00000007) * 3600.0 }
+pub fn cloudflare_waiting_usd_per_hour(size: Size, at_ms: u64) -> f64 {
+    size.ram_gb as f64 * rate_all("cloudflare", Meter::MemoryGib, Per::Hour, at_ms) + size.disk_gb as f64 * rate_all("cloudflare", Meter::DiskGb, Per::Hour, at_ms)
+}
 
 /// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
 /// so this one is SuperCI's).
 pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 
-/// A Modal sandbox of this size, per hour (sandbox rates).
-/// A Modal sandbox of `cpu` vCPUs (half as many of Modal's physical cores) and `ram_gb`, per hour, at Modal's sandbox
-/// rates: $0.00003942 a core-second, $0.00000667 a GiB-second (held to its size, it is billed exactly that).
-pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.00003942 + ram_gb as f64 * 0.00000667) * 3600.0 }
-/// The same as a Modal Function (preemptible), per hour, at Modal's Function rates: $0.0000131 a core-second, $0.00000222
-/// a GiB-second (a third of a sandbox's).
-pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32) -> f64 { (cpu as f64 / 2.0 * 0.0000131 + ram_gb as f64 * 0.00000222) * 3600.0 }
+/// A Modal sandbox of `cpu` CPUs (as a job sees them: so many of Modal's cores, see `modal_cores`) and `ram_gb`, per
+/// hour, at Modal's sandbox rates (held to its size, it is billed exactly that).
+pub fn modal_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
+    modal_product_usd_per_hour("sandbox", cpu, ram_gb, at_ms)
+}
+/// The same as a Modal Function (preemptible), per hour, at Modal's Function rates (a third of a sandbox's).
+pub fn modal_function_usd_per_hour(cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
+    modal_product_usd_per_hour("functions", cpu, ram_gb, at_ms)
+}
+/// A Modal sandbox's or Function's CPUs (its cores) and memory, per hour.
+fn modal_product_usd_per_hour(product: &str, cpu: u32, ram_gb: u32, at_ms: u64) -> f64 {
+    let c = Ctx::product(product);
+    modal_cores(product, cpu, at_ms) * rate("modal", Meter::Core, &c, Per::Hour, at_ms) + ram_gb as f64 * rate("modal", Meter::MemoryGib, &c, Per::Hour, at_ms)
+}
 
-/// Modal's per-second list price of each GPU (A100: the 40 GB one), as modal.com/pricing said it on 2026-12-01.
-pub const MODAL_GPU_USD_PER_SECOND: [(&str, f64); 8] = [("t4", 0.000150), ("l4", 0.000206), ("a10g", 0.000275), ("l40s", 0.000553), ("a100", 0.000608),
-    ("h100", 0.001192), ("h200", 0.001386), ("b200", 0.002081)];
+/// The cores Modal is asked for so that a job sees `cpu` CPUs, from what its provider file says a core is (measured:
+/// one CPU a core; Modal bills one as two vCPUs).
+pub fn modal_cores(product: &str, cpu: u32, at_ms: u64) -> f64 {
+    crate::catalog::named("modal").units_for(Meter::Core, cpu, &Ctx::product(product), at_ms)
+}
 
 /// A Modal GPU's price per hour (none, or one Modal does not have: nothing).
-pub fn modal_gpu_usd_per_hour(gpu: Option<&str>) -> f64 {
-    MODAL_GPU_USD_PER_SECOND.iter().find(|(g, _)| gpu == Some(*g)).map_or(0.0, |(_, per_second)| per_second * 3600.0)
-}
+pub fn modal_gpu_usd_per_hour(gpu: Option<&str>, at_ms: u64) -> f64 { gpu.map_or(0.0, |g| rate("modal", Meter::Gpu, &Ctx::gpu(g), Per::Hour, at_ms)) }
 
 /// A container or sandbox as the dashboard names it: "4cpu-16gb", "2cpu-8gb-t4".
 fn machine_name(size: Size) -> String { format!("{}cpu-{}gb{}", size.cpu, size.ram_gb, size.gpu.map(|g| format!("-{g}")).unwrap_or_default()) }
@@ -1046,6 +1089,10 @@ pub struct Queue {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_jobs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub monthly_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub daily_usd: Option<f64>,
+    /// How its jobs pick among the rows its order allows: by the order (none), or `auto`, by what each would come to in
+    /// money and minutes (see `estimate::in_all`), a minute at `minute_usd` dollars (none: `estimate::MINUTE_USD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub minute_usd: Option<f64>,
     #[serde(default)] pub allow: Allow,
     /// Repositories that run in no other queue (`acme/eu-app`, `acme/*`): pinned here (and to any other queue that pins
     /// them too), so their jobs never land elsewhere, whatever their label says.
@@ -1055,6 +1102,11 @@ pub struct Queue {
     /// What a newer SuperCI keeps on a queue that this one does not know (a rule, a limit): this one refuses the
     /// queue's jobs rather than run them without it (see `Config::queue_for`).
     #[serde(flatten)] pub other: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Queue {
+    /// With Auto: what a minute of waiting is worth (dollars). None: it follows the order.
+    pub fn auto(&self) -> Option<f64> { (self.placement.as_deref() == Some("auto")).then(|| self.minute_usd.unwrap_or(crate::estimate::MINUTE_USD)) }
 }
 
 /// Who may use a queue: all must hold; an empty one is anyone this CI takes jobs from. Never a fork's run unless
@@ -1217,6 +1269,15 @@ fn keep_default(before: (&Routing, &Records), routing: &mut Routing, records: &m
 
 pub const WORD_RULE: &str = "a word is 2 to 32 lowercase letters, digits and dashes, a dash at neither end";
 
+/// Where a job that ended ran, as estimates know rows: its row and CPUs when SuperCI started its machine, else the
+/// runner service (GitHub's own included) its label is, at the size it has in a public repository or a private one.
+pub fn estimate_place(r: &crate::history::Record, public: bool) -> Option<crate::estimate::Place> {
+    if let Some(p) = &r.place { return Some(crate::estimate::Place { row: p.runner.clone(), cpu: p.cpu? }) }
+    let (v, m) = r.labels.iter().find_map(|l| crate::vendors::of_label(l))?;
+    let cpu = if public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu };
+    Some(crate::estimate::Place { row: v.word.to_string(), cpu })
+}
+
 /// How long a read of the settings record stands for a request that need not see a write just made.
 pub const SETTINGS_READ_MS: u64 = 10_000;
 /// The most the settings record may hold: what the smallest store keeps in one record (a Modal Dict's value).
@@ -1266,6 +1327,10 @@ pub struct Routing {
     pub daily_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_daily_usd: std::collections::BTreeMap<String, f64>,
+    /// Each account's plan with its provider, where said (`providers/<word>/provider.json`'s plans): a month's bill
+    /// is estimated with the plan's own fee. Read only for that: nothing is routed by it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_plan: std::collections::BTreeMap<String, String>,
     /// A budget in the AWS account itself for its monthly limit, made by the dashboard with its owner's sign-in (the
     /// control plane has no part in it and no permission for it): AWS emails at 80% and at 100% of the account's
     /// real bill. Kept here so the pages say it without asking AWS.
@@ -1627,28 +1692,23 @@ pub fn job_usd(j: &Job, now_ms: u64) -> f64 {
 }
 
 /// GitHub's price per minute for its hosted Linux runner with this many CPUs (2 and fewer: the standard runner), x64 or
-/// arm64 (GitHub's prices from January 2026; each job is rounded up to whole minutes).
-pub fn github_usd_per_minute(cpu: u32, arm64: bool) -> f64 { by_cpu(if arm64 { &GITHUB_ARM64_USD_PER_MINUTE } else { &GITHUB_X64_USD_PER_MINUTE }, cpu) }
+/// arm64 (each job is rounded up to whole minutes), at a time.
+pub fn github_usd_per_minute(cpu: u32, arm64: bool, at_ms: u64) -> f64 { github_sized("linux", if arm64 { "arm64" } else { "x64" }, cpu, at_ms) }
 
-/// A price by CPUs, from a table of (most CPUs, price) by size; its last row is for any number more.
-fn by_cpu(table: &[(u32, f64)], cpu: u32) -> f64 { table[table.partition_point(|(most, _)| *most < cpu)].1 }
-
-/// GitHub's hosted Linux runners' prices per minute by CPUs, x64 and arm64.
-pub const GITHUB_X64_USD_PER_MINUTE: [(u32, f64); 7] = [(2, 0.006), (4, 0.012), (8, 0.022), (16, 0.042), (32, 0.082), (64, 0.162), (u32::MAX, 0.252)];
-pub const GITHUB_ARM64_USD_PER_MINUTE: [(u32, f64); 6] = [(2, 0.005), (4, 0.008), (8, 0.014), (16, 0.026), (32, 0.050), (u32::MAX, 0.098)];
-/// GitHub's hosted Windows runners' prices per minute by CPUs (from GitHub's price list).
-pub const GITHUB_WINDOWS_USD_PER_MINUTE: [(u32, f64); 6] = [(2, 0.010), (4, 0.022), (8, 0.042), (16, 0.082), (32, 0.162), (u32::MAX, 0.322)];
-/// GitLab.com's compute minutes counted for each minute of its hosted runners, by CPUs.
-pub const GITLAB_MINUTES_PER_MINUTE: [(u32, f64); 6] = [(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 24.0)];
+/// GitHub's price a minute for its runner of an OS and arch with this many CPUs, in dollars.
+fn github_sized(os: &str, arch: &str, cpu: u32, at_ms: u64) -> f64 { crate::catalog::usd(crate::catalog::named("github").sized_usd(os, arch, cpu, at_ms)) }
 
 /// GitHub's price per minute for its hosted Windows runner with this many CPUs.
-pub fn github_windows_usd_per_minute(cpu: u32) -> f64 { by_cpu(&GITHUB_WINDOWS_USD_PER_MINUTE, cpu) }
+pub fn github_windows_usd_per_minute(cpu: u32, at_ms: u64) -> f64 { github_sized("windows", "x64", cpu, at_ms) }
+
+/// GitHub's 4-CPU GPU runner's price per minute.
+pub fn github_gpu_usd_per_minute(at_ms: u64) -> f64 { let gh = crate::catalog::named("github"); gh.offering("gpu-linux-x64").map_or(0.0, |m| crate::catalog::usd(gh.machine_usd(m, m.cpu, at_ms))) }
 
 /// GitLab.com's price per minute for its hosted runner of this many CPUs: compute minutes by the runner's size (one
-/// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32),
-/// each $10 for 1,000 bought beyond a plan's.
-pub fn gitlab_usd_per_minute(cpu: u32) -> f64 {
-    0.01 * by_cpu(&GITLAB_MINUTES_PER_MINUTE, cpu)
+/// a minute on the small one of 2 CPUs, two on the medium of 4, three on the large of 8, six on 16, twelve on 32, its
+/// largest, which a bigger job is counted as), each $10 for 1,000 bought beyond a plan's.
+pub fn gitlab_usd_per_minute(cpu: u32, at_ms: u64) -> f64 {
+    crate::catalog::usd(crate::catalog::named("gitlab").by_cpu_usd(cpu, at_ms))
 }
 
 /// The periods usage is told for: a day (by the hour), a week and 30 days (by the day).
@@ -1686,8 +1746,8 @@ pub fn usage_of(hours: &std::collections::BTreeMap<u64, Hour>, now: u64, step_ms
 /// What a cloud's containers can be (Cloudflare's, or Modal's sandboxes): started by this control plane itself, or
 /// by a launcher.
 /// A Modal machine of this size, per hour: as a Function (`MODAL_FUNCTIONS`) or a sandbox, with its GPU.
-fn modal_price(size: Size, function: bool) -> f64 {
-    (if function { modal_function_usd_per_hour(size.cpu, size.ram_gb) } else { modal_usd_per_hour(size.cpu, size.ram_gb) }) + modal_gpu_usd_per_hour(size.gpu)
+fn modal_price(size: Size, function: bool, at_ms: u64) -> f64 {
+    (if function { modal_function_usd_per_hour(size.cpu, size.ram_gb, at_ms) } else { modal_usd_per_hour(size.cpu, size.ram_gb, at_ms) }) + modal_gpu_usd_per_hour(size.gpu, at_ms)
 }
 
 /// What a job's runner that was lost is said as, by its cloud: AWS took its spot machine back, or Modal preempted its
@@ -1701,6 +1761,9 @@ fn lost_said(provider: &str) -> (&'static str, &'static str) {
 }
 
 fn capacity_of(cloud: &str) -> Capacity { if cloud == "cloudflare" { Capacity::cloudflare() } else { Capacity::modal() } }
+
+/// A job's workflow as GitHub's events name it: what its estimates are kept under.
+fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workflow) }
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -2920,7 +2983,9 @@ impl<'a> ControlPlane<'a> {
         };
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
-        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved }))) };
+        // (What it would take on each row of its queue: shown only.)
+        let estimates = self.estimates(&j).await.unwrap_or_default();
+        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved, "estimates": estimates }))) };
         // (Four MB at most: what the runtimes answer with, written as JSON, stays within their six.)
         let want = q("bytes").and_then(|b| b.parse::<usize>().ok()).unwrap_or(200_000).clamp(1_000, 4_000_000);
         // Its steps' shape (which run in the background, in a parallel group, wait for which), as its runner was
@@ -2942,7 +3007,7 @@ impl<'a> ControlPlane<'a> {
                 if at > 0 { cut = true; s["text"] = String::from_utf8_lossy(&text[at..]).into_owned().into() }
             }
             let body = serde_json::json!({ "log": String::from_utf8_lossy(&log[from..]), "bytes": log.len(), "truncated": from > 0 || cut, "steps": steps, "shape": shape,
-                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved }).to_string();
+                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved, "estimates": estimates }).to_string();
             if body.len() <= ANSWER_MAX || budget <= 1_000 { return Ok(Response::new(200, "application/json", body)) }
             budget /= 2;
         }
@@ -3033,6 +3098,8 @@ impl<'a> ControlPlane<'a> {
             "daily_limits": true,
             // (And free only, for a runner and a cloud account, and a runner service's spend past its free amount.)
             "spend_choices": true,
+            // (It keeps an account's plan.)
+            "account_plans": true,
             // (And its settings kept and written through it, with their version: see `SETTINGS`.)
             "settings": true,
             "settings_version": self.settings_now().await.map(|(s, _)| s.version).unwrap_or(0),
@@ -3045,6 +3112,8 @@ impl<'a> ControlPlane<'a> {
             "spend_today": day_spend,
             // The same by queue (what each queue's limits are held to).
             "queue_spend": queue_month,
+            // (What Auto would have done with each queue's jobs this month, where it is not on.)
+            "auto_would": get_json::<serde_json::Value>(self.store, &format!("autowould:{}", label_rows::month_of(now))).await?.unwrap_or_default(),
             "queue_spend_today": queue_today,
             // Modal Functions preempted this month (UTC), and jobs run again for it (see `MODAL_FUNCTIONS`).
             "preempted": self.preempted(now).await,
@@ -3083,11 +3152,11 @@ impl<'a> ControlPlane<'a> {
     /// (Linux x64 or arm64, Windows; with a GPU, GitHub's 4-core GPU runner).
     fn host_price(&self, j: &Job) -> f64 {
         let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
-        let cpu = j.cpu.or(spec.cpu).unwrap_or(2);
-        if j.on_gitlab() { return gitlab_usd_per_minute(cpu) }
-        if spec.gpu.is_some() { return 0.052 }
-        if spec.os() == "windows" { return github_windows_usd_per_minute(cpu) }
-        github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"))
+        let (cpu, at) = (j.cpu.or(spec.cpu).unwrap_or(2), j.started_ms.unwrap_or(j.at_ms));
+        if j.on_gitlab() { return gitlab_usd_per_minute(cpu, at) }
+        if spec.gpu.is_some() { return github_gpu_usd_per_minute(at) }
+        if spec.os() == "windows" { return github_windows_usd_per_minute(cpu, at) }
+        github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"), at)
     }
 
     /// What the App asks GitHub for (asked again after ten minutes).
@@ -3427,13 +3496,224 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::text(202, "ok"))
     }
 
+    /// The rows a job may run on, as its queue's order has them, each with the machine it would have there and its
+    /// price (AWS at its standard prices in us-east-1: no AWS call while a page is read).
+    async fn estimate_rows(&self, j: &Job) -> Result<Vec<crate::estimate::Row>> {
+        use crate::estimate::{Cost, Place, Row};
+        let Some(Ok(label)) = self.config.parse(&j.label) else { return Ok(vec![]) };
+        let spec = self.config.machine_for(&label);
+        let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
+        let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
+        let now = self.clock.now_ms();
+        let records = &self.config.records;
+        // (The default queue: the order, then the places connected since, as placement has them.)
+        let mut order = queue.order.clone();
+        if queue.name == self.config.default_queue() {
+            let mut connected: Vec<String> = if aws { vec!["aws".into(), AWS_ON_DEMAND.into()] } else { vec![] };
+            if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
+            connected.extend(self.config.launchers.iter().map(|a| a.cloud.clone()));
+            connected.extend(self.computer_runners());
+            for c in connected { if !order.contains(&c) && !self.config.routing.pool(&c).is_some_and(|p| p.off) { order.push(c) } }
+        }
+        let mut rows = vec![];
+        for word in &order {
+            if spec.cloud.as_deref().is_some_and(|c| records.provider_of(word) != c) { continue }
+            let provider = records.provider_of(word);
+            let row = if let Some(v) = crate::vendors::vendor(word) {
+                // (GitHub's own in a public repository: free, at the size it has there.)
+                // (Its free minutes, as this month's pace uses them: Auto's worth of its price.)
+                let (m, cost, worth) = match (j.public && v.word == "github", v.machine(&spec, false, now)) {
+                    (true, _) => { let Some(m) = v.carrier_machine(&spec, true, now) else { continue }; (m, Cost::Free, 1.0) }
+                    (false, Some(m)) => (*m, Cost::Service(v, m), self.vendor_worth(&j.repo, v).await?),
+                    (false, None) => continue,
+                };
+                Row { place: Place { row: word.clone(), cpu: m.cpu }, name: v.name.into(), provider: Some(v.word.into()), arch: m.arch.into(), ram_gb: m.ram_gb, cost, worth }
+            } else if provider == "aws" {
+                if !aws && (word == "aws" || word == AWS_ON_DEMAND) { continue }
+                let Ok(size) = Capacity::aws().fit(&spec) else { continue };
+                let spot = word != AWS_ON_DEMAND && spec.spot != Some(false);
+                let cost = crate::aws::standard_instance(spec.arch(), size.cpu).and_then(|i| crate::aws::listed_usd_per_hour(i, spec.os() == "windows", spot, "us-east-1", now))
+                    .map_or(Cost::Unknown, |usd| Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 60_000 });
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost, worth: 1.0 }
+            } else if provider == crate::hosts::PROVIDER {
+                let Ok(size) = Capacity::aws().fit(&spec) else { continue };
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0 }
+            } else {
+                // (Cloudflare's containers, or Modal's.)
+                let Ok(size) = capacity_of(provider).fit(&spec) else { continue };
+                let usd = if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_usd_per_hour(size.cpu, size.ram_gb, now) };
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0 }
+            };
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
+    /// What a job would take on each row that may run it (see `estimate`): shown with it, never used to place it.
+    async fn estimates(&self, j: &Job) -> Result<Vec<crate::estimate::Estimate>> {
+        if j.on_gitlab() { return Ok(vec![]) }
+        let rows = self.estimate_rows(j).await?;
+        if rows.is_empty() { return Ok(vec![]) }
+        let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
+        let peak = crate::history::memory_peak(self.store, &j.repo, workflow_of(j), &j.name).await?;
+        let seen = crate::estimate::seen(self.store, &key, &rows, peak).await?;
+        Ok(crate::estimate::estimate(&rows, &seen, self.clock.now_ms()))
+    }
+
+    /// Auto (a queue's `placement`): the places the order allows, ranked by what the job would come to on each (see
+    /// `estimate::ranked`), with why; those that failed it before still last. As they are with nothing to weigh them,
+    /// or its estimates not read.
+    /// And what it took each row's time to be, to be checked as the job ends (see `estimate::check`); a job whose
+    /// estimates missed by more than half more often than not lately follows the order, saying so.
+    pub(super) async fn auto_order<T>(&self, queue: &Queue, j: &Job, spec: &Spec, places: Vec<T>, row: impl Fn(&T) -> &str) -> (Vec<T>, Option<String>, BTreeMap<String, u64>) {
+        let Some(minute_usd) = queue.auto() else { return (places, None, BTreeMap::new()) };
+        let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
+        if crate::estimate::misses(self.store, &key).await.is_ok_and(|m| m.untrusted()) {
+            return (places, Some("Auto: its estimates missed by more than half lately, so the order".into()), BTreeMap::new())
+        }
+        let Ok(mut estimates) = self.estimates(j).await else { return (places, None, BTreeMap::new()) };
+        self.busy(j, spec, &mut estimates, minute_usd).await;
+        let rows: Vec<String> = places.iter().map(|p| row(p).to_string()).collect();
+        let pace = self.pace(j).await.unwrap_or_default();
+        let (order, why) = crate::estimate::ranked(&rows, &estimates, minute_usd, &pace);
+        let predicted = if why.is_some() { crate::estimate::predicted(&rows, &estimates) } else { BTreeMap::new() };
+        let mut each: Vec<Option<T>> = places.into_iter().map(Some).collect();
+        // (Those that failed it before last, each part in its rank.)
+        let (fresh, failed): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|i| !j.failed_at.contains(&rows[*i]));
+        (fresh.into_iter().chain(failed).filter_map(|i| each[i].take()).collect(), why, predicted)
+    }
+
+    /// What each computer row's room is worth to `j`'s run (see `estimate::busy_minutes`): its jobs not queued yet, as its
+    /// workflow's runs usually queue them, each taken to ask what `j` asks; a computer with room for them all after `j`
+    /// costs nothing. Not read is no fault: nothing added.
+    async fn busy(&self, j: &Job, spec: &Spec, estimates: &mut [crate::estimate::Estimate], minute_usd: f64) {
+        if j.run_id == 0 { return }
+        let now = self.clock.now_ms();
+        // (Its run's jobs to come, read once there is a computer row to weigh.)
+        let mut coming = None;
+        for e in estimates.iter_mut().filter(|e| self.config.records.provider_of(&e.row) == crate::hosts::PROVIDER) {
+            if coming.is_none() { let Ok(c) = self.coming(j).await else { return }; coming = Some(c) }
+            let coming = coming.as_deref().unwrap_or_default();
+            if coming.is_empty() { return }
+            let (Some(ends), Ok(mut hosts)) = (crate::estimate::ends_ms(e), crate::hosts::of_runner(self.store, &e.row).await) else { continue };
+            // (Its own room first: a computer with none for it is not weighed for this.)
+            if !crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)) { continue }
+            e.busy_usd = minute_usd * crate::estimate::busy_minutes(ends, &coming, || crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)));
+        }
+    }
+
+    /// When the jobs of `j`'s run not queued yet are expected to be (ms from now, soonest first), by its workflow's
+    /// shape and when its run began.
+    async fn coming(&self, j: &Job) -> Result<Vec<f64>> {
+        let attempt = j.attempt.unwrap_or(0);
+        let shape = crate::estimate::shape(self.store, &j.repo, workflow_of(j)).await?;
+        if shape.jobs.is_empty() { return Ok(vec![]) }
+        let ids: Vec<String> = self.store.list(&format!("runjob:{}:{}:", j.run_id, attempt)).await?.iter()
+            .filter_map(|(k, _)| k.splitn(4, ':').nth(3).map(|id| format!("job:{id}"))).collect();
+        let jobs: Vec<Job> = self.store.get_many(&ids).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()).collect();
+        let queued: Vec<&String> = jobs.iter().map(|o| &o.name).collect();
+        // (Its run began as its first job was queued, as its shape counts: the first of SuperCI's known, or as kept once
+        // one of its jobs ended.)
+        let first = jobs.iter().chain([j]).map(|o| o.queued_ms.unwrap_or(o.at_ms)).min().unwrap_or(j.at_ms);
+        let kept = get_json::<u64>(self.store, &format!("runstart:{}:{}", j.run_id, attempt)).await?;
+        let began = kept.map_or(first, |k| k.min(first));
+        let now = self.clock.now_ms() as f64;
+        let mut at: Vec<f64> = shape.jobs.iter().filter(|(n, _)| **n != j.name && !queued.contains(n)).map(|(_, p)| began as f64 + p.offset_ms - now).filter(|a| *a > -60_000.0).collect();
+        at.sort_by(f64::total_cmp);
+        Ok(at)
+    }
+
+    /// What `j`'s run still waits for besides it (see `estimate::Pace`): the jobs of SuperCI's in its attempt not ended
+    /// yet, each by its typical time (on its runner, once it has one; else the fastest where it ran) less what it has
+    /// run. None known: nothing.
+    async fn pace(&self, j: &Job) -> Result<crate::estimate::Pace> {
+        let mut pace = crate::estimate::Pace::default();
+        if j.run_id == 0 { return Ok(pace) }
+        let names: Vec<String> = self.store.list(&format!("runjob:{}:{}:", j.run_id, j.attempt.unwrap_or(0))).await?.iter()
+            .filter_map(|(k, _)| k.splitn(4, ':').nth(3).filter(|id| *id != j.job_id.to_string()).map(|id| format!("job:{id}"))).collect();
+        let now = self.clock.now_ms();
+        for o in self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()) {
+            if !(active(&o) || o.state == "waiting") { continue }
+            let all = crate::estimate::summaries(self.store, &crate::estimate::job_key(&o.repo, workflow_of(&o), &o.name)).await?;
+            let mine = all.iter().filter(|(_, s)| s.n > 0);
+            let here = mine.clone().find(|(p, _)| p.row == o.cloud && o.cpu == Some(p.cpu));
+            let Some(secs) = here.map(|(_, s)| s.seconds()).or_else(|| mine.map(|(_, s)| s.seconds()).min_by(f64::total_cmp)) else { continue };
+            let left = ((secs * 1000.0) as u64).saturating_sub(o.started_ms.map_or(0, |s| now.saturating_sub(s)));
+            if left > pace.ms { pace = crate::estimate::Pace { ms: left, job: o.name.clone() } }
+        }
+        // (Or, longer, what its workflow's runs usually leave it: the time before its run would end later.)
+        if let Some(usual) = crate::estimate::shape(self.store, &j.repo, workflow_of(j)).await?.budget(&j.name).filter(|u| u.ms > pace.ms) { pace = usual }
+        Ok(pace)
+    }
+
+    /// What Auto would have done with a job of a queue it is not on, that ran on `row` and succeeded, added to this
+    /// month's (see `estimate::Would`): from the estimates before its own run is learned. Not kept is no fault.
+    async fn tally_would(&self, j: &Job, row: &str) {
+        let Ok(queue) = self.config.queue_for(Some(j.queue.as_str()).filter(|q| !q.is_empty())) else { return };
+        if queue.auto().is_some() { return }
+        let Ok(mut estimates) = self.estimates(j).await else { return };
+        // (A job SuperCI started reaches a runner service only through a route job: not one of its rows here.)
+        estimates.retain(|e| crate::vendors::vendor(&e.row).is_none());
+        let Some((moved, usd, minutes)) = crate::estimate::would(row, &estimates, queue.minute_usd.unwrap_or(crate::estimate::MINUTE_USD)) else { return };
+        let now = self.clock.now_ms();
+        let key = format!("autowould:{}", label_rows::month_of(now));
+        let Ok(mut all) = get_json::<BTreeMap<String, crate::estimate::Would>>(self.store, &key).await.map(Option::unwrap_or_default) else { return };
+        let w = all.entry(queue.name.clone()).or_default();
+        (w.jobs, w.moved, w.usd, w.minutes) = (w.jobs + 1, w.moved + u32::from(moved), w.usd + usd, w.minutes + minutes);
+        let _ = self.store.put_until(&key, crate::io::json(&all), now + 62 * 86_400_000).await;
+    }
+
+    /// A run from a computer's job that ended, learned for its estimates (see `keep_record` for GitHub's): a success or
+    /// a failure, on a machine of SuperCI's that began it.
+    async fn learn_ended(&self, j: &Job, conclusion: Option<&str>) {
+        let ok = match conclusion { Some("success") => true, Some("failure") => false, _ => return };
+        let (Some(cpu), Some(began), Some(ended)) = (j.cpu, j.started_ms, j.ended_ms) else { return };
+        let row = if j.cloud == "aws" && j.on_demand { AWS_ON_DEMAND.to_string() } else { j.cloud.clone() };
+        if ok { self.tally_would(j, &row).await }
+        let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
+        let _ = crate::estimate::learn(self.store, &key, &crate::estimate::Place { row, cpu }, ok, ended.saturating_sub(began), began.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)), self.clock.now_ms()).await;
+    }
+
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
     async fn keep_record(&self, payload: &serde_json::Value) {
         let Some(mut r) = crate::history::of_event(payload) else { return };
-        if let Ok(Some(j)) = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await {
+        let job = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await.ok().flatten();
+        if let Some(j) = job.clone() {
             r.place = Some(crate::history::Place { runner: j.cloud, computer: j.computer, region: j.region, machine_type: j.machine_type, cpu: j.cpu });
         }
-        let _ = crate::history::keep(self.store, &r, self.clock.now_ms()).await;
+        let now = self.clock.now_ms();
+        let _ = crate::history::keep(self.store, &r, now).await;
+        // (Its workflow's shape: when it was queued after its run began, the run's first job queued as far as known,
+        // and how long from then to its end. Its successes alone.)
+        if r.run_id > 0 && r.conclusion.as_deref() == Some("success") {
+            let begun = format!("runstart:{}:{}", r.run_id, r.attempt);
+            let first = get_json::<u64>(self.store, &begun).await.ok().flatten().filter(|f| *f <= r.queued_ms);
+            if first.is_none() { let _ = self.store.put_until(&begun, crate::io::json(&r.queued_ms), now + JOB_KEPT_MS).await; }
+            let offset = r.queued_ms - first.unwrap_or(r.queued_ms);
+            let _ = crate::estimate::shape_add(self.store, &r.repo, &r.workflow, &r.name, offset, r.ended_ms.saturating_sub(r.queued_ms), now).await;
+        }
+        // (A route's job: the name GitHub gave the key it was listed by, when its label went to that key alone in its run.)
+        if r.run_id > 0 {
+            let by: Vec<String> = r.labels.iter().map(|l| format!("{}{}:{}:", route_jobs::ROUTED, r.run_id, crate::estimate::key_part(l))).collect();
+            let listed = self.store.list(&format!("{}{}:", route_jobs::ROUTED, r.run_id)).await.unwrap_or_default();
+            let mut keys: Vec<&String> = listed.iter().filter(|(k, _)| by.iter().any(|b| k.starts_with(b))).map(|(_, v)| v).collect();
+            keys.sort(); keys.dedup();
+            if let [key] = keys[..] {
+                let _ = self.store.put_until(&format!("{}{}", route_jobs::ROUTE_NAME, crate::estimate::job_key(&r.repo, &r.workflow, key)), r.name.clone(), now + crate::estimate::KEPT_MS).await;
+            }
+        }
+        // (Learned from for estimates: a job that succeeded or failed, where it ran is known.)
+        let ok = match r.conclusion.as_deref() { Some("success") => true, Some("failure") => false, _ => return };
+        let Some(mut at) = estimate_place(&r, payload["repository"]["private"].as_bool() == Some(false)) else { return };
+        // (AWS's first account's on-demand machines are its runner's word with `on_demand`: their own row here.)
+        if at.row == "aws" && job.as_ref().is_some_and(|j| j.on_demand) { at.row = AWS_ON_DEMAND.into() }
+        let key = crate::estimate::job_key(&r.repo, &r.workflow, &r.name);
+        if let Some(j) = job.as_ref().filter(|_| ok) { self.tally_would(j, &at.row).await }
+        // (Auto's estimate where it ran, checked against its time: a success's alone.)
+        if let Some(predicted) = job.as_ref().and_then(|j| j.auto_predicted.get(&at.row)).filter(|_| ok) {
+            let _ = crate::estimate::check(self.store, &key, *predicted, r.ended_ms.saturating_sub(r.started_ms), now).await;
+        }
+        let _ = crate::estimate::learn(self.store, &key, &at, ok, r.ended_ms.saturating_sub(r.started_ms), r.started_ms.saturating_sub(r.queued_ms), now).await;
     }
 
     /// A GitLab project's job event: a pending job with this control plane's label in its tags gets a machine; later
@@ -4024,7 +4304,7 @@ impl<'a> ControlPlane<'a> {
                     never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a route job (`uses: {}`), and this one names {} itself", v.name, crate::route::USES, self.config.name()) });
                     continue
                 };
-                let Some(m) = v.carrier_machine(spec, public).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
+                let Some(m) = v.carrier_machine(spec, public, self.clock.now_ms()).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
@@ -4099,10 +4379,10 @@ impl<'a> ControlPlane<'a> {
             // for the day (the CI's, its account's, its queue's): one start never crosses one. (AWS's: as on-demand, the
             // most it is; its GPUs at Modal's list prices, near AWS's.)
             let usd_per_hour = match self.config.records.provider_of(cloud) {
-                "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb) + modal_gpu_usd_per_hour(size.gpu),
-                "cloudflare" => cloudflare_usd_per_hour(size),
+                "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb, self.clock.now_ms()) + modal_gpu_usd_per_hour(size.gpu, self.clock.now_ms()),
+                "cloudflare" => cloudflare_usd_per_hour(size, self.clock.now_ms()),
                 crate::hosts::PROVIDER => 0.0,
-                _ => modal_price(size, self.config.records.modal_function(cloud)),
+                _ => modal_price(size, self.config.records.modal_function(cloud), self.clock.now_ms()),
             };
             let minutes = self.machine_minutes(cloud, &queue.name);
             let most = usd_per_hour * minutes as f64 / 60.0;
@@ -4192,9 +4472,9 @@ impl<'a> ControlPlane<'a> {
         };
         let disk = aws::disk_price(self.http, &creds, &region, now).await;
         self.note_permission(a.account(), "Prices", &disk).await;
-        let gb_month = disk.unwrap_or_else(|_| aws::disk_gb_month(&region));
+        let gb_month = disk.unwrap_or_else(|_| aws::disk_gb_month(&region, self.clock.now_ms()));
         if let Ok(machine) = machine {
-            j.cost_usd = Some(j.earlier_usd + machine + (aws::extras_usd_per_hour(gb_month, j.disk_gb.unwrap_or(60), j.disk_mibs.unwrap_or(DISK_MIBS_INCLUDED), j.disk_iops.unwrap_or(DISK_IOPS_INCLUDED), !j.private) + store_disk_usd_per_hour(gb_month, j.layers && !(j.ramdisk || j.local_disk))) * hours);
+            j.cost_usd = Some(j.earlier_usd + machine + (aws::extras_usd_per_hour(gb_month, j.disk_gb.unwrap_or(60), j.disk_mibs.unwrap_or(DISK_MIBS_INCLUDED), j.disk_iops.unwrap_or(DISK_IOPS_INCLUDED), !j.private, self.clock.now_ms()) + store_disk_usd_per_hour(gb_month, j.layers && !(j.ramdisk || j.local_disk), self.clock.now_ms())) * hours);
             j.cost_from = Some("prices".into());
         }
     }
@@ -4228,7 +4508,7 @@ impl<'a> ControlPlane<'a> {
         for (key, _) in &noted { let _ = self.store.delete(key).await; }
         j.sent_gb = Some(bytes / 1e9);
         j.sent_own_gb = Some(own / 1e9).filter(|gb| *gb > 0.0);
-        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + (bytes - own) / 1e9 * aws::DATA_OUT_USD_PER_GB);
+        j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + (bytes - own) / 1e9 * aws::data_out_usd_per_gb(j.ended_ms.unwrap_or(j.at_ms)));
         true
     }
 
@@ -4440,7 +4720,7 @@ impl<'a> ControlPlane<'a> {
     async fn past_free(&self, account: &str, spend: &std::collections::HashMap<String, f64>) -> Result<bool> {
         let bills: serde_json::Map<String, serde_json::Value> = get_json(self.store, BILLS).await?.unwrap_or_default();
         let billed = bills.get(account).filter(|b| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(self.clock.now_ms()))).map(|b| b["billed"].as_f64().unwrap_or(0.0));
-        Ok(free_used(self.config.records.provider_of(account), billed, self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account)))
+        Ok(free_used(self.config.records.provider_of(account), billed, self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account), self.clock.now_ms()))
     }
 
     /// What machines cost this month and today, by place (see `place_of`).
@@ -4880,7 +5160,12 @@ impl<'a> ControlPlane<'a> {
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
-                Placement::Run(p, passed) => { (job.computer_note, job.route_note) = (passed.computer, passed.route); p },
+                Placement::Run(p, passed) => {
+                    (job.computer_note, job.route_note) = (passed.computer, passed.route);
+                    let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
+                    (job.auto_note, job.auto_predicted) = (why, predicted);
+                    p
+                }
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
                     job.error = Some(why);
@@ -5197,7 +5482,7 @@ impl<'a> ControlPlane<'a> {
                         let price = if on_demand { let p = aws::on_demand_price(self.http, &creds, &region, &machine.kind, spec.os(), now).await; self.note_permission(a.account(), "Prices", &p).await; p.ok() }
                             else { aws::spot_price(self.http, &region, Some(&machine.zone), &creds, &machine.kind, spec.os(), now).await.ok() };
                         let cpu = job.cpu.unwrap_or(4);
-                        job.usd_per_hour = Some(price.unwrap_or_else(|| aws::on_demand_usd_per_hour(cpu, spec.ram_gb.unwrap_or(cpu * 4))) + aws::extras_usd_per_hour(aws::disk_gb_month(&region), disk_gb, disk_mibs, disk_iops, !private) + store_disk_usd_per_hour(aws::disk_gb_month(&region), job.layers && spec.scratch.is_none()));
+                        job.usd_per_hour = Some(price.unwrap_or_else(|| aws::on_demand_usd_per_hour(cpu, spec.ram_gb.unwrap_or(cpu * 4), now)) + aws::extras_usd_per_hour(aws::disk_gb_month(&region, now), disk_gb, disk_mibs, disk_iops, !private, now) + store_disk_usd_per_hour(aws::disk_gb_month(&region, now), job.layers && spec.scratch.is_none(), now));
                         job.region = Some(region);
                         job.zone = Some(machine.zone).filter(|z| !z.is_empty());
                         job.disk_gb = Some(disk_gb);
@@ -5212,8 +5497,8 @@ impl<'a> ControlPlane<'a> {
                         // (Sized for the job where it was placed.)
                         job.cpu = Some(size.cpu);
                         let function = self.config.records.modal_function(&place);
-                        job.usd_per_hour = Some(if self.config.own_cloud == "modal" { modal_price(size, function) } else { cloudflare_usd_per_hour(size) });
-                        if self.config.own_cloud == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size)) }
+                        job.usd_per_hour = Some(if self.config.own_cloud == "modal" { modal_price(size, function, now) } else { cloudflare_usd_per_hour(size, now) });
+                        if self.config.own_cloud == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
                         let containers = self.containers.ok_or("no containers here")?;
                         let minutes = self.machine_minutes(&self.config.own_cloud, &job.queue);
                         job.notice = function.then(|| crate::crypto::random_token(18));
@@ -5232,9 +5517,11 @@ impl<'a> ControlPlane<'a> {
                         // Woken first, whatever it answers.
                         if provider == "modal" { let _ = self.http.send(Request::new("GET", &format!("{}/health", a.url))).await; }
                                                 let function = self.config.records.modal_function(&place);
-                        job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size) } else { modal_price(size, function) });
-                        if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size)) }
+                        job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_price(size, function, now) });
+                        if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
                         let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
+                        // (Modal's cores, to Modal's launcher alone: Cloudflare's reads only the CPUs, as it always has.)
+                        if provider == "modal" { body["cores"] = modal_cores(if function { "functions" } else { "sandbox" }, size.cpu, now).into() }
                         // As a Function: with the link it says a preemption with.
                         job.notice = function.then(|| crate::crypto::random_token(18));
                         if let Some(t) = &job.notice { body["function"] = true.into(); body["notice"] = format!("{plane_url}/interrupted?runner={name}&t={t}").into() }
@@ -6483,6 +6770,7 @@ impl<'a> ControlPlane<'a> {
             "workflow": wf.get("name").and_then(|n| n.text()).unwrap_or(&path), "run_id": run_id.to_string(), "run_number": "1", "run_attempt": "1",
             "server_url": "https://github.com", "api_url": "https://api.github.com", "graphql_url": "https://api.github.com/graphql", "job": key_name, "retention_days": "1" });
         run_event(&mut github, run);
+        let workflow_name = github["workflow"].as_str().filter(|n| *n != path).map(str::to_string);
         let service = format!("{plane_url}/runner/{token}/");
         let vars: Vec<(String, String)> = serde_json::from_value(run["vars"].clone()).unwrap_or_default();
         let display = inst["name"].as_str().map(str::to_string);
@@ -6502,7 +6790,7 @@ impl<'a> ControlPlane<'a> {
         // is written yet; its run ends it, saying why.)
         let message = crate::runner_service::job_message(&given).map_err(|e| format!("{JOB_REFUSED}{e}"))?;
         put_json(self.store, &format!("rjob:{token}"), &crate::runner_service::HandedJob { message, tree: run["tree"].as_str().map(str::to_string), parts: run["parts"].as_u64().unwrap_or(0) as u32, layered: run["layered"] == true, at_ms: now, job_id, ..Default::default() }).await?;
-        let mut job = Job { job_id, run_id, repo: repository, state: "launching".into(), at_ms: now, label, name: display.as_deref().unwrap_or(key_name).to_string(), workflow: path, provider: "local".into(),
+        let mut job = Job { job_id, run_id, repo: repository, state: "launching".into(), at_ms: now, label, name: display.as_deref().unwrap_or(key_name).to_string(), workflow_name, workflow: path, provider: "local".into(),
             local: Some(token.to_string()), queued_ms: Some(now), by: run["by"].as_str().map(str::to_string), no_spot: inst["off_spot"] == true, api_only: run["runners"] == "api", ..Default::default() };
         // (Its id is new, and the job is this request's alone: taken in the run's record, written over what was read.)
         self.store.put(&job_key(&job), crate::io::json(&job)).await?;
@@ -6745,6 +7033,10 @@ impl<'a> ControlPlane<'a> {
                     let ev = github::JobEvent { action: "completed".into(), job_id: job.job_id, run_id: job.run_id, attempt: 1, created_ms: job.queued_ms, started_ms: None, repo: job.repo.clone(), installation_id: 0,
                         runner_name: Some(after.runner.clone()), conclusion: Some(conclusion), name: job.name.clone(), workflow: job.workflow.clone(), label: job.label.clone(), spec: Ok(Spec::default()), public: false, repo_id: None, branch: None, default_branch: None };
                     self.completed(plane_url, &ev).await?;
+                    // (It teaches estimates, as a GitHub job that ends does: where it ran, and its time there.)
+                    // (As it is now it has ended: its end and its machine's CPUs.)
+                    let ended = get_json::<Job>(self.store, &format!("job:{}", after.job_id)).await?.unwrap_or(job.clone());
+                    self.learn_ended(&ended, ev.conclusion.as_deref()).await;
                     // (The run it is a job of moves on: the jobs that needed it may start.)
                     if let Err(e) = self.advance_run(plane_url, job.run_id).await { let _ = self.store.put_until(&format!("run-error:{}", job.run_id), e, self.clock.now_ms() + 2 * 86_400_000).await; }
                 }
@@ -6764,6 +7056,14 @@ impl<'a> ControlPlane<'a> {
     async fn completed(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
         let (job_id, runner) = (ev.job_id, ev.runner_name.as_deref());
         if let Some(name) = runner.filter(|r| failing_runner(r)) { return self.failed_by_runner(name, job_id).await }
+        // A job still waiting for room that ran on another job's runner, its beginning never told (GitHub's events
+        // come in no set order, and a short job can end first): it takes that runner's machine now, as `started` does,
+        // so the job the runner was started for gets a machine again rather than being left queued with none.
+        if let Some(j) = self.by_runner(runner).await?.filter(|j| j.job_id != job_id) {
+            if get_json::<Job>(self.store, &format!("job:{job_id}")).await?.is_some_and(|o| o.state == "waiting" && !o.seen_in_progress) && !j.seen_in_progress {
+                self.started(plane_url, job_id, runner).await?;
+            }
+        }
         // (Only with a runner of this control plane's: with none, it is none below.)
         let mut on_anothers = None;
         if let (Some(name), Some(mut j)) = (runner, self.by_runner(runner).await?) {
@@ -7913,22 +8213,25 @@ mod price_tests {
 
     #[test]
     fn every_size_band_of_every_price_table_holds_from_its_first_cpu_to_its_last() {
+        // (Each band: most CPUs, its price; the last for any more.)
         let tables: [(&[(u32, f64)], fn(u32) -> f64); 4] = [
-            (&GITHUB_X64_USD_PER_MINUTE, |c| github_usd_per_minute(c, false)), (&GITHUB_ARM64_USD_PER_MINUTE, |c| github_usd_per_minute(c, true)),
-            (&GITHUB_WINDOWS_USD_PER_MINUTE, github_windows_usd_per_minute), (&GITLAB_MINUTES_PER_MINUTE, |c| gitlab_usd_per_minute(c) / 0.01),
+            (&[(2, 0.006), (4, 0.012), (8, 0.022), (16, 0.042), (32, 0.082), (64, 0.162), (u32::MAX, 0.252)], |c| github_usd_per_minute(c, false, 0)),
+            (&[(2, 0.005), (4, 0.008), (8, 0.014), (16, 0.026), (32, 0.050), (u32::MAX, 0.098)], |c| github_usd_per_minute(c, true, 0)),
+            (&[(2, 0.010), (4, 0.022), (8, 0.042), (16, 0.082), (32, 0.162), (64, 0.322), (u32::MAX, 0.552)], |c| github_windows_usd_per_minute(c, 0)),
+            (&[(2, 1.0), (4, 2.0), (8, 3.0), (16, 6.0), (32, 12.0), (u32::MAX, 12.0)], |c| gitlab_usd_per_minute(c, 0) / 0.01),
         ];
         for (table, price) in tables {
             let mut first = 0;
             for (most, want) in table {
-                assert_eq!((price(first), price(*most)), (*want, *want), "{first}..={most}");
+                assert!((price(first) - want).abs() < 1e-12 && (price(*most) - want).abs() < 1e-12, "{first}..={most}: {} {}", price(first), price(*most));
                 first = most.saturating_add(1);
             }
-            assert_eq!(table.last().map(|r| r.0), Some(u32::MAX), "the last band is for any number more");
         }
         // As GitHub and GitLab list them.
-        assert_eq!((github_usd_per_minute(2, false), github_usd_per_minute(33, false), github_usd_per_minute(65, false)), (0.006, 0.162, 0.252));
-        assert_eq!((github_usd_per_minute(3, true), github_usd_per_minute(33, true), github_windows_usd_per_minute(64)), (0.008, 0.098, 0.322));
-        assert_eq!((gitlab_usd_per_minute(0), gitlab_usd_per_minute(16), gitlab_usd_per_minute(96)), (0.01, 0.06, 0.24));
+        assert_eq!((github_usd_per_minute(2, false, 0), github_usd_per_minute(33, false, 0), github_usd_per_minute(65, false, 0)), (0.006, 0.162, 0.252));
+        assert_eq!((github_usd_per_minute(3, true, 0), github_usd_per_minute(33, true, 0), github_windows_usd_per_minute(64, 0)), (0.008, 0.098, 0.322));
+        assert_eq!((gitlab_usd_per_minute(0, 0), gitlab_usd_per_minute(16, 0), gitlab_usd_per_minute(96, 0)), (0.01, 0.06, 0.12));
+        assert_eq!(github_gpu_usd_per_minute(0), 0.052);
     }
 
     #[test]
@@ -8092,9 +8395,8 @@ mod price_tests {
 
     #[test]
     fn every_gpu_a_job_may_ask_for_has_its_modal_price_and_anything_else_costs_nothing() {
-        assert_eq!(MODAL_GPU_USD_PER_SECOND.map(|(g, _)| g), crate::spec::GPUS);
-        for (gpu, per_second) in MODAL_GPU_USD_PER_SECOND { assert_eq!(modal_gpu_usd_per_hour(Some(gpu)), per_second * 3600.0, "{gpu}") }
-        assert_eq!((modal_gpu_usd_per_hour(Some("a10g")), modal_gpu_usd_per_hour(None), modal_gpu_usd_per_hour(Some("v100"))), (0.000275 * 3600.0, 0.0, 0.0));
+        for gpu in crate::spec::GPUS { assert!(modal_gpu_usd_per_hour(Some(gpu), 0) > 0.0, "{gpu}") }
+        assert_eq!((modal_gpu_usd_per_hour(Some("a10g"), 0), modal_gpu_usd_per_hour(None, 0), modal_gpu_usd_per_hour(Some("v100"), 0)), (0.000275 * 3600.0, 0.0, 0.0));
     }
 }
 

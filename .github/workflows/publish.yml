@@ -139,6 +139,7 @@ jobs:
           name: embedded
           path: |
             crates/cli/embedded/
+            crates/core/embedded/
             crates/programs-*/embedded/
           if-no-files-found: error
           retention-days: 7
@@ -156,6 +157,10 @@ jobs:
           - { target: x86_64-pc-windows-gnu, os: ubuntu-latest, zig: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # (What the programs job built in this run, from this commit: never stale, whatever dates the download gives its
+    # files beside this job's newer checkout.)
+    env:
+      SUPERCI_STALE_OK: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -202,6 +207,10 @@ jobs:
           - { target: aarch64-apple-darwin, file: superci-host-darwin-arm64, os: macos-15, zig: false }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # (What the programs job built in this run, from this commit: never stale, whatever dates the download gives its
+    # files beside this job's newer checkout.)
+    env:
+      SUPERCI_STALE_OK: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -405,6 +414,15 @@ jobs:
           # The route job's moving tag (`uses: supercorp-ai/superci/.github/workflows/route.yml@v0`), on each release, not a
           # release candidate.
           case "$RELEASE_VERSION" in *-*) ;; *) major="v${RELEASE_VERSION%%.*}"; git tag -f "$major" "$GITHUB_SHA" && git push -f origin "refs/tags/$major" ;; esac
+      # The provider registry as one file, the site's (and anyone's) one source of its prices: on each release, not a
+      # release candidate's alone (see scripts/providers-bundle.sh).
+      - name: providers.json on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          ./scripts/providers-bundle.sh "$RELEASE_VERSION" "$GITHUB_SHA" > "$RUNNER_TEMP/providers.json"
+          gh release upload "v$RELEASE_VERSION" "$RUNNER_TEMP/providers.json" --clobber
       - uses: actions/download-artifact@v4
         with:
           pattern: host-*
