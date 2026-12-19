@@ -2,7 +2,8 @@
 //! The released program is `SUPERCI_RELEASED_CLI` (fetched from npm by `scripts/released-cli.sh`); its usage lines,
 //! `superci help` and each resource's, are read beside this build's. A command or flag it had and this one lacks fails,
 //! unless `crates/compat/intended.json` says why (`cli · <command>` or `cli · <command> · --flag`). Added ones are fine.
-//! Without the released program this says so and passes, unless `SUPERCI_COMPAT_REQUIRED` is set (as CI does).
+//! Without the released program this says so and passes, unless `SUPERCI_COMPAT_REQUIRED` or `SUPERCI_NO_SKIPS` is set
+//! (as Coverage does).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -48,7 +49,7 @@ fn usage(text: &str) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
 #[test]
 fn every_command_and_flag_of_the_last_release_is_still_here() {
     let Some(released) = std::env::var("SUPERCI_RELEASED_CLI").ok().filter(|p| !p.is_empty()) else {
-        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
+        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
         eprintln!("no released program (SUPERCI_RELEASED_CLI): skipped");
         return;
     };
@@ -88,7 +89,7 @@ fn every_command_and_flag_of_the_last_release_is_still_here() {
 #[test]
 fn what_the_last_release_kept_on_a_computer_is_read_as_it_read_it() {
     let Some(released) = std::env::var("SUPERCI_RELEASED_CLI").ok().filter(|p| !p.is_empty()) else {
-        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
+        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
         eprintln!("no released program (SUPERCI_RELEASED_CLI): skipped");
         return;
     };
@@ -261,7 +262,7 @@ fn dashboard_of(program: &str, home: &std::path::Path) -> (common::Dashboard, St
 #[test]
 fn every_page_and_form_of_the_last_releases_dashboard_is_still_here() {
     let Some(released) = std::env::var("SUPERCI_RELEASED_CLI").ok().filter(|p| !p.is_empty()) else {
-        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
+        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
         eprintln!("no released program (SUPERCI_RELEASED_CLI): skipped");
         return;
     };

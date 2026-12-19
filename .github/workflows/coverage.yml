@@ -276,6 +276,8 @@ jobs:
           path: ${{ env.PROGRAMS }}
           key: ${{ needs.prepare.outputs.programs }}
           fail-on-cache-miss: true
+      - name: The last release's program
+        run: echo "SUPERCI_RELEASED_CLI=$(./scripts/released-cli.sh)" >> "$GITHUB_ENV"
       - name: Shard ${{ matrix.shard }} of the tests, measured
         env:
           SUPERCI_BUILT: ${{ github.workspace }}
@@ -356,6 +358,10 @@ jobs:
             rm -rf "$RUNNER_TEMP/parts"; echo "Not got ($i of 5), again in 20 s."; sleep 20
           done
           exit 1
+      # (The last release's program, from npm, for the tests that compare this build with it: released_surface.)
+      - name: The last release's program
+        shell: bash
+        run: echo "SUPERCI_RELEASED_CLI=$(./scripts/released-cli.sh)" >> "$GITHUB_ENV"
       - name: Measure part ${{ matrix.part }} on ${{ matrix.arch }}
         env:
           SUPERCI_SWEEP_FAULTS: "1"
