@@ -11,7 +11,7 @@ publish = false
 # made: `released` here.)
 [dependencies]
 superci-core = { path = "../core" }
-released = { package = "superci-core", version = "=0.25.3" }
+released = { package = "superci-core", version = "=0.26.0" }
 serde_json.workspace = true
 
 [dev-dependencies]

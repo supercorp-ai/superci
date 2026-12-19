@@ -111,13 +111,13 @@ def function_name(reference=None, secret=None):
     return "run_" + hashlib.sha256(f"{reference}\n{secret or ''}".encode()).hexdigest()[:12]
 
 
-async def start_function(jobs, q, cpu, ram_gb, max_minutes, gpu):
+async def start_function(jobs, q, cores, ram_gb, max_minutes, gpu):
     """A job's runner as a preemptible Function call of the app `jobs`, told the link it says a preemption with; its
     call's id (`fc-…`). A Function not deployed (Function mode set, or an image changed, and not deployed since) is
     said, as Modal refusing it."""
     name = function_name(q.get("image"), q.get("image_secret"))
     try:
-        f = modal.Function.from_name(jobs, name).with_options(cpu=(cpu / 2,) * 2, memory=(ram_gb * 1024,) * 2, timeout=max_minutes * 60, gpu=gpu)
+        f = modal.Function.from_name(jobs, name).with_options(cpu=(cores,) * 2, memory=(ram_gb * 1024,) * 2, timeout=max_minutes * 60, gpu=gpu)
         call = await f.spawn.aio(q["jit"], q.get("fail"), q.get("notice"), *([q["check"]] if q.get("check") else []))
     except modal.exception.NotFoundError as e:
         return None, (f"Modal refused: no Function {name} in the app {jobs} (Function mode deploys one per image: "
@@ -341,15 +341,16 @@ class Plane:
             return {}
         if op == "sandbox_start":
             if q.get("function"):
-                id, error = await start_function(FUNCTIONS, q, float(q["cpu"]), int(q["ram_gb"]), int(q["max_minutes"]), q.get("gpu"))
+                id, error = await start_function(FUNCTIONS, q, float(q["cores"]), int(q["ram_gb"]), int(q["max_minutes"]), q.get("gpu"))
                 return {"error": error} if error else {"id": id}
             try:
                 sandbox = await modal.Sandbox.create.aio(
                     *runner_command(q["jit"], q.get("fail"), q.get("check"), q),
                     app=await jobs(), image=job_image(q.get("image"), q.get("image_secret")), workdir="/home/runner",
-                    # CPUs as GitHub counts them (vCPUs); Modal's are physical cores of two each. Held to what it asks
-                    # for, so it is billed exactly that (Modal bills the higher of reserved and used).
-                    cpu=(float(q["cpu"]) / 2,) * 2, memory=(int(q["ram_gb"]) * 1024,) * 2, timeout=int(q["max_minutes"]) * 60,
+                    # The cores the control plane sends: as many as the CPUs the job asks for, as a job sees them (one
+                    # a core, see providers/modal). Held to what it asks for, so it is billed exactly that (Modal bills
+                    # the higher of reserved and used).
+                    cpu=(float(q["cores"]),) * 2, memory=(int(q["ram_gb"]) * 1024,) * 2, timeout=int(q["max_minutes"]) * 60,
                     gpu=q.get("gpu"),  # one of Modal's ("T4", "L4", …), or none
                 )
             except modal.exception.InvalidError as e:

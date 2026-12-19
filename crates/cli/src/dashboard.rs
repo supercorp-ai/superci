@@ -549,14 +549,12 @@ fn workflow_said(v: &serde_json::Value) -> Option<String> {
     Some(if w.starts_with(".github/") || w.starts_with(".gitlab") { w.rsplit('/').next().unwrap_or(w).to_string() } else { w.to_string() })
 }
 
-/// A job's name for people and the line under it, from its record: "four" with "superci-bench · sizes".
-pub fn job_title(r: &serde_json::Value) -> (String, String) { job_title_as(r, false) }
-
 /// A workflow as commands say it: its file's whole path, as GitHub has it (what scripts read from `superci runs` and
 /// `superci jobs` since before the pages said it short).
 fn workflow_whole(v: &serde_json::Value) -> Option<String> { v["workflow"].as_str().filter(|w| !w.is_empty()).map(str::to_string) }
 
-/// A job's name and the line under it, with its workflow's whole path for commands (`whole`), else as pages say it.
+/// A job's name for people and the line under it, from its record: "four" with "superci-bench · sizes"; its
+/// workflow's whole path for commands (`whole`), else as pages say it.
 pub fn job_title_as(r: &serde_json::Value, whole: bool) -> (String, String) {
     let repo = r["repo"].as_str().unwrap_or_default();
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
@@ -11295,7 +11293,7 @@ mod tests {
         (again["disk_gb"], again["machine_type"], again["cpu"]) = (120.into(), "r8a.8xlarge".into(), 32.into());
         assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge · 120 GB disk");
         // A job with no name is said by its repository, under its owner.
-        assert_eq!(job_title(&serde_json::json!({ "repo": "acme/app" })), ("app".to_string(), "acme".to_string()));
+        assert_eq!(job_title_as(&serde_json::json!({ "repo": "acme/app" }), false), ("app".to_string(), "acme".to_string()));
         again["disk_gb"] = 60.into();
         assert_eq!(job_words(&again)["machine_words"], "32 CPU · r8a.8xlarge");
         // Its disk's speed too, when above what AWS includes; and where its files went, when its label asked.
@@ -15178,7 +15176,7 @@ mod rest_tests {
         assert_eq!((workflow_said(&local), workflow_said(&unnamed), workflow_said(&json!({ "workflow": "CI" })), workflow_said(&json!({ "workflow": "" }))),
             (Some("Rows".into()), Some("rows.yml".into()), Some("CI".into()), None));
         assert_eq!((run_names(&local).0, run_names(&unnamed).0), ("Rows".to_string(), "rows.yml".to_string()));
-        assert_eq!(job_title(&json!({ "repo": "acme/app", "job": "tests", "workflow": ".gitlab-ci.yml" })).1, "app · .gitlab-ci.yml");
+        assert_eq!(job_title_as(&json!({ "repo": "acme/app", "job": "tests", "workflow": ".gitlab-ci.yml" }), false).1, "app · .gitlab-ci.yml");
         // Commands say the file's whole path, as they did before the pages said it short (scripts read it).
         assert_eq!((run_names_as(&local, true).0, job_title_as(&json!({ "repo": "acme/app", "job": "tests", "workflow": ".github/workflows/ci.yml", "workflow_name": "CI" }), true).1), (".github/workflows/rows.yml".to_string(), "app · .github/workflows/ci.yml".to_string()));
         assert_eq!(run_names_as(&json!({ "repo": "acme/app" }), true).0, "app");
