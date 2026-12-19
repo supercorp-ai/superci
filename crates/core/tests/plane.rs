@@ -12211,7 +12211,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         each_kind_of_row_says_its_machine_and_price,
         auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come, a_machine_whose_spot_price_is_not_said_is_priced_by_its_cpus_and_ram_on_demand,
         jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_taken_out_stays_out,
-        a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep
+        a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep,
+        a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended,
+        a_job_begun_and_then_ended_on_another_jobs_runner_notes_which_machine_ran_it,
+        a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
@@ -13074,3 +13077,74 @@ fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_ta
 
 
 
+
+#[test]
+fn a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended() {
+    // Job 8 begins on job 7's runner while 7's machine is still coming: 7's machine runs 8 (its row is 8's), and 8's
+    // machine is for 7 now. Until 7 ends it is listed as starting, with no machine; once ended, as it ended.
+    for ending in [None, Some("cancelled")] {
+        let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.device_keys = vec![(1_800_000_000_000, "read-jobs-test-key".into())];
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
+        block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+        block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+        block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&on(7)))));
+        if let Some(c) = ending { block_on(plane.handle(concluded(7, "", c))); }
+        let list = json(&block_on(plane.handle(get("/jobs").with_header("authorization", "Bearer read-jobs-test-key"))));
+        let rows: Vec<(u64, &str, bool)> = list["jobs"].as_array().unwrap().iter().map(|r| (r["job_id"].as_u64().unwrap(), superci_core::records::job_status(r), r["machine_id"].is_string())).collect();
+        let seven = if ending.is_some() { "cancelled" } else { "starting" };
+        assert_eq!(rows, [(8, "running", true), (7, seven, false)], "ended: {ending:?}: {list}");
+    }
+}
+
+#[test]
+fn a_job_begun_and_then_ended_on_another_jobs_runner_notes_which_machine_ran_it() {
+    // Job 2's record began already (swept, run elsewhere for all it knew); its end then names job 1's runner, with no
+    // word of how it ended: job 1's machine ran it, and job 2's record says so, so it is listed once, by that row.
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
+    store.0.borrow_mut().insert("job:1".into(), serde_json::json!({ "job_id": 1, "run_id": 3, "repo": "acme/app", "state": "launched", "at_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": false,
+        "machine_id": "i-1", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-1", "label": "superci" }).to_string());
+    store.0.borrow_mut().insert("runner:r-1".into(), "1".into());
+    store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "swept", "at_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "began": true, "label": "superci" }).to_string());
+    block_on(plane.handle(job_event("completed", 2, "acme/app", Some("r-1"))));
+    assert_eq!((job(&store, 1)["ran"].as_u64(), job(&store, 2)["ran_by"].as_u64(), job(&store, 2)["state"].as_str()), (Some(2), Some(1), Some("swept")), "{}", job(&store, 2));
+}
+
+#[test]
+fn a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more() {
+    // Job 8 began on job 7's runner, so 8's machine is for job 7; job 7 began (on 7's own machine, which runs 8: as
+    // GitHub tells it). Job 9, waiting for room, then begins on 8's runner: it takes that machine, and no machine is
+    // started again for job 7, which has begun.
+    let (started, ended) = (RefCell::new(Vec::<String>::new()), RefCell::new(Vec::<String>::new()));
+    let clouds = With(FakeClouds::default(), an_idle_runner(&started, &ended));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
+    block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&on(7)))));
+    assert_eq!(job(&store, 8)["for_job"].as_u64(), Some(7));
+    let mut seven = job(&store, 7);
+    seven["began"] = true.into();
+    store.0.borrow_mut().insert("job:7".into(), seven.to_string());
+    store.0.borrow_mut().insert("job:9".into(), serde_json::json!({ "job_id": 9, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" }).to_string());
+    let before = started.borrow().len();
+    block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&on(8)))));
+    assert_eq!((job(&store, 9)["state"].as_str(), job(&store, 9)["machine_id"].is_string()), (Some("running"), true), "{}", job(&store, 9));
+    assert_eq!((started.borrow().len(), job(&store, 8)["state"].as_str()), (before, Some("done")), "{}", job(&store, 8));
+}

@@ -1588,6 +1588,12 @@ fn a_jobs_tests_are_read_by_process_from_lines_that_only_look_like_a_runners_and
     edit(job_id, &|j| { j.as_object_mut().unwrap().remove("provider"); j["run_id"] = 0.into(); j["state"] = "swept".into(); j["conclusion"] = "success".into(); });
     let (code, got) = json(&home, &["jobs", "retrieve", &job_id.to_string(), "--tests"]);
     assert!(code == 0 && got["tests"]["passed"] == 9 && got["tests"]["artifacts"].is_null() && got["tests"]["artifacts_at"].is_null(), "{got}");
+    // (Swept with no end told, it never ran, so failed: a test in its log is read as failed, so nothing is looked for
+    // in its steps.)
+    edit(job_id, &|j| { j["conclusion"] = serde_json::Value::Null; });
+    let (code, got) = json(&home, &["jobs", "retrieve", &job_id.to_string(), "--tests"]);
+    assert!(code == 0 && got["tests"]["passed"] == 9 && got["tests"]["note"].is_null(), "{got}");
+    edit(job_id, &|j| { j["conclusion"] = "success".into(); });
     // Taken for a run from a computer's, of a run not kept: none of its log here, and no artifacts said.
     edit(job_id, &|j| { j["provider"] = "local".into(); j["run_id"] = 999.into(); j["state"] = "done".into(); });
     let (code, got) = json(&home, &["jobs", "retrieve", &job_id.to_string(), "--tests"]);

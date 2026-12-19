@@ -2830,16 +2830,12 @@ impl<'a> ControlPlane<'a> {
         // A job whose machine ran another's, and that no other machine's row lists (cancelled before any runner took
         // it, run on a runner of none of these, or on a machine its record has since given up for one of its own):
         // listed too, as it ended, with no machine.
-        let mut listed = vec![];
-        for (((row, job), hide), alone) in rows.into_iter().zip(&jobs).zip(hidden).zip(alone) {
-            if !hide { listed.push(row) }
-            if alone {
-                let state = if job.conclusion.is_some() { "done" } else if job.state == "waiting" { "waiting" } else { "launching" };
-                listed.push(serde_json::to_value(Job { state: state.into(), machine_id: None, machine_type: None, runner: None, runner_id: None, cloud: String::new(), ran: None, hello: None,
-                    usd_per_hour: None, waiting_usd_per_hour: None, cost_usd: None, launched_ms: None, started_ms: None, ..job.clone() }).unwrap_or_default());
-            }
-        }
-        Ok(listed)
+        // (Its record's machine runs another's job, so its record is never waiting: until it ends, it is starting.)
+        let by_itself = |job: &Job| serde_json::to_value(Job { state: if job.conclusion.is_some() { "done" } else { "launching" }.into(), machine_id: None, machine_type: None, runner: None, runner_id: None,
+            cloud: String::new(), ran: None, hello: None, usd_per_hour: None, waiting_usd_per_hour: None, cost_usd: None, launched_ms: None, started_ms: None, ..job.clone() }).unwrap_or_default();
+        Ok(rows.into_iter().zip(&jobs).zip(hidden).zip(alone)
+            .flat_map(|(((row, job), hide), alone)| [(!hide).then_some(row), alone.then(|| by_itself(job))].into_iter().flatten())
+            .collect())
     }
 
     /// The span a list reads: from a time (else as far back as jobs are kept) to one (else now).
