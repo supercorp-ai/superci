@@ -123,7 +123,7 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
         waits.sort_unstable();
         let share = cost.map(|c| c / total * 100.0).unwrap_or(0.0);
         let row = format!(r#"<span class="ub-name">{}</span><span class="ub-share"><i style="width:{share:.1}%"></i></span><span class="fig">{n}</span><span class="fig">{}</span><span class="fig">{}</span><span class="fig">{}</span>{}"#,
-            esc(name), if *ms == 0 { "—".to_string() } else { format!("{:.1} min", *ms as f64 / 60_000.0) }, waits.get(waits.len() / 2).map(|w| wait_words(*w).replace(" s", "s")).unwrap_or_else(|| "—".into()),
+            esc(name), if *ms == 0 { "—".to_string() } else if *ms < 60_000 { format!("{}s", (*ms + 999) / 1000) } else { format!("{:.1} min", *ms as f64 / 60_000.0) }, waits.get(waits.len() / 2).map(|w| wait_words(*w).replace(" s", "s")).unwrap_or_else(|| "—".into()),
             cost.map(usd_fine).unwrap_or_else(|| "—".into()), icon("ArrowRight", false));
         if href.is_empty() { format!(r#"<div class="ub-row">{row}</div>"#) } else { format!(r#"<a class="ub-row" href="{}">{row}</a>"#, esc(href)) }
     }).collect();

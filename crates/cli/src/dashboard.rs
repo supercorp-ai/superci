@@ -8091,11 +8091,20 @@ fn label_offer(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str, h
     let take = if xs.len() == 1 { "takes" } else { "take" };
     // (A queue's name is lowercase letters, digits and dashes: an id as it is.)
     let id = format!("route-{}", q.name);
-    let yaml = route_text(&v.label(), job_label);
-    let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
     // (A step of its own, said as one: what to do, why, and the button that shows it to copy.)
     let file = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8L14 3.5Z"/><path d="M14 3.5V8h4.5M10 12.5l-2 2 2 2M14 12.5l2 2-2 2"/></svg>"#;
-    format!(r#"{how}<div class="q-route"><span class="q-route-icon">{file}</span><span class="q-route-main"><strong>Add a route job to your workflows</strong><small>{names} {take} this queue's jobs only when a workflow has one.</small></span><button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">Get the route job</button></div><dialog class="dlg" id="{id}" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Route job for {queue}</strong><small>Paste it into each workflow whose jobs should run here: a line per job in <code>jobs</code>, with <code>{label}</code>, and each job's <code>runs-on</code> read from it.</small></span>{close}</div><pre class="snippet labels">{snippet}</pre><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Close</button><button type="button" class="button primary sm" data-copy="{data}" {click}>Copy</button></div></div></dialog>"#,
+    format!(r#"{how}<div class="q-route"><span class="q-route-icon">{file}</span><span class="q-route-main"><strong>Add a route job to your workflows</strong><small>{names} {take} this queue's jobs only when a workflow has one.</small></span><button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">Get the route job</button></div>{}"#, route_dialog(v, q, job_label))
+}
+
+/// The route job for a queue, in a dialog to read and copy (`route-QUEUE`): what Routing's and the queue page's "Get
+/// the route job" open.
+fn route_dialog(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str) -> String {
+    let copy = |from: &str| format!(r#"onclick="var b=this;navigator.clipboard.writeText({from}).then(function(){{b.textContent='Copied'}},function(){{}})""#);
+    // (A queue's name is lowercase letters, digits and dashes: an id as it is.)
+    let id = format!("route-{}", q.name);
+    let yaml = route_text(&v.label(), job_label);
+    let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
+    format!(r#"<dialog class="dlg" id="{id}" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Route job for {queue}</strong><small>Paste it into each workflow whose jobs should run here: a line per job in <code>jobs</code>, with <code>{label}</code>, and each job's <code>runs-on</code> read from it.</small></span>{close}</div><pre class="snippet labels">{snippet}</pre><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Close</button><button type="button" class="button primary sm" data-copy="{data}" {click}>Copy</button></div></div></dialog>"#,
         label = esc(job_label), queue = esc(&q.name), snippet = esc(&yaml), data = esc(&yaml), click = copy("b.dataset.copy"))
 }
 
@@ -8609,8 +8618,8 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
             format!(r#"<span class="q-label"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></span>"#, esc(&runs_on))
         } else {
             // (Runner services take the queue's jobs only through a route job: the step to add one, on its own page.)
-            format!(r#"<span class="route-need" title="{} {} this queue's jobs only through a route job">{}Needs a route job</span><a class="button primary sm" href="/?p=workflows&setup={}">Add a route job{}</a>"#,
-                esc(&services.join(" and ")), if services.len() == 1 { "takes" } else { "take" }, ph("Code"), esc(&q.name), ph("ArrowRight"))
+            format!(r#"<span class="route-need" title="{} {} this queue's jobs only through a route job">{}Needs a route job</span><button type="button" class="button primary sm" onclick="document.getElementById('route-{}').showModal()">Get the route job</button>{}"#,
+                esc(&services.join(" and ")), if services.len() == 1 { "takes" } else { "take" }, ph("Code"), esc(&q.name), route_dialog(v, q, runs_on.trim_start_matches("runs-on: ")))
         };
         // Preview details: what the preview is of, the queue's machine and its limits, each with where it changes.
         let row = |title: &str, note: &str, end: String| format!(r#"<div class="pv-row"><span><strong>{}</strong><small>{}</small></span>{end}</div>"#, esc(title), esc(note));
@@ -12609,7 +12618,7 @@ mod tests {
         };
         let jobs = vec![
             job(1, "aws", serde_json::json!({ "queue": "release", "usd_per_hour": 0.1 })), job(2, "aws", serde_json::json!({ "on_demand": true })),
-            job(3, "cloudflare", serde_json::json!({})), job(4, "modal", serde_json::json!({})),
+            job(3, "cloudflare", serde_json::json!({ "ended_ms": t + 35_000 })), job(4, "modal", serde_json::json!({})),
             job(5, "github", serde_json::json!({ "usd_per_hour": 0.0 })), job(6, "github", serde_json::json!({ "usd_per_hour": 0.48 })),
             job(7, "aws-on-demand", serde_json::json!({})), job(8, "aws-two", serde_json::json!({})), job(9, "modal-two-functions", serde_json::json!({})),
             job(10, "cloudflare-two", serde_json::json!({})), job(11, "blacksmith", serde_json::json!({})),
@@ -12641,6 +12650,8 @@ mod tests {
         // By provider: each by its name, your computers as one, a job with no machine as that; none from before the period.
         for name in ["AWS spot", "AWS on-demand", "Cloudflare", "Modal", "Your computers", "No machine"] { assert!(said.contains(name), "{name}: {said}") }
         assert!(!said.contains("an old one") && said.contains("rows from the latest 16 of 100 jobs"), "{said}");
+        // (Machine time under a minute in seconds, never "0.5 min"; a minute and more in minutes.)
+        assert!(said.contains("Cloudflare") && said.contains("Cloudflare 1 30s 5s") && said.contains("1.0 min"), "{said}");
         assert!(day.contains(r#"href="/?p=provider&amp;id=aws""#) && day.contains(r#"<div class="ub-row"><span class="ub-name">No machine</span>"#), "{day}");
         // By queue, by repository, by pricing: how each job's cost was come by, and a note on what may still change.
         let queue = plain(&usage_view::usage_page(&v, "day", "queue"));
@@ -14303,9 +14314,9 @@ mod rest_tests {
         let routing = |q: &str| { *lock(routing_q()) = q.to_string(); queue_cards(&v, |a: Option<AsQueue>| a.map(|a| format!("{}{}", a.head, a.note)).unwrap_or_default()) };
         let (standard_r, vendor_r, own_r) = (routing("standard"), routing("vendor"), routing("own"));
         *lock(routing_q()) = String::new();
-        assert!(plain(&standard_r).contains("Needs a route jobAdd a route job") && standard_r.contains(r#"href="/?p=workflows&setup=standard">Add a route job"#) && standard_r.contains("Blacksmith and GitHub take this queue's jobs only through a route job") && !standard_r.contains("runs-on: acmeci"), "{standard_r}");
-        assert!(vendor_r.contains(r#"href="/?p=workflows&setup=vendor">Add a route job"#) && vendor_r.contains("Blacksmith takes this queue's jobs only through a route job") && !vendor_r.contains("runs-on: acmeci"), "{vendor_r}");
-        assert!(!own_r.contains("Add a route job") && own_r.contains("runs-on: acmeci/queue=own"), "{own_r}");
+        assert!(plain(&standard_r).contains("Needs a route jobGet the route job") && standard_r.contains(r#"onclick="document.getElementById('route-standard').showModal()">Get the route job"#) && standard_r.contains(&format!(r#"data-copy="{}""#, esc(&route_text("acmeci", "acmeci")))) && standard_r.contains("Blacksmith and GitHub take this queue's jobs only through a route job") && !standard_r.contains("runs-on: acmeci"), "{standard_r}");
+        assert!(vendor_r.contains(r#"id="route-vendor""#) && vendor_r.contains("build: acmeci/queue=vendor\n") && vendor_r.contains("Blacksmith takes this queue's jobs only through a route job") && !vendor_r.contains("runs-on: acmeci"), "{vendor_r}");
+        assert!(!own_r.contains("route job") && own_r.contains("runs-on: acmeci/queue=own"), "{own_r}");
         // (Set up workflow, for each: the route job alone, or runs-on alone.)
         let (standard_s, own_s) = (d.workflow_setup(&v, "standard"), d.workflow_setup(&v, "own"));
         assert!(standard_s.contains(superci_core::route::USES) && !standard_s.contains("runs-on: acmeci"), "{standard_s}");
