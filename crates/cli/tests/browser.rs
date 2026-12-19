@@ -11523,6 +11523,17 @@ mod runs_in_browser {
         // (Its row opens in place; its page from there.)
         b.eval("[...document.querySelectorAll('main details.jrec')].find(d => d.querySelector('.j-name').innerText.trim() === 'slow').querySelector('a.open-job').click(); true");
         b.wait(&shows("timeout-minutes (1)"));
+        // A run from a computer's job: the terminal it came from beside its repository, never GitHub's mark; and the
+        // same in the jobs list and in Routing's preview of it.
+        let marks = |b: &mut Browser, sel: &str| b.eval(&format!("[...document.querySelectorAll('{sel}')].map(e => e.innerHTML.includes('data-i=\"TerminalWindow\"') && !e.innerHTML.includes('github')).join(',')")).as_str().unwrap_or_default().to_string();
+        assert_eq!(marks(&mut b, "main .meta-line > span:first-child"), "true");
+        b.goto(&format!("{link}&p=jobs"));
+        b.wait("!!document.querySelector('main .jl-wf small')");
+        let listed = marks(&mut b, "main .jl-wf small");
+        assert!(!listed.is_empty() && !listed.contains("false"), "{listed}");
+        b.goto(&format!("{link}&p=routing"));
+        b.wait("!!document.querySelector('main a.flow-node')");
+        assert_eq!(marks(&mut b, "main a.flow-node[href*=\"p=job\"]"), "true");
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);

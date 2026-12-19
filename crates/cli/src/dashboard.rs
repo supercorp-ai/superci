@@ -828,7 +828,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let name = j["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| job_names(j).0);
         let repo = j["repo"].as_str().unwrap_or_default();
         let workflow = workflow_said(j).unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo).to_string());
-        let host = if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
+        let host = if j["provider"] == "local" { superci_core::icons::icon("TerminalWindow", false) } else if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
         let (cloud, prov) = runs_view::ran_on(j);
         // (Its machine, on hover.)
         let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&cloud, 18), esc(&runner_text(j).1), esc(&prov)) };
@@ -6240,7 +6240,8 @@ jobs:
         let its_run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
         let crumb = match &its_run { Some(r) => format!(r#"<a class="crumb" href="{}">{}{}</a>"#, esc(&run_page_link(r)), ico("ArrowLeft", false), esc(&run_names(r).0)), None => format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, ico("ArrowLeft", false)) };
         let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, ico("LinkSimple", false));
-        let host_logo = if j["provider"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        // (A run from a computer's: no code host, the terminal it came from, as its run's row has.)
+        let host_logo = if j["provider"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if j["provider"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
         let branch = j["branch"].as_str().filter(|b| !b.is_empty()).map(|b| format!(r#"<span>{}{}</span>"#, ico("GitBranch", false), esc(b))).unwrap_or_default();
         let (cloud, prov) = runs_view::ran_on(&j);
         let machine = runs_view::machine_said(&j);
@@ -8465,7 +8466,8 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let first = order.iter().find(|c| { let p = routing.pool(c).cloned().unwrap_or_else(|| Pool::of(c)); let (_, _, what) = pool_text(v, &p); pool_state(v, &p, what, None).1.is_empty() });
         let host = like.map_or("github", |j| if j["provider"] == "gitlab" { "gitlab" } else { "github" });
         let job_node = match like {
-            Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), logo(host, 49), esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
+            // (A run from a computer's: the terminal it came from, in a tile as a waiting step's.)
+            Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), if j["provider"] == "local" { format!(r#"<span class="flow-core waiting">{}</span>"#, ph("TerminalWindow")) } else { logo(host, 49) }, esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
             None => format!(r#"<div class="flow-node"><span class="flow-core waiting">{}</span><span><b>No job yet</b><small>Its first job shows here</small></span></div>"#, ph("Clock")),
         };
         let mode = if auto { "Auto routing" } else { "Manual routing" };
