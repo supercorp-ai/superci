@@ -473,7 +473,7 @@ fn stopping_superci_from_the_terminal_says_what_is_left_to_do_as_its_page_says_i
     let o = common::superci(&home, &["leave", "--confirm"]);
     let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success() && said.contains("SuperCI is stopped: Its control planes and what was made for them are deleted from your clouds. Delete the GitHub App")
-        && said.contains("(Advanced → Delete). It is uninstalled already. Change runs-on: superci back in your workflows") && !said.contains('<'), "{said}");
+        && said.contains("(Advanced → Delete). It is uninstalled already. Change runs-on back in your workflows, taking out any route job") && !said.contains('<'), "{said}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1295,7 +1295,7 @@ fn superci_stopped_while_only_a_further_gitlab_sent_it_jobs_says_to_change_its_w
     served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", PLANE), ("http://new-plane.test", &served.url)]);
     let (status, _, said) = common::post(&link, "/plane/leave", &[("confirm", "superci")]);
     let said = common::words(&said);
-    assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("Change runs-on: superci back") && !said.contains("GitHub App"), "{status} {said}");
+    assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("Change runs-on back in your workflows, taking out any route job") && !said.contains("GitHub App"), "{status} {said}");
     assert!(served.aws.settings(PLANE).is_empty(), "{:?}", served.aws.settings(PLANE));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -1696,7 +1696,7 @@ fn a_github_connection_made_in_its_own_tab_says_it_is_connected_there_and_in_the
     let (status, page) = common::part(&link, "/?fragment=1");
     assert!(status == 200 && common::words(&page).contains("Done. Back to your terminal"), "{status} {}", common::words(&page));
     let (status, page) = common::part(&link, "/");
-    assert!(status == 200 && common::words(&page).contains("GitHub is connected Jobs with runs-on: superci in acme's repositories now run on your runners."), "{status} {}", common::words(&page));
+    assert!(status == 200 && common::words(&page).contains("GitHub is connected Jobs that ask for your label in acme's repositories now run on your runners."), "{status} {}", common::words(&page));
     // The command says so, and ends.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while c.try_wait().unwrap().is_none() { if std::time::Instant::now() > end { let _ = c.kill(); panic!("it did not end: {said:?}") } std::thread::sleep(std::time::Duration::from_millis(100)) }
@@ -16383,7 +16383,7 @@ mod commands_dashboard_in_browser {
         served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", superci_testkit::PLANE), ("http://new-plane.test", &served.url)]);
         let (status, _, said) = common::post(&link, "/plane/leave", &[("confirm", "superci")]);
         let said = common::words(&said);
-        assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("Delete the GitHub App superci-acme on GitHub") && said.contains("Change runs-on: superci back"), "{status} {said}");
+        assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("Delete the GitHub App superci-acme on GitHub") && said.contains("Change runs-on back in your workflows, taking out any route job"), "{status} {said}");
         assert!(said.contains("SUPERCI variables") && said.contains("Settings → Variables"), "{said}");
         assert!(served.github.uninstalled(), "its App uninstalled");
         assert!(served.gitlab.asked.lock().unwrap().iter().any(|a| a.starts_with(&format!("DELETE https://gitlab.com/api/v4/projects/{project}/hooks/"))), "{:?}", served.gitlab.asked.lock().unwrap());
