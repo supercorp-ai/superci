@@ -5299,7 +5299,7 @@ mark();load()})();</script>"#;
         // Connected, and nothing found there: deploying is the first step of Set up (connecting never deploys), above
         // the page as it will be, still empty.
         let Some(v) = v else {
-            return (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1></div><div class="cards">{}{}</div>"#, self.first_setup_card(), overview_empty_cards("superci")), false);
+            return (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1></div><div class="cards">{}{}</div>"#, self.first_setup_card(), overview_empty_cards("superci", &[])), false);
         };
         // Not answering: said as it is (setting up again is not what it needs); the page looks again meanwhile.
         if !v.online {
@@ -8648,7 +8648,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     let spend_kpi = kpi(usd(spent), if settled { "spent" } else { "spent, estimated" }, spend_spark, versus);
 
     // No jobs at all yet: the page as it will be, with nothing in it.
-    if jobs.is_empty() { return overview_empty_cards(&v.label()) }
+    if jobs.is_empty() { return overview_empty_cards(&v.label(), &default_route_services(v)) }
     // The latest runs (a run is what a push or a pull request starts; its jobs are a click away).
     let runs = runs_of(&jobs);
     let latest = if runs.is_empty() { job_table(&jobs[..jobs.len().min(5)]) } else { run_table(&runs[..runs.len().min(5)]) };
@@ -8773,12 +8773,14 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
 
 /// Overview's cards before any job has run: the same shapes with nothing in them yet, so the page already shows what
 /// it will say (the day's three figures, then the latest jobs).
-fn overview_empty_cards(label: &str) -> String {
+/// (`services`: the runner services in the default queue, which take jobs only through a route job: said under it.)
+fn overview_empty_cards(label: &str, services: &[&'static superci_core::vendors::Vendor]) -> String {
     let spark = r#"<svg class="spark" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" y1="35.5" x2="240" y2="35.5"/></svg>"#;
     let kpi = |big: &str, caption: &str, sub: &str| format!(r#"<div class="kpi is-empty"><div class="kpi-num">{big}</div><div class="kpi-cap">{caption}</div>{spark}<div class="kpi-sub">{sub}</div></div>"#);
     let snippet = format!(r#"<pre class="snippet empty-snippet">jobs:
   test:
     <span class="hl">runs-on: {}</span></pre>"#, esc(label));
+    let snippet = if services.is_empty() { snippet } else { format!(r#"{snippet}<p class="note">{} jobs only through a route job: <a href="/?p=workflows">Workflows</a> has one to copy.</p>"#, services_take(services)) };
     format!(r#"<section class="card big jobs-card"><div class="card-head"><h2>Usage</h2><span class="card-sub"></span>{}</div><div class="kpis four">{}{}{}{}</div></section><section class="card big jobs-card"><div class="card-head"><h2>Latest</h2></div>{}</section>"#,
         usage_switch("day"), kpi("0", "jobs", "Hour by hour, once jobs run"), kpi("0 min", "machine minutes", "Beside what GitHub or GitLab would bill"), kpi("—", "median wait for a machine", "From queued to running"), kpi("$0.00", "spent", "Beside what GitHub or GitLab would charge"),
         empty_state(&icon("play"), "No jobs yet", "Every job with your label shows up here, with the machine it ran on, how long it took and what it cost:", &snippet))
@@ -13364,11 +13366,13 @@ mod rest_tests {
         let workflows = plain(&d.workflows_page(Some(&v)));
         assert!(workflows.contains("2Blacksmith and GitHub take jobs only through a route job") && workflows.contains("3Another machine"), "{workflows}");
         assert!(plain(&jobs_card(Some(&v), 10, "")).contains("Blacksmith and GitHub take jobs only through a route job: Workflows has one to copy."));
+        assert!(plain(&d.render("overview", &[v.clone()], None)).contains("Blacksmith and GitHub take jobs only through a route job: Workflows has one to copy."));
         let prompt = &switch_prompts(&v)[0].2;
         assert!(prompt.contains("- Blacksmith and GitHub take jobs only through a route job: add one job `superci:`") && prompt.contains("and `label: acmeci`"), "{prompt}");
         // Taken out of the order: the default queue has none, and none of it is said.
         let out = seen(serde_json::json!([{ "cloud": "aws" }, { "cloud": "blacksmith", "off": true }, { "cloud": "github", "off": true }]));
         assert_eq!(route_offer(&out, &q("standard"), "acmeci"), "");
+        assert!(!plain(&d.render("overview", &[out.clone()], None)).contains("route job"));
         assert!(!plain(&d.workflows_page(Some(&out))).contains("route job") && !plain(&jobs_card(Some(&out), 10, "")).contains("route job") && !switch_prompts(&out)[0].2.contains("route job"));
         assert!(plain(&d.workflows_page(Some(&out))).contains("2Another machine"));
     }
