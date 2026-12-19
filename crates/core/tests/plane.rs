@@ -6186,6 +6186,72 @@ fn a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep() {
 }
 
 #[test]
+fn a_job_an_idle_runner_ran_is_listed_once_as_it_ended() {
+    // Job 9 runs on runner 8, idle by then (its machine was for job 7, cancelled), while 9's own machine comes up with
+    // nothing to run and is ended at the first sweep. Job 9 passed on GitHub: the list shows it once, passed, whatever
+    // order its events came in and whether the sweep ended its own machine before or after it ended.
+    let mut wrong = vec![];
+    for (queued_first, swept_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (started, ended) = (RefCell::new(Vec::<String>::new()), RefCell::new(Vec::<String>::new()));
+        let clouds = With(FakeClouds::default(), an_idle_runner(&started, &ended));
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.device_keys = vec![(1_800_000_000_000, "read-jobs-test-key".into())];
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
+        block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+        block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+        block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&on(7)))));
+        block_on(plane.handle(job_event("completed", 7, "acme/app", None)));
+        clock.0.set(clock.0.get() + 30_000);
+        let events = [job_event("queued", 9, "acme/app", None), job_event("in_progress", 9, "acme/app", Some(&on(8)))];
+        for e in if queued_first { [0, 1] } else { [1, 0] } { block_on(plane.handle(events[e].clone())); }
+        let sweep = || { clock.0.set(clock.0.get() + 120_000); block_on(plane.alarm()).unwrap(); };
+        if swept_first { sweep() }
+        block_on(plane.handle(concluded(9, &on(8), "success")));
+        block_on(plane.handle(concluded(8, &on(7), "success")));
+        if !swept_first { sweep() }
+        let list = json(&block_on(plane.handle(get("/jobs").with_header("authorization", "Bearer read-jobs-test-key"))));
+        let rows: Vec<(u64, &str)> = list["jobs"].as_array().unwrap().iter().map(|r| (r["job_id"].as_u64().unwrap(), superci_core::records::job_status(r))).collect();
+        let nines: Vec<&str> = rows.iter().filter(|(id, _)| *id == 9).map(|(_, s)| *s).collect();
+        if nines != ["passed"] { wrong.push(format!("queued first: {queued_first}, swept first: {swept_first}: rows {rows:?}")) }
+    }
+    assert!(wrong.is_empty(), "job 9 listed otherwise than once, passed:\n  {}", wrong.join("\n  "));
+}
+
+#[test]
+fn two_jobs_that_ran_on_each_others_machines_are_listed_once_each_as_they_ended_whatever_order_their_events_came_in() {
+    // Jobs 8 and 9 queued together, each run on the other's machine (GitHub gives a waiting job to any runner with
+    // its label). GitHub sends their events side by side, in no set order: in every order of the four, the list
+    // shows each job once, as it ended (8 failed, 9 passed).
+    let the_app = app();
+    let (eight, nine) = (format!("superci-{PLANE_ID}-8"), format!("superci-{PLANE_ID}-9"));
+    let events = [job_event("in_progress", 9, "acme/app", Some(&eight)), job_event("in_progress", 8, "acme/app", Some(&nine)), concluded(9, &eight, "success"), concluded(8, &nine, "failure")];
+    let mut orders: Vec<Vec<usize>> = vec![vec![]];
+    for _ in 0..events.len() { orders = orders.iter().flat_map(|o| (0..events.len()).filter(|e| !o.contains(e)).map(|e| [o.as_slice(), &[e]].concat()).collect::<Vec<_>>()).collect() }
+    let mut wrong = vec![];
+    for order in orders {
+        let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(the_app.clone());
+        config.device_keys = vec![(1_800_000_000_000, "read-jobs-test-key".into())];
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+        block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+        for e in &order { block_on(plane.handle(events[*e].clone())); }
+        let list = json(&block_on(plane.handle(get("/jobs").with_header("authorization", "Bearer read-jobs-test-key"))));
+        let mut rows: Vec<(u64, &str)> = list["jobs"].as_array().unwrap().iter().map(|r| (r["job_id"].as_u64().unwrap(), superci_core::records::job_status(r))).collect();
+        rows.sort();
+        if rows != [(8, "failed"), (9, "passed")] { wrong.push(format!("{order:?}: {rows:?}")) }
+    }
+    assert!(wrong.is_empty(), "{} of 24 orders list otherwise:\n  {}", wrong.len(), wrong.join("\n  "));
+}
+
+#[test]
 fn a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner() {
     // GitLab's job, on an AWS machine: cancelled at every step of its start in turn. No note is passed here as for
     // GitHub's: the event ends the job's record, and the start under way, holding what it read before, finds it
