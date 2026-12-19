@@ -362,6 +362,13 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     // Again: nothing left to route, and each said routed.
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains("routed (superci/cpu=8; a fork's pull request on ubuntu-latest)"));
+    // A runner service in the order: its route job said where no workflow has one, and not once one has.
+    assert!(common::command(&home).args(["runners", "create", "blacksmith"]).output().unwrap().status.success());
+    let route = "Blacksmith takes its jobs only through a route job";
+    for args in [&["workflows", "list"][..], &["workflows", "update"]] { let said = String::from_utf8_lossy(&in_dir(args).stdout).into_owned(); assert!(said.contains(route), "{args:?}: {said}") }
+    std::fs::write(dir.join(".github/workflows/routed.yml"), "on: push\njobs:\n  superci:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with:\n      jobs: |\n        build: superci\n  build:\n    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}\n").unwrap();
+    assert!(!String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains(route));
+    std::fs::remove_file(dir.join(".github/workflows/routed.yml")).unwrap();
     // No workflows: said.
     std::fs::remove_file(dir.join(".github/workflows/ci.yml")).unwrap();
     std::fs::remove_file(dir.join(".github/workflows/release.yaml")).unwrap();
@@ -481,6 +488,9 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     text(&["runners", "update", "cloudflare", "--monthly-usd=none"]);
     // GitHub's own: no App to install.
     assert!(!text(&["runners", "create", "github"]).contains("github.com/apps/"));
+    // Runner services in the order: each place that offers the label says they take jobs only through a route job.
+    let route = "Groundbox and GitHub take its jobs only through a route job: a job `superci:` with `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`";
+    for args in [&["runners", "list"][..], &["machine", "retrieve"], &["queues", "retrieve", "standard"]] { let said = text(args); assert!(said.contains(route) && said.contains("(`build: superci`)"), "{args:?}: {said}") }
     // A word that is no vendor's nor a cloud's: the vendors listed.
     let o = superci(&home, &["runners", "create", "nobody"]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("blacksmith, namespace"), "{}", String::from_utf8_lossy(&o.stderr));
