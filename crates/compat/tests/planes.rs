@@ -211,8 +211,9 @@ fn event_steps() -> Vec<Asked> {
 
 fn webhook(action: &str, job: u64, label: &str, runner: Option<&str>, private: bool) -> Asked { webhook_labels(action, job, &[label], runner, private) }
 
+/// (A job's run is one of three by its id, 3 to 5: runs listed and paged as well as jobs.)
 fn webhook_labels(action: &str, job: u64, labels: &[&str], runner: Option<&str>, private: bool) -> Asked {
-    let body = json!({ "action": action, "workflow_job": { "id": job, "run_id": 3, "labels": labels, "runner_name": runner, "workflow_name": "CI", "name": "test", "conclusion": if action == "completed" { json!("success") } else { Value::Null } },
+    let body = json!({ "action": action, "workflow_job": { "id": job, "run_id": 3 + job % 3, "labels": labels, "runner_name": runner, "workflow_name": "CI", "name": "test", "conclusion": if action == "completed" { json!("success") } else { Value::Null } },
         "repository": { "full_name": "acme/app", "private": private }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", superci_core::crypto::hex(&superci_core::crypto::hmac_sha256(b"whsec", body.as_bytes())));
     Asked { method: "POST", path: "/webhook".into(), headers: vec![("x-github-event".into(), "workflow_job".into()), ("x-hub-signature-256".into(), sig)], body }
@@ -303,7 +304,7 @@ fn answer(method: &str, url: &str, body: &str, launches: usize) -> (u16, &'stati
     if url.ends_with("/app/installations") { return (200, "application/json", json!([{ "id": 42, "account": { "login": "acme" }, "repository_selection": "all" }]).to_string()) }
     if url.ends_with("/app/installations/42/access_tokens") { return j(json!({ "token": "ghs_test" })) }
     if url.ends_with("/actions/runners/generate-jitconfig") { return j(json!({ "encoded_jit_config": "JITCONFIG", "runner": { "id": 100 + launches } })) }
-    if url.contains("/actions/runs/3") && method == "GET" { return (200, "application/json", json!({ "event": "push", "repository": { "id": 1 }, "head_repository": { "id": 1 }, "status": "queued" }).to_string()) }
+    if ["/actions/runs/3", "/actions/runs/4", "/actions/runs/5"].iter().any(|r| url.contains(r)) && method == "GET" { return (200, "application/json", json!({ "event": "push", "repository": { "id": 1 }, "head_repository": { "id": 1 }, "status": "queued" }).to_string()) }
     if url.contains("/actions/jobs/") && method == "GET" { return (200, "application/json", json!({ "status": "queued", "labels": ["superci"] }).to_string()) }
     if url.ends_with("/launch") {
         let function = serde_json::from_str::<Value>(body).ok().is_some_and(|b| b["function"] == true);
@@ -494,10 +495,11 @@ macro_rules! world {
                 let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &Never, config: &config, cache: &cache, containers: None };
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let address = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-                let home = std::env::temp_dir().join(format!("superci-compat-home-{}-{}", std::process::id(), args.join("-")));
+                static HOMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let home = std::env::temp_dir().join(format!("superci-compat-home-{}-{}-{:?}-{}", std::process::id(), module_path!().rsplit("::").next().unwrap_or_default(), std::thread::current().id(), HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).replace(['(', ')'], ""));
                 let _ = std::fs::remove_dir_all(&home);
                 std::fs::create_dir_all(&home).unwrap();
-                let mut child = std::process::Command::new(program).args(args).env("SUPERCI_PLANE", &address).env("SUPERCI_KEY", KEY).env("SUPERCI_HOME", &home).env("HOME", &home).env("NO_COLOR", "1").env("TZ", "UTC")
+                let mut child = std::process::Command::new(program).current_dir(&home).args(args).env("SUPERCI_PLANE", &address).env("SUPERCI_KEY", KEY).env("SUPERCI_HOME", &home).env("HOME", &home).env("NO_COLOR", "1").env("TZ", "UTC")
                     .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
                 let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
                 let (o, e) = (std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s }), std::thread::spawn(move || { let mut s = String::new(); let _ = err.read_to_string(&mut s); s }));
@@ -1057,7 +1059,9 @@ fn the_released_modal_programs_are_the_released_ones() {
 }
 
 /// The commands a key that reads may run (a coding agent's, a script's), each as text and as JSON.
-const READS: &[&str] = &["status", "jobs list", "jobs retrieve {job}", "runs list", "runs retrieve {run}", "usage retrieve", "runners list", "queues list", "accounts list", "caches list"];
+const READS: &[&str] = &["status", "jobs list", "jobs list --limit=2", "jobs list --limit=2 --after={job}", "jobs list --filter=status:passed", "jobs list --filter=repo:acme/app", "jobs retrieve {job}",
+    "runs list", "runs list --limit=1", "runs list --limit=1 --after={run}", "runs list --filter=status:passed", "runs retrieve {run}", "usage retrieve", "usage retrieve --period=month", "runners list", "queues list", "queues retrieve standard", "labels list", "name retrieve",
+    "machine retrieve", "limits retrieve", "accounts list", "caches list", "caches retrieve", "connections list"];
 
 /// The programs: the last release's CLI (`SUPERCI_RELEASED_CLI`, fetched by scripts/released-cli.sh) and this one's
 /// (`SUPERCI_THIS_CLI`, else target/debug/superci where built). Without them this says so and passes, unless
@@ -1079,11 +1083,33 @@ fn programs() -> Option<(String, String)> {
 fn each_cli_reads_each_control_plane_as_its_own() {
     let Some((old_cli, new_cli)) = programs() else { return };
     let intended = intended();
+    // (Each scenario on a thread of its own, eight at once: each is a few hundred programs run.)
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let count = scenarios().len();
+    let found: Vec<(Vec<String>, std::collections::BTreeSet<String>, usize)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|t| { let (intended, old_cli, new_cli) = (&intended, &old_cli, &new_cli); scope.spawn(move || {
+            let (mut problems, mut used, mut read) = (vec![], std::collections::BTreeSet::new(), 0);
+            for s in scenarios().into_iter().enumerate().filter(|(i, _)| i % threads == t).map(|(_, s)| s) {
+                read_by_each(&s, old_cli, new_cli, intended, &mut problems, &mut used);
+                read += 1;
+            }
+            (problems, used, read)
+        }) }).collect();
+        handles.into_iter().map(|h| h.join().expect("a scenario's reads")).collect()
+    });
+    assert_eq!(found.iter().map(|f| f.2).sum::<usize>(), count, "every scenario read");
     let (mut problems, mut used) = (vec![], std::collections::BTreeSet::new());
-    for s in scenarios().into_iter().filter(|s| ["order", "computers", "settings written", "time aws", "gitlab", "route", "events", "taken out"].contains(&s.name)) {
-        scene(&s);
-        let all = steps(&s);
-        let (w, n) = (was::run(&s.settings, first_store(&s), &all), now::run(&s.settings, first_store(&s), &all));
+    for (p, u, _) in found { problems.extend(p); used.extend(u) }
+    for k in intended.keys().filter(|k| k.starts_with("cli reads · ") && !used.contains(*k)) { problems.push(format!("{k}: listed in intended.json, but nothing differs so")) }
+    assert!(problems.is_empty(), "{} differences in what a CLI prints of the other version's control plane that intended.json does not say are meant:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// A scenario run by both control planes, each read by both CLIs (see `each_cli_reads_each_control_plane_as_its_own`).
+fn read_by_each(s: &Scenario, old_cli: &str, new_cli: &str, intended: &BTreeMap<String, Value>, problems: &mut Vec<String>, used: &mut std::collections::BTreeSet<String>) {
+    {
+        scene(s);
+        let all = steps(s);
+        let (w, n) = (was::run(&s.settings, first_store(s), &all), now::run(&s.settings, first_store(s), &all));
         // (A job it kept, and its run, to read by id.)
         // (GitLab's are by their own ids: `jobs retrieve` reads GitHub's.)
         let kept = w.store.iter().find(|(k, _)| k.strip_prefix("job:").is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()))).and_then(|(_, v)| serde_json::from_str::<Value>(v).ok());
@@ -1093,10 +1119,9 @@ fn each_cli_reads_each_control_plane_as_its_own() {
             for json in [false, true] {
                 let mut args: Vec<&str> = command.split(' ').collect();
                 if json { args.push("--json") }
-                for (which, cli, own, other) in [("the last release's CLI on this control plane", &old_cli, was::serve(&s.settings, w.store.clone(), w.at, &old_cli, &args), now::serve(&s.settings, n.store.clone(), n.at, &old_cli, &args)),
-                    ("this CLI on the last release's control plane", &new_cli, now::serve(&s.settings, n.store.clone(), n.at, &new_cli, &args), was::serve(&s.settings, w.store.clone(), w.at, &new_cli, &args))] {
-                    let _ = cli;
-                    assert!(own.1 == 0 || command.starts_with("hosts"), "{}: {which}: {} fails on its own control plane: {}", s.name, args.join(" "), own.0);
+                for (which, own, other) in [("the last release's CLI on this control plane", was::serve(&s.settings, w.store.clone(), w.at, old_cli, &args), now::serve(&s.settings, n.store.clone(), n.at, old_cli, &args)),
+                    ("this CLI on the last release's control plane", now::serve(&s.settings, n.store.clone(), n.at, new_cli, &args), was::serve(&s.settings, w.store.clone(), w.at, new_cli, &args))] {
+                    if own.1 != 0 { problems.push(format!("{}: {which}: {} fails on its own control plane: {}", s.name, args.join(" "), own.0)); continue }
                     let key = format!("cli reads · {} · {which} · {}", s.name, args.join(" "));
                     if own.1 != other.1 { problems.push(format!("{key}: exits {} where it exits {} on its own\n{}", other.1, own.1, other.0.lines().take(6).collect::<Vec<_>>().join("\n"))) }
                     let parsed = |t: &str| serde_json::from_str::<Value>(t.trim()).ok().filter(|_| json);
@@ -1109,17 +1134,42 @@ fn each_cli_reads_each_control_plane_as_its_own() {
                     }
                     let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
                     match (parsed(&own.0), parsed(&other.0)) {
-                        (Some(x), Some(y)) => { leaves(&key, &steady(&x), &mut a); leaves(&key, &steady(&y), &mut b) }
-                        _ => { a.insert(key.clone(), Value::String(steady_text(&own.0))); b.insert(key.clone(), Value::String(steady_text(&other.0))); }
+                        (Some(x), Some(y)) => { leaves(&key, &said_steady(&steady(&x)), &mut a); leaves(&key, &said_steady(&steady(&y)), &mut b) }
+                        _ => { a.insert(key.clone(), Value::String(money_out(&steady_text(&own.0)))); b.insert(key.clone(), Value::String(money_out(&steady_text(&other.0)))); }
                     }
                     // (Its own first: in JSON a value only the other has is no difference.)
-                    problems.extend(unlisted(&a, &b, &intended, &mut used).into_iter().map(|p| if p.len() > 1500 { format!("{}…", &p[..1500]) } else { p }));
+                    problems.extend(unlisted(&a, &b, intended, used).into_iter().map(|p| if p.len() > 1500 { format!("{}…", p.chars().take(1500).collect::<String>()) } else { p }));
                 }
             }
         }
     }
-    for k in intended.keys().filter(|k| k.starts_with("cli reads · ") && !used.contains(*k)) { problems.push(format!("{k}: listed in intended.json, but nothing differs so")) }
-    assert!(problems.is_empty(), "{} differences in what a CLI prints of the other version's control plane that intended.json does not say are meant:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// A CLI's text with its sums of money said as `$<money>` (prices and estimates may be fixed freely; see `steady`).
+fn money_out(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..=i]);
+        let after = &rest[i + 1..];
+        let n = after.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(after.len());
+        let n = if after[..n].ends_with(['.', ',']) { n - 1 } else { n };
+        if n > 0 { out.push_str("<money>") }
+        rest = &after[n..];
+    }
+    // (What the code host's own runners would have cost is an estimate: whether it saved, and how much, with it.)
+    let out = out + rest;
+    out.split(" ($<money> saved, ").enumerate().map(|(i, p)| if i == 0 { p.to_string() } else { p.split_once(" less)").map_or(p.to_string(), |(_, r)| r.to_string()) }).collect()
+}
+
+/// What a CLI printed as JSON, steady: a run still going is as long as the CLI's own clock says when it asks, so its
+/// length is said to the minute (as its text says it).
+fn said_steady(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), match v { Value::Number(n) if k == "duration_ms" => json!(n.as_u64().map(|ms| ms / 60_000 * 60_000)), v => said_steady(v) })).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(said_steady).collect()),
+        v => v.clone(),
+    }
 }
 
 /// What a CLI prints of a scenario's control plane (`SCENARIO`, `CLI`, `ARGS`), for a person to read.

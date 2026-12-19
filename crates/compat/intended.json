@@ -1,4 +1,10 @@
 {
+  "cli reads · * · the last release's CLI on this control plane · runners list": {
+    "was": "*",
+    "now": "*",
+    "why": "GitHub's free allowance said as its plan's included usage (it is billed in dollars now), where it said included minutes (see plane · *label_rows…free): the one line of `superci runners list` that says it.",
+    "users": "none: shown, read by nothing"
+  },
   "cli reads · *label_rows.owners[*].vendors[*].free": {
     "was": "the plan's included minutes",
     "now": "the plan's included usage",
@@ -10,18 +16,6 @@
     "now": "*",
     "why": "The order saved as it was shown, once (see plane · *settings_version): the settings' version is one more.",
     "users": "migration: on update each CI's saved order becomes the order the dashboard and CLI showed it; no job goes elsewhere"
-  },
-  "cli reads · gitlab · the last release's CLI on this control plane · usage retrieve": {
-    "was": "*",
-    "now": "*",
-    "why": "GitLab's compute minutes counted as GitLab counts them (seconds, no rounding up per job; 0.26.0's changelog): what its own runners would have cost is an estimate, and lower for short jobs.",
-    "users": "none: an estimate, which may be fixed freely"
-  },
-  "cli reads · route · the last release's CLI on this control plane · runners list": {
-    "was": "*",
-    "now": "*",
-    "why": "GitHub's free allowance said as its plan's included usage (it is billed in dollars now), where it said included minutes (see plane · *label_rows…free): the one line of `superci runners list` that says it.",
-    "users": "none: shown, read by nothing"
   },
   "cli reads · taken out · the last release's CLI on this control plane · *": {
     "was": "*",
