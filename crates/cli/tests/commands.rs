@@ -2934,6 +2934,10 @@ fn status_says_when_the_runner_group_refuses_an_allowed_public_repository() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let said = String::from_utf8_lossy(&superci(&home, &["status"]).stdout).into_owned();
     assert!(said.contains("Public jobs   would wait: acme's runner group does not allow public repositories (acme/app); allow them at https://github.com/organizations/acme/settings/actions/runner-groups/1"), "{said}");
+    // Taken off by its name whatever its case (as GitHub takes it, and as it is added once): it said so and kept it.
+    assert!(superci(&home, &["public_repos", "delete", "Acme/App"]).status.success());
+    let (_, v) = json(&home, &["public_repos", "list"]);
+    assert_eq!(v["public_repos"], serde_json::json!([]), "{v}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

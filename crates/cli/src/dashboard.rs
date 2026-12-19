@@ -4403,7 +4403,8 @@ impl Dashboard {
                         if !ok { return Ok(message(400, "A repository is owner/name or owner/*", "")) }
                         if !routing.public_repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) { routing.public_repos.push(repo) }
                     }
-                    "public_remove" => { let repo = field("repo"); routing.public_repos.retain(|r| *r != repo) }
+                    // (By its name as GitHub takes it, whatever its case: as one is added once.)
+                    "public_remove" => { let repo = field("repo"); routing.public_repos.retain(|r| !r.eq_ignore_ascii_case(repo.trim())) }
                     // An image of the control plane's own, by the name a label gives it (`image=NAME`), or none by it.
                     // An update changes one there is, in this one write of the routing: a job that names it never
                     // meets a moment with no image by that name. What it does not say (its address, its Modal
