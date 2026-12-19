@@ -11510,9 +11510,9 @@ mod runs_in_browser {
         let (mut child, link) = dashboard(&home);
         // The run's page: each job, and how it went.
         b.goto(&format!("{link}&p=runs"));
-        b.wait(&shows(".github/workflows/ci.yml"));
+        b.wait(&shows("ci.yml"));
         // (Its row opens in place; its page from there.)
-        b.click("main summary.rec-row", ".github/workflows/ci.yml");
+        b.click("main summary.rec-row", "ci.yml");
         b.click("main details.rec[open] a", "Open run");
         b.wait("location.search.includes('p=run&') && !document.querySelector('main details.rec')");
         b.wait(&format!("{} && {} && {}", shows("build / compile"), shows("test (2)"), shows("report")));
@@ -15827,7 +15827,7 @@ mod dashboard_suite_in_browser {
         has("jobs", &["Est. cost", "tests", "Open job"]);
         // A run, and its page by the link the list gives.
         let (_, runs) = part(&link, "/?p=runs&fragment=1");
-        assert!(words(&runs).contains(".github/workflows/ci.yml local/checkout 1"), "{}", words(&runs));
+        assert!(words(&runs).contains("ci.yml local/checkout 1"), "{}", words(&runs));
         let run_link = runs.split("href=\"").filter_map(|h| h.split('"').next()).find(|h| h.starts_with("/?p=run&")).expect("a run's link").replace("&amp;", "&");
         has(run_link.trim_start_matches("/?p="), &["Run from a computer: it has no page at GitHub.", "Passed", "tests"]);
         let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Execution Passed", "Its start", "Job log", "Raw log"]);
@@ -15835,7 +15835,7 @@ mod dashboard_suite_in_browser {
         has("routing", &["Edit runners", "Jobs at once", "Monthly spend"]);
         has("providers", &["Providers", "Connect provider", "AWS", "Modal", "Cloudflare"]);
         // (Its workflows; the default machine under Settings.)
-        has("workflows", &["Workflows", "Set up workflow", ".github/workflows/ci.yml"]);
+        has("workflows", &["Workflows", "Set up workflow", "ci.yml local/checkout"]);
         has("settings", &["Default machine"]);
         has("repos", &["Repositories", "GitHub", "Create its App"]);
         has("gitlab", &["GitLab is not connected"]);

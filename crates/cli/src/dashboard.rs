@@ -535,11 +535,18 @@ pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
     r
 }
 
+/// A workflow as a list says it: its name (a run from a computer keeps it beside its file's path), else its file's
+/// name alone (`rows.yml`: its path's start is the same for all, and on a narrow screen would be all that shows).
+fn workflow_said(v: &serde_json::Value) -> Option<String> {
+    let w = v["workflow_name"].as_str().filter(|w| !w.is_empty()).or_else(|| v["workflow"].as_str().filter(|w| !w.is_empty()))?;
+    Some(if w.starts_with(".github/") || w.starts_with(".gitlab") { w.rsplit('/').next().unwrap_or(w).to_string() } else { w.to_string() })
+}
+
 /// A job's name for people and the line under it, from its record: "four" with "superci-bench · sizes".
 pub fn job_title(r: &serde_json::Value) -> (String, String) {
     let repo = r["repo"].as_str().unwrap_or_default();
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
-    match (r["job"].as_str(), r["workflow"].as_str()) {
+    match (r["job"].as_str(), workflow_said(r)) {
         (None, _) => (short, repo.split('/').next().unwrap_or_default().to_string()),
         (Some(name), Some(w)) => (name.to_string(), format!("{short} · {w}")),
         (Some(name), None) => (name.to_string(), short),
@@ -820,7 +827,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let (kind, word) = job_ended(j);
         let name = j["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| job_names(j).0);
         let repo = j["repo"].as_str().unwrap_or_default();
-        let workflow = j["workflow"].as_str().filter(|w| !w.is_empty()).unwrap_or(repo.rsplit('/').next().unwrap_or(repo));
+        let workflow = workflow_said(j).unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo).to_string());
         let host = if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
         let (cloud, prov) = runs_view::ran_on(j);
         // (Its machine, on hover.)
@@ -837,7 +844,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
                 .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&said)))).unwrap_or_default() };
         let find = esc(&format!("{} {} {} {}", j["name"].as_str().unwrap_or_default(), j["workflow"].as_str().unwrap_or_default(), j["repo"].as_str().unwrap_or_default(), j["queue"].as_str().unwrap_or_default()).to_lowercase());
         format!(r#"<a class="jl-row" href="{}" data-find="{find}" title="{word}"><span class="jl-job">{}<span><strong>{}</strong>{why}</span></span><span class="jl-wf"><strong>{}</strong><small>{host}{}</small></span><span class="jl-prov">{provider}</span><span class="jl-q">{}</span><span class="fig">{wait}</span><span class="fig">{run}</span><span class="fig">{cost}</span><span class="fig faint">{}</span><span class="j-open"><span class="open-job">Open job{}</span></span></a>"#,
-            esc(&job_page_link(j)), runs_view::state_icon(kind), esc(&name), esc(workflow), esc(repo), esc(j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or("—")), ago(at), icon("ArrowRight", false))
+            esc(&job_page_link(j)), runs_view::state_icon(kind), esc(&name), esc(&workflow), esc(repo), esc(j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or("—")), ago(at), icon("ArrowRight", false))
     }).collect::<String>();
     format!(r#"<div class="jl"><div class="jl-row jl-head"><span>Job</span><span>Workflow</span><span>Provider</span><span class="jl-q">Queue</span><span class="fig">Wait</span><span class="fig">Run</span><span class="fig">Est. cost</span><span class="fig">Queued</span><span class="j-open"></span></div>{rows}</div>"#)
 }
@@ -868,7 +875,7 @@ pub fn run_names(r: &serde_json::Value) -> (String, String) {
     let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(" · attempt {a}")).unwrap_or_default();
     // (A GitLab job keeps its stage where a GitHub job keeps its workflow: a pipeline goes by its number.)
     if r["code_host"] == "gitlab" { return (format!("Pipeline {}", r["id"].as_u64().unwrap_or_default()), format!("{short}{again}")) }
-    match r["workflow"].as_str().filter(|w| !w.is_empty()) { Some(w) => (w.to_string(), format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
+    match workflow_said(r) { Some(w) => (w, format!("{short}{again}")), None => (short, format!("{}{again}", repo.split('/').next().unwrap_or_default())) }
 }
 
 /// How a run stands, as its row and its page say it: the dot's kind and the word.
@@ -882,7 +889,7 @@ fn job_names(j: &serde_json::Value) -> (String, String) {
     let repo = j["repo"].as_str().unwrap_or_default();
     let short = repo.rsplit('/').next().unwrap_or(repo).to_string();
     let name = j["name"].as_str().unwrap_or_default();
-    let workflow = j["workflow"].as_str().unwrap_or_default();
+    let workflow = workflow_said(j).unwrap_or_default();
     if name.is_empty() { return (short, repo.split('/').next().unwrap_or_default().to_string()) }
     (name.to_string(), if workflow.is_empty() { short } else { format!("{short} · {workflow}") })
 }
@@ -12483,6 +12490,12 @@ mod tests {
         let said = plain(&day);
         assert!(said.contains("Est. spend $0.40") && said.contains("Machine time 30.0 min") && said.contains("Median wait 4s") && said.contains("Jobs 100"), "{said}");
         assert!(day.contains("per hour") && day.contains(r#"data-only="hm""#) && day.contains(">Now<") && day.contains("$0.60 below GitHub") && day.contains(r#"<i style="height:0.0%">"#), "{day}");
+        // (Its six times the same number of hours apart, the last now: 4 each, never 4 then 5.)
+        let axis = day.split(r#"<div class="uc-axis">"#).nth(1).and_then(|a| a.split("</div>").next()).unwrap_or_default();
+        let lefts: Vec<f64> = axis.split("left:").skip(1).filter_map(|t| t.split('%').next()?.parse().ok()).collect();
+        assert!(lefts.len() == 6 && lefts.windows(2).all(|w| ((w[1] - w[0]) - 4.0 / 24.0 * 100.0).abs() < 0.01) && axis.ends_with("Now</span>"), "{lefts:?} {axis}");
+        let week = usage_view::usage_page(&v, "week", "provider");
+        assert_eq!(week.split(r#"<div class="uc-axis">"#).nth(1).and_then(|a| a.split("</div>").next()).unwrap_or_default().matches("left:").count(), 6, "{week}");
         // By provider: each by its name, your computers as one, a job with no machine as that; none from before the period.
         for name in ["AWS spot", "AWS on-demand", "Cloudflare", "Modal", "Your computers", "No machine"] { assert!(said.contains(name), "{name}: {said}") }
         assert!(!said.contains("an old one") && said.contains("rows from the latest 16 of 100 jobs"), "{said}");
@@ -14898,6 +14911,21 @@ mod rest_tests {
         *lock(&MOVE_TO) = "nope".into();
         assert!(plain(&d.move_page(&views)).contains("Nothing to move to"));
         *lock(&MOVE_TO) = String::new();
+    }
+
+    #[test]
+    fn a_list_names_a_workflow_by_its_name_else_its_files_name() {
+        use serde_json::json;
+        // A run from a computer keeps its workflow's name beside its path; one with no name goes by its file's name
+        // (its path's start is all a narrow list showed); GitHub's are names already.
+        let local = json!({ "repo": "local/rows-check", "workflow": ".github/workflows/rows.yml", "workflow_name": "Rows" });
+        let unnamed = json!({ "repo": "local/rows-check", "workflow": ".github/workflows/rows.yml" });
+        assert_eq!((workflow_said(&local), workflow_said(&unnamed), workflow_said(&json!({ "workflow": "CI" })), workflow_said(&json!({ "workflow": "" }))),
+            (Some("Rows".into()), Some("rows.yml".into()), Some("CI".into()), None));
+        assert_eq!((run_names(&local).0, run_names(&unnamed).0), ("Rows".to_string(), "rows.yml".to_string()));
+        assert_eq!(job_title(&json!({ "repo": "acme/app", "job": "tests", "workflow": ".gitlab-ci.yml" })).1, "app · .gitlab-ci.yml");
+        let runs = superci_core::records::runs(&[json!({ "job_id": 1, "run_id": 7, "repo": "local/rows-check", "name": "tests", "workflow": ".github/workflows/rows.yml", "workflow_name": "Rows", "at_ms": 1, "provider": "local" })], 0);
+        assert_eq!(runs[0]["workflow_name"], "Rows");
     }
 
     /// The changelog's dates in words (one not a date as it is), and its page with no control plane: no head.

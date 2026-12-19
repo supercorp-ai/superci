@@ -68,9 +68,11 @@ fn chart(u: &serde_json::Value, period: &str, title: &str, usd_of: &dyn Fn(&serd
         let at = since + step * i as u64;
         format!(r#"<span class="uc-bar" data-ms="{at}" data-usd="{}"><i style="height:{:.1}%"></i></span>"#, esc(&usd(usd_of(s))), if usd_of(s) > 0.0 { h.max(2.0) } else { 0.0 })
     }).collect();
-    // (Six times under it, evenly; the last says now.)
-    let ticks: String = (0..6).map(|k| {
-        let i = k * (n - 1) / 5;
+    // (Six times under it, the same number of steps apart, counted back from the last, which says now: never 4 hours,
+    // then 5. Fewer steps than that: each.)
+    let gap = ((n - 1) / 5).max(1);
+    let ticks: String = (0..n.min(6)).rev().map(|k| {
+        let i = n - 1 - k * gap;
         let said = if i == n - 1 { "Now".to_string() } else { when(since + step * i as u64, period) };
         format!(r#"<span style="left:{:.2}%">{said}</span>"#, (i as f64 + 0.5) / n as f64 * 100.0)
     }).collect();
