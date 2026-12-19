@@ -7701,7 +7701,9 @@ fn label_offer(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str, h
     let id = format!("route-{}", q.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>());
     let yaml = route_text(&v.label(), job_label);
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-    format!(r#"<span class="q-label"><code>route job · {label}</code><button type="button" class="q-copy" onclick="document.getElementById('{id}').showModal()">Show</button></span>{how}<span class="q-how">{names} {take} its jobs only through a route job.</span><dialog class="dlg" id="{id}" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Route job for {queue}</strong><small>{names} {take} its jobs only through it: it lists each job with its label, and each job's <code>runs-on</code> reads where it goes</small></span>{close}</div><pre class="snippet labels">{snippet}</pre><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Close</button><button type="button" class="button primary sm" data-copy="{data}" {click}>Copy</button></div></div></dialog>"#,
+    // (A step of its own, said as one: what to do, why, and the button that shows it to copy.)
+    let file = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8L14 3.5Z"/><path d="M14 3.5V8h4.5M10 12.5l-2 2 2 2M14 12.5l2 2-2 2"/></svg>"#;
+    format!(r#"{how}<div class="q-route"><span class="q-route-icon">{file}</span><span class="q-route-main"><strong>Add a route job to your workflows</strong><small>{names} {take} this queue's jobs only when a workflow has one.</small></span><button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">Get the route job</button></div><dialog class="dlg" id="{id}" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Route job for {queue}</strong><small>Paste it into each workflow whose jobs should run here: a line per job in <code>jobs</code>, with <code>{label}</code>, and each job's <code>runs-on</code> read from it.</small></span>{close}</div><pre class="snippet labels">{snippet}</pre><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Close</button><button type="button" class="button primary sm" data-copy="{data}" {click}>Copy</button></div></div></dialog>"#,
         label = esc(job_label), queue = esc(&q.name), snippet = esc(&yaml), data = esc(&yaml), click = copy("b.dataset.copy"))
 }
 
@@ -13398,13 +13400,14 @@ mod rest_tests {
         let (queues, _) = view_queues(&v);
         let q = |n: &str| queues.iter().find(|q| q.name == n).unwrap().clone();
         let standard = label_offer(&v, &q("standard"), "acmeci", "");
-        assert!(plain(&standard).starts_with("route job · acmeciShowBlacksmith and GitHub take its jobs only through a route job.Route job for standard"), "{standard}");
-        assert!(standard.contains(r#"id="route-standard""#) && standard.contains("document.getElementById('route-standard').showModal()") && !standard.contains("runs-on: acmeci<"), "{standard}");
+        assert!(plain(&standard).starts_with("Add a route job to your workflowsBlacksmith and GitHub take this queue's jobs only when a workflow has one.Get the route jobRoute job for standard"), "{standard}");
+        assert!(standard.contains(r#"<div class="q-route">"#) && standard.contains(r#"id="route-standard""#) && standard.contains(r#"class="button primary sm" onclick="document.getElementById('route-standard').showModal()">Get the route job"#) && !standard.contains("runs-on: acmeci<"), "{standard}");
+        assert!(plain(&standard).contains("Paste it into each workflow whose jobs should run here: a line per job in jobs, with acmeci, and each job's runs-on read from it."), "{standard}");
         assert!(standard.contains("build: acmeci\n        test: acmeci/cpu=8") && standard.contains("      label: acmeci\n") && standard.contains(superci_core::route::USES) && standard.contains(r#"<a href="/?p=provider&id=blacksmith">Blacksmith</a>"#), "{standard}");
         // (What the dialog shows is what its button copies.)
         assert!(standard.contains(&format!(r#"<pre class="snippet labels">{}</pre>"#, esc(&route_text("acmeci", "acmeci")))) && standard.contains(&format!(r#"data-copy="{}""#, esc(&route_text("acmeci", "acmeci")))), "{standard}");
         let vendor = label_offer(&v, &q("vendor"), "acmeci/queue=vendor", "");
-        assert!(plain(&vendor).contains("Blacksmith takes its jobs only") && vendor.contains("build: acmeci/queue=vendor\n"), "{vendor}");
+        assert!(plain(&vendor).contains("Blacksmith takes this queue's jobs only when a workflow has one.") && vendor.contains("build: acmeci/queue=vendor\n"), "{vendor}");
         let own = label_offer(&v, &q("own"), "acmeci/queue=own", "");
         assert!(plain(&own).starts_with("runs-on: acmeci/queue=ownCopy") && !own.contains("route job"), "{own}");
         // (On Routing's cards and the queue's page, each with its own label; runs-on only for the queue without any.)
