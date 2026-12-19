@@ -6048,6 +6048,144 @@ fn a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done() {
 }
 
 #[test]
+fn a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it() {
+    // A machine is up and idle a minute and a half on, and the job it was started for has begun on another runner
+    // (GitHub gives a waiting job to any idle runner with its label). The sweep finds its job waits no more and
+    // ends the machine, unless its runner is busy. GitHub may give this idle runner another waiting job at any
+    // moment, also after the sweep asked whether it was busy: at each step of that sweep in turn, it does. Whatever
+    // the step, a machine GitHub has given a job is never ended under it; one it has not is ended, its runner
+    // taken back from GitHub first (after which GitHub gives it nothing).
+    let the_app = app();
+    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
+    let runner = format!("superci-{PLANE_ID}-7");
+    while at <= steps.min(400) {
+        let (took, withdrawn, ended) = (std::cell::Cell::new(false), std::cell::Cell::new(false), std::cell::Cell::new(0));
+        let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+            let json = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+            if body.contains("Action=TerminateInstances") { ended.set(ended.get() + 1); return Some(Response::new(200, "text/xml", "<TerminateInstancesResponse/>".to_string())) }
+            // Its own job runs on another runner.
+            if r.url == "https://api.github.com/repos/acme/app/actions/jobs/7" { return json(serde_json::json!({ "status": "in_progress", "runner_name": "someone-elses" })) }
+            if r.url.contains("/actions/runners/") && r.method == "DELETE" {
+                if took.get() { return Some(Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string())) }
+                withdrawn.set(true);
+                return Some(Response::new(204, "application/json", String::new()))
+            }
+            if r.url.contains("/actions/runners/") && r.method == "GET" { return json(serde_json::json!({ "id": 5, "status": "online", "busy": took.get() })) }
+            None
+        });
+        let (store, gate, wakes) = (Mem::default(), Gate::default(), Wakes::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(the_app.clone());
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        let (stepped_store, stepped_http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+        let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+        clock.0.set(clock.0.get() + 140_000);
+        (gate.n.set(0), gate.at.set(if at == 0 { usize::MAX } else { at }), gate.hit.set(false));
+        let sweep = async { plane.alarm().await.unwrap(); gate.hit.set(true) };
+        let taking = async {
+            if at == 0 { return }
+            Until(&gate.hit).await;
+            // (A runner taken back from GitHub is given nothing more.)
+            if withdrawn.get() { return }
+            took.set(true);
+            plane.handle(job_event("in_progress", 9, "acme/app", Some(&runner))).await;
+        };
+        block_on(futures::future::join(sweep, taking));
+        if at == 0 {
+            steps = gate.n.get();
+            // (Swept: that its job began elsewhere was never told here.)
+            assert_eq!((job(&store, 7)["state"].as_str(), ended.get(), withdrawn.get()), (Some("swept"), 1, true), "given nothing, it is ended");
+            at = 1;
+            continue
+        }
+        gate.at.set(usize::MAX);
+        for ms in [1_000, 61_000] { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); }
+        let j = job(&store, 7);
+        if took.get() {
+            assert_eq!((j["state"].as_str(), j["seen_in_progress"].as_bool(), ended.get()), (Some("running"), Some(true), 0), "given job 9 at step {at} of {steps}: {j}");
+        } else {
+            assert_eq!(ended.get(), 1, "given nothing (taken back first) at step {at} of {steps}: {j}");
+        }
+        at += 1;
+    }
+}
+
+/// The plane as jobs 7 and 8 left it: both queued and each given a machine (i-1 with runner 7, i-2 with runner 8);
+/// job 8 began on runner 7, so runner 8 was for job 7; and job 7 was cancelled then, so runner 8 is idle, its machine
+/// for a job that waits no more. GitHub answers as such: job 7 cancelled, job 8 on runner 7, job 9 on runner 8.
+fn an_idle_runner<'a>(started: &'a RefCell<Vec<String>>, ended: &'a RefCell<Vec<String>>) -> impl Fn(&Request, &str) -> Option<Response> + 'a {
+    move |r: &Request, body: &str| {
+        let json = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        if body.contains("Action=RunInstances") {
+            let id = format!("i-{}", started.borrow().len() + 1);
+            started.borrow_mut().push(id.clone());
+            return Some(Response::new(200, "text/xml", format!("<RunInstancesResponse><instancesSet><item><instanceId>{id}</instanceId><placement><availabilityZone>us-east-1b</availabilityZone></placement></item></instancesSet></RunInstancesResponse>")))
+        }
+        if body.contains("Action=TerminateInstances") {
+            ended.borrow_mut().extend(url::form_urlencoded::parse(body.as_bytes()).filter(|(k, _)| k.starts_with("InstanceId")).map(|(_, v)| v.into_owned()));
+            return Some(Response::new(200, "text/xml", "<TerminateInstancesResponse/>".to_string()))
+        }
+        let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
+        match r.url.as_str() {
+            "https://api.github.com/repos/acme/app/actions/jobs/7" => return json(serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": null })),
+            "https://api.github.com/repos/acme/app/actions/jobs/8" => return json(serde_json::json!({ "status": "in_progress", "runner_name": on(7) })),
+            "https://api.github.com/repos/acme/app/actions/jobs/9" => return json(serde_json::json!({ "status": "in_progress", "runner_name": on(8) })),
+            _ => {}
+        }
+        // Runners 5 and 101 run jobs 8 and 9; the third, 102, is idle.
+        if r.url.contains("/actions/runners/") && r.method == "DELETE" { return Some(if r.url.ends_with("/102") { Response::new(204, "application/json", String::new()) } else { Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string()) }) }
+        if r.url.contains("/actions/runners/") && r.method == "GET" { return json(serde_json::json!({ "status": "online", "busy": !r.url.ends_with("/102") })) }
+        None
+    }
+}
+
+#[test]
+fn a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep() {
+    // GitHub gives a queued job to an idle runner with its label at once, while its own machine is being started
+    // for it, or before its queued event has even arrived (GitHub sends a job's events side by side). Either way its
+    // own machine comes up with nothing to run: it is ended at the first sweep after it had time to come up (a
+    // minute and a half on AWS), having run nothing, and the machines that run jobs are left alone.
+    for queued_first in [true, false] {
+        let (started, ended) = (RefCell::new(Vec::<String>::new()), RefCell::new(Vec::<String>::new()));
+        let clouds = With(FakeClouds::default(), an_idle_runner(&started, &ended));
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
+        block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+        block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+        block_on(plane.handle(job_event("in_progress", 8, "acme/app", Some(&on(7)))));
+        block_on(plane.handle(job_event("completed", 7, "acme/app", None)));
+        assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 8)["for_job"].as_u64()), (Some("launched"), Some(7)), "runner 8 idle, for a job that waits no more");
+        clock.0.set(clock.0.get() + 30_000);
+        if queued_first {
+            block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+            block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&on(8)))));
+        } else {
+            block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&on(8)))));
+            block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+        }
+        assert_eq!(*started.borrow(), ["i-1", "i-2", "i-3"], "queued first: {queued_first}: a machine for job 9 all the same");
+        assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 8)["ran"].as_u64()), (Some("running"), Some(9)), "queued first: {queued_first}");
+        // Not ended before it had time to come up; ended at the first sweep after.
+        clock.0.set(clock.0.get() + 60_000);
+        block_on(plane.alarm()).unwrap();
+        assert!(!ended.borrow().contains(&"i-3".to_string()), "queued first: {queued_first}");
+        clock.0.set(clock.0.get() + 60_000);
+        block_on(plane.alarm()).unwrap();
+        assert_eq!(*ended.borrow(), ["i-3"], "queued first: {queued_first}: job 9's own machine alone, the busy ones left alone");
+        let j = job(&store, 9);
+        // (Done when its beginning on runner 8 was told after its record was made; swept when it came before.)
+        assert_eq!((j["state"].as_str(), j["seen_in_progress"].as_bool(), j.get("ran")), (Some(if queued_first { "done" } else { "swept" }), Some(false), None), "queued first: {queued_first}: it ran nothing: {j}");
+    }
+}
+
+#[test]
 fn a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner() {
     // GitLab's job, on an AWS machine: cancelled at every step of its start in turn. No note is passed here as for
     // GitHub's: the event ends the job's record, and the start under way, holding what it read before, finds it
@@ -11778,11 +11916,12 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_route_with_auto_ranks_each_jobs_runners_and_says_why,
         each_kind_of_row_says_its_machine_and_price,
         auto_prices_a_computers_room_only_for_a_runs_jobs_still_to_come, a_machine_whose_spot_price_is_not_said_is_priced_by_its_cpus_and_ram_on_demand,
-        jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_taken_out_stays_out
+        jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_taken_out_stays_out,
+        a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();

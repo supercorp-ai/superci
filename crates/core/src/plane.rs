@@ -3909,6 +3909,26 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
+    /// Before the sweep ends a machine that has begun nothing: its GitHub runner taken back first, which GitHub refuses
+    /// while the runner is running a job. GitHub gives a waiting job to any idle runner with its label at any moment,
+    /// also after it was asked whether this one was busy, the event that says so still on its way; once taken back,
+    /// it gives it nothing more. True: the machine may be ended (taken back, or GitHub knows the runner no more, or it
+    /// is no GitHub runner). False: GitHub refused, as the runner is running a job. An error: GitHub could not be asked.
+    async fn let_go(&self, j: &mut Job) -> Result<bool> {
+        let (Some(app), Some(runner_id)) = (self.app_of(j), j.runner_id) else { return Ok(true) };
+        if !j.provider.is_empty() { return Ok(true) }
+        let token = self.installation_token(app, j.installation_id).await?;
+        match github::delete_runner(self.http, &app.api(), &token, &Self::owner_of(app), &j.repo, runner_id).await {
+            Err(e) if e.contains(": 422 ") => Ok(false),
+            Err(e) if !e.contains(": 404 ") => Err(e),
+            _ => {
+                if let Some(name) = &j.runner { let _ = self.store.delete(&format!("runner:{name}")).await; }
+                j.runner_id = None;
+                Ok(true)
+            }
+        }
+    }
+
     /// GitLab runners past their machine's time (and ones from before each job had its own, kept per tag set): removed.
     async fn sweep_gitlab_runners(&self, now: u64) -> Result<()> {
         if self.config.gitlabs().next().is_none() { return Ok(()) }
@@ -7495,6 +7515,19 @@ impl<'a> ControlPlane<'a> {
                         }
                     }
                     if gone {
+                        // (Its runner taken back first: refused, GitHub has just given it a job, and it runs that.)
+                        match self.let_go(&mut j).await {
+                            Ok(false) => {
+                                (j.seen_in_progress, j.for_job) = (true, None);
+                                j.state = "running".into();
+                                j.started_ms.get_or_insert(now);
+                                self.keep(&key, &j).await?;
+                                active += 1;
+                                continue;
+                            }
+                            Err(_) if !late => { active += 1; continue }
+                            _ => {}
+                        }
                         self.stop_machine(&plane_url, &j).await;
                         self.withdraw_runner(&j).await;
                         // Else its machine began nothing and its job waits no more (taken elsewhere or cancelled, untold).
@@ -7555,6 +7588,15 @@ impl<'a> ControlPlane<'a> {
             let past = before((longest + 5) * 60_000, age);
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
             if !stale { active += 1; continue; }
+            // (One not past its time has its runner taken back first, as above: refused, it has just been given a job.)
+            if !past && self.let_go(&mut j).await == Ok(false) {
+                (j.seen_in_progress, j.for_job) = (true, None);
+                j.state = "running".into();
+                j.started_ms.get_or_insert(now);
+                self.keep(&key, &j).await?;
+                active += 1;
+                continue;
+            }
             self.stop_machine(&plane_url, &j).await;
             self.withdraw_runner(&j).await;
             // (Said, when it is known: a job that ran past its longest time.)
