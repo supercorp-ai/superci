@@ -14369,6 +14369,7 @@ mod rest_tests {
         let prompt = &switch_prompts(&one)[0].2;
         assert!(prompt.contains("- GitHub takes jobs only through a route job") && !prompt.contains("`label: "), "{prompt}");
         assert!(plain(&d.workflow_setup(&one, "")).contains("GitHub takes this queue's jobs only through a route job."));
+        assert!(plain(&route_why(&one)).ends_with("has GitHub among its runners, which takes jobs only through a route job"), "{}", route_why(&one));
     }
 
     /// Workflows: with several queues, how a label names another one, and that the default machine is the default
