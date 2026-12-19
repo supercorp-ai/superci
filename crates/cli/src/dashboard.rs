@@ -13375,6 +13375,12 @@ mod rest_tests {
         assert!(!plain(&d.render("overview", &[out.clone()], None)).contains("route job"));
         assert!(!plain(&d.workflows_page(Some(&out))).contains("route job") && !plain(&jobs_card(Some(&out), 10, "")).contains("route job") && !switch_prompts(&out)[0].2.contains("route job"));
         assert!(plain(&d.workflows_page(Some(&out))).contains("2Another machine"));
+        // One service, and the label `superci` (which the route answers to without being told): said for it alone.
+        let mut one = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "aws" }, { "cloud": "github" }] } }));
+        (one.github, one.aws) = (true, true);
+        let prompt = &switch_prompts(&one)[0].2;
+        assert!(prompt.contains("- GitHub takes jobs only through a route job") && !prompt.contains("`label: "), "{prompt}");
+        assert!(plain(&d.workflows_page(Some(&one))).contains("2GitHub takes jobs only through a route job"));
     }
 
     /// Workflows: with several queues, how a label names another one, and that the default machine is the default
