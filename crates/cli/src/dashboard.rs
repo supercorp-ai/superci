@@ -4314,7 +4314,8 @@ impl Dashboard {
                 let mut routing = was.clone();
                 let records = status.as_ref().map(view::records_in).unwrap_or_default();
                 // A dollar amount, or none (empty, `none`, zero).
-                let money = |name: &str| field(name).trim().parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                // (Finite and not below zero: anything else was refused just below.)
+                let money = |name: &str| field(name).trim().parse::<f64>().ok().filter(|n| *n > 0.0);
                 let usd = || money("usd");
                 // (An amount it cannot be is refused, never taken as none: that would lift a limit while saying it set one.)
                 if ["usd", "daily"].iter().any(|n| { let v = field(n); let v = v.trim(); !(v.is_empty() || v == "none" || v.parse::<f64>().is_ok_and(|x| x >= 0.0 && x.is_finite())) }) {
@@ -4607,7 +4608,7 @@ impl Dashboard {
                         if field("action") == "pool" {
                             // Its spend: free only, up to a monthly amount, or no limit (a form without the choice: the
                             // amount alone, as before).
-                            let cap = field("usd").trim().parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                            let cap = field("usd").trim().parse::<f64>().ok().filter(|n| *n > 0.0);
                             let spend = field("spend");
                             if spend == "cap" && cap.is_none() { return Ok(message(400, "How much a month?", "Up to a monthly amount needs the amount: $1 or more.")) }
                             // (Jobs at once it cannot be: refused, never taken as none, which would lift the limit.)

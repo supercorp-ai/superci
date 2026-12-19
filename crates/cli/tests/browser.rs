@@ -3781,14 +3781,17 @@ fn what_runners_and_workflows_refuse_is_said_in_the_browser_and_changes_nothing(
         let (status, _, said) = common::post(&link, "/routing", &[("action", "account"), ("cloud", "aws"), ("networks", "")]);
         assert!(status < 400 && setting("AWS_NETWORKS").as_deref() == Some("{}"), "{status} {} {:?}", common::words(&said), setting("AWS_NETWORKS"));
     }
-    // Cloudflare's location as it is already: nothing written. A limit that is no amount (not finite, below zero): none.
+    // Cloudflare's location as it is already: nothing written. A limit that is no amount (not finite, below zero), or
+    // jobs at once past 999: refused, nothing kept.
     let (status, _, _) = common::post(&link, "/routing", &[("action", "pool"), ("cloud", "cloudflare"), ("location", "weur")]);
     assert!(status < 400 && setting("CF_LOCATION").as_deref() == Some("weur"), "{:?}", setting("CF_LOCATION"));
     let (status, _, _) = common::post(&link, "/routing", &[("action", "pool"), ("cloud", "cloudflare"), ("location", "weur")]);
     assert!(status < 400 && setting("CF_LOCATION").as_deref() == Some("weur"));
     for usd in ["inf", "-5", "NaN"] {
-        let (status, _, _) = common::post(&link, "/routing", &[("action", "pool"), ("cloud", "cloudflare"), ("usd", usd), ("max", "1000")]);
-        assert!(status < 400, "{usd}");
+        let (status, _, said) = common::post(&link, "/routing", &[("action", "pool"), ("cloud", "cloudflare"), ("usd", usd)]);
+        assert!(status == 400 && said.contains("A limit is dollars"), "{usd}: {status} {}", common::words(&said));
+        let (status, _, said) = common::post(&link, "/routing", &[("action", "pool"), ("cloud", "cloudflare"), ("max", "1000")]);
+        assert!(status == 400 && said.contains("Jobs at once is from 1 to 999"), "{status} {}", common::words(&said));
         let routing: serde_json::Value = serde_json::from_str(&setting("ROUTING").unwrap_or_default()).unwrap_or_default();
         let pool = routing["order"].as_array().into_iter().flatten().find(|p| p["cloud"] == "cloudflare").cloned().unwrap_or_default();
         assert!(pool["monthly_usd"].is_null() && pool["max_jobs"].is_null(), "{usd}: {pool}");
@@ -4391,8 +4394,10 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         assert!(status == 400 && text.contains("A limit is dollars"), "{usd}: {status} {text}");
         assert_eq!(routing()["monthly_usd"], 30.0, "{usd}");
     }
-    post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", "0")]);
-    until("the limit left out", || routing().get("monthly_usd").is_none_or(|v| v.is_null()));
+    for none in ["0", "30", "none"] {
+        post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", none)]);
+        if none == "30" { until("the limit set again", || routing()["monthly_usd"] == 30.0) } else { until("the limit left out", || routing().get("monthly_usd").is_none_or(|v| v.is_null())) }
+    }
     for usd in ["-5", "inf"] {
         let (status, text) = post(&mut b, "/routing", &[("action", "account_usd"), ("account", "aws"), ("usd", usd)]);
         assert!(status == 400 && text.contains("A limit is dollars"), "{usd}: {status} {text}");
@@ -4421,6 +4426,11 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     let said = post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", "0"), ("usd", ""), ("region_0", "us-east-1"), ("region_1", ""), ("region_2", "us-east-1")]);
     assert_eq!(said.1, "redirected", "{said:?}");
     until("AWS's settings", || routing()["order"].as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws" && p["max_jobs"].is_null() && p["monthly_usd"].is_null() && p["regions"] == serde_json::json!(["us-east-1"]))));
+    // (A monthly amount of nothing: none.)
+    post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("usd", "20")]);
+    until("AWS's monthly amount", || routing()["order"].as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws" && p["monthly_usd"] == 20.0)));
+    post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("usd", "0")]);
+    until("AWS's monthly amount gone", || routing()["order"].as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws" && p["monthly_usd"].is_null())));
     for max in ["1000", "lots"] {
         let said = post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", max)]);
         assert!(said.0 == 400 && said.1.contains("Jobs at once is from 1 to 999"), "{max}: {said:?}");
