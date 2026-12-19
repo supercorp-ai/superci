@@ -800,6 +800,11 @@ fn each_command_says_what_it_needs_and_what_it_would_do_and_changes_nothing() {
     assert!(code != 0 && v["error"].as_str().unwrap_or_default().contains("No such run is kept"), "{v}");
     let (code, v) = json(&home, &["deliveries", "list"]);
     assert_eq!(code, 0, "{v}");
+    // A largest machine it cannot be: refused (it was taken as none, the standard 32, while said as set).
+    for cpu in ["--max-cpu=500", "--max-cpu=lots", "--max-cpu=0"] {
+        let (code, v) = json(&home, &["limits", "update", cpu]);
+        assert!(code != 0 && v["error"].as_str().unwrap_or_default().contains("From 1 to 192 CPUs"), "{cpu}: {code} {v}");
+    }
     assert_eq!(settings(), before, "nothing changed");
 
     // With a read key (a coding agent's, elsewhere): what looks works, what changes is refused.

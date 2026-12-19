@@ -4333,6 +4333,10 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "account_usd"), ("account", "aws"), ("usd", "40"), ("budget", "emails"), ("email", "not an address")], "That is no email address"),
         (&[("action", "max_hours"), ("max_hours", "0")], "From 1 to 120 hours"),
         (&[("action", "max_hours"), ("max_hours", "121")], "From 1 to 120 hours"),
+        (&[("action", "max_cpu"), ("max_cpu", "500")], "From 1 to 192 CPUs"),
+        (&[("action", "max_cpu"), ("max_cpu", "lots")], "From 1 to 192 CPUs"),
+        (&[("action", "monthly_usd"), ("usd", "ten")], "A limit is dollars, or empty for none"),
+        (&[("action", "monthly_usd"), ("usd", "50"), ("daily", "-5")], "A limit is dollars, or empty for none"),
         (&[("action", "public_add"), ("repo", "acme")], "A repository is owner/name or owner/*"),
         (&[("action", "public_set"), ("repo", "acme/app"), ("repo", "no slash")], "A repository is owner/name"),
         (&[("action", "cache_days"), ("days", "0")], "days"),
@@ -4378,30 +4382,49 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     // Taken off the list.
     post(&mut b, "/routing", &[("action", "carrier_remove"), ("repo", "Other/App")]);
     until("the carrier taken off", || routing()["carriers"] == serde_json::json!(["acme/app"]));
-    // Left out: a limit that is no amount, a largest machine out of range (or the standard one).
-    for usd in ["-5", "abc", "0"] {
-        post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", usd)]);
-        until("the limit left out", || routing().get("monthly_usd").is_none_or(|v| v.is_null()));
+    // A limit set, then something that is no amount, or a largest machine out of range: refused, the limit kept (taken
+    // as none, it would be lifted while said as set). Zero is none; the standard largest machine is kept as none.
+    post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", "30")]);
+    until("the limit set", || routing()["monthly_usd"] == 30.0);
+    for usd in ["-5", "abc", "inf"] {
+        let (status, text) = post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", usd)]);
+        assert!(status == 400 && text.contains("A limit is dollars"), "{usd}: {status} {text}");
+        assert_eq!(routing()["monthly_usd"], 30.0, "{usd}");
     }
-    // An account's limit that is no amount: none kept for it; a budget's address with a space in it refused.
+    post(&mut b, "/routing", &[("action", "monthly_usd"), ("usd", "0")]);
+    until("the limit left out", || routing().get("monthly_usd").is_none_or(|v| v.is_null()));
     for usd in ["-5", "inf"] {
-        post(&mut b, "/routing", &[("action", "account_usd"), ("account", "aws"), ("usd", usd)]);
-        until("the account's limit left out", || routing().get("account_usd").is_none_or(|v| v.get("aws").is_none()));
+        let (status, text) = post(&mut b, "/routing", &[("action", "account_usd"), ("account", "aws"), ("usd", usd)]);
+        assert!(status == 400 && text.contains("A limit is dollars"), "{usd}: {status} {text}");
+        assert!(routing().get("account_usd").is_none_or(|v| v.get("aws").is_none()), "{usd}");
     }
     let (status, text) = post(&mut b, "/routing", &[("action", "account_usd"), ("account", "aws"), ("usd", "40"), ("budget", "emails"), ("email", "ops @example.com")]);
     assert!(status >= 400 && text.contains("email address"), "{status} {text}");
-    for cpu in ["0", "500", "nope", "32"] {
-        post(&mut b, "/routing", &[("action", "max_cpu"), ("max_cpu", cpu)]);
-        until("no largest machine", || routing().get("max_cpu").is_none_or(|v| v.is_null()));
+    post(&mut b, "/routing", &[("action", "max_cpu"), ("max_cpu", "16")]);
+    until("a largest machine", || routing()["max_cpu"] == 16);
+    for cpu in ["0", "500", "nope"] {
+        let (status, text) = post(&mut b, "/routing", &[("action", "max_cpu"), ("max_cpu", cpu)]);
+        assert!(status == 400 && text.contains("From 1 to 192 CPUs"), "{cpu}: {status} {text}");
+        assert_eq!(routing()["max_cpu"], 16, "{cpu}");
     }
+    post(&mut b, "/routing", &[("action", "max_cpu"), ("max_cpu", "32")]);
+    until("no largest machine", || routing().get("max_cpu").is_none_or(|v| v.is_null()));
     post(&mut b, "/routing", &[("action", "max_cpu"), ("max_cpu", "16")]);
     until("the largest machine", || routing()["max_cpu"] == 16);
     // A public repository added once however often it is asked.
-    // A provider's settings: what is no number left out, a region named twice once, Cloudflare's location.
-    let said = post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", "0"), ("usd", "-1"), ("region_0", "us-east-1"), ("region_1", ""), ("region_2", "us-east-1")]);
+    // A provider's settings: a monthly amount it cannot be refused; no jobs-at-once number left out, a region named
+    // twice once, Cloudflare's location.
+    for usd in ["-1", "abc"] {
+        let said = post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("usd", usd)]);
+        assert!(said.0 == 400 && said.1.contains("A limit is dollars"), "{usd}: {said:?}");
+    }
+    let said = post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", "0"), ("usd", ""), ("region_0", "us-east-1"), ("region_1", ""), ("region_2", "us-east-1")]);
     assert_eq!(said.1, "redirected", "{said:?}");
     until("AWS's settings", || routing()["order"].as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws" && p["max_jobs"].is_null() && p["monthly_usd"].is_null() && p["regions"] == serde_json::json!(["us-east-1"]))));
-    post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", "1000"), ("usd", "abc")]);
+    for max in ["1000", "lots"] {
+        let said = post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", max)]);
+        assert!(said.0 == 400 && said.1.contains("Jobs at once is from 1 to 999"), "{max}: {said:?}");
+    }
     post(&mut b, "/routing", &[("action", "pool"), ("cloud", "aws"), ("max", "5"), ("usd", "20")]);
     until("AWS's limits", || routing()["order"].as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws" && p["max_jobs"] == 5 && p["monthly_usd"] == 20.0)));
     post(&mut b, "/routing", &[("action", "pool"), ("cloud", "cloudflare"), ("location", "weur"), ("image", "")]);

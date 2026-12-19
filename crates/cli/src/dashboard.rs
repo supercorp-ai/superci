@@ -4307,8 +4307,12 @@ impl Dashboard {
                 let mut routing = was.clone();
                 let records = status.as_ref().map(view::records_in).unwrap_or_default();
                 // A dollar amount, or none (empty, `none`, zero).
-                let money = |name: &str| field(name).parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                let money = |name: &str| field(name).trim().parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
                 let usd = || money("usd");
+                // (An amount it cannot be is refused, never taken as none: that would lift a limit while saying it set one.)
+                if ["usd", "daily"].iter().any(|n| { let v = field(n); let v = v.trim(); !(v.is_empty() || v == "none" || v.parse::<f64>().is_ok_and(|x| x >= 0.0 && x.is_finite())) }) {
+                    return Ok(message(400, "A limit is dollars, or empty for none", "Nothing has changed."))
+                }
                 let limits = ["monthly_usd", "account_usd"].contains(&field("action").as_str());
                 if limits && !status.as_ref().is_some_and(|s| s["account_limits"] == true) {
                     return Ok(message(409, "Update the control plane first", "A limit for the whole CI or for a provider needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set the limit."))
@@ -4382,7 +4386,11 @@ impl Dashboard {
                         }
                     }
                     // Limits: the largest machine a label may ask for; public repositories allowed to run here.
-                    "max_cpu" => routing.max_cpu = field("max_cpu").parse().ok().filter(|n: &u32| *n >= 1 && *n <= 192 && *n != MAX_CPU),
+                    // (One it cannot be is refused: taken as none, it would lift the limit while saying it set one.)
+                    "max_cpu" => {
+                        let Some(cpus) = field("max_cpu").trim().parse::<u32>().ok().filter(|n| (1..=192).contains(n)) else { return Ok(message(400, "From 1 to 192 CPUs", "The largest machine a label may ask for. Nothing has changed.")) };
+                        routing.max_cpu = Some(cpus).filter(|n| *n != MAX_CPU);
+                    }
                     // The longest a job may run, in hours: up to five days (what AWS's machines may live; Modal's
                     // and Cloudflare's end sooner whatever is set).
                     "max_hours" => {
@@ -4591,12 +4599,15 @@ impl Dashboard {
                         if field("action") == "pool" {
                             // Its spend: free only, up to a monthly amount, or no limit (a form without the choice: the
                             // amount alone, as before).
-                            let cap = field("usd").parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
+                            let cap = field("usd").trim().parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite());
                             let spend = field("spend");
                             if spend == "cap" && cap.is_none() { return Ok(message(400, "How much a month?", "Up to a monthly amount needs the amount: $1 or more.")) }
+                            // (Jobs at once it cannot be: refused, never taken as none, which would lift the limit.)
+                            let max = field("max");
+                            if !(["", "none"].contains(&max.trim()) || max.trim().parse::<u32>().is_ok_and(|n| n <= 999)) { return Ok(message(400, "Jobs at once is from 1 to 999", "Or empty for no limit. Nothing has changed.")) }
                             if spend == "free" && records.provider_of(&cloud) == "aws" { return Ok(message(400, "AWS gives nothing for free here", "Its machines are billed from the first minute: set a monthly amount, or no limit.")) }
                             order.iter_mut().filter(|p| p.cloud == cloud).for_each(|p| {
-                                p.max_jobs = field("max").parse().ok().filter(|n| *n > 0 && *n <= 999);
+                                p.max_jobs = max.trim().parse().ok().filter(|n| *n > 0);
                                 // (Not free only: said for a runner service, whose default it is; a cloud's is its default.)
                                 let not_free = superci_core::vendors::vendor(&cloud).map(|_| false);
                                 (p.free, p.monthly_usd) = match spend.as_str() { "free" => (Some(true), None), "cap" => (not_free, cap), "none" => (not_free, None), _ => (p.free, cap) };
