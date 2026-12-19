@@ -1109,11 +1109,11 @@ mod answers {
         // once it is no longer listed, the oldest newer one. Each kind by its own build: a release between the pinned one
         // and Ubuntu 24.04 for arm64's own build is arm64's.
         let release = |stamp: &str, ami: &str| serde_json::json!({ "tag_name": format!("linux-{stamp}"), "body": format!("### `ubuntu24-full-x64`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n") });
-        let (pinned, newer, newest) = (aws::IMAGE_RELEASE.to_string(), "20261205000000".to_string(), "29991231235959".to_string());
+        let (pinned, newer, newest) = (aws::IMAGE_RELEASE.to_string(), "20261218000000".to_string(), "29991231235959".to_string());
         let of = |list: Vec<serde_json::Value>| published_image(&listed(200, &serde_json::Value::from(list).to_string()), "ubuntu24-full-x64").unwrap().0;
         assert_eq!(of(vec![release(&newest, "ami-0000000000000000c"), release(&pinned, "ami-0000000000000000a"), release("20250101000000", "ami-0000000000000000d")]), aws::pinned_build("ubuntu24-full-x64").unwrap());
         let arm = |stamp: &str, ami: &str| serde_json::json!({ "tag_name": format!("linux-{stamp}"), "body": format!("### `ubuntu24-full-arm64`\n| Region | AMI |\n| --- | --- |\n| eu-west-1 | `{ami}` |\n") });
-        let arms = serde_json::Value::from(vec![arm("20261204135200", "ami-0000000000000000f"), arm(&pinned, "ami-0000000000000000e")]).to_string();
+        let arms = serde_json::Value::from(vec![arm("20261217142900", "ami-0000000000000000f"), arm(&pinned, "ami-0000000000000000e")]).to_string();
         assert_eq!(published_image(&listed(200, &arms), "ubuntu24-full-arm64").unwrap(), (aws::pinned_build("ubuntu24-full-arm64").unwrap().to_string(), vec![("eu-west-1".to_string(), "ami-0000000000000000f".to_string())]));
         assert_eq!(copy_name("ubuntu26-full-arm64", aws::pinned_build("ubuntu26-full-arm64").unwrap()), format!("runs-on-v2.2-ubuntu26-full-arm64-{}", aws::pinned_build("ubuntu26-full-arm64").unwrap()));
         assert_eq!(of(vec![release(&newest, "ami-0000000000000000c"), release(&newer, "ami-0000000000000000b"), release("20250101000000", "ami-0000000000000000d")]), newer);
