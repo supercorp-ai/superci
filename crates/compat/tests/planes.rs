@@ -485,6 +485,66 @@ macro_rules! world {
                 seen.at = clock.0.get();
                 seen
             }
+
+            /// This version's control plane over `store` at `at`, served over HTTP on this machine while `program` runs
+            /// (given its address and a key that reads it, as a coding agent is): what the program printed, and its exit.
+            pub fn serve(settings: &Value, store: BTreeMap<String, String>, at: u64, program: &str, args: &[&str]) -> (String, i32) {
+                use std::io::{Read, Write};
+                let (store, clouds, cache, config, clock) = (Mem(RefCell::new(store)), Clouds::default(), Cache::default(), config(settings), At(std::cell::Cell::new(at)));
+                let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &Never, config: &config, cache: &cache, containers: None };
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+                let home = std::env::temp_dir().join(format!("superci-compat-home-{}-{}", std::process::id(), args.join("-")));
+                let _ = std::fs::remove_dir_all(&home);
+                std::fs::create_dir_all(&home).unwrap();
+                let mut child = std::process::Command::new(program).args(args).env("SUPERCI_PLANE", &address).env("SUPERCI_KEY", KEY).env("SUPERCI_HOME", &home).env("HOME", &home).env("NO_COLOR", "1").env("TZ", "UTC")
+                    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+                let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+                let (o, e) = (std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s }), std::thread::spawn(move || { let mut s = String::new(); let _ = err.read_to_string(&mut s); s }));
+                listener.set_nonblocking(true).unwrap();
+                let started = std::time::Instant::now();
+                let code = loop {
+                    match listener.accept() {
+                        Ok((mut conn, _)) => {
+                            conn.set_nonblocking(false).unwrap();
+                            conn.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                            let mut raw = vec![];
+                            let mut buf = [0u8; 8192];
+                            let head_end = loop {
+                                let n = conn.read(&mut buf).unwrap_or(0);
+                                if n == 0 { break None }
+                                raw.extend_from_slice(&buf[..n]);
+                                if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") { break Some(i + 4) }
+                            };
+                            let Some(head_end) = head_end else { continue };
+                            let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+                            let mut lines = head.split("\r\n");
+                            let first: Vec<String> = lines.next().unwrap_or_default().split(' ').map(str::to_string).collect();
+                            let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))).collect();
+                            let length = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(0);
+                            let mut body = raw[head_end..].to_vec();
+                            while body.len() < length { let n = conn.read(&mut buf).unwrap_or(0); if n == 0 { break } body.extend_from_slice(&buf[..n]) }
+                            let method: &'static str = match first.first().map(String::as_str) { Some("POST") => "POST", Some("PUT") => "PUT", Some("DELETE") => "DELETE", _ => "GET" };
+                            let mut r = Request::new(method, &format!("{PLANE_URL}{}", first.get(1).cloned().unwrap_or_default()));
+                            for (k, v) in headers.iter().filter(|(k, _)| k != "host" && k != "content-length") { r = r.with_header(k, v) }
+                            let a = futures::executor::block_on(plane.handle(r.with_body(body)));
+                            let mut reply = format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n", a.status, a.body.len());
+                            for (k, v) in &a.headers { reply.push_str(&format!("{k}: {v}\r\n")) }
+                            reply.push_str("\r\n");
+                            let _ = conn.write_all(reply.as_bytes());
+                            let _ = conn.write_all(&a.body);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if let Some(status) = child.try_wait().unwrap() { break status.code().unwrap_or(-1) }
+                            if started.elapsed() > std::time::Duration::from_secs(60) { let _ = child.kill(); break -9 }
+                            std::thread::sleep(std::time::Duration::from_millis(3));
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                };
+                let _ = std::fs::remove_dir_all(&home);
+                (format!("{}{}", o.join().unwrap(), e.join().unwrap()).replace(&address, PLANE_URL), code)
+            }
         }
     };
 }
@@ -989,6 +1049,85 @@ fn the_released_modal_programs_are_the_released_ones() {
         let kept = std::fs::read(format!("{}/released/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         assert!(kept == out.stdout, "crates/compat/released/{file} is not {tag}'s: scripts/released-cli.sh --programs puts it back");
     }
+}
+
+/// The commands a key that reads may run (a coding agent's, a script's), each as text and as JSON.
+const READS: &[&str] = &["status", "jobs list", "jobs retrieve {job}", "runs list", "runs retrieve {run}", "usage retrieve", "runners list", "queues list", "accounts list", "caches list"];
+
+/// The programs: the last release's CLI (`SUPERCI_RELEASED_CLI`, fetched by scripts/released-cli.sh) and this one's
+/// (`SUPERCI_THIS_CLI`, else target/debug/superci where built). Without them this says so and passes, unless
+/// `SUPERCI_COMPAT_CLIS` is set (as the compat job does, which builds this one).
+fn programs() -> Option<(String, String)> {
+    let var = |n: &str| std::env::var(n).ok().filter(|p| !p.is_empty() && std::path::Path::new(p).exists());
+    let built = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/debug/superci").to_string();
+    let found = var("SUPERCI_RELEASED_CLI").zip(var("SUPERCI_THIS_CLI").or(std::path::Path::new(&built).exists().then_some(built)));
+    if found.is_none() { assert!(std::env::var_os("SUPERCI_COMPAT_CLIS").is_none(), "SUPERCI_RELEASED_CLI and SUPERCI_THIS_CLI are needed: scripts/released-cli.sh fetches the first, `cargo build -p superci` makes the second"); eprintln!("no CLIs here: not run") }
+    found
+}
+
+/// Each CLI reading each control plane, as a dashboard not yet updated reads one that is, and a newer one reads one not
+/// yet updated: the last release's CLI prints of this control plane what it printed of its own, and this CLI prints of
+/// the last release's control plane what it prints of this one (as text, and as JSON, which scripts read: there a value
+/// added is no difference). A difference fails unless `intended.json` lists it (`cli reads · <scenario> · <which> ·
+/// <command>`).
+#[test]
+fn each_cli_reads_each_control_plane_as_its_own() {
+    let Some((old_cli, new_cli)) = programs() else { return };
+    let intended = intended();
+    let (mut problems, mut used) = (vec![], std::collections::BTreeSet::new());
+    for s in scenarios().into_iter().filter(|s| ["order", "computers", "settings written", "time aws", "gitlab", "route", "events", "taken out"].contains(&s.name)) {
+        scene(&s);
+        let all = steps(&s);
+        let (w, n) = (was::run(&s.settings, first_store(&s), &all), now::run(&s.settings, first_store(&s), &all));
+        // (A job it kept, and its run, to read by id.)
+        // (GitLab's are by their own ids: `jobs retrieve` reads GitHub's.)
+        let kept = w.store.iter().find(|(k, _)| k.strip_prefix("job:").is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()))).and_then(|(_, v)| serde_json::from_str::<Value>(v).ok());
+        for command in READS {
+            let Some(kept) = kept.as_ref().or(Some(&Value::Null)).filter(|k| !k.is_null() || !command.contains('{')) else { continue };
+            let command = command.replace("{job}", &kept["job_id"].to_string()).replace("{run}", &kept["run_id"].to_string());
+            for json in [false, true] {
+                let mut args: Vec<&str> = command.split(' ').collect();
+                if json { args.push("--json") }
+                for (which, cli, own, other) in [("the last release's CLI on this control plane", &old_cli, was::serve(&s.settings, w.store.clone(), w.at, &old_cli, &args), now::serve(&s.settings, n.store.clone(), n.at, &old_cli, &args)),
+                    ("this CLI on the last release's control plane", &new_cli, now::serve(&s.settings, n.store.clone(), n.at, &new_cli, &args), was::serve(&s.settings, w.store.clone(), w.at, &new_cli, &args))] {
+                    let _ = cli;
+                    assert!(own.1 == 0 || command.starts_with("hosts"), "{}: {which}: {} fails on its own control plane: {}", s.name, args.join(" "), own.0);
+                    let key = format!("cli reads · {} · {which} · {}", s.name, args.join(" "));
+                    if own.1 != other.1 { problems.push(format!("{key}: exits {} where it exits {} on its own\n{}", other.1, own.1, other.0.lines().take(6).collect::<Vec<_>>().join("\n"))) }
+                    let parsed = |t: &str| serde_json::from_str::<Value>(t.trim()).ok().filter(|_| json);
+                    // (This CLI on a control plane not yet updated shows less of it, and offers the update: it must
+                    // read it all the same, failing on nothing it reads of its own.)
+                    if which.starts_with("this CLI") {
+                        let error = |t: &str| parsed(t).is_some_and(|v| !v["error"].is_null());
+                        if error(&other.0) && !error(&own.0) { problems.push(format!("{key}: fails where it does not on its own: {}", other.0.chars().take(400).collect::<String>())) }
+                        continue
+                    }
+                    let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+                    match (parsed(&own.0), parsed(&other.0)) {
+                        (Some(x), Some(y)) => { leaves(&key, &steady(&x), &mut a); leaves(&key, &steady(&y), &mut b) }
+                        _ => { a.insert(key.clone(), Value::String(steady_text(&own.0))); b.insert(key.clone(), Value::String(steady_text(&other.0))); }
+                    }
+                    // (Its own first: in JSON a value only the other has is no difference.)
+                    problems.extend(unlisted(&a, &b, &intended, &mut used).into_iter().map(|p| if p.len() > 1500 { format!("{}…", &p[..1500]) } else { p }));
+                }
+            }
+        }
+    }
+    for k in intended.keys().filter(|k| k.starts_with("cli reads · ") && !used.contains(*k)) { problems.push(format!("{k}: listed in intended.json, but nothing differs so")) }
+    assert!(problems.is_empty(), "{} differences in what a CLI prints of the other version's control plane that intended.json does not say are meant:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// What a CLI prints of a scenario's control plane (`SCENARIO`, `CLI`, `ARGS`), for a person to read.
+#[test]
+#[ignore]
+fn show_cli() {
+    let s = scenarios().into_iter().find(|s| s.name == std::env::var("SCENARIO").unwrap()).unwrap();
+    scene(&s);
+    let n = if std::env::var_os("OLD_PLANE").is_some() { was::run(&s.settings, first_store(&s), &steps(&s)) } else { now::run(&s.settings, first_store(&s), &steps(&s)) };
+    let args = std::env::var("ARGS").unwrap();
+    let args: Vec<&str> = args.split(' ').collect();
+    let (out, code) = if std::env::var_os("OLD_PLANE").is_some() { was::serve(&s.settings, n.store.clone(), n.at, &std::env::var("CLI").unwrap(), &args) } else { now::serve(&s.settings, n.store.clone(), n.at, &std::env::var("CLI").unwrap(), &args) };
+    println!("exit {code}\n{out}");
 }
 
 /// Where this build put a scenario's jobs and routes, and what computers and settings were answered, for a person to
