@@ -1373,6 +1373,10 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // (Approved with --confirm, where the update changes jobs' machines: see the dashboard's `modal_cores_ask`.)
             let mut fields = vec![field("plane", w(2))];
             if args.has("confirm") { fields.push(field("approve", "modal-cores")) }
+            // (A dry run says what the update would wait for: Modal's new sizes approved, where its jobs' machines change.)
+            let would = if args.has("dry-run") && !args.has("confirm") && d.modal_cores_unapproved(&plane) {
+                format!("{would}, once Modal's new sizes are approved (`superci planes update --confirm`): from {}, a job on Modal gets as many cores as the CPUs it asks for, where it got half", crate::dashboard::MODAL_CORES_SINCE)
+            } else { would };
             apply!(d, args, would, "/plane/update", &fields);
             Ok(Done::said(d.wait(Background::Update, steps)?))
         }
