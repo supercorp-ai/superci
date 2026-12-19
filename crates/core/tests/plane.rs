@@ -12623,4 +12623,14 @@ fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_ta
     // Put back by a person: it takes jobs again.
     assert_eq!(write(serde_json::json!([{ "op": "add", "path": ["routing", "order"], "value": { "cloud": "cloudflare" } }])).status, 200);
     assert_eq!(queued(4, "superci")["cloud"], "cloudflare");
+
+    // (Nothing connected, the order set whole: nothing is taken out, so nothing is kept as taken out.)
+    let (store, mut bare) = (Mem::default(), config.clone());
+    bare.launchers.clear();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &bare, cache: &cache, containers: None };
+    let set = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/settings")).with_header("authorization", "Bearer dashboard-session-key-1")
+        .with_body(serde_json::json!({ "changes": [set(&["routing", "order"], serde_json::json!([{ "cloud": "modal" }]), None)] }).to_string())));
+    assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
+    let s: serde_json::Value = serde_json::from_str(&store.0.borrow()["settings"]).unwrap();
+    assert_eq!((&s["routing"]["order"], &s["routing"]["known"]), (&serde_json::json!([{ "cloud": "modal" }]), &serde_json::Value::Null), "{s}");
 }
