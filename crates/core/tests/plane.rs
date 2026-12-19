@@ -420,6 +420,8 @@ fn routing_set_in_the_control_plane_sends_jobs_to_a_cloudflare_agent_with_a_toke
     let launch = calls.iter().find(|c| c.1 == "https://runners.acme.workers.dev/launch").expect("agent launch");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap()["jit"], "JITCONFIG+/=");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap().get("image_url"), None, "the small image unless set");
+    // (Its CPUs alone, as it always read them: Modal's cores go to Modal's launcher only.)
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&launch.2).unwrap().get("cores"), None, "{}", launch.2);
     assert!(!calls.iter().any(|c| c.2.contains("Action=RunInstances")), "nothing on AWS");
     let job: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:8"]).unwrap();
     assert_eq!((job["cloud"].as_str(), job["machine_id"].as_str(), job["state"].as_str()), (Some("cloudflare"), Some("container-7"), Some("launched")));

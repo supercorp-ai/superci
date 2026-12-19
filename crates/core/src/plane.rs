@@ -5519,7 +5519,9 @@ impl<'a> ControlPlane<'a> {
                                                 let function = self.config.records.modal_function(&place);
                         job.usd_per_hour = Some(if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_price(size, function, now) });
                         if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
-                        let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "cores": modal_cores(if function { "functions" } else { "sandbox" }, size.cpu, now), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
+                        let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
+                        // (Modal's cores, to Modal's launcher alone: Cloudflare's reads only the CPUs, as it always has.)
+                        if provider == "modal" { body["cores"] = modal_cores(if function { "functions" } else { "sandbox" }, size.cpu, now).into() }
                         // As a Function: with the link it says a preemption with.
                         job.notice = function.then(|| crate::crypto::random_token(18));
                         if let Some(t) = &job.notice { body["function"] = true.into(); body["notice"] = format!("{plane_url}/interrupted?runner={name}&t={t}").into() }
