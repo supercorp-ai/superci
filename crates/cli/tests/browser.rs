@@ -11862,8 +11862,13 @@ mod github_in_browser {
         served.later(91_000);
         served.upkeep();
         let (first, second) = (served.store.under(&format!("job:{a}"))[0].1.clone(), served.store.under(&format!("job:{b}"))[0].1.clone());
-        // The first's machine runs a job (its runner is busy): kept. The second's began nothing and its job is taken: ended.
-        assert_eq!(first["state"], "running", "{first}");
+        // The first's machine runs a job (its runner is busy, the second's, as GitHub names it): kept, listed as the
+        // second. The second's began nothing: kept for the first's job, which GitHub has as ended, so at the next sweep
+        // ended.
+        assert!(first["state"] == "running" && first["ran"] == b, "{first}");
+        served.later(60_000);
+        served.upkeep();
+        let second = served.store.under(&format!("job:{b}"))[0].1.clone();
         assert!(["swept", "done"].contains(&second["state"].as_str().unwrap()), "{second}");
         super::seen_in_browser(&served);
     }
@@ -12113,9 +12118,6 @@ mod github_in_browser {
         assert_eq!(said.matches("On a spot machine again").count(), 2, "{said}");
         assert_eq!(said.matches("run again after AWS took back its spot machine").count(), 2, "{said}");
         assert_eq!(said.matches("Its machine never started the job").count(), 1, "the one swept with an end ran elsewhere: {said}");
-        // The overview: the three that failed and the one swept with no end did not run; the one swept with an end ran.
-        let (_, overview) = part(&link, "/?p=overview&fragment=1");
-        assert!(words(&overview).contains("4 did not"), "{}", words(&overview));
         // A job's own page says why it failed, or why it waits.
         for (i, want) in [(7, "Cloudflare did not start its container"), (cases.len() - 1, "Cloudflare runs 2 at once")] {
             let (_, page) = part(&link, &format!("/?p=job&id={}&fragment=1", ids[i]));

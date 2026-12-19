@@ -23,6 +23,12 @@
     "why": "Jobs go only to the order's places: the job only AWS could run, AWS taken out, is refused (see plane · taken out · *); its pages say so.",
     "users": "none: only an order changed on this version is read so; each CI's order is saved as it was shown on update"
   },
+  "cli reads · time * · *runner_id": {
+    "was": "*",
+    "now": null,
+    "why": "The late sweep takes a runner back from GitHub before it ends that runner's machine (as the idle and gone sweeps do since #186): one whose job never came is removed from GitHub, its id no longer kept.",
+    "users": "none: the job ends as before; the id was of a runner GitHub no longer has"
+  },
   "modal · * · updated · * · asked.cores[*]": {
     "was": "*",
     "now": "×2",
@@ -58,6 +64,12 @@
     "now": "*",
     "why": "Jobs go only to the order's places: AWS taken out of the order (with AWS still connected), a job only AWS can run is refused with where it could not run, where 0.25.3 put it on AWS all the same. Everything else this scenario does is as before (the other scenarios check each part apart).",
     "users": "none: only an order changed on this version is read so; each CI's order is saved as it was shown on update (see save_connected), so its jobs go where they went"
+  },
+  "plane · time * · *runner_id": {
+    "was": "*",
+    "now": null,
+    "why": "The late sweep takes a runner back from GitHub before it ends that runner's machine (as the idle and gone sweeps do since #186): one whose job never came is removed from GitHub, its id no longer kept.",
+    "users": "none: the job ends as before; the id was of a runner GitHub no longer has"
   },
   "program · cloudflare container start": {
     "was": "sha256:1bfaffa884a0",

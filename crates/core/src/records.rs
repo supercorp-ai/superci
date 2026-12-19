@@ -55,9 +55,9 @@ pub const RUN_FIELDS: &[Field] = &[
 /// How a job stands (one of `JOB_STATUS`).
 pub fn job_status(j: &Value) -> &'static str {
     // (A record ended without its machine running the job, the job run elsewhere all the same: how GitHub says it
-    // ended. A job's own record is swept or cancelled when another job's machine ran it.)
+    // ended. A job's own record is swept when another job's machine ran it.)
     let state = match (j["state"].as_str().unwrap_or_default(), j["conclusion"].as_str()) {
-        ("swept" | "cancelled" | "orphan", Some(_)) => "done",
+        ("swept" | "orphan", Some(_)) => "done",
         (state, _) => state,
     };
     match (state, j["conclusion"].as_str()) {

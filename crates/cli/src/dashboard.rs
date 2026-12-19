@@ -12460,7 +12460,10 @@ mod rest_tests {
         let at = now_ms() - 3_600_000;
         let done = serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/web", "state": "done", "at_ms": at, "started_ms": at + 60_000, "ended_ms": at + 120_000, "cpu": 2, "cloud": "aws", "machine_id": "i-1", "usd_per_hour": 0.5 });
         let failed = serde_json::json!({ "job_id": 2, "run_id": 1, "repo": "acme/web", "state": "failed", "at_ms": at, "started_ms": at + 60_000, "ended_ms": at + 120_000, "cpu": 2, "cloud": "aws" });
-        assert!(overview_cards(&v, &[done, failed], "day").contains("1 did not"));
+        assert!(overview_cards(&v, &[done.clone(), failed.clone()], "day").contains("1 did not"));
+        // One swept with no end did not run; one swept whose end was told (it ran on another job's machine) ran.
+        let swept = |conclusion: serde_json::Value| serde_json::json!({ "job_id": 3, "run_id": 1, "repo": "acme/web", "state": "swept", "at_ms": at, "cloud": "aws", "conclusion": conclusion });
+        assert!(plain(&overview_cards(&v, &[done, failed, swept(serde_json::Value::Null), swept("success".into())], "day")).contains("2 did not"));
     }
 
     fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }

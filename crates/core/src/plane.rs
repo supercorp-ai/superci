@@ -7172,6 +7172,8 @@ impl<'a> ControlPlane<'a> {
     /// with the label). A job cancelled before any runner took it leaves its own machine idle: marked for the sweep.
     async fn completed(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
         let (job_id, runner) = (ev.job_id, ev.runner_name.as_deref());
+        // (Ended on a runner of this control plane's, by its name, whether still known here or not: it ran.)
+        let ran_here = runner.is_some_and(|r| r.starts_with(&format!("{}-", runner_prefix(self.config.name(), &self.config.plane_id))));
         if let Some(name) = runner.filter(|r| failing_runner(r)) { return self.failed_by_runner(name, job_id).await }
         // A job still waiting for room that ran on another job's runner, its beginning never told (GitHub's events
         // come in no set order, and a short job can end first): it takes that runner's machine now, as `started` does,
@@ -7230,7 +7232,8 @@ impl<'a> ControlPlane<'a> {
             // ago as waiting and is about to start it from that: it stops there, see `gone_key`.)
             if own.state == "waiting" {
                 if runner.is_none() { let _ = self.store.put(&gone_key(&own), self.clock.now_ms().to_string()).await; }
-                own.state = "cancelled".into();
+                // (Unless its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
+                own.state = if ran_here { "done" } else { "cancelled" }.into();
                 own.began = true;
                 own.ended_ms = Some(self.clock.now_ms());
                 self.keep(&format!("job:{job_id}"), &own).await?;
@@ -7247,7 +7250,8 @@ impl<'a> ControlPlane<'a> {
                 match on_anothers {
                     Some(waiting) => { own.over = true; own.for_job.get_or_insert(waiting); }
                     None if own.over => {}
-                    None if self.take_back(plane_url, &mut own).await => {}
+                    // (Its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
+                    None if self.take_back(plane_url, &mut own).await => if ran_here { own.state = "done".into() },
                     None => own.state = "orphan".into(),
                 }
                 own.began = true;
@@ -7260,8 +7264,9 @@ impl<'a> ControlPlane<'a> {
             } else if own.conclusion != said_before || own.ran_by != listed_before {
                 self.keep(&format!("job:{job_id}"), &own).await?;
             }
-        } else if runner.is_some() {
-            // Ended on a runner (another job's, or one no longer known) before its queued event came: kept as ended
+        } else if ran_here {
+            // Ended on a runner of this control plane's (another job's, or one no longer known) before its queued
+            // event came: kept as ended
             // (that event starts nothing for it), how it ended listed by that runner's row, or by its own.
             let now = self.clock.now_ms();
             let ended = Job { job_id, run_id: ev.run_id, repo: ev.repo.clone(), state: "done".into(), at_ms: now, installation_id: ev.installation_id, label: ev.label.clone(),
