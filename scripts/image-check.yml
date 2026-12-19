@@ -8,7 +8,7 @@ on: workflow_dispatch
 
 jobs:
   ubuntu24-x64:
-    runs-on: superci/image=ubuntu24/arch=x64/cpu=2
+    runs-on: superci/image=ubuntu24/arch=x64/cpu=2/provider=aws
     services: &services
       postgres:
         image: postgres:17
@@ -61,22 +61,22 @@ jobs:
       - run: test "$(cat cached/stamp)" = "${{ github.run_id }}"
 
   ubuntu24-arm64:
-    runs-on: superci/image=ubuntu24/arch=arm64/cpu=2
+    runs-on: superci/image=ubuntu24/arch=arm64/cpu=2/provider=aws
     services: *services
     steps: *linux
 
   ubuntu26-x64:
-    runs-on: superci/image=ubuntu26/arch=x64/cpu=2
+    runs-on: superci/image=ubuntu26/arch=x64/cpu=2/provider=aws
     services: *services
     steps: *linux
 
   ubuntu26-arm64:
-    runs-on: superci/image=ubuntu26/arch=arm64/cpu=2
+    runs-on: superci/image=ubuntu26/arch=arm64/cpu=2/provider=aws
     services: *services
     steps: *linux
 
   windows:
-    runs-on: superci/os=windows/cpu=2
+    runs-on: superci/os=windows/cpu=2/provider=aws
     steps:
       - run: |
           [System.Environment]::OSVersion
