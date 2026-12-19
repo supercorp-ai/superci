@@ -10366,7 +10366,7 @@ mod tests {
         assert_eq!(waiting_on(&serde_json::json!({})), None);
     }
 
-    fn with_cloudflare(accounts: &[(&str, &str)]) -> Dashboard {
+    pub(super) fn with_cloudflare(accounts: &[(&str, &str)]) -> Dashboard {
         let mut d = Dashboard::new();
         d.cf = Some(cloudflare::Session::from_token("test"));
         d.cf_accounts = accounts.iter().map(|(id, n)| (id.to_string(), n.to_string())).collect();
@@ -14931,6 +14931,9 @@ mod rest_tests {
         assert!(plain(&repos_overview(&dead)).contains("2 GitLabs refuse their tokens: their jobs wait until new ones are connected."), "{}", plain(&repos_overview(&dead)));
         let mut uninstalled = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
         (uninstalled.github, uninstalled.installed) = (true, false);
+        let mut unnamed = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "app": { "slug": "" } }));
+        (unnamed.github, unnamed.installed) = (true, false);
+        assert!(!repos_overview(&unnamed).contains("installed nowhere yet"));
         assert!(!repos_overview(&uninstalled).contains("installed nowhere yet") && repos_overview(&uninstalled).contains(r#"href="/?p=repos&manage=1">Code hosts</a>"#));
         let none = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "app": { "slug": "acmeci-acme" } }));
         assert!(plain(&repos_overview(&none)).contains("Connect a code host, then set up a workflow.") && !repos_overview(&none).contains("installed nowhere"));
@@ -14968,10 +14971,17 @@ mod rest_tests {
         assert_eq!(d.provider_said(&mine, "computers").0, "Your own computers");
         // A job with no repository: in no repository's row.
         let t = now_ms() - 60_000;
-        let norepo = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 1, "repo": "", "state": "done", "at_ms": t }] }));
-        assert!(!d.repo_rows(&norepo).contains("acme/"));
-        // A queue no longer there: the default's setup.
+        let mut norepo = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 1, "repo": "", "state": "done", "at_ms": t }, { "job_id": 2, "run_id": 2, "repo": "acme/app", "state": "done", "at_ms": t }] }));
+        norepo.github = true;
+        let rows = d.repo_rows(&norepo);
+        assert!(rows.contains("acme/app"), "{rows}");
+        // A queue no longer there: the default's setup; none kept at all: still the default's.
         assert!(!d.workflow_setup(&norepo, "nope").is_empty());
+        let queueless = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "queues": [] }));
+        assert!(d.workflow_setup(&queueless, "nope").contains("runs-on"), "{}", plain(&d.workflow_setup(&queueless, "nope")));
+        // No control plane, signed in: Usage is Overview's.
+        let signed = super::tests::with_cloudflare(&[("a1", "Acme")]);
+        assert_eq!(signed.render_page("usage", &[], None), signed.render_page("overview", &[], None));
         // Deployments: a runner not ready counted, two jobs waiting said as jobs.
         let waiting = |id: u64| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "waiting", "at_ms": t });
         let mut busy = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [waiting(1), waiting(2)], "routing": { "order": [{ "cloud": "blacksmith" }] },
@@ -14982,11 +14992,11 @@ mod rest_tests {
         // A run's jobs: one listed for the run but not among its ids left out; passed and failed counted, failed first.
         let run = serde_json::json!({ "id": 1, "repo": "acme/app", "job_ids": [1, 2] });
         let job = |id: u64, conclusion: &str| serde_json::json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "conclusion": conclusion, "at_ms": t });
-        let jobs = [job(1, "success"), job(2, "failure"), job(3, "success")];
+        let jobs = [job(1, "success"), job(2, "failure"), job(3, "success"), job(4, "cancelled")];
         assert_eq!(runs_view::jobs_of(&run, &jobs).len(), 2);
-        let counts = runs_view::run_jobs(&jobs[..2]);
-        let (bad, good) = (counts.find("<b>1</b>").unwrap_or(0), counts.rfind("<b>1</b>").unwrap_or(0));
-        assert!(bad < good, "{counts}");
+        let counts = plain(&runs_view::run_jobs(&[jobs[3].clone(), jobs[0].clone(), jobs[1].clone()]));
+        let at = |w: &str| counts.find(w).unwrap_or(usize::MAX);
+        assert!(at("Failed1") < at("Passed1") && at("Passed1") < at("Cancelled1"), "{counts}");
     }
 
     /// What each page and word says of further runners, whichever cloud its control plane is in.
