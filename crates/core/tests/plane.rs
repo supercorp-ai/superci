@@ -6095,8 +6095,8 @@ fn a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step
         block_on(futures::future::join(sweep, taking));
         if at == 0 {
             steps = gate.n.get();
-            // (Swept: that its job began elsewhere was never told here.)
-            assert_eq!((job(&store, 7)["state"].as_str(), ended.get(), withdrawn.get()), (Some("swept"), 1, true), "given nothing, it is ended");
+            // (Done: GitHub names the runner its job runs on, though that it began there was never told here.)
+            assert_eq!((job(&store, 7)["state"].as_str(), ended.get(), withdrawn.get()), (Some("done"), 1, true), "given nothing, it is ended");
             at = 1;
             continue
         }
@@ -6180,8 +6180,8 @@ fn a_job_an_idle_runner_takes_leaves_its_own_machine_to_the_first_sweep() {
         block_on(plane.alarm()).unwrap();
         assert_eq!(*ended.borrow(), ["i-3"], "queued first: {queued_first}: job 9's own machine alone, the busy ones left alone");
         let j = job(&store, 9);
-        // (Done when its beginning on runner 8 was told after its record was made; swept when it came before.)
-        assert_eq!((j["state"].as_str(), j["seen_in_progress"].as_bool(), j.get("ran")), (Some(if queued_first { "done" } else { "swept" }), Some(false), None), "queued first: {queued_first}: it ran nothing: {j}");
+        // (Done: it ran, on runner 8, as GitHub says when asked, whichever event came first.)
+        assert_eq!((j["state"].as_str(), j["seen_in_progress"].as_bool(), j.get("ran")), (Some("done"), Some(false), None), "queued first: {queued_first}: it ran nothing: {j}");
     }
 }
 
@@ -6370,7 +6370,7 @@ fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep:
         for (k, v) in store.0.borrow().iter().filter(|(k, _)| k.starts_with("job:") || k.starts_with("runner:")) {
             let j: serde_json::Value = serde_json::from_str(v).unwrap_or_default();
             if k.starts_with("runner:") { println!("   {k} = {v}"); continue }
-            println!("   {k}: {}", ["state", "machine_id", "runner", "for_job", "ran", "began", "seen_in_progress", "over", "conclusion", "ended_ms", "error", "runner_suffix"].iter().filter(|f| !j[**f].is_null()).map(|f| format!("{f}={}", j[*f])).collect::<Vec<_>>().join(" "));
+            println!("   {k}: {}", ["state", "machine_id", "runner", "for_job", "ran", "ran_by", "began", "seen_in_progress", "over", "conclusion", "ended_ms", "error", "runner_suffix"].iter().filter(|f| !j[**f].is_null()).map(|f| format!("{f}={}", j[*f])).collect::<Vec<_>>().join(" "));
         }
     };
     let sweep_now = |ms: u64| { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); dump("swept"); };
@@ -13066,6 +13066,7 @@ fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_ta
     let s: serde_json::Value = serde_json::from_str(&store.0.borrow()["settings"]).unwrap();
     assert_eq!((&s["routing"]["order"], &s["routing"]["known"]), (&serde_json::json!([{ "cloud": "modal" }]), &serde_json::Value::Null), "{s}");
 }
+
 
 
 

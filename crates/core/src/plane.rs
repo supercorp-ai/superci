@@ -528,6 +528,9 @@ pub struct Job {
     /// label, so jobs queued together run on each other's machines. A list of jobs names the machine's row by it
     /// (what failed on that machine is that job, as GitHub shows it).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ran: Option<u64>,
+    /// The record of the job whose machine ran this one (that record lists it, by `ran`): this record, whose own
+    /// machine ran nothing of its own, is not listed beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub ran_by: Option<u64>,
     /// How the job itself ended, as GitHub said when it was over (`success`, `failure`, `cancelled`, …): whether its
     /// own steps passed. Apart from `state`, which is whether a machine ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub conclusion: Option<String>,
@@ -2798,13 +2801,18 @@ impl<'a> ControlPlane<'a> {
         // or slicing the page, while retaining the machine's own timing and provider.
         // A counterpart may have been on the previous page. Read those in one batch.
         let mut rows = self.shown(&jobs).await;
-        if jobs.iter().all(|j| j.ran.is_none()) { return Ok(rows) }
+        if jobs.iter().all(|j| j.ran.is_none() && j.ran_by.is_none()) { return Ok(rows) }
         let mut peers: HashMap<_, _> = jobs.iter().filter(|j| !j.on_gitlab()).map(|j| (j.job_id, j)).collect();
-        let missing: Vec<_> = jobs.iter().filter_map(|j| j.ran).filter(|id| !peers.contains_key(id)).map(|id| format!("job:{id}")).collect();
+        let missing: Vec<_> = jobs.iter().flat_map(|j| [j.ran, j.ran_by]).flatten().filter(|id| !peers.contains_key(id)).map(|id| format!("job:{id}")).collect();
         let extra: Vec<Job> = if missing.is_empty() { vec![] } else {
             self.store.get_many(&missing).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
         };
         peers.extend(extra.iter().map(|j| (j.job_id, j)));
+        // A job another's machine ran, whose own machine ran nothing else: that machine's row lists it, not this one.
+        // (Only while that record still says so.)
+        let listed_there = |job: &Job| job.ran_by.and_then(|id| peers.get(&id)).is_some_and(|by| by.ran == Some(job.job_id));
+        let hidden: Vec<bool> = jobs.iter().map(|j| j.ran.is_none() && listed_there(j)).collect();
+        let alone: Vec<bool> = jobs.iter().map(|j| j.ran.is_some_and(|r| peers.contains_key(&r)) && !listed_there(j)).collect();
         // (Never empty: some job ran another's, above.)
         let mut each = rows.iter_mut().zip(&jobs);
         loop {
@@ -2819,7 +2827,19 @@ impl<'a> ControlPlane<'a> {
                 row.as_object_mut().unwrap().remove("ran");
             }
         }
-        Ok(rows)
+        // A job whose machine ran another's, and that no other machine's row lists (cancelled before any runner took
+        // it, run on a runner of none of these, or on a machine its record has since given up for one of its own):
+        // listed too, as it ended, with no machine.
+        let mut listed = vec![];
+        for (((row, job), hide), alone) in rows.into_iter().zip(&jobs).zip(hidden).zip(alone) {
+            if !hide { listed.push(row) }
+            if alone {
+                let state = if job.conclusion.is_some() { "done" } else if job.state == "waiting" { "waiting" } else { "launching" };
+                listed.push(serde_json::to_value(Job { state: state.into(), machine_id: None, machine_type: None, runner: None, runner_id: None, cloud: String::new(), ran: None, hello: None,
+                    usd_per_hour: None, waiting_usd_per_hour: None, cost_usd: None, launched_ms: None, started_ms: None, ..job.clone() }).unwrap_or_default());
+            }
+        }
+        Ok(listed)
     }
 
     /// The span a list reads: from a time (else as far back as jobs are kept) to one (else now).
@@ -5088,6 +5108,8 @@ impl<'a> ControlPlane<'a> {
                     merged.interrupted |= kept.interrupted;
                     merged.started_ms = merged.started_ms.or(kept.started_ms);
                     merged.conclusion = merged.conclusion.take().or(kept.conclusion);
+                    // (What a machine ran, and which machine ran it, are told once: a copy read before keeps them.)
+                    (merged.ran, merged.ran_by) = (merged.ran.or(kept.ran), merged.ran_by.or(kept.ran_by));
                     merged.rev.set(kept.rev.get() + 1);
                     merged
                 }
@@ -6010,7 +6032,8 @@ impl<'a> ControlPlane<'a> {
         // A failing runner (see `fail_fast`) is no machine of a job's: what it took is settled when it ends.
         if runner.is_some_and(failing_runner) { return Ok(()) }
         if let (Some(mut j), Some(name)) = (self.by_runner(runner).await?, runner) {
-            if j.job_id != job_id {
+            // (Told already that this runner began it: as told once.)
+            if j.job_id != job_id && j.ran != Some(job_id) {
                 if let Some(mut other) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? {
                     if !["launching", "launched", "running"].contains(&other.state.as_str()) {
                         let now = self.clock.now_ms();
@@ -6030,8 +6053,9 @@ impl<'a> ControlPlane<'a> {
                         // takes it back.
                         (other.zone, other.disk_gb, other.waiting_usd_per_hour, other.launched_ms) = (j.zone.take(), j.disk_gb.take(), j.waiting_usd_per_hour.take(), j.launched_ms);
                         (other.on_demand, other.notice, other.interrupted, other.private, other.for_job) = (j.on_demand, j.notice.take(), j.interrupted, j.private, None);
-                        // (It runs itself there: whatever its own machine ran before is not what this one runs.)
-                        other.ran = None;
+                        // (It runs itself there: whatever its own machine ran before is not what this one runs, and it
+                        // is listed by its own record.)
+                        (other.ran, other.ran_by) = (None, None);
                         other.spot_refused = j.spot_refused.take();
                         // (Its machine's own link goes with it: what it sends of its log as it goes is this job's now.)
                         other.hello = j.hello.take();
@@ -6051,7 +6075,13 @@ impl<'a> ControlPlane<'a> {
                         // A job that is over (cancelled before a runner took it, or failed by another's failing
                         // runner) needs no machine again. Nor does one whose own job began on another job's runner
                         // (`for_job`: its machine was for that other job) once that other job has got this machine.
-                        if j.state == "orphan" || j.failed_fast || j.over || j.for_job == Some(job_id) {
+                        // Nor one whose job began already, on yet another runner, or ended (an event late or told
+                        // again, or a sweep that saw it first): a machine for it would wait for nothing.
+                        let target_began = match j.for_job {
+                            None => j.began,
+                            Some(t) => t != job_id && get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| t.began),
+                        };
+                        if j.state == "orphan" || j.failed_fast || j.over || j.for_job == Some(job_id) || target_began {
                             j.state = if j.state == "orphan" { "cancelled" } else if j.failed_fast { "failed" } else { "done" }.into();
                             j.for_job = None;
                             j.ended_ms.get_or_insert(now);
@@ -6060,10 +6090,16 @@ impl<'a> ControlPlane<'a> {
                                 (j.cloud, j.machine_id, j.machine_type, j.region, j.zone, j.disk_gb, j.cpu) = (e.cloud, e.machine_id, e.machine_type, e.region, e.zone, e.disk_gb, e.cpu);
                                 (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms, j.started_ms, j.ended_ms) = (e.usd_per_hour, e.waiting_usd_per_hour, e.launched_ms, e.started_ms, e.ended_ms);
                                 (j.cost_usd, j.cost_from, j.sent_gb, j.sent_own_gb, j.on_demand, j.private, j.seen_in_progress) = (e.cost_usd, e.cost_from, e.sent_gb, e.sent_own_gb, e.on_demand, e.private, true);
+                                // (And the job it ran, listed by this record now: this very job, as itself.)
+                                if e.ran == Some(j.job_id) { (j.ran, j.ran_by) = (None, None) } else { j.ran = e.ran }
+                                let that = match j.ran { Some(ran) => get_json::<Job>(self.store, &format!("job:{ran}")).await?, None => None };
+                                if let Some(mut that) = that { that.ran_by = Some(j.job_id); self.keep(&job_key(&that), &that).await? }
                             }
                             return self.keep(&key, &j).await;
                         }
-                        // (Kept for another job, `for_job`, it stays so: the new machine is for that job.)
+                        // (Kept for another job, `for_job`, it stays so: the new machine is for that job. Nothing of
+                        // the machine it had stays: not that it began a job, nor which.)
+                        (j.seen_in_progress, j.ran, j.started_ms) = (false, None, None);
                         j.state = "launching".into();
                         j.error = None;
                         j.launched_ms = Some(now);
@@ -6084,8 +6120,10 @@ impl<'a> ControlPlane<'a> {
                     // The sweep may already have recorded this handoff. The runner has since
                     // cleared its own for_job, so a delayed webhook must preserve the first target.
                     if coming { other.for_job.get_or_insert(j.for_job.unwrap_or(j.job_id)); }
-                    if coming || !other.began {
+                    // (Noted once: which runner's machine ran it comes with its beginning, never before.)
+                    if coming || other.ran_by.is_none() {
                         other.began = true;
+                        other.ran_by.get_or_insert(j.job_id);
                         self.keep(&format!("job:{job_id}"), &other).await?;
                     }
                 }
@@ -7144,9 +7182,10 @@ impl<'a> ControlPlane<'a> {
             }
         }
         // (Only with a runner of this control plane's: with none, it is none below.)
-        let mut on_anothers = None;
+        let (mut on_anothers, mut ran_by, mut app_id) = (None, None, None);
         if let (Some(name), Some(mut j)) = (runner, self.by_runner(runner).await?) {
-            if j.job_id != job_id { on_anothers = Some(j.for_job.unwrap_or(j.job_id)) }
+            // (Another's: its machine ran this job, its beginning maybe never told. Its row lists this job.)
+            if j.job_id != job_id { (on_anothers, ran_by, app_id, j.ran) = (Some(j.for_job.unwrap_or(j.job_id)), Some(j.job_id), j.app_id, Some(job_id)) }
             // (One that keeps its job's images goes off by itself once it has: ended later only if it has not.)
             if j.keeps && self.config.records.provider_of(&j.cloud) == "aws" {
                 self.store.put_until(&format!("keeping:{}", j.job_id), (self.clock.now_ms() + KEEPING_MS).to_string(), self.clock.now_ms() + 2 * KEEPING_MS).await?;
@@ -7184,6 +7223,9 @@ impl<'a> ControlPlane<'a> {
             // How it ended is the job's own, whichever machine ran it.
             let said_before = own.conclusion.clone();
             own.conclusion = ev.conclusion.clone().or(said_before.clone());
+            // (Run by another's machine, which lists it: noted on its own record, once.)
+            let listed_before = own.ran_by;
+            if own.ran_by.is_none() { own.ran_by = ran_by }
             // Cancelled while waiting for room: nothing was started. (Noted too, for a sweep that listed it a moment
             // ago as waiting and is about to start it from that: it stops there, see `gone_key`.)
             if own.state == "waiting" {
@@ -7215,9 +7257,18 @@ impl<'a> ControlPlane<'a> {
                 // Its record holds a machine busy with another job's work: its own job is over all the same.
                 own.began = true;
                 self.keep(&format!("job:{job_id}"), &own).await?;
-            } else if own.conclusion != said_before {
+            } else if own.conclusion != said_before || own.ran_by != listed_before {
                 self.keep(&format!("job:{job_id}"), &own).await?;
             }
+        } else if runner.is_some() {
+            // Ended on a runner (another job's, or one no longer known) before its queued event came: kept as ended
+            // (that event starts nothing for it), how it ended listed by that runner's row, or by its own.
+            let now = self.clock.now_ms();
+            let ended = Job { job_id, run_id: ev.run_id, repo: ev.repo.clone(), state: "done".into(), at_ms: now, installation_id: ev.installation_id, label: ev.label.clone(),
+                name: ev.name.clone(), workflow: ev.workflow.clone(), app_id, attempt: Some(ev.attempt).filter(|a| *a > 0), queued_ms: ev.created_ms, repo_id: ev.repo_id,
+                branch: ev.branch.clone(), default_branch: ev.default_branch.clone(), public: ev.public, began: true, conclusion: ev.conclusion.clone(), started_ms: ev.started_ms,
+                ended_ms: Some(now), ran_by, ..Default::default() };
+            self.keep(&format!("job:{job_id}"), &ended).await?;
         } else if runner.is_none() {
             // Ended before this control plane knew of it: GitHub sends a job's events side by side, and the end of
             // one cancelled as it was queued (a newer push took its place) can arrive first. Noted, so that its
@@ -7468,6 +7519,16 @@ impl<'a> ControlPlane<'a> {
                             active += 1;
                             continue;
                         }
+                        // On another runner of this control plane's (that event not come yet, or lost): begun there, as
+                        // if told, so that runner's machine is known busy and this one is for that runner's job now.
+                        if let Some(there) = on_runner.as_deref() {
+                            // (Unless that runner's record has it already.)
+                            if self.by_runner(Some(there)).await?.is_some_and(|r| if r.job_id == wanted { !r.seen_in_progress } else { r.ran != Some(wanted) }) {
+                                self.started(&plane_url, wanted, Some(there)).await?;
+                                active += 1;
+                                continue;
+                            }
+                        }
                         // Its runner is busy all the same (what said so was lost): the machine is running a job.
                         let busy = match (&github, j.runner_id) {
                             (Some((app, t)), Some(id)) => github::runner_busy(self.http, &app.api(), &t, &Self::owner_of(app), &j.repo, id).await,
@@ -7531,7 +7592,8 @@ impl<'a> ControlPlane<'a> {
                         self.stop_machine(&plane_url, &j).await;
                         self.withdraw_runner(&j).await;
                         // Else its machine began nothing and its job waits no more (taken elsewhere or cancelled, untold).
-                        j.state = if elsewhere { "done" } else { "swept" }.into();
+                        // (GitHub naming the runner it ran on, it ran: how it ended comes with its end.)
+                        j.state = if elsewhere || on_runner.is_some() { "done" } else { "swept" }.into();
                         j.for_job = None;
                         j.ended_ms.get_or_insert(now);
                         self.settle(&plane_url, &mut j).await;
@@ -7554,7 +7616,12 @@ impl<'a> ControlPlane<'a> {
                         // handed the job out (as when its Actions are degraded), and another machine would wait the
                         // same. The machine is ended (it is paid while it waits) and the job held, with no machine,
                         // for `HELD_MS`; then one is started again. Not counted as a machine that did not start.
+                        // (Its runner taken back from GitHub first, here and below: refused, it runs a job after all,
+                        // one whose beginning was not told yet. Its machine is left to that job, and the job it is for
+                        // waits for its events, as for any runner another job took.)
+                        let given = |taken: Result<bool>| match taken { Ok(false) => true, Err(_) => age < 2 * wait, Ok(true) => false };
                         if waits_there && j.provider.is_empty() && j.for_job.is_none() && self.runner_waits(&j, &github).await {
+                            if given(self.let_go(&mut j).await) { active += 1; continue }
                             self.stop_machine(&plane_url, &j).await;
                             j.held_until_ms = Some(now + HELD_MS);
                             self.unplace(&key, &mut j, &format!("GitHub had not handed this job to its runner {} minutes after its machine was started, though the runner was ready for it (GitHub may be slow to hand out jobs); a machine is started again in {} minutes",
@@ -7562,6 +7629,7 @@ impl<'a> ControlPlane<'a> {
                             active += 1;
                             continue;
                         }
+                        if given(self.let_go(&mut j).await) { active += 1; continue }
                         self.stop_machine(&plane_url, &j).await;
                         if j.retries >= 2 {
                             self.withdraw_runner(&j).await;

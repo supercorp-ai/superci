@@ -1212,11 +1212,12 @@ fn plain_reason(j: &serde_json::Value) -> String {
     let place = cloud_name(j["cloud"].as_str().unwrap_or_default()).to_string();
     let Some(e) = j["error"].as_str() else {
         return match state {
-            "swept" => "Its machine never started the job".into(),
+            // (Unless it ran on another's machine: how it ended says.)
+            "swept" if j["conclusion"].is_null() => "Its machine never started the job".into(),
             "orphan" => "Cancelled while its machine came up; the machine is ended unless it takes another job".into(),
             "waiting" => "Waiting for a free runner".into(),
             // It ran: its steps say how it went (a failed one in its log).
-            "done" | "running" => String::new(),
+            "done" | "running" | "swept" => String::new(),
             _ => "It did not start".into(),
         }
     };
@@ -8584,7 +8585,9 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     let now = now_ms();
     let day: Vec<&serde_json::Value> = jobs.iter().filter(|j| now.saturating_sub(j["at_ms"].as_u64().unwrap_or_default()) < 86_400_000).collect();
     let state = |j: &serde_json::Value| j["state"].as_str().unwrap_or_default().to_string();
-    let failed: Vec<&&serde_json::Value> = day.iter().filter(|j| ["failed", "swept"].contains(&state(j).as_str())).collect();
+    // (One swept that ran elsewhere all the same, its end told, ran.)
+    let not_ran = |j: &serde_json::Value| match state(j).as_str() { "failed" => true, "swept" => j["conclusion"].is_null(), _ => false };
+    let failed: Vec<&&serde_json::Value> = day.iter().filter(|j| not_ran(j)).collect();
     let waiting: Vec<&&serde_json::Value> = day.iter().filter(|j| state(j) == "waiting").collect();
     let running = day.iter().filter(|j| ["launching", "launched", "running"].contains(&state(j).as_str())).count();
     let ran = day.iter().filter(|j| j["started_ms"].as_u64().is_some()).count();
@@ -8619,7 +8622,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     let mut hours = [(0u32, 0u32); 24];
     for j in &day {
         let hour = &mut hours[slot(j)];
-        if ["failed", "swept"].contains(&state(j).as_str()) { hour.1 += 1 } else { hour.0 += 1 }
+        if not_ran(j) { hour.1 += 1 } else { hour.0 += 1 }
     }
     let jobs_spark = spark(&hours.iter().enumerate().map(|(i, (ok, bad))| (*ok as f64, *bad as f64, format!("{}: {ok} ran{}", hour_name(i), if *bad > 0 { format!(", {bad} did not") } else { String::new() }))).collect::<Vec<_>>());
     let jobs_kpi = kpi(day.len().to_string(), if day.len() == 1 { "job" } else { "jobs" }, jobs_spark,

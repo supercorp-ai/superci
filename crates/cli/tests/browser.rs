@@ -12081,6 +12081,8 @@ mod github_in_browser {
             (serde_json::json!({ "state": "failed", "cloud": "cloudflare", "error": "the container cannot be kept running" }), "Cloudflare could not keep its container running"),
             (serde_json::json!({ "state": "failed", "cloud": "", "error": format!("waiting: {}", "x".repeat(130)) }), &"…"),
             (serde_json::json!({ "state": "swept", "cloud": "aws", "error": null }), "Its machine never started the job"),
+            // (Swept, but run on another job's machine: how it ended, and no word of a machine that never started it.)
+            (serde_json::json!({ "state": "swept", "cloud": "aws", "error": null, "conclusion": "success" }), "Passed"),
             (serde_json::json!({ "state": "orphan", "cloud": "aws", "error": null }), "Cancelled"),
             // Kept off on-demand before its cloud is said; a RAM disk at more than AWS's own speed; spot again, but on
             // an on-demand machine after all, or on Cloudflare (neither said to be on spot again).
@@ -12110,6 +12112,10 @@ mod github_in_browser {
         for (_, want) in &cases { assert!(said.contains(want) || page.contains(&format!(r#"title="{want}">{}<"#, want.split(" · ").take(2).collect::<Vec<_>>().join(" · "))), "no {want:?} in: {said}") }
         assert_eq!(said.matches("On a spot machine again").count(), 2, "{said}");
         assert_eq!(said.matches("run again after AWS took back its spot machine").count(), 2, "{said}");
+        assert_eq!(said.matches("Its machine never started the job").count(), 1, "the one swept with an end ran elsewhere: {said}");
+        // The overview: the three that failed and the one swept with no end did not run; the one swept with an end ran.
+        let (_, overview) = part(&link, "/?p=overview&fragment=1");
+        assert!(words(&overview).contains("4 did not"), "{}", words(&overview));
         // A job's own page says why it failed, or why it waits.
         for (i, want) in [(7, "Cloudflare did not start its container"), (cases.len() - 1, "Cloudflare runs 2 at once")] {
             let (_, page) = part(&link, &format!("/?p=job&id={}&fragment=1", ids[i]));
@@ -17005,7 +17011,8 @@ fn the_sweep_finds_out_what_became_of_jobs_whose_events_were_lost_and_says_it_on
     let st = |id: u64| state(id)["state"].as_str().unwrap_or_default().to_string();
     assert!(state(pending)["failed_fast"] == true, "its failing runner asked for again: {}", state(pending));
     assert!(state(no_longer)["fail_pending"].is_null() && state(too_long)["fail_pending"].is_null(), "{} {}", state(no_longer), state(too_long));
-    assert_eq!((st(failed_fast), st(over), st(elsewhere)), ("swept".into(), "done".into(), "swept".into()));
+    // (Its job ended elsewhere, on a runner GitHub names: it ran, done.)
+    assert_eq!((st(failed_fast), st(over), st(elsewhere)), ("swept".into(), "done".into(), "done".into()));
     assert_eq!(st(on_its_runner), "running", "{}", state(on_its_runner));
     assert_eq!(st(busy), "running", "{}", state(busy));
     assert_eq!(state(handed)["for_job"].as_u64(), Some(waits), "{}", state(handed));
