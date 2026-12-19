@@ -1299,6 +1299,10 @@ const SETTINGS_TRIES: usize = 8;
 pub struct Routing {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<Pool>,
+    /// Every place the order has had (the control plane keeps it): a place connected that the order never had is
+    /// written into it once (see `with_connected`); one taken out of it since stays out. Jobs go only to the order's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<String>,
     /// Public repositories whose jobs may run here ("owner/repo", "owner/*" or "*"). Others' jobs are refused: on a public
     /// repository anyone can open a pull request. Even here, runs from forks and `pull_request_target` are refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1539,6 +1543,23 @@ impl Pool {
 }
 
 impl Routing {
+    /// The order with the places connected that it never had (`known`) written into it, at its end (AWS's on-demand
+    /// machines right after its spot ones); none such: None.
+    pub fn with_connected(&self, connected: &[String]) -> Option<Vec<Pool>> {
+        let mut order = self.order.clone();
+        let mut added = false;
+        for c in connected {
+            if order.iter().any(|p| p.cloud == *c) || self.known.contains(c) { continue }
+            let at = (c == AWS_ON_DEMAND).then(|| order.iter().position(|p| p.cloud == "aws")).flatten();
+            match at { Some(at) => order.insert(at + 1, Pool::of(c)), None => order.push(Pool::of(c)) }
+            added = true;
+        }
+        added.then_some(order)
+    }
+
+    /// `known` with each place now in the order: one taken out later stays out.
+    pub fn knowing(&mut self) { for p in &self.order { if !self.known.contains(&p.cloud) { self.known.push(p.cloud.clone()) } } }
+
     /// A public repository allowed to run jobs here.
     pub fn allows_public(&self, repo: &str) -> bool { self.public_repos.iter().any(|p| matches_repo(p, repo)) }
 
@@ -2104,6 +2125,7 @@ impl<'a> ControlPlane<'a> {
         #[derive(Deserialize)]
         struct Asked { changes: Vec<crate::settings::Change> }
         let Ok(asked) = serde_json::from_slice::<Asked>(&req.body) else { return Ok(Response::text(400, "settings are written as { changes: [...] }")) };
+        let connected = self.connected_places().await?;
         let mut tries = 0;
         loop {
             tries += 1;
@@ -2118,6 +2140,14 @@ impl<'a> ControlPlane<'a> {
             if let Some(why) = records_refused(&next.records, &now.records) { return Ok(Response::text(400, &why)) }
             let standard = self.standard_of(&now);
             if let Some(why) = queues_refused((&now.routing, &now.records), &mut next.routing, &mut next.records, standard) { return Ok(Response::text(400, &why)) }
+            // (A place the order had stays known, so one this change takes out stays out; an order set whole is the whole
+            // order: a place connected that it leaves out is out.)
+            let mut known = now.routing.clone();
+            known.knowing();
+            for k in known.known { if !next.routing.known.contains(&k) { next.routing.known.push(k) } }
+            if asked.changes.iter().any(|c| matches!(c, crate::settings::Change::Set { path, .. } if path == &["routing", "order"] || path == &["routing"])) {
+                for c in &connected { if !next.routing.known.contains(c) { next.routing.known.push(c.clone()) } }
+            }
             let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy, other: now.other };
             let written = crate::io::json(&next);
             if written.len() >= SETTINGS_MAX_BYTES { return Ok(Response::json(&serde_json::json!({ "error": "a setting longer than 60 kB" })).with_status(413)) }
@@ -3513,7 +3543,7 @@ impl<'a> ControlPlane<'a> {
             if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
             connected.extend(self.config.launchers.iter().map(|a| a.cloud.clone()));
             connected.extend(self.computer_runners());
-            for c in connected { if !order.contains(&c) && !self.config.routing.pool(&c).is_some_and(|p| p.off) { order.push(c) } }
+            for c in connected { if !order.contains(&c) && !self.config.routing.known.contains(&c) && !self.config.routing.pool(&c).is_some_and(|p| p.off) { order.push(c) } }
         }
         let mut rows = vec![];
         for word in &order {
@@ -4217,18 +4247,48 @@ impl<'a> ControlPlane<'a> {
     /// `no_function`: Modal's Functions likewise, for a job Modal preempted.
     /// `carry`: the job's repository, when it may go to a runner service through its carrier (a GitHub job, or a run
     /// from a computer, in a queue whose runners need not check the job they are given).
-    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, route: bool) -> Result<Placement> {
-        let aws = self.aws_connection().await?.filter(|a| a.connected);
-        let routing = &self.config.routing;
+    /// The places connected: AWS's (spot and on-demand) and further accounts' runners, its own containers, each
+    /// launcher's, the runners of your own computers (as they are added, whether or not a computer of theirs is on).
+    async fn connected_places(&self) -> Result<Vec<String>> {
         let mut connected = vec![];
-        if aws.is_some() { connected.extend(["aws".to_string(), AWS_ON_DEMAND.to_string()]) }
-        // (A further AWS account's runners, with their connection.)
+        if self.aws_connection().await?.is_some_and(|a| a.connected) { connected.extend(["aws".to_string(), AWS_ON_DEMAND.to_string()]) }
         let further: Vec<AwsConnection> = self.further_aws().await?.into_iter().filter(|a| a.connected).collect();
         for r in self.config.records.runners.iter().filter(|r| !r.gone && further.iter().any(|a| a.name == r.account)) { connected.push(r.name.clone()) }
         if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
         for a in &self.config.launchers { if !connected.contains(&a.cloud) { connected.push(a.cloud.clone()) } }
-        // (Runners of your own computers: connected as they are added, whether or not a computer of theirs is on.)
         connected.extend(self.computer_runners());
+        Ok(connected)
+    }
+
+    /// The places connected that the order never had, written into it (see `Routing::with_connected`), and every place
+    /// in it noted as known: from then on the order is where jobs go, as it says. (An update to this version saves each
+    /// CI's order as it was shown, with what was connected since: no job goes elsewhere for it.) Only in settings kept
+    /// here: a CI with none yet has its order saved so at its first settings write (see `write_settings`).
+    async fn save_connected(&self, connected: &[String]) -> Result<()> {
+        for _ in 0..SETTINGS_TRIES {
+            let (now, raw) = self.settings_now().await?;
+            if raw.is_none() { return Ok(()) }
+            let mut next = now.clone();
+            if let Some(order) = next.routing.with_connected(connected) { next.routing.order = order }
+            next.routing.knowing();
+            if next.routing == now.routing { return Ok(()) }
+            let default = next.routing.default_queue.clone().unwrap_or_else(|| STANDARD.into());
+            keep_default((&now.routing, &now.records), &mut next.routing, &mut next.records, &default);
+            next.version = now.version + 1;
+            if self.store.swap(SETTINGS, raw.as_deref(), crate::io::json(&next)).await? {
+                *self.cache.settings.borrow_mut() = Some((self.clock.now_ms(), Some(next)));
+                return Ok(())
+            }
+        }
+        Ok(())
+    }
+
+    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, route: bool) -> Result<Placement> {
+        let aws = self.aws_connection().await?.filter(|a| a.connected);
+        let routing = &self.config.routing;
+        let connected = self.connected_places().await?;
+        // (A further AWS account's runners, with their connection.)
+        let further: Vec<AwsConnection> = self.further_aws().await?.into_iter().filter(|a| a.connected).collect();
         // The job's queue (none named: the default one). One there is none of, or that a newer SuperCI keeps with what
         // this one does not know: the job fails, saying so.
         // The default queue: the order, as it has always been (the settings keep the two the same, see `keep_default`):
@@ -4237,11 +4297,10 @@ impl<'a> ControlPlane<'a> {
         // is none of its business).
         let (kept, default) = (!self.config.records.queues.is_empty(), queue.name == self.config.default_queue());
         let mut order: Vec<String> = if default { routing.order.iter().map(|p| p.cloud.clone()).collect() } else { queue.order.clone() };
-        if default {
-            for c in &connected {
-                if order.contains(c) { continue }
-                match order.iter().position(|o| o == "aws") { Some(at) if c == AWS_ON_DEMAND => order.insert(at + 1, c.clone()), _ => order.push(c.clone()) }
-            }
+        // (A place connected that the order never had: written into it now, as it is taken.)
+        if let Some(o) = routing.with_connected(&connected).filter(|_| default) {
+            order = o.iter().map(|p| p.cloud.clone()).collect();
+            let _ = self.save_connected(&connected).await;
         }
         if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it (`superci runners order aws --queue={}`, or its page in the dashboard)", queue.name, queue.name))) }
         // A label naming a provider means all of its runners, as the order has them.
@@ -7184,6 +7243,9 @@ impl<'a> ControlPlane<'a> {
             let _ = self.recount_runs(150).await;
             if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
         }
+        // The places connected that the order never had, written into it (on an update, each CI's order as it was
+        // shown: see `save_connected`).
+        if let Ok(connected) = self.connected_places().await { let _ = self.save_connected(&connected).await; }
         let kept = self.live_jobs().await?;
         // Routes that never ended (see `routes_left`).
         let _ = self.routes_left().await;

@@ -12573,3 +12573,49 @@ fn a_machine_whose_spot_price_is_not_said_is_priced_by_its_cpus_and_ram_on_deman
     let want = superci_core::aws::on_demand_usd_per_hour(8, 32, now) + superci_core::aws::extras_usd_per_hour(0.08, 60, 250, 3000, true, now);
     assert!(j["state"] == "launched" && (j["usd_per_hour"].as_f64().unwrap() - want).abs() < 1e-9, "{want} {j}");
 }
+
+/// Jobs go only to the order's places. One connected that the order never had is written into it once, at its end, as
+/// the dashboard showed it there; one taken out of it stays out (the order set whole is the whole order), though it is
+/// still connected: a job only it could run is refused, saying where it could not.
+#[test]
+fn jobs_go_only_to_the_orders_places_one_connected_is_written_in_once_and_one_taken_out_stays_out() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| match r.url.as_str() {
+        "https://cf.example/launch" => Some(Response::new(200, "application/json", r#"{"id":"container-1","kind":"standard-2"}"#)),
+        "https://modal.example/launch" => Some(Response::new(200, "application/json", r#"{"id":"sb-1","kind":"sandbox"}"#)),
+        _ => None,
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://cf.example".into() }, Launcher { cloud: "modal".into(), url: "https://modal.example".into() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let write = |changes: serde_json::Value| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/settings")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "changes": changes }).to_string())));
+    let saved = || -> (Vec<String>, Vec<String>) {
+        let s: serde_json::Value = serde_json::from_str(&store.0.borrow()["settings"]).unwrap();
+        let words = |v: &serde_json::Value| v.as_array().into_iter().flatten().map(|p| p["cloud"].as_str().or(p.as_str()).unwrap().to_string()).collect::<Vec<_>>();
+        (words(&s["routing"]["order"]), words(&s["routing"]["known"]))
+    };
+    let queued = |id: u64, label: &str| { block_on(plane.handle(labelled("queued", id, "acme/app", None, label))); job(&store, id) };
+
+    // (Settings kept here, the order never set: the launchers connected are where jobs go, and are written into it.)
+    assert_eq!(write(serde_json::json!([set(&["routing", "max_minutes"], 120.into(), None)])).status, 200);
+    assert_eq!(queued(1, "superci")["cloud"], "cloudflare");
+    assert_eq!(saved(), (vec!["cloudflare".to_string(), "modal".into()], vec!["cloudflare".to_string(), "modal".into()]));
+
+    // Cloudflare taken out (the order set whole): Modal takes the job; the minute's alarm leaves the order be.
+    assert_eq!(write(serde_json::json!([set(&["routing", "order"], serde_json::json!([{ "cloud": "modal" }]), None)])).status, 200);
+    assert_eq!(queued(2, "superci")["cloud"], "modal");
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(saved().0, vec!["modal".to_string()]);
+
+    // Modal off too: nowhere to run, said, and Cloudflare (connected) not taken.
+    assert_eq!(write(serde_json::json!([set(&["routing", "order", "modal", "off"], true.into(), None)])).status, 200);
+    let j = queued(3, "superci");
+    assert_ne!(j["cloud"], "cloudflare", "{j}");
+    assert_eq!(j["state"], "failed", "{j}");
+
+    // Put back by a person: it takes jobs again.
+    assert_eq!(write(serde_json::json!([{ "op": "add", "path": ["routing", "order"], "value": { "cloud": "cloudflare" } }])).status, 200);
+    assert_eq!(queued(4, "superci")["cloud"], "cloudflare");
+}

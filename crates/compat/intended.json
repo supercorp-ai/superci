@@ -1,4 +1,34 @@
 {
+  "cli reads · *label_rows.owners[*].vendors[*].free": {
+    "was": "the plan's included minutes",
+    "now": "the plan's included usage",
+    "why": "Words the dashboard shows of GitHub's row: GitHub's plans include usage of larger runners, not only minutes.",
+    "users": "none: shown, read by nothing"
+  },
+  "cli reads · *settings_version": {
+    "was": "*",
+    "now": "*",
+    "why": "The order saved as it was shown, once (see plane · *settings_version): the settings' version is one more.",
+    "users": "migration: on update each CI's saved order becomes the order the dashboard and CLI showed it; no job goes elsewhere"
+  },
+  "cli reads · gitlab · the last release's CLI on this control plane · usage retrieve": {
+    "was": "*",
+    "now": "*",
+    "why": "GitLab's compute minutes counted as GitLab counts them (seconds, no rounding up per job; 0.26.0's changelog): what its own runners would have cost is an estimate, and lower for short jobs.",
+    "users": "none: an estimate, which may be fixed freely"
+  },
+  "cli reads · route · the last release's CLI on this control plane · runners list": {
+    "was": "*",
+    "now": "*",
+    "why": "GitHub's free allowance said as its plan's included usage (it is billed in dollars now), where it said included minutes (see plane · *label_rows…free): the one line of `superci runners list` that says it.",
+    "users": "none: shown, read by nothing"
+  },
+  "cli reads · taken out · the last release's CLI on this control plane · *": {
+    "was": "*",
+    "now": "*",
+    "why": "Jobs go only to the order's places: the job only AWS could run, AWS taken out, is refused (see plane · taken out · *); its pages say so.",
+    "users": "none: only an order changed on this version is read so; each CI's order is saved as it was shown on update"
+  },
   "modal · * · updated · * · asked.cores[*]": {
     "was": "*",
     "now": "×2",
@@ -11,11 +41,29 @@
     "why": "0.26.0 tells Modal's launcher how many cores to give a job (as many as the CPUs it asks for). A launcher from before 0.26.0 does not read it and keeps giving half (modal · launcher · control plane updated first).",
     "users": "approval: modal-cores"
   },
-  "plane · *GET /status · answer · body.label_rows.owners[*].vendors[*].free": {
+  "plane · * · kept settings · version": {
+    "was": "*",
+    "now": "*",
+    "why": "The order is saved as it was shown: the places connected that it never had are written into it (AWS's on-demand machines right after its spot ones), so that jobs go only to the order's places and one taken out stays out (Routing::known). Placement is as before: nothing sent to a cloud differs.",
+    "users": "migration: on update each CI's saved order becomes the order the dashboard and CLI showed it (save_connected, at its first job or minute's alarm); no job goes elsewhere"
+  },
+  "plane · *GET /status #* · answer · body.label_rows.owners[*].vendors[*].free": {
     "was": "the plan's included minutes",
     "now": "the plan's included usage",
     "why": "Words the dashboard shows of GitHub's row: GitHub's plans include usage of larger runners, not only minutes.",
     "users": "none: shown, read by nothing"
+  },
+  "plane · *settings_version": {
+    "was": "*",
+    "now": "*",
+    "why": "The order is saved as it was shown: the places connected that it never had are written into it (AWS's on-demand machines right after its spot ones), so that jobs go only to the order's places and one taken out stays out (Routing::known). Placement is as before: nothing sent to a cloud differs.",
+    "users": "migration: on update each CI's saved order becomes the order the dashboard and CLI showed it (save_connected, at its first job or minute's alarm); no job goes elsewhere"
+  },
+  "plane · taken out · *": {
+    "was": "*",
+    "now": "*",
+    "why": "Jobs go only to the order's places: AWS taken out of the order (with AWS still connected), a job only AWS can run is refused with where it could not run, where 0.25.3 put it on AWS all the same. Everything else this scenario does is as before (the other scenarios check each part apart).",
+    "users": "none: only an order changed on this version is read so; each CI's order is saved as it was shown on update (see save_connected), so its jobs go where they went"
   },
   "program · cloudflare container start": {
     "was": "sha256:1bfaffa884a0",
