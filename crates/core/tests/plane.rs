@@ -10852,8 +10852,8 @@ fn a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_jo
     store.0.borrow_mut().insert("runner:r-5".into(), "5".into());
     store.0.borrow_mut().insert("job:6".into(), serde_json::json!({ "job_id": 6, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" }).to_string());
     block_on(plane.handle(job_event("completed", 6, "acme/app", Some("r-5"))));
-    // (Job 6 is over, done: its end names the runner it ran on.)
-    assert_eq!((job(&store, 5)["machine_id"].as_str(), job(&store, 6)["state"].as_str()), (Some("i-5"), Some("done")));
+    // (Job 6 is over; "r-5" is no name of this control plane's runners, so not known to have run here: cancelled.)
+    assert_eq!((job(&store, 5)["machine_id"].as_str(), job(&store, 6)["state"].as_str()), (Some("i-5"), Some("cancelled")));
     // One waiting whose beginning was told (on that runner, as GitHub said): the other's machine kept.
     store.0.borrow_mut().insert("job:7".into(), serde_json::json!({ "job_id": 7, "run_id": 3, "repo": "acme/app", "state": "launched", "at_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": false,
         "machine_id": "i-7", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-7", "label": "superci" }).to_string());
