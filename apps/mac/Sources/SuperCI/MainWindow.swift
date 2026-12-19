@@ -182,7 +182,7 @@ struct MainView: View {
         switch s.state {
         case "paused": return (n > 0 ? "Paused · finishing \(jobs)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)
-        default: return (n > 0 ? "\(jobs) running" : "Ready for jobs", .good)
+        default: return n > 0 ? ("\(jobs) running", .good) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
         }
     }
 

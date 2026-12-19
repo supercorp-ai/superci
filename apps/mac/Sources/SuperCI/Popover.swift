@@ -120,7 +120,7 @@ struct MenuPopover: View {
         switch s.state {
         case "paused": return (n > 0 ? "Paused, finishing \(n)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)
-        default: return (n > 0 ? "Running" : "Ready for jobs", .good)
+        default: return n > 0 ? ("Running", .good) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
         }
     }
 
@@ -134,7 +134,7 @@ struct MenuPopover: View {
                 Text(running.isEmpty ? "" : "\(running.count) job\(running.count == 1 ? "" : "s")").foregroundStyle(.tertiary)
             }.font(.system(size: 11.5))
             if running.isEmpty {
-                Text(s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary)
+                Text(s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary)
                 if let last = model.lastFinished {
                     Button(action: act.history) { Label(last.menuText(now: Date()), systemImage: last.result.icon).foregroundStyle(.secondary) }.buttonStyle(.plain)
                 }
@@ -276,6 +276,9 @@ struct Issue: Hashable {
             let free = now ?? said
             return need > free ? "Needs \(need - free) GB more disk" : "Not enough disk"
         }
+        // (A download that met the network failing, in any of the ways the system says it: said so, not in the error's own words. Its control planes may still answer: only that download is meant.)
+        let offline = ["failed to lookup address", "nodename nor servname", "network is unreachable", "dns error", "could not resolve host", "connection refused", "timed out", "no route to host"]
+        if offline.contains(where: { s.lowercased().contains($0) }) { return "Couldn't download its image" }
         // (Its first sentence or clause: a version's dots are not a sentence's end.)
         var first = s.components(separatedBy: "; ")[0].components(separatedBy: ". ")[0]
         if first.hasSuffix(".") { first.removeLast() }

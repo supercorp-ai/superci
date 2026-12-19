@@ -104,7 +104,7 @@ struct ThisMacPage: View {
                 jobRow(icon: AnyView(ResultMark(result: last.result)), title: last.name, sub: last.source ?? "Last job", spec: last.allocation.map { $0.components(separatedBy: " · ").prefix(2).joined(separator: " · ") } ?? "",
                        time: last.seconds.map(took) ?? last.result.rawValue) { NSWorkspace.shared.open(last.id) }
             } else {
-                Text(s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary).padding(.vertical, 6)
+                Text(s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary).padding(.vertical, 6)
             }
         } else {
             TimelineView(.periodic(from: .now, by: 1)) { t in

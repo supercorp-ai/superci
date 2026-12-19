@@ -32,6 +32,25 @@ final class RedesignTests: XCTestCase {
         XCTAssertEqual(failed.fixes, [])
     }
 
+    func testAMacOnWithNoRoomForAReasonCannotTakeJobsAndOneWithRoomOrPausedIsNotSaidSo() throws {
+        func status(_ state: String, linux: Int, notes: [String], running: String = "[]") throws -> Status {
+            let room = #"{"jobs":2,"linux_jobs":\#(linux),"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":\#(String(data: try JSONEncoder().encode(notes), encoding: .utf8)!)}"#
+            return try JSONDecoder().decode(Status.self, from: Data(#"{"state":"\#(state)","room":\#(room),"running":\#(running)}"#.utf8))
+        }
+        XCTAssertTrue(try status("on", linux: 0, notes: ["No jobs: ghcr.io: operation timed out."]).blocked)
+        XCTAssertFalse(try status("on", linux: 2, notes: ["No x64 jobs: ghcr.io: operation timed out."]).blocked, "room for Linux jobs")
+        XCTAssertFalse(try status("on", linux: 0, notes: ["Paused: no new jobs."]).blocked, "paused is said apart")
+        XCTAssertFalse(try status("on", linux: 0, notes: []).blocked, "full of its own jobs, with no reason given")
+        XCTAssertFalse(try status("paused", linux: 0, notes: ["No jobs: ghcr.io: operation timed out."]).blocked)
+    }
+
+    func testANoteFromADownloadTheNetworkFailedSaysSoNotTheErrorsWords() {
+        let dns = Issue("No jobs: supercorp-ai/superci-image: io: failed to lookup address information: nodename nor servname provided, or not known.")
+        XCTAssertEqual(dns.title, "No jobs")
+        XCTAssertEqual(dns.detail, "Couldn't download its image")
+        XCTAssertEqual(Issue("No x64 jobs: ghcr.io: operation timed out.").detail, "Couldn't download its image")
+    }
+
     func testTheAppRestartsForANewerOneOnDiskAndIsOfferedTheHostsVersion() {
         XCTAssertEqual(AppVersion.state(host: "0.25.3", running: "0.25.3", onDisk: "0.25.3"), .current)
         XCTAssertEqual(AppVersion.state(host: "0.25.4", running: "0.25.3", onDisk: "0.25.4"), .restart("0.25.4"))
